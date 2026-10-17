@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { db } from '../db/index.js';
-import { activityEvents, contacts, users } from '../db/schema.js';
+import { activityEvents, contacts, notifications, users } from '../db/schema.js';
 import { eq, inArray } from 'drizzle-orm';
 import type { AuthRequest } from '../middleware/auth.js';
 
@@ -190,6 +190,62 @@ export async function emitEvent(opts: EmitEventOptions): Promise<void> {
   } catch (err: any) {
     console.error('emitEvent échec (non bloquant):', err?.message ?? err);
   }
+}
+
+/**
+ * Notification in-app (cahier des charges §5, P3).
+ * - `dedupeKey` : aucun doublon si le job rejoue (ex. deux evaluates).
+ * - l'év.created est nul (pas d'auteur : l'expéditeur est le titre) ;
+ * - le payload porte `targetUserId` : la route SSE le route vers le SEUL
+ *   destinataire, les autres clients ne le voient jamais.
+ * Idem que emitEvent : un échec ici ne doit jamais faire échouer l'appelant.
+ */
+export async function notify(opts: {
+  userId: number;
+  kind: string;
+  title: string;
+  body?: string | null;
+  link?: string | null;
+  severity?: 'info' | 'warn' | 'critical';
+  dedupeKey?: string;
+}): Promise<void> {
+  try {
+    const [row] = await db
+      .insert(notifications)
+      .values({
+        userId: opts.userId,
+        kind: opts.kind,
+        severity: opts.severity || 'info',
+        title: opts.title,
+        body: opts.body ?? null,
+        link: opts.link ?? null,
+        dedupeKey: opts.dedupeKey ?? null,
+      })
+      .onConflictDoNothing({ target: notifications.dedupeKey })
+      .returning({ id: notifications.id });
+    if (!row) return; // déjà notifié
+
+    bus.emit('notification', {
+      id: row.id,
+      userId: opts.userId,
+      kind: opts.kind,
+      severity: opts.severity || 'info',
+      title: opts.title,
+      body: opts.body ?? null,
+      link: opts.link ?? null,
+      createdAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    console.error('notify échec (non bloquant):', err?.message ?? err);
+  }
+}
+
+/** Abonnement au flux « notification » (utilisé par la route SSE). */
+export function onNotification(listener: (n: { id: number; userId: number; kind: string; severity: string; title: string; body: string | null; link: string | null; createdAt: string }) => void): () => void {
+  bus.on('notification', listener);
+  return () => {
+    bus.off('notification', listener);
+  };
 }
 
 export { stageLabel };

@@ -277,6 +277,71 @@ async function initSchema() {
   );
   CREATE INDEX IF NOT EXISTS idx_contact_notes_contact ON contact_notes (contact_id, created_at DESC);
 
+  -- P3 « Boucle de communication » --------------------------------------------
+  -- Demande d'un rep à l'admin (arbitrage, recherche technique, lead douteux…).
+  CREATE TABLE IF NOT EXISTS admin_requests (
+    id SERIAL PRIMARY KEY,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+    requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reason_code TEXT NOT NULL DEFAULT 'autre',
+    message TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    answer TEXT,
+    opened_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    answered_at TIMESTAMP,
+    answered_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_admin_requests_status ON admin_requests (status, opened_at DESC);
+
+  -- Briefs : instruction de l'admin à un rep ou à toute l'équipe.
+  CREATE TABLE IF NOT EXISTS briefs (
+    id SERIAL PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT,
+    target_user_ids INTEGER[],
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE TABLE IF NOT EXISTS brief_acks (
+    brief_id INTEGER NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    acked_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (brief_id, user_id)
+  );
+
+  -- Notifications in-app (badge persistant, lu/acted).
+  CREATE TABLE IF NOT EXISTS notifications (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL,
+    body TEXT,
+    link TEXT,
+    dedupe_key TEXT UNIQUE,
+    read_at TIMESTAMP,
+    acted_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications (user_id, read_at NULLS FIRST, created_at DESC);
+
+  -- Outbox e-mail : l'API ne doit jamais dépendre du SMTP (backoff, retries).
+  CREATE TABLE IF NOT EXISTS email_outbox (
+    id SERIAL PRIMARY KEY,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body_html TEXT NOT NULL,
+    template TEXT,
+    dedupe_key TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    sent_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_outbox_status ON email_outbox (status, created_at);
+
   -- Objectifs mensuels par commercial (posés par l'admin, lus par le rep).
   CREATE TABLE IF NOT EXISTS rep_targets (
     id SERIAL PRIMARY KEY,

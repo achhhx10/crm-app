@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { and, asc, desc, eq, gt, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { activityEvents, users } from '../db/schema.js';
-import { onActivityEvent, visibleToUser } from '../utils/events.js';
+import { onActivityEvent, onNotification, visibleToUser } from '../utils/events.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { verifyStreamToken } from '../utils/jwt.js';
 
@@ -118,12 +118,19 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
       }
     });
 
+    // Notifications in-app : routées vers le SEUL destinataire.
+    const offNotif = onNotification((n) => {
+      if (n.userId !== userId) return;
+      res.write(`event: notification\ndata: ${JSON.stringify(n)}\n\n`);
+    });
+
     const ping = setInterval(() => {
       res.write(': ping\n\n');
     }, SECONDS_BETWEEN_PINGS * 1000);
 
     req.on('close', () => {
       off();
+      offNotif();
       clearInterval(ping);
     });
   } catch (error: any) {

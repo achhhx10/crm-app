@@ -92,6 +92,9 @@ export function TodayPage() {
         </div>
       </div>
 
+      {/* Briefs de l'admin (acquittement explicite) */}
+      <BriefsCard />
+
       {/* Objectif du mois (lecture) */}
       {target?.target && (
         <Card>
@@ -172,7 +175,75 @@ export function TodayPage() {
 
       {/* Rendez-vous à venir */}
       <MyMeetings />
+
+      {/* Demandes à l'admin */}
+      <MyRequests />
     </div>
+  );
+}
+
+function BriefsCard() {
+  const [briefs, setBriefs] = useState<Awaited<ReturnType<typeof api.briefs>>['briefs']>([]);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => { api.briefs().then((r) => setBriefs(r.briefs || [])).catch(() => setBriefs([])); }, [reload]);
+
+  const pending = briefs.filter((b) => !b.acked);
+  if (pending.length === 0) return null;
+
+  const ack = async (id: number) => {
+    try { await api.ackBrief(id); setReload((n) => n + 1); } catch { /* ignoré */ }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Brief de l&apos;équipe</CardTitle>
+        <CardDescription>Instruction de l&apos;admin — à lire une fois.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {pending.map((b) => (
+          <div key={b.id} className="rounded-md border border-border p-3 text-sm">
+            <p className="font-medium">{b.title}</p>
+            {b.body && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{b.body}</p>}
+            <div className="mt-2 flex items-center gap-3">
+              <Button size="sm" variant="outline" onClick={() => void ack(b.id)}>J&apos;ai lu</Button>
+              {b.createdByName && <span className="text-xs text-muted-foreground">par {b.createdByName}</span>}
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function MyRequests() {
+  const [rows, setRows] = useState<Awaited<ReturnType<typeof api.requests>>['requests']>([]);
+  useEffect(() => { api.requests('all').then((r) => setRows(r.requests || [])).catch(() => setRows([])); }, []);
+  if (rows.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Mes demandes à l&apos;admin</CardTitle>
+        <CardDescription>Réponses reçues ici (et en notification).</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y text-sm">
+          {rows.map((r) => (
+            <li key={r.id} className="py-2">
+              <p className="font-medium">{r.reasonCode} — {r.contactName ?? 'sans prospect'}</p>
+              {r.message && <p className="text-muted-foreground">{r.message}</p>}
+              {r.answer && (
+                <p className="mt-1 rounded-md bg-primary/5 p-2 text-sm">
+                  <span className="font-medium">Réponse : </span>{r.answer}
+                </p>
+              )}
+              <p className="mt-0.5 text-xs text-muted-foreground">{r.status} · {new Date(r.openedAt).toLocaleString('fr-CH')}</p>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   );
 }
 

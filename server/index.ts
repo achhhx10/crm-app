@@ -19,6 +19,8 @@ import streamRoutes from './routes/stream.js';
 import adminRoutes from './routes/admin.js';
 import meRoutes from './routes/me.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
+import loopRoutes from './routes/loop.js';
+import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -98,6 +100,8 @@ app.use('/api', streamRoutes);
 app.use('/api', adminRoutes);
 // Espace du rep : « Ma journée », présence, rendez-vous, objectif.
 app.use('/api/me', meRoutes);
+// Boucle de communication : demandes, briefs, notifications, digest.
+app.use('/api', loopRoutes);
 // Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
 // chemins /api/contacts/:id/... cohérents avec le reste.
 app.use('/api', contactExtrasRoutes);
@@ -153,6 +157,29 @@ async function start() {
   const server = app.listen(PORT, () => {
     console.log(`🚀 CRM Server running on http://localhost:${PORT}`);
   });
+
+  /**
+   * Workers P3 (mono-instance assumée, cf. §7.6 du cahier des charges) :
+   * outbox e-mail, rappels de rendez-vous, digest quotidien. Chaque tick est
+   * encapsulé : un job qui échoue ne peut pas tomber l'API.
+   */
+  let lastOutboxDrain = 0;
+  let lastSweep = 0;
+  const worker = setInterval(() => {
+    const now = Date.now();
+    void (async () => {
+      if (now - lastOutboxDrain > 5 * 60_000) {
+        lastOutboxDrain = now;
+        try { await drainOutbox(); } catch (err: any) { console.error('worker outbox:', err?.message ?? err); }
+      }
+      if (now - lastSweep > 5 * 60_000) {
+        lastSweep = now;
+        try { await maybeRemindMeetings(); } catch (err: any) { console.error('worker rappels:', err?.message ?? err); }
+        try { await maybeQueueDailyDigest(); } catch (err: any) { console.error('worker digest:', err?.message ?? err); }
+      }
+    })();
+  }, 60_000);
+  worker.unref?.();
 
   const shutdown = async () => {
     console.log('Shutting down...');

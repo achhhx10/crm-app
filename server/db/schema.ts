@@ -171,6 +171,67 @@ export const contactNotes = pgTable('contact_notes', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+// P3 — demandes rep → admin (arbitrage, recherche technique, lead douteux).
+export const adminRequests = pgTable('admin_requests', {
+  id: serial('id').primaryKey(),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  requestedBy: integer('requested_by').references(() => users.id, { onDelete: 'set null' }),
+  reasonCode: text('reason_code').default('autre'),
+  message: text('message'),
+  status: text('status').default('open'),
+  assignedTo: integer('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+  answer: text('answer'),
+  openedAt: timestamp('opened_at').defaultNow(),
+  answeredAt: timestamp('answered_at'),
+  answeredBy: integer('answered_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+// P3 — briefs admin → rep(s) + acquittements individuels.
+export const briefs = pgTable('briefs', {
+  id: serial('id').primaryKey(),
+  title: text('title').notNull(),
+  body: text('body'),
+  targetUserIds: integer('target_user_ids').array(),
+  createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const briefAcks = pgTable('brief_acks', {
+  briefId: integer('brief_id').notNull().references(() => briefs.id, { onDelete: 'cascade' }),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  ackedAt: timestamp('acked_at').defaultNow(),
+});
+
+// P3 — notifications in-app (badge persistant).
+export const notifications = pgTable('notifications', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(),
+  severity: text('severity').default('info'),
+  title: text('title').notNull(),
+  body: text('body'),
+  link: text('link'),
+  dedupeKey: text('dedupe_key').unique(),
+  readAt: timestamp('read_at'),
+  actedAt: timestamp('acted_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P3 — outbox e-mail (le SMTP ne doit jamais bloquer une écriture métier).
+export const emailOutbox = pgTable('email_outbox', {
+  id: serial('id').primaryKey(),
+  toEmail: text('to_email').notNull(),
+  subject: text('subject').notNull(),
+  bodyHtml: text('body_html').notNull(),
+  template: text('template'),
+  dedupeKey: text('dedupe_key').unique(),
+  status: text('status').default('pending'),
+  attempts: integer('attempts').default(0),
+  lastError: text('last_error'),
+  sentAt: timestamp('sent_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
 // P2 — objectifs mensuels par commercial.
 export const repTargets = pgTable('rep_targets', {
   id: serial('id').primaryKey(),

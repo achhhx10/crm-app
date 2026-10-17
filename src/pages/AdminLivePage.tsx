@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, BellRing, CheckCircle2, RefreshCw, Radio, Users, TrendingUp, CalendarClock,
+  MessageCircleQuestion, Megaphone,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
+import { Input } from '../components/ui/input';
 import { useLiveEvents } from '../hooks/useLiveEvents';
 import { api, type AlertRow } from '../lib/api';
 
@@ -37,6 +39,12 @@ export function AdminLivePage() {
   const [kind, setKind] = useState('all');
   const [actor, setActor] = useState('all');
   const [busy, setBusy] = useState(false);
+  const [requests, setRequests] = useState<Awaited<ReturnType<typeof api.requests>>['requests']>([]);
+  const [replyFor, setReplyFor] = useState<number | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [briefTitle, setBriefTitle] = useState('');
+  const [briefBody, setBriefBody] = useState('');
+  const [digestHtml, setDigestHtml] = useState<string | null>(null);
   const { events, connected } = useLiveEvents(200);
 
   const loadTeam = useCallback(async () => {
@@ -58,6 +66,55 @@ export function AdminLivePage() {
     }
   }, []);
 
+  const loadRequests = useCallback(async () => {
+    try {
+      const res = await api.requests('open');
+      setRequests(res.requests || []);
+    } catch {
+      /* idem */
+    }
+  }, []);
+
+  const sendReply = async (id: number) => {
+    try {
+      await api.answerRequest(id, replyText);
+      setReplyFor(null);
+      setReplyText('');
+      await loadRequests();
+    } catch {
+      /* on retentera */
+    }
+  };
+
+  const closeRequest = async (id: number) => {
+    try {
+      await api.closeRequest(id);
+      await loadRequests();
+    } catch {
+      /* idem */
+    }
+  };
+
+  const publishBrief = async () => {
+    if (!briefTitle.trim()) return;
+    try {
+      await api.publishBrief({ title: briefTitle.trim(), body: briefBody.trim() || null });
+      setBriefTitle('');
+      setBriefBody('');
+    } catch {
+      /* idem */
+    }
+  };
+
+  const previewDigest = async () => {
+    try {
+      const res = await api.digestPreview();
+      setDigestHtml(res.html);
+    } catch {
+      /* idem */
+    }
+  };
+
   const evaluate = useCallback(async () => {
     setBusy(true);
     try {
@@ -73,12 +130,14 @@ export function AdminLivePage() {
   useEffect(() => {
     void loadTeam();
     void loadAlerts();
+    void loadRequests();
     const t = setInterval(() => {
       void loadTeam();
       void loadAlerts();
+      void loadRequests();
     }, 60_000);
     return () => clearInterval(t);
-  }, [loadTeam, loadAlerts]);
+  }, [loadTeam, loadAlerts, loadRequests]);
 
   useEffect(() => {
     const notable = events.some((e) => e.kind === 'deal.signed' || e.kind === 'alert.triggered');
@@ -226,6 +285,92 @@ export function AdminLivePage() {
                 ))}
               </ul>
             )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Zone (d) — demandes des reps + briefs + digest */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <MessageCircleQuestion className="h-4 w-4 text-primary" aria-hidden="true" />
+              Demandes des commerciaux {requests.length > 0 && <Badge variant="destructive">{requests.length}</Badge>}
+            </CardTitle>
+            <CardDescription>Répondre notifie le rep dans la seconde.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {requests.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Aucune demande en attente.</p>
+            ) : (
+              <ul className="max-h-[420px] divide-y overflow-y-auto">
+                {requests.map((r) => (
+                  <li key={r.id} className="py-3">
+                    <p className="text-sm">
+                      <span className="font-medium">{r.requestedByName ?? 'Rep'}</span> — {r.reasonCode}
+                      {r.contactName ? ` · ${r.contactName}` : ''}
+                    </p>
+                    {r.message && <p className="mt-1 text-sm text-muted-foreground">{r.message}</p>}
+                    {replyFor === r.id ? (
+                      <div className="mt-2 space-y-2">
+                        <textarea
+                          className="min-h-[70px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                          placeholder="Ta réponse…"
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          aria-label={`Réponse à la demande ${r.id}`}
+                        />
+                        <div className="flex gap-2">
+                          <Button size="sm" onClick={() => void sendReply(r.id)} disabled={!replyText.trim()}>Répondre</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setReplyFor(null)}>Annuler</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => { setReplyFor(r.id); setReplyText(''); }}>Répondre</Button>
+                        <Button size="sm" variant="ghost" onClick={() => void closeRequest(r.id)}>Clôturer</Button>
+                        {r.contactId && (
+                          <Button size="sm" variant="ghost" onClick={() => navigate(`/contacts/${r.contactId}`)}>Voir le prospect</Button>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
+              Briefs & digest
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-2">
+              <Input placeholder="Titre du brief" value={briefTitle} onChange={(e) => setBriefTitle(e.target.value)} aria-label="Titre du brief" />
+              <textarea
+                className="min-h-[70px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                placeholder="Instruction à l'équipe (ex. Semaine pro DE : script allemand en priorité)"
+                value={briefBody}
+                onChange={(e) => setBriefBody(e.target.value)}
+                aria-label="Corps du brief"
+              />
+              <Button size="sm" onClick={() => void publishBrief()} disabled={!briefTitle.trim()}>Publier à l&apos;équipe</Button>
+            </div>
+            <div className="space-y-2 border-t border-border pt-3">
+              <Button size="sm" variant="outline" onClick={() => void previewDigest()}>Aperçu du digest du jour</Button>
+              <Button size="sm" variant="ghost" onClick={() => void api.digestSend().then(() => alert('Digest mis en file d’envoi.'))}>Envoyer le digest</Button>
+              {digestHtml && (
+                <iframe
+                  title="Aperçu du digest"
+                  className="h-72 w-full rounded-md border border-border bg-white"
+                  srcDoc={digestHtml}
+                />
+              )}
+            </div>
           </CardContent>
         </Card>
       </div>

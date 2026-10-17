@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { Select } from '../components/ui/select';
 import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
-import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban } from 'lucide-react';
+import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban, MessageCircleQuestion } from 'lucide-react';
 import { formatDate, formatDateTime, formatDuration, formatCurrency, OBJECTIONS } from '../lib/utils';
 import { StageBadge, CallResultBadge, ReferralStatusBadge, DealStatusBadge } from '../components/ui/status-badges';
 import { CallFormDialog } from '../components/ui/call-form-dialog';
@@ -57,6 +57,10 @@ export function ContactDetailPage() {
   const [meetingAt, setMeetingAt] = useState('');
   const [meetingMode, setMeetingMode] = useState('visite');
   const [showDnc, setShowDnc] = useState(false);
+  const [showRequest, setShowRequest] = useState(false);
+  const [requestReason, setRequestReason] = useState('recherche_technique');
+  const [requestMessage, setRequestMessage] = useState('');
+  const [requestSent, setRequestSent] = useState(false);
   const [dncReason, setDncReason] = useState('refus_appel');
   const [stageHistory, setStageHistory] = useState<Array<{
     id: number;
@@ -140,6 +144,16 @@ export function ContactDetailPage() {
     } catch { /* idem */ }
   };
 
+  const sendRequest = async () => {
+    if (!id) return;
+    try {
+      await api.openRequest({ contactId: Number(id), reasonCode: requestReason, message: requestMessage || null });
+      setShowRequest(false);
+      setRequestSent(true);
+      setRequestMessage('');
+    } catch { /* le formulaire reste ouvert pour réessayer */ }
+  };
+
   const applyDnc = async () => {
     if (!id) return;
     try {
@@ -202,6 +216,9 @@ export function ContactDetailPage() {
             )}
             <Button size="sm" variant="outline" onClick={() => setShowCall(true)}>
               <PhoneCall className="h-3.5 w-3.5 mr-1" /> Enregistrer un appel
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowRequest(true)}>
+              <MessageCircleQuestion className="h-3.5 w-3.5 mr-1" /> Demander à l&apos;admin
             </Button>
             {!contact.dnc && (
               <Button size="sm" variant="ghost" onClick={() => setShowDnc(true)}>
@@ -452,6 +469,37 @@ export function ContactDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Dialogue demande à l'admin */}
+      {showRequest && (
+        <Dialog open={showRequest} onClose={() => setShowRequest(false)} className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Demander à l&apos;admin</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {requestSent && (
+              <p className="rounded-md bg-success/15 p-2 text-sm text-success">Demande envoyée — l&apos;admin est notifié.</p>
+            )}
+            <Select className="w-full" value={requestReason} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setRequestReason(e.target.value)} aria-label="Motif de la demande">
+              <option value="recherche_technique">Recherche technique</option>
+              <option value="lead_fraude">Lead douteux / fraude</option>
+              <option value="refus_appel">Refus d&apos;être appelé</option>
+              <option value="autre">Autre</option>
+            </Select>
+            <textarea
+              className="min-h-[80px] w-full rounded-md border border-input bg-background p-2 text-sm"
+              placeholder="Contexte, ce que tu as tenté, ce qu'il te faut…"
+              value={requestMessage}
+              onChange={(e) => setRequestMessage(e.target.value)}
+              aria-label="Message à l'admin"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setShowRequest(false)}>Fermer</Button>
+              <Button onClick={() => void sendRequest()}>Envoyer la demande</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       {/* Dialogue opt-out */}
       {showDnc && (

@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { useMotionValueEvent, useScroll } from 'motion/react';
 import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { NotificationBell } from '../NotificationBell';
 
 const pageTitles: Record<string, string> = {
   '/': 'Tableau de bord',
@@ -68,6 +69,9 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
       {!hasOwnH1 && <h1 className="text-xl font-semibold tracking-tight">{title}</h1>}
+      <div className="ml-auto">
+        <NotificationBell />
+      </div>
     </header>
   );
 }

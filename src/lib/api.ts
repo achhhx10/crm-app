@@ -109,6 +109,29 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // ---- Boucle de communication (P3) ----
+  requests: (status = 'open') =>
+    request<{ requests: Array<{ id: number; contactId: number | null; contactName: string | null; reasonCode: string; message: string | null; status: string; answer: string | null; openedAt: string; answeredAt: string | null; requestedByName: string | null }> }>(
+      `/requests?status=${status}`),
+  openRequest: (data: { contactId?: number | null; reasonCode: string; message?: string | null }) =>
+    request<any>('/requests', { method: 'POST', body: JSON.stringify(data) }),
+  answerRequest: (id: number, answer: string) =>
+    request<any>(`/requests/${id}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
+  closeRequest: (id: number) => request<any>(`/requests/${id}/close`, { method: 'POST' }),
+  briefs: () =>
+    request<{ briefs: Array<{ id: number; title: string; body: string | null; createdAt: string; createdByName: string | null; acked: boolean; ackedBy: number }> }>(
+      '/briefs'),
+  publishBrief: (data: { title: string; body?: string | null; userIds?: number[] | null }) =>
+    request<any>('/briefs', { method: 'POST', body: JSON.stringify(data) }),
+  ackBrief: (id: number) => request<any>(`/briefs/${id}/ack`, { method: 'POST' }),
+  notifications: (unreadOnly = false) =>
+    request<{ notifications: Array<{ id: number; kind: string; severity: string; title: string; body: string | null; link: string | null; readAt: string | null; createdAt: string }>; unread: number }>(
+      `/notifications${unreadOnly ? '?unread=1' : ''}`),
+  readNotification: (id: number) => request<any>(`/notifications/${id}/read`, { method: 'POST' }),
+  digestPreview: () => request<{ html: string }>('/admin/digest/preview', { method: 'POST' }),
+  digestSend: () => request<{ queued: number; dedupeKey: string }>('/admin/digest/send', { method: 'POST' }),
+  outbox: () => request<{ outbox: Array<{ id: number; toEmail: string; subject: string; status: string; attempts: number; lastError: string | null; createdAt: string }> }>('/admin/outbox'),
+
   // ---- Espace du rep (P2) ----
   today: () =>
     request<{
