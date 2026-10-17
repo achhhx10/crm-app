@@ -24,6 +24,8 @@ export function DarkModeToggle() {
       size="icon"
       onClick={() => setDark(!dark)}
       title={dark ? 'Mode clair' : 'Mode sombre'}
+      aria-label={dark ? 'Activer le mode clair' : 'Activer le mode sombre'}
+      aria-pressed={dark}
     >
       {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
     </Button>

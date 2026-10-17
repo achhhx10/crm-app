@@ -26,6 +26,10 @@ interface HeaderProps {
   collapsed?: boolean;
 }
 
+// Pages whose content renders its own visible <h1> (title + counts + actions);
+// for these the sticky bar shows controls only, so the page keeps a single h1.
+const OWN_HEADER_ROUTES = new Set(['/contacts', '/followups', '/settings']);
+
 export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: HeaderProps) {
   const location = useLocation();
   const { scrollY } = useScroll();
@@ -35,7 +39,8 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
     setScrolled(y > 8);
   });
 
-  const title = pageTitles[location.pathname] || pageTitles[`/contacts/:id`] || 'CRM';
+  const hasOwnH1 = OWN_HEADER_ROUTES.has(location.pathname) || location.pathname.startsWith('/contacts/');
+  const title = hasOwnH1 ? '' : (pageTitles[location.pathname] || 'CRM');
 
   return (
     <header
@@ -62,7 +67,7 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
       >
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
-      <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+      {!hasOwnH1 && <h1 className="text-xl font-semibold tracking-tight">{title}</h1>}
     </header>
   );
 }
