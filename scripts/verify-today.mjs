@@ -167,7 +167,10 @@ async function main() {
     for (const id of [contactId, adminContactId]) {
       if (id) await req(adminToken, 'POST', `/contacts/${id}/archive`);
     }
-    if (tempRepId) await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
+    if (tempRepId) {
+      const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
+      ok('rep temporaire supprimé', del.status === 200, `HTTP ${del.status}`);
+    }
   }
   void iso;
 }

@@ -138,7 +138,10 @@ async function main() {
       members.every((m) => typeof m.callsToday === 'number' && typeof m.overdue === 'number' && typeof m.status === 'string'));
   } finally {
     if (contactId) await req(adminToken, 'POST', `/contacts/${contactId}/archive`);
-    if (tempRepId) await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
+    if (tempRepId) {
+      const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
+      ok('rep temporaire supprimé', del.status === 200, `HTTP ${del.status}`);
+    }
   }
 }
 

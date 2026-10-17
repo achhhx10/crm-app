@@ -101,7 +101,7 @@ export const contactStageHistory = pgTable('contact_stage_history', {
 export const activityEvents = pgTable('activity_events', {
   id: serial('id').primaryKey(),
   kind: text('kind').notNull(),
-  actorUserId: integer('actor_user_id'),
+  actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
   actorRole: text('actor_role'),
   actorName: text('actor_name'),
   contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
@@ -129,12 +129,12 @@ export const alertRules = pgTable('alert_rules', {
 export const alerts = pgTable('alerts', {
   id: serial('id').primaryKey(),
   ruleCode: text('rule_code').notNull(),
-  contactId: integer('contact_id'),
-  userId: integer('user_id'),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
   dedupeKey: text('dedupe_key').unique(),
   openedAt: timestamp('opened_at').defaultNow(),
   ackedAt: timestamp('acked_at'),
-  ackedBy: integer('acked_by'),
+  ackedBy: integer('acked_by').references(() => users.id, { onDelete: 'set null' }),
   status: text('status').default('open'),
   summary: text('summary').notNull(),
 });

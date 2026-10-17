@@ -158,7 +158,7 @@ async function initSchema() {
   CREATE TABLE IF NOT EXISTS activity_events (
     id SERIAL PRIMARY KEY,
     kind TEXT NOT NULL,
-    actor_user_id INTEGER REFERENCES users(id),
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     actor_role TEXT,
     actor_name TEXT,
     contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
@@ -181,6 +181,21 @@ async function initSchema() {
   ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_deal_id_fkey;
   ALTER TABLE activity_events ADD CONSTRAINT activity_events_deal_id_fkey
     FOREIGN KEY (deal_id) REFERENCES deals(id) ON DELETE SET NULL;
+  -- Idem pour l'auteur : l'événement survit à son auteur (SET NULL), sinon la
+  -- suppression d'un utilisateur échoue dès qu'il a une activité.
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_actor_user_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_actor_user_id_fkey
+    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL;
+  -- Une alerte d'un contact supprimé n'a plus de sens : elle part en cascade.
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_contact_id_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_contact_id_fkey
+    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_acked_by_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_acked_by_fkey
+    FOREIGN KEY (acked_by) REFERENCES users(id) ON DELETE SET NULL;
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_user_id_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
 
   -- Moteur d'alertes admin (cahier des charges P1). Les règles sont des
   -- données (activables/désactivables), les alertes sont des instances

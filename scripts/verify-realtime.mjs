@@ -210,8 +210,10 @@ async function main() {
       await req(adminToken, 'POST', `/contacts/${id}/archive`);
     }
     if (tempRepId) {
-      await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
-      console.log('  ↳ rep temporaire supprimé');
+      const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
+      // La purge doit RÉUSSIR : une FK sans ON DELETE faisait échouer le
+      // DELETE en silence et empilait les comptes de test.
+      ok('rep temporaire supprimé', del.status === 200, `HTTP ${del.status}`);
     }
   }
 }
