@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
 import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
-import { eq, desc, asc, sql, and, count, or, isNull, inArray } from 'drizzle-orm';
+import { eq, desc, asc, sql, and, count, or, isNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 
@@ -354,6 +354,51 @@ router.get('/cities', authMiddleware, async (_req, res) => {
     res.json(cities);
   } catch (error) {
     console.error('Get cities error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+// Server-side pipeline buckets. The board needs one count + a card sample per
+// column; fetching 500 rows client-side to compute both wasted bandwidth and
+// made the count lie as soon as the data exceeded the cap. Registered before
+// GET /:id, else 'pipeline' is parsed as an id.
+const TERMINAL_STAGES = ['signe', 'perdu'];
+
+router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const includeTerminal = req.query.includeTerminal === '1';
+    const base: SQL[] = [isNull(contacts.archivedAt)];
+    if (!isAdmin(req)) base.push(ownershipCondition(req.user!.userId) as SQL);
+    const stageList = includeTerminal
+      ? VALID_STAGES
+      : VALID_STAGES.filter((s) => !TERMINAL_STAGES.includes(s));
+    // Never undefined: base always holds the archivedAt filter.
+    const filter = and(...base, inArray(contacts.stage, stageList)) as SQL;
+
+    const counts = await db
+      .select({ stage: contacts.stage, value: count() })
+      .from(contacts)
+      .where(filter)
+      .groupBy(contacts.stage);
+    const total = counts.reduce((acc, r) => acc + Number(r.value), 0);
+
+    // One light sample query per column (card preview), newest activity first.
+    const samples = await Promise.all(stageList.map((s) =>
+      db.select().from(contacts)
+        .where(and(...base, eq(contacts.stage, s)))
+        .orderBy(desc(contacts.updatedAt), desc(contacts.id))
+        .limit(50),
+    ));
+    const buckets: Record<string, { total: number; cards: any[] }> = {};
+    stageList.forEach((s, i) => {
+      buckets[s] = {
+        total: Number(counts.find((r) => r.stage === s)?.value ?? 0),
+        cards: samples[i],
+      };
+    });
+    res.json({ buckets, total });
+  } catch (error) {
+    console.error('Pipeline buckets error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

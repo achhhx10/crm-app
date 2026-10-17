@@ -118,6 +118,10 @@ export const api = {
     },
     activities: () => request<string[]>('/contacts/activities'),
     cities: () => request<string[]>('/contacts/cities'),
+    pipeline: (includeTerminal?: boolean) =>
+      request<{ buckets: Record<string, { total: number; cards: any[] }>; total: number }>(
+        `/contacts/pipeline${includeTerminal ? '?includeTerminal=1' : ''}`,
+      ),
     get: (id: number) => request<any>(`/contacts/${id}`),
     history: (id: number) =>
       request<Array<{ id: number; fromStage: string | null; toStage: string; changedBy: number | null; changedByName: string | null; createdAt: string }>>(`/contacts/${id}/history`),

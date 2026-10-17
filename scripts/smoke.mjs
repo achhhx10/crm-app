@@ -142,6 +142,24 @@ const CHECKS = [
   }],
   ['prospects (listes)', '/contacts/activities'],
   ['villes', '/contacts/cities'],
+  // Buckets serveur du board pipeline : counts + échantillon de cartes par stage.
+  ['pipeline (buckets)', '/contacts/pipeline', {
+    shape: [
+      { path: 'buckets', type: 'object' },
+      { path: 'total', type: 'number' },
+      { path: 'buckets.identifie.total', type: 'number' },
+      { path: 'buckets.identifie.cards', type: 'array' },
+    ],
+  }],
+  ['pipeline (buckets terminaux)', '/contacts/pipeline?includeTerminal=1', {
+    shape: [
+      { path: 'buckets.signe', type: 'object' },
+      { path: 'buckets.perdu', type: 'object' },
+    ],
+  }],
+  // Historique de stages : 404 pour un id inexistant prouve la route lisible
+  // (une réponse HTML du fallback SPA serait rejetée par la vérification ci-dessus).
+  ['historique de stages (id inexistant)', '/contacts/999999999/history', { expect: [404] }],
   ['appels', '/calls?limit=5', { shape: [{ path: 'calls', type: 'array' }] }],
   ['appels (par contact)', '/calls/contact/1', { shape: [] }],
   ['appels (statistiques)', '/calls/stats'],

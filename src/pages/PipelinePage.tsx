@@ -22,6 +22,7 @@ const MAX_CARDS_PER_COLUMN = 50;
 
 export function PipelinePage() {
   const [pipelineData, setPipelineData] = useState<Record<string, PipelineContact[]>>({});
+  const [columnTotals, setColumnTotals] = useState<number[]>(stageOrder.map(() => 0));
   const [loading, setLoading] = useState(true);
   const [draggedContact, setDraggedContact] = useState<PipelineContact | null>(null);
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
@@ -36,21 +37,14 @@ export function PipelinePage() {
   const loadPipeline = async () => {
     setLoading(true);
     try {
-      // No stage filter: 'all' must never reach the server (it would be read as a literal stage).
-      // The API caps a page at 500 rows, so the board is scoped and any remainder is disclosed.
-      const { contacts, total: matched } = await api.contacts.list({ limit: '500' });
-      const scoped = includeTerminal
-        ? contacts
-        : contacts.filter((c: PipelineContact) => !TERMINAL_STAGES.includes(c.stage || ''));
+      // Buckets are computed server-side (counts + card sample per column), so
+      // the board no longer fetches every contact to regroup them locally.
+      const { buckets, total: matched } = await api.contacts.pipeline(includeTerminal);
       const grouped: Record<string, PipelineContact[]> = {};
-      stageOrder.forEach(s => grouped[s] = []);
-      scoped.forEach((c: PipelineContact) => {
-        const stage = c.stage || 'identifie';
-        if (!grouped[stage]) grouped[stage] = [];
-        grouped[stage].push(c);
-      });
+      stageOrder.forEach((s) => { grouped[s] = buckets[s]?.cards || []; });
       setPipelineData(grouped);
-      setTotal(matched || scoped.length);
+      setColumnTotals(stageOrder.map((s) => buckets[s]?.total || 0));
+      setTotal(matched || 0);
     } catch (err) {
       console.error('Pipeline load error:', err);
       toast('Erreur : impossible de charger le pipeline', 'error');
@@ -191,6 +185,7 @@ export function PipelinePage() {
           const stageInfo = STAGES[stage];
           const contacts = pipelineData[stage] || [];
           const isDragOver = dragOverStage === stage;
+          const columnTotal = columnTotals[stageOrder.indexOf(stage)] ?? contacts.length;
 
           return (
             <div key={stage} className="min-w-[280px] flex-shrink-0">
@@ -207,7 +202,7 @@ export function PipelinePage() {
                     <CardTitle className="text-sm font-medium">
                       {stageInfo?.label || stage}
                     </CardTitle>
-                    <Badge variant="secondary">{contacts.length}</Badge>
+                    <Badge variant="secondary">{columnTotal}</Badge>
                   </div>
                 </CardHeader>
                 <CardContent className="pt-0">
@@ -267,12 +262,12 @@ export function PipelinePage() {
                         Aucun prospect
                       </p>
                     )}
-                    {contacts.length > MAX_CARDS_PER_COLUMN && (
+                    {columnTotal > MAX_CARDS_PER_COLUMN && (
                       <Link
                         to="/contacts"
                         className="block rounded-lg border border-dashed border-border px-3 py-2 text-center text-xs text-muted-foreground hover:bg-muted"
                       >
-                        + {contacts.length - MAX_CARDS_PER_COLUMN} autre{contacts.length - MAX_CARDS_PER_COLUMN > 1 ? 's' : ''}
+                        + {columnTotal - MAX_CARDS_PER_COLUMN} autre{columnTotal - MAX_CARDS_PER_COLUMN > 1 ? 's' : ''}
                         {' '}dans cette étape — voir dans Prospects
                       </Link>
                     )}
