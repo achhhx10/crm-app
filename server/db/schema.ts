@@ -104,11 +104,37 @@ export const activityEvents = pgTable('activity_events', {
   actorUserId: integer('actor_user_id'),
   actorRole: text('actor_role'),
   actorName: text('actor_name'),
-  contactId: integer('contact_id'),
-  dealId: integer('deal_id'),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  dealId: integer('deal_id').references(() => deals.id, { onDelete: 'set null' }),
   summary: text('summary').notNull(),
   payload: jsonb('payload').notNull().default({}),
   visibleUserIds: integer('visible_user_ids').array(),
   dedupeKey: text('dedupe_key').unique(),
   createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Moteur d'alertes (P1) : règles = définitions activables, alertes =
+// instances dédupliquées par dedupe_key (idempotence des évaluations).
+export const alertRules = pgTable('alert_rules', {
+  id: serial('id').primaryKey(),
+  code: text('code').unique().notNull(),
+  label: text('label').notNull(),
+  severity: text('severity').default('warn'),
+  params: jsonb('params').notNull().default({}),
+  enabled: integer('enabled').default(1),
+  recipients: text('recipients').array(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const alerts = pgTable('alerts', {
+  id: serial('id').primaryKey(),
+  ruleCode: text('rule_code').notNull(),
+  contactId: integer('contact_id'),
+  userId: integer('user_id'),
+  dedupeKey: text('dedupe_key').unique(),
+  openedAt: timestamp('opened_at').defaultNow(),
+  ackedAt: timestamp('acked_at'),
+  ackedBy: integer('acked_by'),
+  status: text('status').default('open'),
+  summary: text('summary').notNull(),
 });

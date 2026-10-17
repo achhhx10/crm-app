@@ -2,6 +2,19 @@
 // e.g. https://crm-api.up.railway.app/api. Defaults to same-origin /api.
 export const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || '/api';
 
+/** Alerte moteur (P1) — forme alignée sur server/db/schema.ts::alerts. */
+export interface AlertRow {
+  id: number;
+  ruleCode: string;
+  contactId: number | null;
+  userId: number | null;
+  openedAt: string;
+  ackedAt: string | null;
+  ackedBy: number | null;
+  status: string;
+  summary: string;
+}
+
 function getToken(): string | null {
   return localStorage.getItem('crm_token');
 }
@@ -96,6 +109,23 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // ---- Poste de commandement (admin) ----
+  teamsLive: () =>
+    request<{
+      members: Array<{
+        userId: number; name: string; email: string; status: 'actif' | 'inactif' | 'hors ligne';
+        lastActivityAt: string | null; callsToday: number; rdvToday: number; dealsOpen: number;
+        openAmount: number; dealsSigned: number; revenue: number; overdue: number;
+      }>;
+      generatedAt: string;
+    }>('/teams/live'),
+  adminAlerts: (status = 'open') => request<{ alerts: AlertRow[] }>(`/admin/alerts?status=${status}`),
+  ackAlert: (id: number) => request<AlertRow>(`/admin/alerts/${id}/ack`, { method: 'POST' }),
+  alertRules: () => request<{ rules: Array<{ code: string; label: string; severity: string; enabled: number }> }>('/admin/alerts/rules'),
+  toggleAlertRule: (code: string, enabled: boolean) =>
+    request<any>(`/admin/alerts/rules/${code}`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  evaluateAlerts: () =>
+    request<{ created: number; byRule: Record<string, number> }>('/admin/alerts/evaluate', { method: 'POST' }),
   /** Jeton court pour le flux SSE (EventSource ne porte pas d'en-têtes). */
   streamToken: () => request<{ token: string; expiresIn: number }>('/auth/stream-token', { method: 'POST' }),
   /** Repli polling / chargement initial du fil. `after` => lecture ascendante (curseur). */

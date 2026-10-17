@@ -42,6 +42,7 @@ const DealsPage = lazyRetry(() => import('./pages/DealsPage').then(m => ({ defau
 const ReferralsPage = lazyRetry(() => import('./pages/ReferralsPage').then(m => ({ default: m.ReferralsPage })));
 const ImportPage = lazyRetry(() => import('./pages/ImportPage').then(m => ({ default: m.ImportPage })));
 const UsersPage = lazyRetry(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
+const AdminLivePage = lazyRetry(() => import('./pages/AdminLivePage').then(m => ({ default: m.AdminLivePage })));
 const SettingsPage = lazyRetry(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 
 const loadingFallback = (
@@ -175,6 +176,16 @@ export default function App() {
                 <AdminRoute>
                   <Suspense fallback={loadingFallback}>
                     <UsersPage />
+                  </Suspense>
+                </AdminRoute>
+              }
+            />
+            <Route
+              path="/admin/live"
+              element={
+                <AdminRoute>
+                  <Suspense fallback={loadingFallback}>
+                    <AdminLivePage />
                   </Suspense>
                 </AdminRoute>
               }

@@ -51,9 +51,18 @@ async function main() {
   console.log(`  ↳ connexion OK (${EMAIL}) elevé=${login.json?.user?.role || login.json?.data?.user?.role}`);
 
   // 0) Purge + seed d'un jeu de prospects de démonstration
-  await req('POST', '/dev/seed-demo/undo');
+  const firstUndo = await req('POST', '/dev/seed-demo/undo');
+  if (firstUndo.status !== 200) {
+    console.error(`  ✗ purge initiale impossible : ${firstUndo.status} ${firstUndo.text?.slice(0, 200)}`);
+    process.exit(1);
+  }
   const seed = await req('POST', '/dev/seed-demo');
-  ok('seed démo prêt', seed.status === 200 || seed.status === 201, `status=${seed.status}`);
+  if (seed.status !== 200 && seed.status !== 201) {
+    // 409 = des données de démo subsistent et la purge a échoué : état incohérent.
+    console.error(`  ✗ seed démo impossible : ${seed.status} ${seed.text?.slice(0, 200)}`);
+    process.exit(1);
+  }
+  ok('seed démo prêt', true, `status=${seed.status}`);
 
   // 1) Trouver un prospect de démo (Café du Marché, stage initial interesse)
   const search = await req('GET', `/contacts?search=${encodeURIComponent('Café du Marché')}`);

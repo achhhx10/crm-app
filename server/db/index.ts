@@ -161,8 +161,8 @@ async function initSchema() {
     actor_user_id INTEGER REFERENCES users(id),
     actor_role TEXT,
     actor_name TEXT,
-    contact_id INTEGER REFERENCES contacts(id),
-    deal_id INTEGER REFERENCES deals(id),
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+    deal_id INTEGER REFERENCES deals(id) ON DELETE SET NULL,
     summary TEXT NOT NULL,
     payload JSONB NOT NULL DEFAULT '{}',
     visible_user_ids INTEGER[],
@@ -172,6 +172,57 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_activity_created ON activity_events (created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_actor ON activity_events (actor_user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_contact ON activity_events (contact_id, created_at DESC);
+  -- Un événement ne doit JAMAIS bloquer une suppression technique (seed/undo) :
+  -- la contrainte créée sans ON DELETE (v1 de cette table) rendait le DELETE
+  -- contacts impossible dès qu'un prospect avait une activité.
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_contact_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_contact_id_fkey
+    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_deal_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_deal_id_fkey
+    FOREIGN KEY (deal_id) REFERENCES deals(id) ON DELETE SET NULL;
+
+  -- Moteur d'alertes admin (cahier des charges P1). Les règles sont des
+  -- données (activables/désactivables), les alertes sont des instances
+  -- dédupliquées par dedupe_key (un job rejoué ne recrée rien).
+  CREATE TABLE IF NOT EXISTS alert_rules (
+    id SERIAL PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    label TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'warn',
+    params JSONB NOT NULL DEFAULT '{}',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    recipients TEXT[] NOT NULL DEFAULT ARRAY['admin'],
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+
+  CREATE TABLE IF NOT EXISTS alerts (
+    id SERIAL PRIMARY KEY,
+    rule_code TEXT NOT NULL,
+    contact_id INTEGER REFERENCES contacts(id),
+    user_id INTEGER REFERENCES users(id),
+    dedupe_key TEXT UNIQUE,
+    opened_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    acked_at TIMESTAMP,
+    acked_by INTEGER REFERENCES users(id),
+    status TEXT NOT NULL DEFAULT 'open',
+    summary TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts (status, opened_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_alerts_rule ON alerts (rule_code);
+
+  INSERT INTO alert_rules (code, label, severity, params) VALUES
+    ('deal_signe',                 'Contrat signé',                   'info', '{}'::jsonb),
+    ('rdv_obtenu',                 'RDV obtenu',                      'info', '{}'::jsonb),
+    ('rdv_passe_sans_relance',     'RDV passé sans relance',          'warn', '{"days":7}'::jsonb),
+    ('prospect_sans_appel_7j',     'Prospect sans appel depuis 7 jours', 'warn', '{"days":7}'::jsonb),
+    ('relance_echue',              'Relance échue',                   'warn', '{}'::jsonb),
+    ('devis_sans_reponse_5j',      'Devis sans réponse (5 jours)',    'warn', '{"days":5}'::jsonb),
+    ('dnc_massif',                 'Opt-out en masse (24 h)',         'warn', '{"min":3}'::jsonb),
+    ('import_termine',             'Import terminé',                  'info', '{}'::jsonb),
+    ('reponse_negative_frequente', 'Objection récurrente',            'warn', '{"min":3}'::jsonb),
+    ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
+  ON CONFLICT (code) DO NOTHING;
   `);
 }
 

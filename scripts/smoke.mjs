@@ -18,7 +18,7 @@ const API = (process.env.API_URL || 'https://crm-app-production-9a59.up.railway.
 
 let token = process.env.CRM_TOKEN || '';
 
-async function check(label, path, { expect = [200], shape, method = 'GET' } = {}) {
+async function check(label, path, { expect = [200], shape, method = 'GET', body: payload } = {}) {
   const url = `${API}${path}`;
   let status = 0;
   let body = '';
@@ -26,7 +26,11 @@ async function check(label, path, { expect = [200], shape, method = 'GET' } = {}
   try {
     const res = await fetch(url, {
       method,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(payload ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: payload ? JSON.stringify(payload) : undefined,
       signal: AbortSignal.timeout(20_000),
     });
     status = res.status;
@@ -169,6 +173,13 @@ const CHECKS = [
   ['activité (fil)', '/activity?limit=5', {
     shape: [{ path: 'events', type: 'array' }, { path: 'cursor', type: 'number' }],
   }],
+  // Poste de commandement (P1) : équipe live, alertes, règles.
+  ['équipe (direct)', '/teams/live', {
+    shape: [{ path: 'members', type: 'array' }, { path: 'generatedAt', type: 'string' }],
+  }],
+  ['alertes (liste)', '/admin/alerts', { shape: [{ path: 'alerts', type: 'array' }] }],
+  ['alertes (règles)', '/admin/alerts/rules', { shape: [{ path: 'rules', type: 'array' }] }],
+  ['alertes (règle inconnue = 404)', '/admin/alerts/rules/regle_inexistante', { method: 'PUT', expect: [404], body: { enabled: false } }],
   ['appels', '/calls?limit=5', { shape: [{ path: 'calls', type: 'array' }] }],
   ['appels (par contact)', '/calls/contact/1', { shape: [] }],
   ['appels (statistiques)', '/calls/stats'],
