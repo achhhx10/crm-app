@@ -84,3 +84,14 @@ export const referrals = pgTable('referrals', {
   status: text('status').default('contacte'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+// Every stage movement of a prospect, append-only. Powers the detail-page
+// timeline and lets the funnel be audited retroactively (who moved what, when).
+export const contactStageHistory = pgTable('contact_stage_history', {
+  id: serial('id').primaryKey(),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  fromStage: text('from_stage'),
+  toStage: text('to_stage').notNull(),
+  changedBy: integer('changed_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow(),
+});

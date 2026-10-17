@@ -264,6 +264,34 @@ async function main() {
     failed += 1;
   }
 
+  // Roundtrip histoire de stages : /contacts/:id/history doit répondre un tableau
+  // (200) pour le premier prospect listé, sans déclencher d'écriture.
+  try {
+    const listRes = await fetch(`${API}/contacts?limit=1`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (listRes.ok) {
+      const list = await listRes.json();
+      const first = (list?.contacts || [])[0];
+      if (first?.id) {
+        const histRes = await fetch(`${API}/contacts/${first.id}/history`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(20_000),
+        });
+        const histArray = Array.isArray(await histRes.json().catch(() => null));
+        const okHist = histRes.status === 200 && histArray;
+        console.log(`  ${okHist ? '✓' : '✗'} contacts (historique de stage) [${histRes.status}]`);
+        if (!okHist) failed += 1;
+      } else {
+        console.log('  - contacts (historique de stage) ignoré : aucun prospect');
+      }
+    }
+  } catch (err) {
+    console.error(`  ✗ contacts (historique de stage) : ${err.message}`);
+    failed += 1;
+  }
+
   console.log(failed === 0 ? '\nTout est vert.' : `\n${failed} contrôle(s) en échec.`);
   process.exit(failed === 0 ? 0 : 1);
 }

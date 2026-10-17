@@ -119,6 +119,8 @@ export const api = {
     activities: () => request<string[]>('/contacts/activities'),
     cities: () => request<string[]>('/contacts/cities'),
     get: (id: number) => request<any>(`/contacts/${id}`),
+    history: (id: number) =>
+      request<Array<{ id: number; fromStage: string | null; toStage: string; changedBy: number | null; changedByName: string | null; createdAt: string }>>(`/contacts/${id}/history`),
     create: (data: any) => request<any>('/contacts', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/contacts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     bulkStage: (ids: number[], stage: string) =>

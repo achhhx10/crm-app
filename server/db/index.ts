@@ -141,6 +141,17 @@ async function initSchema() {
   ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP;
   ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
   CREATE INDEX IF NOT EXISTS idx_contacts_archived ON contacts(archived_at);
+
+  -- Append-only stage timeline for the prospect detail page (and funnel audits).
+  CREATE TABLE IF NOT EXISTS contact_stage_history (
+    id SERIAL PRIMARY KEY,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+    from_stage TEXT,
+    to_stage TEXT NOT NULL,
+    changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_stage_history_contact ON contact_stage_history(contact_id);
   `);
 }
 

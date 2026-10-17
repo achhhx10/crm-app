@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
-import { contacts, users, calls } from '../db/schema.js';
+import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
 import { eq, desc, asc, sql, and, count, or, isNull, inArray } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -479,6 +479,45 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
   }
 });
 
+// Stage timeline of a prospect, newest first. Same access rule as the record
+// itself: reps only see contacts assigned to them.
+router.get('/:id/history', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    const contact = (await db.select({ assignedTo: contacts.assignedTo })
+      .from(contacts).where(eq(contacts.id, id)))[0];
+    if (!contact) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    if (!isAdmin(req) && contact.assignedTo !== null && contact.assignedTo !== req.user!.userId) {
+      res.status(403).json({ error: 'Accès interdit' });
+      return;
+    }
+    const rows = await db.select({
+      id: contactStageHistory.id,
+      fromStage: contactStageHistory.fromStage,
+      toStage: contactStageHistory.toStage,
+      changedBy: contactStageHistory.changedBy,
+      changedByName: users.name,
+      createdAt: contactStageHistory.createdAt,
+    })
+      .from(contactStageHistory)
+      .leftJoin(users, eq(contactStageHistory.changedBy, users.id))
+      .where(eq(contactStageHistory.contactId, id))
+      .orderBy(desc(contactStageHistory.createdAt), desc(contactStageHistory.id))
+      .limit(50);
+    res.json(rows);
+  } catch (error) {
+    console.error('Stage history error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
 router.post('/', authMiddleware, validate(contactSchema), async (req: AuthRequest, res: Response) => {
   try {
     const {
@@ -548,7 +587,15 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       return;
     }
 
+    const previousStages = await db.select({ id: contacts.id, stage: contacts.stage })
+      .from(contacts).where(inArray(contacts.id, targetIds));
+
     await db.update(contacts).set({ stage, updatedAt: new Date() }).where(inArray(contacts.id, targetIds));
+    await recordStageHistory(
+      previousStages.map((r) => ({ contactId: r.id, fromStage: r.stage ?? null })).filter((r) => r.fromStage !== stage),
+      stage,
+      req.user?.userId ?? null,
+    );
     res.json({ success: true, updated: targetIds.length });
   } catch (error) {
     console.error('Bulk stage error:', error);
@@ -624,6 +671,22 @@ router.put('/bulk-archive', authMiddleware, requireRole('admin'), async (req: Au
   }
 });
 
+/**
+ * Append a stage-movement record for each contact whose stage actually changed.
+ * from_stage null = creation (the stage default). Silently no-ops when nothing
+ * changed, so callers can call it unconditionally.
+ */
+async function recordStageHistory(
+  items: Array<{ contactId: number; fromStage: string | null }>,
+  toStage: string,
+  changedBy: number | null,
+) {
+  if (items.length === 0) return;
+  await db.insert(contactStageHistory).values(
+    items.map((i) => ({ contactId: i.contactId, fromStage: i.fromStage, toStage, changedBy })),
+  );
+}
+
 router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
@@ -650,6 +713,13 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       ...allowed,
       updatedAt: new Date(),
     }).where(eq(contacts.id, id)).returning();
+    if ((allowed as { stage?: string | null }).stage && contact.stage !== existing.stage) {
+      await recordStageHistory(
+        [{ contactId: id, fromStage: existing.stage ?? null }],
+        contact.stage as string,
+        req.user?.userId ?? null,
+      );
+    }
     res.json(contact);
   } catch (error) {
     console.error('Update contact error:', error);

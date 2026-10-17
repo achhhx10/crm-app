@@ -48,6 +48,14 @@ export function ContactDetailPage() {
   const [showEdit, setShowEdit] = useState(false);
   const [showCall, setShowCall] = useState(false);
   const [team, setTeam] = useState<{ id: number; name: string }[]>([]);
+  const [stageHistory, setStageHistory] = useState<Array<{
+    id: number;
+    fromStage: string | null;
+    toStage: string;
+    changedBy: number | null;
+    changedByName: string | null;
+    createdAt: string;
+  }>>([]);
 
   useEffect(() => {
     if (!id) return;
@@ -57,13 +65,15 @@ export function ContactDetailPage() {
       api.contacts.get(contactId).catch(() => null),
       api.calls.byContact(contactId).catch(() => []),
       api.referrals.byContact(contactId).catch(() => ({ referrals: [], total: 0, signed: 0 })),
-    ]).then(([contactData, callsData, referralsResult]) => {
+      api.contacts.history(contactId).catch(() => []),
+    ]).then(([contactData, callsData, referralsResult, historyData]) => {
       if (!contactData) {
         setNotFound(true);
       } else {
         setContact(contactData);
         setCalls(callsData || []);
         setReferralsData(referralsResult || { referrals: [], total: 0, signed: 0 });
+        setStageHistory(historyData || []);
       }
     }).finally(() => setLoading(false));
   }, [id]);
@@ -88,6 +98,15 @@ export function ContactDetailPage() {
     if (!id) return;
     try {
       setCalls((await api.calls.byContact(Number(id))) || []);
+    } catch {
+      /* keep the previous view */
+    }
+  };
+
+  const reloadHistory = async () => {
+    if (!id) return;
+    try {
+      setStageHistory((await api.contacts.history(Number(id))) || []);
     } catch {
       /* keep the previous view */
     }
@@ -268,6 +287,32 @@ export function ContactDetailPage() {
         </Card>
       )}
 
+      {/* Stage History */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Historique des stages</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {stageHistory.length === 0 ? (
+            <p className="p-6 text-sm text-muted-foreground">Aucun changement de stage enregistré.</p>
+          ) : (
+            <ol className="divide-y">
+              {stageHistory.map((h) => (
+                <li key={h.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-6 py-3 text-sm">
+                  <span className="w-[152px] shrink-0 text-muted-foreground">{formatDateTime(h.createdAt)}</span>
+                  <span className="flex items-center gap-2">
+                    {h.fromStage ? <StageBadge stage={h.fromStage} /> : <span className="text-muted-foreground">Création</span>}
+                    <span aria-hidden="true" className="text-muted-foreground">→</span>
+                    <StageBadge stage={h.toStage} />
+                  </span>
+                  {h.changedByName && <span className="ml-auto text-xs text-muted-foreground">par {h.changedByName}</span>}
+                </li>
+              ))}
+            </ol>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Calls History */}
       <Card>
         <CardHeader>
@@ -374,7 +419,7 @@ export function ContactDetailPage() {
         isAdmin={isAdmin}
         team={team}
         onClose={() => setShowEdit(false)}
-        onSaved={() => { setShowEdit(false); reloadContact(); }}
+        onSaved={() => { setShowEdit(false); reloadContact(); reloadHistory(); }}
       />
 
       {/* Log a call */}
