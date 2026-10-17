@@ -109,6 +109,54 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // ---- Pilotage & qualité (P4) ----
+  dataQuality: () =>
+    request<{
+      duplicates: {
+        total: number;
+        byKind: { phone: number; email: number; placeId: number; name: number };
+        groups: Array<{ key: string; count: number; ids: number[]; sample: string | null }>;
+      };
+      missing: { phone: number; email: number; city: number; unassigned: number };
+      undeterminedLanguage: number;
+      staleNotes: number;
+      generatedAt: string;
+    }>('/admin/data-quality'),
+  mergeContact: (contactId: number, survivorId: number) =>
+    request<{ ok: boolean; inherited: string[] }>('/admin/data-quality/merge', {
+      method: 'POST', body: JSON.stringify({ contactId, survivorId }),
+    }),
+  forecast: () =>
+    request<{
+      totals: { openAmount: number; openDeals: number; scenarios: { low: number; central: number; high: number } };
+      byStage: Array<{ stage: string; count: number; amount: number; probability: number; weighted: number }>;
+      byRep: Array<{ userId: number; name: string; deals: number; amount: number; weighted: number }>;
+      probabilities: Array<{ stage: string; probability: number }>;
+    }>('/admin/forecast'),
+  setProbabilities: (probabilities: Array<{ stage: string; probability: number }>) =>
+    request<any>('/admin/forecast/probabilities', { method: 'PUT', body: JSON.stringify({ probabilities }) }),
+  targetsBoard: () =>
+    request<{
+      periodStart: string;
+      rows: Array<{
+        userId: number; name: string;
+        target: { calls: number; rdv: number; deals: number; revenue: number } | null;
+        progress: { calls: number; rdv: number; deals: number; revenue: number };
+        gapPercent: number | null;
+      }>;
+    }>('/admin/targets/board'),
+  setTarget: (userId: number, periodStart: string, target: { calls: number; rdv: number; deals: number; revenue: number }) =>
+    request<any>('/admin/targets', { method: 'POST', body: JSON.stringify({ userId, periodStart, ...target }) }),
+  auditLog: (entity?: string) =>
+    request<{ audit: Array<{ id: number; entity: string; entityId: number | null; action: string; actorUserId: number | null; actorName: string | null; createdAt: string }> }>(
+      `/admin/audit${entity ? `?entity=${encodeURIComponent(entity)}` : ''}`),
+  retentionPreview: () =>
+    request<{ events: number; audit: number; eventsDays: number; auditDays: number }>('/admin/retention/preview'),
+  retentionPurge: (body: { confirm: true; eventsDays?: number; auditDays?: number }) =>
+    request<{ eventsDeleted: number; auditDeleted: number }>('/admin/retention/purge', {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+
   // ---- Boucle de communication (P3) ----
   requests: (status = 'open') =>
     request<{ requests: Array<{ id: number; contactId: number | null; contactName: string | null; reasonCode: string; message: string | null; status: string; answer: string | null; openedAt: string; answeredAt: string | null; requestedByName: string | null }> }>(

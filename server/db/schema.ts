@@ -40,6 +40,8 @@ export const contacts = pgTable('contacts', {
   // referrals with ON DELETE CASCADE, so removing a prospect destroyed their
   // whole history with no way back.
   archivedAt: timestamp('archived_at'),
+  // Doublon fusionné : pointe vers le survivant (id conservé = liens intacts).
+  mergedInto: integer('merged_into'),
   archivedBy: integer('archived_by').references(() => users.id, { onDelete: 'set null' }),
   // Language of the business, detected from legal form / vocabulary / city / website.
   // 'de' | 'fr' | 'it' | 'en' | null when undetermined.
@@ -230,6 +232,25 @@ export const emailOutbox = pgTable('email_outbox', {
   lastError: text('last_error'),
   sentAt: timestamp('sent_at'),
   createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P4 — journal d'audit (avant/après des écritures sensibles).
+export const auditLog = pgTable('audit_log', {
+  id: serial('id').primaryKey(),
+  entity: text('entity').notNull(),
+  entityId: integer('entity_id'),
+  action: text('action').notNull(),
+  actorUserId: integer('actor_user_id'),
+  before: jsonb('before'),
+  after: jsonb('after'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P4 — poids de conversion par stage (prévisionnel).
+export const stageProbabilities = pgTable('stage_probabilities', {
+  stage: text('stage').primaryKey(),
+  probability: real('probability').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow(),
 });
 
 // P2 — objectifs mensuels par commercial.

@@ -342,6 +342,38 @@ async function initSchema() {
   );
   CREATE INDEX IF NOT EXISTS idx_outbox_status ON email_outbox (status, created_at);
 
+  -- P4 « Pilotage & qualité » -------------------------------------------------
+  -- Fusion de doublons (P4) : le doublon est archivé ET pointe vers son
+  -- survivant, donc aucune donnée n'est détruite et l'historique reste lisible.
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS merged_into INTEGER;
+  CREATE INDEX IF NOT EXISTS idx_contacts_merged ON contacts (merged_into);
+
+  -- Journal d'audit : avant/après de toute écriture sensible (fusion, purge,
+  -- cible, probability). Conservé 1 an (politique de rétention §9).
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    entity TEXT NOT NULL,
+    entity_id INTEGER,
+    action TEXT NOT NULL,
+    actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    before JSONB,
+    after JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log (entity, entity_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log (created_at DESC);
+
+  -- Probabilités de conversion par stage (prévisionnel P4) : configurables.
+  CREATE TABLE IF NOT EXISTS stage_probabilities (
+    stage TEXT PRIMARY KEY,
+    probability REAL NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  INSERT INTO stage_probabilities (stage, probability) VALUES
+    ('identifie', 0.03), ('contacte', 0.08), ('interesse', 0.20),
+    ('rdv_programme', 0.35), ('proposition_envoyee', 0.55), ('signe', 1.00)
+  ON CONFLICT (stage) DO NOTHING;
+
   -- Objectifs mensuels par commercial (posés par l'admin, lus par le rep).
   CREATE TABLE IF NOT EXISTS rep_targets (
     id SERIAL PRIMARY KEY,

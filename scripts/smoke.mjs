@@ -194,6 +194,18 @@ const CHECKS = [
   ['notifications (lecture)', '/notifications', { shape: [{ path: 'notifications', type: 'array' }, { path: 'unread', type: 'number' }] }],
   ['demandes (rep/admin)', '/requests', { shape: [{ path: 'requests', type: 'array' }] }],
   ['briefs', '/briefs', { shape: [{ path: 'briefs', type: 'array' }] }],
+  // P4 : pilotage & qualité (formes + garde-fous).
+  ['qualité des données', '/admin/data-quality', {
+    shape: [{ path: 'duplicates', type: 'object' }, { path: 'missing', type: 'object' }, { path: 'generatedAt', type: 'string' }],
+  }],
+  ['prévisionnel', '/admin/forecast', {
+    shape: [{ path: 'totals', type: 'object' }, { path: 'probabilities', type: 'array' }],
+  }],
+  ['console des objectifs', '/admin/targets/board', { shape: [{ path: 'rows', type: 'array' }] }],
+  ['journal d’audit', '/admin/audit', { shape: [{ path: 'audit', type: 'array' }] }],
+  ['rétention (aperçu)', '/admin/retention/preview', { shape: [{ path: 'events', type: 'number' }] }],
+  ['export opt-outs (CSV)', '/admin/compliance/optouts.csv', { expect: [200] }],
+  ['purge sans confirmation refusée', '/admin/retention/purge', { method: 'POST', expect: [400], body: { confirm: false } }],
   ['digest (aperçu admin)', '/admin/digest/preview', { method: 'POST', shape: [{ path: 'html', type: 'string' }] }],
   ['outbox (lecture admin)', '/admin/outbox', { shape: [{ path: 'outbox', type: 'array' }] }],
   ['demande (réponse admin)', '/requests/999999/answer', { method: 'POST', expect: [404], body: { answer: 'test' } }],

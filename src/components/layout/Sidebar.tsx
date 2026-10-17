@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks } from 'lucide-react';
+import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -21,6 +21,7 @@ const mainNavItems = [
 
 const adminNavItems = [
   { to: '/admin/live', icon: Radio, label: 'Poste de commande' },
+  { to: '/admin/pilotage', icon: Gauge, label: 'Pilotage' },
   { to: '/import', icon: Upload, label: 'Import' },
   { to: '/users', icon: Shield, label: 'Utilisateurs' },
 ];

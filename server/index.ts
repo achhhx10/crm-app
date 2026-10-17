@@ -20,6 +20,7 @@ import adminRoutes from './routes/admin.js';
 import meRoutes from './routes/me.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
+import qualityRoutes from './routes/quality.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
 import { dbReady, pool } from './db/index.js';
 
@@ -102,6 +103,8 @@ app.use('/api', adminRoutes);
 app.use('/api/me', meRoutes);
 // Boucle de communication : demandes, briefs, notifications, digest.
 app.use('/api', loopRoutes);
+// Pilotage & qualité : console données, prévisionnel, conformité, rétention.
+app.use('/api', qualityRoutes);
 // Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
 // chemins /api/contacts/:id/... cohérents avec le reste.
 app.use('/api', contactExtrasRoutes);
