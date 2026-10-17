@@ -7,6 +7,7 @@ import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js'
 import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
+import { emitEvent } from '../utils/events.js';
 
 const dealSchema = z.object({
   contactId: z.number().int().positive(),
@@ -132,6 +133,17 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
       status: status || 'en_cours',
       assignedTo: req.user!.userId,
     }).returning();
+    const c = (await db.select({ businessName: contacts.businessName })
+      .from(contacts).where(eq(contacts.id, deal.contactId!)))[0];
+    const money = deal.amount != null ? ` · ${deal.amount} CHF` : '';
+    await emitEvent({
+      req,
+      kind: deal.status === 'signe' ? 'deal.signed' : 'deal.created',
+      contactIds: [deal.contactId],
+      dealId: deal.id,
+      summary: `${deal.status === 'signe' ? 'Contrat signé' : 'Devis créé'} — « ${c?.businessName ?? `#${deal.contactId}`} »${money}`,
+      payload: { amount: deal.amount ?? null, status: deal.status },
+    });
     res.json(deal);
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
@@ -166,6 +178,21 @@ router.put('/:id', authMiddleware, validate(dealUpdateSchema), async (req: AuthR
     }
 
     const [deal] = await db.update(deals).set(updates).where(eq(deals.id, id)).returning();
+    if (Object.keys(updates).length > 0) {
+      const c = (await db.select({ businessName: contacts.businessName })
+        .from(contacts).where(eq(contacts.id, deal.contactId!)))[0];
+      const justSigned = deal.status === 'signe' && existing.status !== 'signe';
+      await emitEvent({
+        req,
+        kind: justSigned ? 'deal.signed' : 'deal.updated',
+        contactIds: [deal.contactId],
+        dealId: deal.id,
+        summary: justSigned
+          ? `Contrat signé — « ${c?.businessName ?? `#${deal.contactId}`} »${deal.amount != null ? ` · ${deal.amount} CHF` : ''}`
+          : `Deal mis à jour — « ${c?.businessName ?? `#${deal.contactId}`} »`,
+        payload: { amount: deal.amount ?? null, status: deal.status ?? null },
+      });
+    }
     res.json(deal);
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });

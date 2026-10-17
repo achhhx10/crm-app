@@ -6,6 +6,19 @@ function getToken(): string | null {
   return localStorage.getItem('crm_token');
 }
 
+/** Événement d'activité temps réel (journal + flux SSE), forme alignée sur server/utils/events.ts. */
+export interface LiveEvent {
+  id: number;
+  kind: string;
+  actorUserId: number | null;
+  actorName: string | null;
+  contactId: number | null;
+  dealId: number | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
 function parseJwt(token: string): any {
   try {
     return JSON.parse(atob(token.split('.')[1]));
@@ -83,6 +96,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  /** Jeton court pour le flux SSE (EventSource ne porte pas d'en-têtes). */
+  streamToken: () => request<{ token: string; expiresIn: number }>('/auth/stream-token', { method: 'POST' }),
+  /** Repli polling / chargement initial du fil. `after` => lecture ascendante (curseur). */
+  activity: (params: { after?: number; limit?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (params.after) q.set('after', String(params.after));
+    if (params.limit) q.set('limit', String(params.limit));
+    const s = q.toString();
+    return request<{ events: LiveEvent[]; cursor: number }>(`/activity${s ? '?' + s : ''}`);
+  },
   auth: {
     login: (email: string, password: string) =>
       request<{ token: string; user: any }>('/auth/login', {

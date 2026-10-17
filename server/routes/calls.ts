@@ -7,6 +7,7 @@ import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
+import { emitEvent, CALL_RESULT_LABELS } from '../utils/events.js';
 
 const callSchema = z.object({
   contactId: z.number().int().positive(),
@@ -269,6 +270,15 @@ router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, 
       // "due today" matches all day instead of only the first seconds.
       nextStepAt: nextStepAt ? new Date(`${nextStepAt}T09:00:00`) : null,
     }).returning();
+    const c = (await db.select({ businessName: contacts.businessName })
+      .from(contacts).where(eq(contacts.id, call.contactId!)))[0];
+    await emitEvent({
+      req,
+      kind: 'call.logged',
+      contactIds: [call.contactId],
+      summary: `Appel « ${CALL_RESULT_LABELS[result] ?? result} » — « ${c?.businessName ?? `#${call.contactId}`} »${call.duration ? ` · ${Math.max(1, Math.round(call.duration / 60))} min` : ''}`,
+      payload: { callId: call.id, result, duration: call.duration ?? null },
+    });
     res.json(call);
   } catch (error) {
     console.error('Create call error:', error);

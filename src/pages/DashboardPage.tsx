@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../co
 import { Button } from '../components/ui/button';
 import { Skeleton } from '../components/ui/skeleton';
 import { DateRangePicker } from '../components/ui/date-range';
+import { LiveFeed } from '../components/dashboard/LiveFeed';
 import { RadialProgress } from '../components/bits/RadialProgress';
 import { MicroBar } from '../components/bits/MicroBar';
 import { TrendDelta } from '../components/bits/TrendDelta';
@@ -196,6 +197,10 @@ export function DashboardPage() {
       <motion.div variants={item} className="flex flex-wrap items-center justify-between gap-3">
         <DateRangePicker value={range} preset={preset} onChange={onRangeChange} />
         {kpis?.range && <p className="text-sm text-muted-foreground">{periodLabel}</p>}
+      </motion.div>
+
+      <motion.div variants={item}>
+        <LiveFeed />
       </motion.div>
 
       {actions?.items?.length > 0 && (

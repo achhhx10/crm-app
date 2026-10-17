@@ -1,4 +1,4 @@
-import { pgTable, text, integer, real, serial, timestamp } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, real, serial, timestamp, jsonb } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -93,5 +93,22 @@ export const contactStageHistory = pgTable('contact_stage_history', {
   fromStage: text('from_stage'),
   toStage: text('to_stage').notNull(),
   changedBy: integer('changed_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Journal d'activité temps réel : source de vérité de l'écran « En direct ».
+// visibleUserIds null = public (tous les reps) ; [] = réservé aux admins.
+export const activityEvents = pgTable('activity_events', {
+  id: serial('id').primaryKey(),
+  kind: text('kind').notNull(),
+  actorUserId: integer('actor_user_id'),
+  actorRole: text('actor_role'),
+  actorName: text('actor_name'),
+  contactId: integer('contact_id'),
+  dealId: integer('deal_id'),
+  summary: text('summary').notNull(),
+  payload: jsonb('payload').notNull().default({}),
+  visibleUserIds: integer('visible_user_ids').array(),
+  dedupeKey: text('dedupe_key').unique(),
   createdAt: timestamp('created_at').defaultNow(),
 });

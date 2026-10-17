@@ -6,6 +6,7 @@ import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
 import { eq, desc, asc, sql, and, count, or, isNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import { emitEvent, stageLabel } from '../utils/events.js';
 
 const contactSchema = z.object({
   businessName: z.string().min(1, 'Le nom du commerce est requis'),
@@ -594,6 +595,13 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
       objection: objection || null,
       notes: notes || null,
     }).returning();
+    await emitEvent({
+      req,
+      kind: 'contact.created',
+      contactIds: [contact.id],
+      summary: `Prospect ajouté : « ${contact.businessName} »`,
+      payload: { stage: contact.stage ?? null, source: contact.source ?? null },
+    });
     res.json(contact);
   } catch (error) {
     console.error('Create contact error:', error);
@@ -632,15 +640,37 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       return;
     }
 
-    const previousStages = await db.select({ id: contacts.id, stage: contacts.stage })
+    const previousStages = await db.select({ id: contacts.id, stage: contacts.stage, businessName: contacts.businessName })
       .from(contacts).where(inArray(contacts.id, targetIds));
 
     await db.update(contacts).set({ stage, updatedAt: new Date() }).where(inArray(contacts.id, targetIds));
+    const changed = previousStages.filter((r) => r.stage !== stage);
     await recordStageHistory(
-      previousStages.map((r) => ({ contactId: r.id, fromStage: r.stage ?? null })).filter((r) => r.fromStage !== stage),
+      changed.map((r) => ({ contactId: r.id, fromStage: r.stage ?? null })),
       stage,
       req.user?.userId ?? null,
     );
+    // Le fil « En direct » reste lisible : un événement par prospect jusqu'à 10,
+    // au-delà un seul résumé (éviter 1000 lignes pour un glissement de masse).
+    if (changed.length > 0 && changed.length <= 10) {
+      for (const r of changed) {
+        await emitEvent({
+          req,
+          kind: 'contact.stage_changed',
+          contactIds: [r.id],
+          summary: `Stage : ${stageLabel(r.stage)} → ${stageLabel(stage)} — « ${r.businessName} »`,
+          payload: { from: r.stage ?? null, to: stage },
+        });
+      }
+    } else if (changed.length > 0) {
+      await emitEvent({
+        req,
+        kind: 'contact.stage_changed',
+        contactIds: changed.map((r) => r.id),
+        summary: `Stage « ${stageLabel(stage)} » appliqué à ${changed.length} prospects`,
+        payload: { to: stage, count: changed.length },
+      });
+    }
     res.json({ success: true, updated: targetIds.length });
   } catch (error) {
     console.error('Bulk stage error:', error);
@@ -663,21 +693,34 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), async (req: Aut
 
     // null unassigns; otherwise the user must exist.
     let ownerId: number | null = null;
+    let ownerName: string | null = null;
     if (assignedTo !== null && assignedTo !== undefined && assignedTo !== '') {
       ownerId = Number(assignedTo);
       if (!Number.isInteger(ownerId) || ownerId <= 0) {
         res.status(400).json({ error: 'assignedTo invalide' });
         return;
       }
-      const owner = (await db.select({ id: users.id }).from(users).where(eq(users.id, ownerId)))[0];
+      const owner = (await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, ownerId)))[0];
       if (!owner) {
         res.status(400).json({ error: 'Utilisateur inconnu' });
         return;
       }
+      ownerName = owner.name;
     }
 
     await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
       .where(inArray(contacts.id, numericIds));
+    // Les reps concernés doivent voir la file se remplir/vider : la visibilité
+    // de l'événement est calculée sur les assignés APRÈS la réassignation.
+    await emitEvent({
+      req,
+      kind: 'contact.assigned',
+      contactIds: numericIds,
+      summary: ownerId
+        ? `${numericIds.length} prospect(s) assigné(s) à ${ownerName ?? 'un collègue'}`
+        : `Fin d'assignation sur ${numericIds.length} prospect(s)`,
+      payload: { assignedTo: ownerId, count: numericIds.length },
+    });
     res.json({ success: true, updated: numericIds.length, assignedTo: ownerId });
   } catch (error) {
     console.error('Bulk assign error:', error);
@@ -758,12 +801,42 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       ...allowed,
       updatedAt: new Date(),
     }).where(eq(contacts.id, id)).returning();
-    if ((allowed as { stage?: string | null }).stage && contact.stage !== existing.stage) {
+
+    // Un PUT modifie potentiellement plusieurs choses : priorité d'affichage
+    // stage > opt-out > « mise à jour générique » — un seul événement par action.
+    const stageChanged = Boolean((allowed as { stage?: string | null }).stage) && contact.stage !== existing.stage;
+    const dncValue = (allowed as { dnc?: number | boolean | null }).dnc;
+    const newlyBlocked = (dncValue === 1 || dncValue === true) && !existing.dnc;
+
+    if (stageChanged) {
       await recordStageHistory(
         [{ contactId: id, fromStage: existing.stage ?? null }],
         contact.stage as string,
         req.user?.userId ?? null,
       );
+      await emitEvent({
+        req,
+        kind: 'contact.stage_changed',
+        contactIds: [id],
+        summary: `Stage : ${stageLabel(existing.stage)} → ${stageLabel(contact.stage)} — « ${contact.businessName} »`,
+        payload: { from: existing.stage ?? null, to: contact.stage ?? null },
+      });
+    } else if (newlyBlocked) {
+      await emitEvent({
+        req,
+        kind: 'contact.blocked',
+        contactIds: [id],
+        summary: `Opt-out enregistré — « ${contact.businessName} »`,
+        payload: { reason: (allowed as { dncReason?: string | null }).dncReason ?? null },
+      });
+    } else if (Object.keys(allowed).length > 0) {
+      await emitEvent({
+        req,
+        kind: 'contact.updated',
+        contactIds: [id],
+        summary: `Fiche mise à jour — « ${contact.businessName} »`,
+        payload: { fields: Object.keys(allowed) },
+      });
     }
     res.json(contact);
   } catch (error) {
@@ -783,7 +856,7 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
 router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id)!;
-    const existing = (await db.select({ archivedAt: contacts.archivedAt })
+    const existing = (await db.select({ archivedAt: contacts.archivedAt, businessName: contacts.businessName })
       .from(contacts).where(eq(contacts.id, id)))[0];
     if (!existing) {
       res.status(404).json({ error: 'Prospect non trouvé' });
@@ -797,6 +870,13 @@ router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: Au
       .set({ archivedAt: new Date(), archivedBy: req.user!.userId, updatedAt: new Date() })
       .where(eq(contacts.id, id))
       .returning({ id: contacts.id });
+    await emitEvent({
+      req,
+      kind: 'contact.updated',
+      contactIds: [id],
+      summary: `Archivé — « ${existing.businessName} »`,
+      payload: { archived: true },
+    });
     res.json({ success: true, archived: row });
   } catch (error) {
     console.error('Archive contact error:', error);
@@ -807,7 +887,7 @@ router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: Au
 router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: AuthRequest, res: Response) => {
   try {
     const id = Number(_req.params.id);
-    const existing = (await db.select({ archivedAt: contacts.archivedAt })
+    const existing = (await db.select({ archivedAt: contacts.archivedAt, businessName: contacts.businessName })
       .from(contacts).where(eq(contacts.id, id)))[0];
     if (!existing) {
       res.status(404).json({ error: 'Prospect non trouvé' });
@@ -820,6 +900,13 @@ router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: A
     await db.update(contacts)
       .set({ archivedAt: null, archivedBy: null, updatedAt: new Date() })
       .where(eq(contacts.id, id));
+    await emitEvent({
+      req: _req,
+      kind: 'contact.updated',
+      contactIds: [id],
+      summary: `Restauré — « ${existing.businessName} »`,
+      payload: { archived: false },
+    });
     res.json({ success: true });
   } catch (error) {
     console.error('Restore contact error:', error);

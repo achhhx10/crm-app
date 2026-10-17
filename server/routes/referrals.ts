@@ -6,6 +6,7 @@ import { eq, desc, count, sql, and, inArray } from 'drizzle-orm';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
+import { emitEvent } from '../utils/events.js';
 
 const referralSchema = z.object({
   sourceContactId: z.number().int().positive(),
@@ -157,6 +158,15 @@ router.post('/', authMiddleware, validate(referralSchema), async (req: AuthReque
       referredPhone: referredPhone || null,
       referredEmail: referredEmail || null,
     }).returning();
+    const source = (await db.select({ businessName: contacts.businessName })
+      .from(contacts).where(eq(contacts.id, referral.sourceContactId!)))[0];
+    await emitEvent({
+      req,
+      kind: 'referral.created',
+      contactIds: [referral.sourceContactId],
+      summary: `Recommandation : ${referral.referredName} — via « ${source?.businessName ?? `#${referral.sourceContactId}`} »`,
+      payload: { referralId: referral.id },
+    });
     res.json(referral);
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });

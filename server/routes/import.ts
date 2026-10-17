@@ -8,6 +8,7 @@ import * as XLSX from 'xlsx';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { emitEvent } from '../utils/events.js';
 
 const router = Router();
 
@@ -105,6 +106,12 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
     });
 
     res.json({ imported, skipped, total: data.length });
+    await emitEvent({
+      req,
+      kind: 'import.completed',
+      summary: `Import Excel terminé : ${imported} importés, ${skipped} ignorés`,
+      payload: { imported, skipped, total: data.length, mode: 'excel' },
+    });
   } catch (error) {
     console.error('Import error:', error);
     res.status(500).json({ error: 'Erreur lors de l\'import' });
@@ -188,6 +195,12 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
     });
 
     res.json({ imported, skipped, total: items.length });
+    await emitEvent({
+      req,
+      kind: 'import.completed',
+      summary: `Import terminé : ${imported} importés, ${skipped} ignorés`,
+      payload: { imported, skipped, total: items.length, mode: 'batch' },
+    });
   } catch (error) {
     console.error('Batch import error:', error);
     res.status(500).json({ error: 'Erreur lors de l\'import' });

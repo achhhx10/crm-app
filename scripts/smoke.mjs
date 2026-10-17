@@ -160,6 +160,15 @@ const CHECKS = [
   // Historique de stages : 404 pour un id inexistant prouve la route lisible
   // (une réponse HTML du fallback SPA serait rejetée par la vérification ci-dessus).
   ['historique de stages (id inexistant)', '/contacts/999999999/history', { expect: [404] }],
+  // Temps réel : jeton court pour le SSE + repli polling (le flux lui-même est
+  // vérifié par scripts/verify-realtime.mjs : il ne tient pas dans un GET simple).
+  ['jeton de flux (SSE)', '/auth/stream-token', {
+    method: 'POST',
+    shape: [{ path: 'token', type: 'string' }, { path: 'expiresIn', type: 'number' }],
+  }],
+  ['activité (fil)', '/activity?limit=5', {
+    shape: [{ path: 'events', type: 'array' }, { path: 'cursor', type: 'number' }],
+  }],
   ['appels', '/calls?limit=5', { shape: [{ path: 'calls', type: 'array' }] }],
   ['appels (par contact)', '/calls/contact/1', { shape: [] }],
   ['appels (statistiques)', '/calls/stats'],

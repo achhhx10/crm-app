@@ -40,3 +40,23 @@ export function generateToken(payload: JwtPayload): string {
 export function verifyToken(token: string): JwtPayload {
   return jwt.verify(token, secret) as JwtPayload;
 }
+
+/**
+ * Jeton court dédié au flux SSE : l'app front doit passer par l'URL (?t=),
+ * un JWT de session complet y resterait dans les logs. TTL 10 min, renouvelé
+ * à 8 min par le client (reconnexion transparente), claim `purpose` propre
+ * pour qu'un tel jeton ne serve jamais à l'API normale.
+ */
+export function generateStreamToken(payload: JwtPayload): string {
+  return jwt.sign({ ...payload, purpose: 'stream' }, secret, { expiresIn: '10m' });
+}
+
+export function verifyStreamToken(token: string): JwtPayload | null {
+  try {
+    const decoded = jwt.verify(token, secret) as JwtPayload & { purpose?: string };
+    if (decoded.purpose !== 'stream') return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}

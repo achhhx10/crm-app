@@ -15,6 +15,7 @@ import dashboardRoutes from './routes/dashboard.js';
 import dashboardKpiRoutes from './routes/dashboardKpis.js';
 import devSeedRoutes from './routes/devSeed.js';
 import importRoutes from './routes/import.js';
+import streamRoutes from './routes/stream.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +89,8 @@ app.use('/api/dashboard', dashboardKpiRoutes);
 // in a normal deployment.
 app.use('/api/dev', devSeedRoutes);
 app.use('/api/import', importRoutes);
+// Flux temps réel : SSE sur /api/stream, repli polling sur /api/activity.
+app.use('/api', streamRoutes);
 
 // Serve frontend (same-origin mode; when the frontend is hosted separately
 // e.g. Vercel, dist/ simply isn't present and the API runs standalone)

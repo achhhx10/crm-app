@@ -152,6 +152,26 @@ async function initSchema() {
     created_at TIMESTAMP DEFAULT NOW()
   );
   CREATE INDEX IF NOT EXISTS idx_stage_history_contact ON contact_stage_history(contact_id);
+
+  -- Journal d'activité temps réel (SSE /api/stream, repli /api/activity).
+  -- visible_user_ids NULL = public ; [] = admins uniquement.
+  CREATE TABLE IF NOT EXISTS activity_events (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    actor_user_id INTEGER REFERENCES users(id),
+    actor_role TEXT,
+    actor_name TEXT,
+    contact_id INTEGER REFERENCES contacts(id),
+    deal_id INTEGER REFERENCES deals(id),
+    summary TEXT NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}',
+    visible_user_ids INTEGER[],
+    dedupe_key TEXT UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_activity_created ON activity_events (created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_actor ON activity_events (actor_user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_activity_contact ON activity_events (contact_id, created_at DESC);
   `);
 }
 

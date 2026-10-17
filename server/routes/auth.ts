@@ -3,7 +3,7 @@ import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { eq, and, ne } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
-import { generateToken } from '../utils/jwt.js';
+import { generateToken, generateStreamToken } from '../utils/jwt.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { parseId } from '../utils/paramId.js';
 
@@ -81,6 +81,21 @@ router.post('/login', async (req, res) => {
     });
   } catch (error) {
     console.error('Login error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+// Jeton court pour le flux SSE (EventSource ne porte pas d'en-têtes ; un JWT
+// de session complet en URL finirait dans les logs). Cf. routes/stream.ts.
+router.post('/stream-token', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const token = generateStreamToken({
+      userId: req.user!.userId,
+      email: req.user!.email,
+      role: req.user!.role,
+    });
+    res.json({ token, expiresIn: 600 });
+  } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
