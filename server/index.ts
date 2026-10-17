@@ -17,6 +17,8 @@ import devSeedRoutes from './routes/devSeed.js';
 import importRoutes from './routes/import.js';
 import streamRoutes from './routes/stream.js';
 import adminRoutes from './routes/admin.js';
+import meRoutes from './routes/me.js';
+import contactExtrasRoutes from './routes/contactExtras.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -94,6 +96,11 @@ app.use('/api/import', importRoutes);
 app.use('/api', streamRoutes);
 // Poste de commandement admin (équipe live, alertes).
 app.use('/api', adminRoutes);
+// Espace du rep : « Ma journée », présence, rendez-vous, objectif.
+app.use('/api/me', meRoutes);
+// Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
+// chemins /api/contacts/:id/... cohérents avec le reste.
+app.use('/api', contactExtrasRoutes);
 
 // Serve frontend (same-origin mode; when the frontend is hosted separately
 // e.g. Vercel, dist/ simply isn't present and the API runs standalone)

@@ -17,9 +17,10 @@ const admin = [authMiddleware, requireRole('admin')] as const;
 /** Tableau d'équipe : activité du jour, deals, CA du mois, retards. */
 router.get('/teams/live', ...admin, async (_req: AuthRequest, res: Response) => {
   try {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const monthStart = new Date(todayStart.getFullYear(), todayStart.getMonth(), 1);
+    // Bornes calculées par la base (timezone du serveur API) : compteurs du jour
+    // et du mois cohérents avec les lignes réellement écrites.
+    const dayStart = sql`date_trunc('day', now())`;
+    const monthStart = sql`date_trunc('month', now())`;
 
     const members = await db
       .select({ id: users.id, name: users.name, email: users.email })
@@ -30,9 +31,9 @@ router.get('/teams/live', ...admin, async (_req: AuthRequest, res: Response) => 
     const [callsAgg, dealsAgg, lastActivity, overdueAgg] = await Promise.all([
       db.execute(sql`
         SELECT user_id,
-               count(*) FILTER (WHERE date >= ${todayStart})::int AS calls_today,
-               count(*) FILTER (WHERE date >= ${todayStart} AND result = 'rdv_obtenu')::int AS rdv_today
-        FROM calls WHERE date >= ${todayStart} GROUP BY user_id`),
+               count(*) FILTER (WHERE date >= ${dayStart})::int AS calls_today,
+               count(*) FILTER (WHERE date >= ${dayStart} AND result = 'rdv_obtenu')::int AS rdv_today
+        FROM calls WHERE date >= ${dayStart} GROUP BY user_id`),
       db.execute(sql`
         SELECT assigned_to,
                count(*) FILTER (WHERE status = 'en_cours')::int AS deals_open,
@@ -44,17 +45,16 @@ router.get('/teams/live', ...admin, async (_req: AuthRequest, res: Response) => 
         SELECT actor_user_id, max(created_at) AS last_at
         FROM activity_events GROUP BY actor_user_id`),
       db.execute(sql`
-        WITH last_next AS (
+        WITH last_call AS (
           SELECT DISTINCT ON (contact_id) contact_id, next_step_at
           FROM calls WHERE next_step_at IS NOT NULL
-          ORDER BY contact_id, next_step_at DESC
+          ORDER BY contact_id, date DESC
         )
         SELECT c.assigned_to, count(*)::int AS n
-        FROM last_next l
+        FROM last_call l
         JOIN contacts c ON c.id = l.contact_id
         WHERE l.next_step_at < now() AND c.archived_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM calls c2 WHERE c2.contact_id = l.contact_id AND c2.date > l.next_step_at)
-        GROUP BY c.assigned_to`),
+        GROUP BY c.assigned_to`)
     ]);
 
     const rows = (r: unknown) => (r as { rows?: any[] })?.rows ?? [];

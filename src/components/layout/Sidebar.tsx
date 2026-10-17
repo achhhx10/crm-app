@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio } from 'lucide-react';
+import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 
 const mainNavItems = [
+  { to: '/today', icon: ListChecks, label: 'Ma journée' },
   { to: '/', icon: LayoutDashboard, label: 'Tableau de bord', end: true },
   { to: '/pipeline', icon: GitBranch, label: 'Pipeline' },
   { to: '/contacts', icon: Users, label: 'Prospects' },

@@ -1,0 +1,186 @@
+import { sql } from 'drizzle-orm';
+import { db } from '../db/index.js';
+
+/**
+ * « Ma journée » (cahier des charges §3 D-P0-1, P2).
+ *
+ * Une file unique triée par priorité : RDV à préparer > relance échue >
+ * devis sans réponse > lead chaud sans site. Quatre requêtes bornées, zéro
+ * N+1, et des compteurs « fait / reste » pour que le rep sache où il en est.
+ */
+
+export interface TodayItem {
+  kind: 'rdv' | 'relance' | 'devis' | 'lead';
+  contactId: number;
+  businessName: string | null;
+  city: string | null;
+  phone: string | null;
+  priority: number;
+  label: string;
+  ageDays: number | null;
+  link: string;
+}
+
+const run = async (template: Parameters<typeof db.execute>[0]): Promise<any[]> => {
+  const res = (await db.execute(template)) as unknown as { rows?: any[] };
+  return res?.rows ?? [];
+};
+
+/** Portée d'un rep : ses prospects + les non assignés (comme le reste de l'API). */
+function ownership(userId: number, admin: boolean) {
+  return admin
+    ? sql`TRUE`
+    : sql`(c.assigned_to = ${userId} OR c.assigned_to IS NULL)`;
+}
+
+export async function buildToday(userId: number, admin: boolean): Promise<{
+  items: TodayItem[];
+  done: { calls: number; rdv: number };
+  generatedAt: string;
+}> {
+  const own = ownership(userId, admin);
+  // Les bornes du jour sont calculées PAR LA BASE (date_trunc sur now()) : le
+  // serveur API en local peut être en UTC+2 alors que NOW() est UTC — avec des
+  // bornes JS, un appel du jour passait sous le radar selon la machine.
+  const dayStart = sql`date_trunc('day', now())`;
+  const dayEnd = sql`(date_trunc('day', now()) + interval '1 day')`;
+
+  const [rdvRows, relanceRows, devisRows, leadRows, doneRow] = await Promise.all([
+    // 1. RDV du jour (ou en retard non honoré) : à préparer.
+    run(sql`
+      SELECT m.id, m.at, m.mode, c.id AS contact_id, c.business_name, c.city, c.phone
+      FROM meetings m
+      JOIN contacts c ON c.id = m.contact_id
+      WHERE m.user_id = ${userId}
+        AND m.status = 'planifie'
+        AND m.at < ${dayEnd}
+        AND c.archived_at IS NULL
+      ORDER BY m.at
+      LIMIT 20`),
+
+    // 2. Relances echues : le DERNIER appel du contact porte une promesse
+    // (next_step_at) deja depassee, et aucun appel n'a suivi.
+    // Prendre le dernier appel plutot que la derniere date de relance evite le
+    // piege ou l'appel qui porte la promesse l'annule lui-meme.
+    run(sql`
+      WITH last_call AS (
+        SELECT DISTINCT ON (contact_id) contact_id, next_step_at, next_step
+        FROM calls
+        WHERE next_step_at IS NOT NULL
+        ORDER BY contact_id, date DESC
+      )
+      SELECT l.contact_id, c.business_name, c.city, c.phone, l.next_step_at, l.next_step
+      FROM last_call l
+      JOIN contacts c ON c.id = l.contact_id
+      WHERE l.next_step_at < now()
+        AND c.archived_at IS NULL
+        AND ${own}
+      ORDER BY l.next_step_at
+      LIMIT 25`),
+
+    // 3. Devis en cours sans réponse depuis 5 j.
+    run(sql`
+      SELECT d.id, d.contact_id, c.business_name, c.city, c.phone, d.created_at, d.amount
+      FROM deals d
+      JOIN contacts c ON c.id = d.contact_id
+      WHERE d.status = 'en_cours'
+        AND d.created_at < now() - interval '5 days'
+        AND c.archived_at IS NULL
+        AND ${own}
+      ORDER BY d.created_at
+      LIMIT 15`),
+
+    // 4. Leads chauds sans site et joignables, non appelés depuis 30 j.
+    run(sql`
+      SELECT c.id AS contact_id, c.business_name, c.city, c.phone, c.google_rating
+      FROM contacts c
+      WHERE c.archived_at IS NULL
+        AND COALESCE(c.dnc, 0) = 0
+        AND c.stage NOT IN ('signe', 'perdu')
+        AND c.phone IS NOT NULL AND c.phone != ''
+        AND COALESCE(c.site_status, 'pas_de_site') = 'pas_de_site'
+        AND ${own}
+        AND NOT EXISTS (SELECT 1 FROM calls cal WHERE cal.contact_id = c.id AND cal.date > now() - interval '30 days')
+      ORDER BY c.google_rating DESC NULLS LAST
+      LIMIT 20`),
+
+    // Compteur « fait aujourd'hui ».
+    run(sql`
+      SELECT
+        count(*) FILTER (WHERE date >= ${dayStart})::int AS calls_today,
+        count(*) FILTER (WHERE date >= ${dayStart} AND result = 'rdv_obtenu')::int AS rdv_today
+      FROM calls WHERE user_id = ${userId}`),
+  ]);
+
+  const age = (d: any) => Math.max(0, Math.round((Date.now() - new Date(d).getTime()) / 86_400_000));
+
+  const items: TodayItem[] = [];
+
+  for (const r of rdvRows) {
+    const isPast = new Date(r.at).getTime() < Date.now();
+    items.push({
+      kind: 'rdv',
+      contactId: r.contact_id,
+      businessName: r.business_name,
+      city: r.city,
+      phone: r.phone,
+      priority: 95,
+      label: `RDV ${r.mode}${r.at ? ` · ${new Date(r.at).toLocaleString('fr-CH', { hour: '2-digit', minute: '2-digit' })}` : ''}${isPast ? ' (dépassé)' : ''}`,
+      ageDays: null,
+      link: `/contacts/${r.contact_id}`,
+    });
+  }
+
+  for (const r of relanceRows) {
+    items.push({
+      kind: 'relance',
+      contactId: r.contact_id,
+      businessName: r.business_name,
+      city: r.city,
+      phone: r.phone,
+      priority: 90,
+      label: r.next_step || 'Relance à faire',
+      ageDays: age(r.next_step_at),
+      link: `/contacts/${r.contact_id}`,
+    });
+  }
+
+  for (const r of devisRows) {
+    items.push({
+      kind: 'devis',
+      contactId: r.contact_id,
+      businessName: r.business_name,
+      city: r.city,
+      phone: r.phone,
+      priority: 60,
+      label: `Devis sans réponse${r.amount != null ? ` (${r.amount} CHF)` : ''}`,
+      ageDays: age(r.created_at),
+      link: `/contacts/${r.contact_id}`,
+    });
+  }
+
+  for (const r of leadRows) {
+    items.push({
+      kind: 'lead',
+      contactId: r.contact_id,
+      businessName: r.business_name,
+      city: r.city,
+      phone: r.phone,
+      priority: 50,
+      label: r.google_rating ? `Sans site · ${r.google_rating}★ · à appeler` : 'Sans site · joignable',
+      ageDays: null,
+      link: `/contacts/${r.contact_id}`,
+    });
+  }
+
+  items.sort((a, b) => b.priority - a.priority || (b.ageDays ?? 0) - (a.ageDays ?? 0));
+
+  return {
+    items: items.slice(0, 50),
+    done: {
+      calls: Number(doneRow[0]?.calls_today ?? 0),
+      rdv: Number(doneRow[0]?.rdv_today ?? 0),
+    },
+    generatedAt: new Date().toISOString(),
+  };
+}

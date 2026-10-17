@@ -223,6 +223,59 @@ async function initSchema() {
     ('reponse_negative_frequente', 'Objection récurrente',            'warn', '{"min":3}'::jsonb),
     ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
   ON CONFLICT (code) DO NOTHING;
+
+  -- P2 « Boîte du rep » -------------------------------------------------------
+  -- Présence : le rep déclare son statut en un clic, l'admin le voit en direct.
+  CREATE TABLE IF NOT EXISTS rep_presence (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'off',
+    note TEXT,
+    since TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+
+  -- Rendez-vous : distincts d'une relance (calls.next_step_at), car un RDV a
+  -- une heure, un lieu et un mode.
+  CREATE TABLE IF NOT EXISTS meetings (
+    id SERIAL PRIMARY KEY,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    at TIMESTAMP NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'visite',
+    address TEXT,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'planifie',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_meetings_user_at ON meetings (user_id, at);
+  CREATE INDEX IF NOT EXISTS idx_meetings_contact ON meetings (contact_id);
+
+  -- Notes internes horodatées + tags (#rdv, #devis…) : l'équipe assignée les
+  -- voit, les autres reps non.
+  CREATE TABLE IF NOT EXISTS contact_notes (
+    id SERIAL PRIMARY KEY,
+    contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    author_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    body TEXT NOT NULL,
+    tags TEXT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_contact_notes_contact ON contact_notes (contact_id, created_at DESC);
+
+  -- Objectifs mensuels par commercial (posés par l'admin, lus par le rep).
+  CREATE TABLE IF NOT EXISTS rep_targets (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    period_start DATE NOT NULL,
+    period_end DATE NOT NULL,
+    calls INTEGER DEFAULT 0,
+    rdv INTEGER DEFAULT 0,
+    deals INTEGER DEFAULT 0,
+    revenue NUMERIC DEFAULT 0,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, period_start)
+  );
   `);
 }
 

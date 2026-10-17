@@ -138,3 +138,49 @@ export const alerts = pgTable('alerts', {
   status: text('status').default('open'),
   summary: text('summary').notNull(),
 });
+
+// P2 — présence déclarée du rep (visible par l'admin en direct).
+export const repPresence = pgTable('rep_presence', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  status: text('status').default('off'),
+  note: text('note'),
+  since: timestamp('since').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// P2 — rendez-vous (distincts d'une relance : heure + lieu + mode).
+export const meetings = pgTable('meetings', {
+  id: serial('id').primaryKey(),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  at: timestamp('at').notNull(),
+  mode: text('mode').default('visite'),
+  address: text('address'),
+  notes: text('notes'),
+  status: text('status').default('planifie'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P2 — notes internes horodatées + tags, partagées dans l'équipe assignée.
+export const contactNotes = pgTable('contact_notes', {
+  id: serial('id').primaryKey(),
+  contactId: integer('contact_id').notNull().references(() => contacts.id, { onDelete: 'cascade' }),
+  authorId: integer('author_id').references(() => users.id, { onDelete: 'set null' }),
+  body: text('body').notNull(),
+  tags: text('tags').array().default([]),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P2 — objectifs mensuels par commercial.
+export const repTargets = pgTable('rep_targets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  periodStart: text('period_start').notNull(),
+  periodEnd: text('period_end').notNull(),
+  calls: integer('calls').default(0),
+  rdv: integer('rdv').default(0),
+  deals: integer('deals').default(0),
+  revenue: integer('revenue').default(0),
+  createdBy: integer('created_by'),
+  createdAt: timestamp('created_at').defaultNow(),
+});

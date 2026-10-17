@@ -4,8 +4,10 @@ import { api } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Select } from '../components/ui/select';
+import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
-import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet } from 'lucide-react';
+import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban } from 'lucide-react';
 import { formatDate, formatDateTime, formatDuration, formatCurrency, OBJECTIONS } from '../lib/utils';
 import { StageBadge, CallResultBadge, ReferralStatusBadge, DealStatusBadge } from '../components/ui/status-badges';
 import { CallFormDialog } from '../components/ui/call-form-dialog';
@@ -48,6 +50,14 @@ export function ContactDetailPage() {
   const [showEdit, setShowEdit] = useState(false);
   const [showCall, setShowCall] = useState(false);
   const [team, setTeam] = useState<{ id: number; name: string }[]>([]);
+  const [meetings, setMeetings] = useState<Array<{ id: number; at: string; mode: string; address: string | null; status: string; userName: string | null }>>([]);
+  const [notes, setNotes] = useState<Array<{ id: number; body: string; tags: string[]; createdAt: string; authorName: string | null }>>([]);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [noteTags, setNoteTags] = useState('');
+  const [meetingAt, setMeetingAt] = useState('');
+  const [meetingMode, setMeetingMode] = useState('visite');
+  const [showDnc, setShowDnc] = useState(false);
+  const [dncReason, setDncReason] = useState('refus_appel');
   const [stageHistory, setStageHistory] = useState<Array<{
     id: number;
     fromStage: string | null;
@@ -66,7 +76,9 @@ export function ContactDetailPage() {
       api.calls.byContact(contactId).catch(() => []),
       api.referrals.byContact(contactId).catch(() => ({ referrals: [], total: 0, signed: 0 })),
       api.contacts.history(contactId).catch(() => []),
-    ]).then(([contactData, callsData, referralsResult, historyData]) => {
+      api.contactMeetings(contactId).catch(() => ({ meetings: [] })),
+      api.contactNotes(contactId).catch(() => ({ notes: [] })),
+    ]).then(([contactData, callsData, referralsResult, historyData, meetingsRes, notesRes]) => {
       if (!contactData) {
         setNotFound(true);
       } else {
@@ -74,6 +86,8 @@ export function ContactDetailPage() {
         setCalls(callsData || []);
         setReferralsData(referralsResult || { referrals: [], total: 0, signed: 0 });
         setStageHistory(historyData || []);
+        setMeetings((meetingsRes as any)?.meetings || []);
+        setNotes((notesRes as any)?.notes || []);
       }
     }).finally(() => setLoading(false));
   }, [id]);
@@ -101,6 +115,38 @@ export function ContactDetailPage() {
     } catch {
       /* keep the previous view */
     }
+  };
+
+  const scheduleMeeting = async () => {
+    if (!id || !meetingAt) return;
+    try {
+      await api.scheduleMeeting(Number(id), { at: meetingAt, mode: meetingMode });
+      setMeetingAt('');
+      setMeetings((await api.contactMeetings(Number(id))).meetings || []);
+    } catch { /* le formulaire reste rempli pour réessayer */ }
+  };
+
+  const addNote = async () => {
+    if (!id || !noteDraft.trim()) return;
+    try {
+      await api.addContactNote(
+        Number(id),
+        noteDraft.trim(),
+        noteTags.split(/[\s,]+/).map((t) => t.replace(/^#/, '')).filter(Boolean),
+      );
+      setNoteDraft('');
+      setNoteTags('');
+      setNotes((await api.contactNotes(Number(id))).notes || []);
+    } catch { /* idem */ }
+  };
+
+  const applyDnc = async () => {
+    if (!id) return;
+    try {
+      await api.contacts.update(Number(id), { dnc: 1, dncReason });
+      setShowDnc(false);
+      await reloadContact();
+    } catch { /* idem */ }
   };
 
   const reloadHistory = async () => {
@@ -157,6 +203,11 @@ export function ContactDetailPage() {
             <Button size="sm" variant="outline" onClick={() => setShowCall(true)}>
               <PhoneCall className="h-3.5 w-3.5 mr-1" /> Enregistrer un appel
             </Button>
+            {!contact.dnc && (
+              <Button size="sm" variant="ghost" onClick={() => setShowDnc(true)}>
+                <Ban className="h-3.5 w-3.5 mr-1" /> Ne plus appeler
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -312,6 +363,119 @@ export function ContactDetailPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Rendez-vous */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Rendez-vous</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="date"
+              className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+              value={meetingAt}
+              onChange={(e) => setMeetingAt(e.target.value)}
+              aria-label="Date du rendez-vous"
+            />
+            <Select className="w-auto" value={meetingMode} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setMeetingMode(e.target.value)} aria-label="Mode">
+              <option value="visite">Visite</option>
+              <option value="visio">Visio</option>
+              <option value="telephone">Téléphone</option>
+            </Select>
+            <Button size="sm" variant="outline" onClick={() => void scheduleMeeting()} disabled={!meetingAt}>
+              Planifier
+            </Button>
+          </div>
+          {meetings.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucun rendez-vous planifié.</p>
+          ) : (
+            <ul className="divide-y text-sm">
+              {meetings.map((m) => (
+                <li key={m.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <span className="tabular-nums text-muted-foreground">
+                    {formatDateTime(m.at)}
+                  </span>
+                  <span className="text-muted-foreground">· {m.mode}{m.address ? ` · ${m.address}` : ''}</span>
+                  {m.userName && <span className="ml-auto text-xs text-muted-foreground">{m.userName}</span>}
+                  <Badge variant={m.status === 'planifie' ? 'default' : 'secondary'}>{m.status}</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Notes internes */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Notes internes</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <textarea
+              className="min-h-[70px] flex-1 rounded-md border border-input bg-background p-2 text-sm"
+              placeholder="Contexte, argument qui a marché, promesse faite…"
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              aria-label="Nouvelle note interne"
+            />
+            <div className="flex flex-col gap-2">
+              <input
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm sm:w-44"
+                placeholder="#devis #a-suivre"
+                value={noteTags}
+                onChange={(e) => setNoteTags(e.target.value)}
+                aria-label="Tags (séparés par des espaces)"
+              />
+              <Button size="sm" onClick={() => void addNote()} disabled={!noteDraft.trim()}>
+                Ajouter
+              </Button>
+            </div>
+          </div>
+          {notes.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucune note interne pour l'instant.</p>
+          ) : (
+            <ul className="divide-y text-sm">
+              {notes.map((n) => (
+                <li key={n.id} className="py-2">
+                  <p className="whitespace-pre-wrap">{n.body}</p>
+                  <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span>{n.authorName ?? '—'} · {formatDateTime(n.createdAt)}</span>
+                    {n.tags.map((t) => (
+                      <span key={t} className="rounded-full bg-muted px-2 py-0.5">#{t}</span>
+                    ))}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Dialogue opt-out */}
+      {showDnc && (
+        <Dialog open={showDnc} onClose={() => setShowDnc(false)} className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Ne plus appeler ce prospect</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              L&apos;opt-out est immédiat et visible de toute l&apos;équipe : le prospect disparaît des files d&apos;appel.
+            </p>
+            <Select className="w-full" value={dncReason} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setDncReason(e.target.value)} aria-label="Motif">
+              <option value="refus_appel">Refus d&apos;être rappelé</option>
+              <option value="interesse">Intéressé mais pas maintenant</option>
+              <option value="mauvais_numero">Mauvais numéro</option>
+              <option value="autre">Autre</option>
+            </Select>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setShowDnc(false)}>Annuler</Button>
+              <Button variant="destructive" onClick={() => void applyDnc()}>Confirmer l&apos;opt-out</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       {/* Calls History */}
       <Card>

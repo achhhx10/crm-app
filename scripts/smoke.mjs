@@ -180,6 +180,16 @@ const CHECKS = [
   ['alertes (liste)', '/admin/alerts', { shape: [{ path: 'alerts', type: 'array' }] }],
   ['alertes (règles)', '/admin/alerts/rules', { shape: [{ path: 'rules', type: 'array' }] }],
   ['alertes (règle inconnue = 404)', '/admin/alerts/rules/regle_inexistante', { method: 'PUT', expect: [404], body: { enabled: false } }],
+  // P2 : espace du rep (présence, journée, rendez-vous, notes, objectifs).
+  ['présence (lecture)', '/me/presence', { shape: [{ path: 'status', type: 'string' }] }],
+  ['ma journée', '/me/today', {
+    shape: [{ path: 'items', type: 'array' }, { path: 'done', type: 'object' }, { path: 'remaining', type: 'number' }],
+  }],
+  ['mes rendez-vous', '/me/meetings', { shape: [{ path: 'meetings', type: 'array' }] }],
+  ['objectif du mois', '/me/target', { shape: [{ path: 'progress', type: 'object' }] }],
+  ['notes (prospect inexistant = 404)', '/contacts/999999999/notes', { expect: [404] }],
+  ['rendez-vous (prospect inexistant = 404)', '/contacts/999999999/meetings', { method: 'POST', expect: [404], body: { at: '2030-01-01' } }],
+  ['objectifs (liste admin)', '/admin/targets', { shape: [{ path: 'targets', type: 'array' }] }],
   ['appels', '/calls?limit=5', { shape: [{ path: 'calls', type: 'array' }] }],
   ['appels (par contact)', '/calls/contact/1', { shape: [] }],
   ['appels (statistiques)', '/calls/stats'],

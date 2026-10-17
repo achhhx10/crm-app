@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   PhoneCall, Search, SkipForward, Check, ChevronLeft, ChevronRight,
   Star, Globe, GlobeLock, MapPin, Loader2, Phone, AlertCircle, Ban, Edit,
@@ -222,6 +223,21 @@ export function PhoningPage() {
   }, [buildParams, filters, hasMore, loading, loadingMore, page]);
 
   useEffect(() => { loadQueue(filters); }, [filters, loadQueue]);
+
+  // Deep-link « Ma journée » : /phoning?contact=<id> place le prospect visé en
+  // tête de file, sans casser le filtrage existant.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pinnedId = Number(searchParams.get('contact')) || 0;
+  useEffect(() => {
+    if (!pinnedId || loading || queue.length === 0) return;
+    const at = queue.findIndex((c: any) => c.id === pinnedId);
+    if (at >= 0) {
+      setIndex(at);
+      // Ne reprocesse pas à chaque changement de file : une seule fois par cible.
+      searchParams.delete('contact');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [pinnedId, loading, queue, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (queue.length > 0 && index >= queue.length - PREFETCH_MARGIN) loadMore();

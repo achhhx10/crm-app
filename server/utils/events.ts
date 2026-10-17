@@ -31,7 +31,13 @@ export type EventKind =
   | 'request.opened'
   | 'request.answered'
   | 'brief.published'
-  | 'alert.triggered';
+  | 'alert.triggered'
+  | 'presence.changed'
+  | 'meeting.scheduled'
+  | 'meeting.update'
+  | 'meeting.updated'
+  | 'note.added'
+  | 'target.set';
 
 export interface ActivityEvent {
   id: number;

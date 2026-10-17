@@ -109,6 +109,43 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // ---- Espace du rep (P2) ----
+  today: () =>
+    request<{
+      items: Array<{
+        kind: 'rdv' | 'relance' | 'devis' | 'lead';
+        contactId: number; businessName: string | null; city: string | null; phone: string | null;
+        priority: number; label: string; ageDays: number | null; link: string;
+      }>;
+      done: { calls: number; rdv: number };
+      remaining: number;
+      generatedAt: string;
+    }>('/me/today'),
+  presence: () => request<{ status: string; note: string | null }>('/me/presence'),
+  setPresence: (status: 'online' | 'pause' | 'off', note?: string | null) =>
+    request<any>('/me/presence', { method: 'POST', body: JSON.stringify({ status, note: note ?? null }) }),
+  myMeetings: (from?: string) =>
+    request<{ meetings: Array<{ id: number; at: string; mode: string; address: string | null; notes: string | null; status: string; contactId: number | null; businessName: string | null; city: string | null; phone: string | null }> }>(
+      `/me/meetings${from ? `?from=${encodeURIComponent(from)}` : ''}`),
+  setMeetingStatus: (id: number, status: string) =>
+    request<any>(`/me/meetings/${id}`, { method: 'PUT', body: JSON.stringify({ status }) }),
+  myTarget: () =>
+    request<{
+      periodStart: string;
+      target: { calls: number; rdv: number; deals: number; revenue: number } | null;
+      progress: { calls: number; rdv: number; deals: number; revenue: number };
+    }>('/me/target'),
+  scheduleMeeting: (contactId: number, data: { at: string; mode?: string; address?: string | null; notes?: string | null }) =>
+    request<any>(`/contacts/${contactId}/meetings`, { method: 'POST', body: JSON.stringify(data) }),
+  contactMeetings: (contactId: number) =>
+    request<{ meetings: Array<{ id: number; at: string; mode: string; address: string | null; notes: string | null; status: string; userId: number | null; userName: string | null }> }>(
+      `/contacts/${contactId}/meetings`),
+  contactNotes: (contactId: number) =>
+    request<{ notes: Array<{ id: number; body: string; tags: string[]; createdAt: string; authorId: number | null; authorName: string | null }> }>(
+      `/contacts/${contactId}/notes`),
+  addContactNote: (contactId: number, body: string, tags: string[] = []) =>
+    request<any>(`/contacts/${contactId}/notes`, { method: 'POST', body: JSON.stringify({ body, tags }) }),
+
   // ---- Poste de commandement (admin) ----
   teamsLive: () =>
     request<{

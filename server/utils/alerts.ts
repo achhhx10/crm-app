@@ -129,19 +129,21 @@ const RULES: Record<string, RuleDef> = {
   relance_echue: {
     mode: 'unit',
     build: async () => {
+      // Même sémantique que « Ma journée » : le dernier appel du contact porte
+      // une promesse dépassée. Le NOT EXISTS « date > next_step_at » annulait la
+      // relance par l'appel qui la portait lui-même.
       const rows = await run(sql`
-        WITH last_next AS (
+        WITH last_call AS (
           SELECT DISTINCT ON (contact_id) contact_id, next_step_at
           FROM calls
           WHERE next_step_at IS NOT NULL
-          ORDER BY contact_id, next_step_at DESC
+          ORDER BY contact_id, date DESC
         )
         SELECT l.contact_id, c.business_name, l.next_step_at
-        FROM last_next l
+        FROM last_call l
         JOIN contacts c ON c.id = l.contact_id
         WHERE l.next_step_at < now()
           AND c.archived_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM calls c2 WHERE c2.contact_id = l.contact_id AND c2.date > l.next_step_at)
         LIMIT 50`);
       return rows.map((r) => ({
         summary: `Relance échue — « ${r.business_name} »`,
