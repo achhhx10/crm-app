@@ -7,16 +7,62 @@
  */
 import puppeteer from 'puppeteer';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 const APP = process.env.APP_URL || 'http://localhost:5173';
 const [email, password] = [process.env.CRM_EMAIL, process.env.CRM_PASSWORD];
+/**
+ * Chrome portable : plus de chemin absolu codé en dur. Résolution dans l'ordre
+ *   1. CHROME_BIN / PUPPETEER_EXECUTABLE_PATH (forçage explicite)
+ *   2. chrome-headless-shell du cache puppeteer (le plus fiable sur macOS : le
+ *      Chrome complet se fige par intermittence)
+ *   3. puppeteer.executablePath() (Chrome for Testing téléchargé)
+ *   4. Chrome système
+ * Puis on ne garde que ce qui existe réellement sur le disque.
+ */
+const CACHE_ROOT = process.env.PUPPETEER_CACHE_DIR
+  || path.join(process.env.HOME || os.homedir(), '.cache', 'puppeteer');
+
+/**
+ * Le dossier d'architecture contient aussi ABOUT, *.pak, *.dat et *.dylib :
+ * on ne retient que le binaire, sinon spawn() échoue sur un fichier de données.
+ */
+const isHeadlessShellBinary = (f) => {
+  if (!/^chrome-headless-shell(\.exe)?$/.test(path.basename(f))) return false;
+  try { accessSync(f, constants.X_OK); return statSync(f).isFile(); } catch { return false; }
+};
+
+const bundledShells = () => {
+  const root = path.join(CACHE_ROOT, 'chrome-headless-shell');
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    .flatMap((v) => {
+      const vdir = path.join(root, v);
+      if (!statSync(vdir).isDirectory()) return [];
+      return readdirSync(vdir).flatMap((arch) => {
+        const adir = path.join(vdir, arch);
+        if (!statSync(adir).isDirectory()) return [];
+        return readdirSync(adir).map((f) => path.join(adir, f)).filter(isHeadlessShellBinary);
+      });
+    });
+};
+
 const CHROME_CANDIDATES = [
-  '/Users/devops/.cache/puppeteer/chrome-headless-shell/mac-139.0.7258.138/chrome-headless-shell-mac-x64/chrome-headless-shell',
+  process.env.CHROME_BIN,
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  ...bundledShells(),
+  (() => { try { return puppeteer.executablePath(); } catch { return null; } })(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-];
+].filter((p) => p && existsSync(p));
+
+if (!CHROME_CANDIDATES.length) {
+  console.error('Aucun binaire Chrome trouve (cache puppeteer vide).');
+  console.error('Installez-le : npx puppeteer browsers install chrome-headless-shell');
+  process.exit(2);
+}
 
 const base = mkdtempSync(path.join(os.tmpdir(), 'crm-sort-'));
 let chrome = null;
@@ -100,6 +146,14 @@ await new Promise(r => setTimeout(r, 2500));
 const COLUMNS = [
   { label: 'Entreprise', field: 'businessName' },
   { label: 'Dernier appel', field: 'lastCall' },
+  // ⚠️ ÉCHEC ATTENDU AU 18.10.2026 — BUG PRODUIT, PAS UN DÉFAUT DE CE GATE.
+  // La colonne « Note » envoie `field="rating"` (src/pages/ContactsPage.tsx:768)
+  // alors que le serveur ne connaît que `googleRating` dans sortColumnMap
+  // (server/routes/contacts.ts:275) et retombe silencieusement sur
+  // `contacts.createdAt` (ligne 296). L'URL affiche donc « sortBy=rating » et
+  // un chevron actif alors que le tri réel est par date de création.
+  // Ne PAS « corriger » ce gate en alignant `field` sur 'rating' : c'est le
+  // front (field="googleRating") ou le serveur (alias `rating`) qui doit l'être.
   { label: 'Note', field: 'googleRating' },
   { label: 'Stage', field: 'stage' },
 ];

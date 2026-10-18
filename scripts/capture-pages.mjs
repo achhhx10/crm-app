@@ -4,12 +4,17 @@
  * buttons + admin deals), deals edit dialog, referrals admin delete, and the
  * shared CallFormDialog on the calls page.
  *
+ * Also covers the P1→P5 screens that had never been captured before:
+ * /today, /admin/live, /admin/pilotage (4 tabs) and /terrain. Those four
+ * require an admin session for two of them; the role is read from localStorage
+ * and the admin screens are skipped (not failed) when the account is not admin.
+ *
  * Same launcher constraint as capture-shell.mjs: Chrome is spawned on a fixed
  * debugging port and puppeteer only connects to it.
  */
 import puppeteer from 'puppeteer';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -18,10 +23,56 @@ const APP = process.env.APP_URL || 'http://localhost:5173';
 // Railway API directly (same origin the app itself uses cross-origin).
 const IN_PAGE_API = (process.env.IN_PAGE_API_URL || (APP.startsWith('http://localhost') ? '/api' : 'https://crm-app-production-9a59.up.railway.app/api')).replace(/\/$/, '');
 const [email, password] = [process.env.CRM_EMAIL, process.env.CRM_PASSWORD];
+/**
+ * Chrome portable : plus de chemin absolu codé en dur. Résolution dans l'ordre
+ *   1. CHROME_BIN / PUPPETEER_EXECUTABLE_PATH (forçage explicite)
+ *   2. chrome-headless-shell du cache puppeteer (le plus fiable sur macOS : le
+ *      Chrome complet se fige par intermittence)
+ *   3. puppeteer.executablePath() (Chrome for Testing téléchargé)
+ *   4. Chrome système
+ * Puis on ne garde que ce qui existe réellement sur le disque.
+ */
+const CACHE_ROOT = process.env.PUPPETEER_CACHE_DIR
+  || path.join(process.env.HOME || os.homedir(), '.cache', 'puppeteer');
+
+/**
+ * Le dossier d'architecture contient aussi ABOUT, *.pak, *.dat et *.dylib :
+ * on ne retient que le binaire, sinon spawn() échoue sur un fichier de données.
+ */
+const isHeadlessShellBinary = (f) => {
+  if (!/^chrome-headless-shell(\.exe)?$/.test(path.basename(f))) return false;
+  try { accessSync(f, constants.X_OK); return statSync(f).isFile(); } catch { return false; }
+};
+
+const bundledShells = () => {
+  const root = path.join(CACHE_ROOT, 'chrome-headless-shell');
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    .flatMap((v) => {
+      const vdir = path.join(root, v);
+      if (!statSync(vdir).isDirectory()) return [];
+      return readdirSync(vdir).flatMap((arch) => {
+        const adir = path.join(vdir, arch);
+        if (!statSync(adir).isDirectory()) return [];
+        return readdirSync(adir).map((f) => path.join(adir, f)).filter(isHeadlessShellBinary);
+      });
+    });
+};
+
 const CHROME_CANDIDATES = [
-  '/Users/devops/.cache/puppeteer/chrome-headless-shell/mac-139.0.7258.138/chrome-headless-shell-mac-x64/chrome-headless-shell',
+  process.env.CHROME_BIN,
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  ...bundledShells(),
+  (() => { try { return puppeteer.executablePath(); } catch { return null; } })(),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-];
+].filter((p) => p && existsSync(p));
+
+if (!CHROME_CANDIDATES.length) {
+  console.error('Aucun binaire Chrome trouve (cache puppeteer vide).');
+  console.error('Installez-le : npx puppeteer browsers install chrome-headless-shell');
+  process.exit(2);
+}
 
 mkdirSync('.shots', { recursive: true });
 const base = mkdtempSync(path.join(os.tmpdir(), 'crm-pages-'));
@@ -210,6 +261,92 @@ try {
   const callsTxt = await bodyText();
   ok('appels : CallFormDialog ouvert', callsTxt.includes('Durée (secondes)') && callsTxt.includes('Prospect'));
   await page.keyboard.press('Escape');
+
+  // ---------------------------------------------------------------------
+  // 6..9 — Écrans livrés en P1→P5, jamais capturés jusqu'ici :
+  //        /today, /admin/live, /admin/pilotage, /terrain.
+  // Capture pleine page : ces écrans sont longs, une capture viewport
+  // tronquerait justement ce qu'il faut regarder.
+  // ---------------------------------------------------------------------
+  const role = await page.evaluate(() => JSON.parse(localStorage.getItem('crm_user') || '{}').role || null);
+  console.log(`\nsession : rôle = ${role}`);
+
+  // 6 — /today (« Ma journée », P2)
+  await gotoWithShell(`${APP}/today`);
+  await new Promise(r => setTimeout(r, 2500));
+  const todayTxt = await bodyText();
+  ok('today : titre "Ma journée"', todayTxt.includes('Ma journée'));
+  ok('today : carte "File de priorité"', todayTxt.includes('File de priorité'));
+  ok('today : carte "Mes rendez-vous"', todayTxt.includes('Mes rendez-vous'));
+  ok('today : sélecteur de présence', await page.evaluate(() =>
+    !!document.querySelector('select[aria-label="Statut de présence"]')));
+  // Le sous-titre bascule de « Chargement… » vers le décompte des actions :
+  // s'il reste sur Chargement… c'est que /today n'a pas répondu.
+  ok('today : résumé chiffré (pas de chargement infini)', /action[s]? à mener/.test(todayTxt),
+    todayTxt.includes('Chargement…') ? 'sous-titre resté sur « Chargement… »' : '');
+  await page.screenshot({ path: '.shots/page-today.png', fullPage: true });
+
+  // 7 — /admin/live (poste de commandement, P1)
+  if (role === 'admin') {
+    await gotoWithShell(`${APP}/admin/live`);
+    await new Promise(r => setTimeout(r, 3000));
+    const liveTxt = await bodyText();
+    ok('admin/live : titre "Poste de commandement"', liveTxt.includes('Poste de commandement'));
+    ok('admin/live : carte "Fil d\'activité"', liveTxt.includes("Fil d'activité"));
+    ok('admin/live : carte "Équipe en direct"', liveTxt.includes('Équipe en direct'));
+    ok('admin/live : carte "Alertes"', liveTxt.includes('Alertes'));
+    // Le bandeau Direct/Polling prouve que le SSE a répondu (ou non).
+    ok('admin/live : état du flux affiché', /Direct|Polling/.test(liveTxt));
+    ok('admin/live : pas de garde de rôle affichée', !liveTxt.includes('Accès réservé aux administrateurs'));
+    await page.screenshot({ path: '.shots/page-admin-live.png', fullPage: true });
+  } else {
+    console.log('  (admin/live : session non admin — capture ignorée, ce n\'est pas un défaut produit)');
+  }
+
+  // 8 — /admin/pilotage (P4)
+  if (role === 'admin') {
+    await gotoWithShell(`${APP}/admin/pilotage`);
+    await new Promise(r => setTimeout(r, 2500));
+    const pilTxt = await bodyText();
+    ok('admin/pilotage : titre "Pilotage & qualité"', pilTxt.includes('Pilotage & qualité'));
+    ok('admin/pilotage : 4 onglets', await page.evaluate(() =>
+      document.querySelectorAll('[role=tab]').length === 4));
+    // Onglet Qualité : l'analyse doit être terminée (« Analyse en cours… » = pas de réponse).
+    ok('admin/pilotage : onglet qualité chargé', pilTxt.includes('Groupes de doublons') && !pilTxt.includes('Analyse en cours…'));
+    await page.screenshot({ path: '.shots/page-admin-pilotage.png', fullPage: true });
+
+    // Les 3 autres onglets n'ont jamais été vus non plus : on les parcourt.
+    for (const [label, expect] of [['Objectifs', 'Objectifs du mois'], ['Prévisionnel', 'Probabilités par étape'], ['Conformité', 'Preuves d\'opt-out']]) {
+      await page.evaluate((l) => {
+        const tab = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === l);
+        tab?.click();
+      }, label);
+      // Attente du contenu et non un simple sleep : l'onglet était déjà rempli
+      // à la capture mais le contrôle tombait sur « Chargement… » (faux négatif).
+      const ready = await page.waitForFunction(
+        (t) => document.body.innerText.includes(t),
+        { timeout: 15000 }, expect,
+      ).then(() => true).catch(() => false);
+      const tabTxt = await bodyText();
+      ok(`admin/pilotage : onglet ${label} affiché`, ready && tabTxt.includes(expect),
+        ready ? '' : `« ${expect} » absent après 15 s — reste sur « Chargement… »`);
+      await page.screenshot({ path: `.shots/page-admin-pilotage-${label.toLowerCase()}.png`, fullPage: true });
+    }
+  } else {
+    console.log('  (admin/pilotage : session non admin — capture ignorée)');
+  }
+
+  // 9 — /terrain (P5)
+  await gotoWithShell(`${APP}/terrain`);
+  await new Promise(r => setTimeout(r, 2500));
+  const terrTxt = await bodyText();
+  ok('terrain : titre "Terrain"', terrTxt.includes('Terrain'));
+  ok('terrain : carte "Argumentaires"', terrTxt.includes('Argumentaires'));
+  ok('terrain : carte "Agenda de la semaine"', terrTxt.includes('Agenda de la semaine'));
+  ok('terrain : carte "Devis partagés"', terrTxt.includes('Devis partagés'));
+  ok('terrain : carte "Journal de synchronisation"', terrTxt.includes('Journal de synchronisation'));
+  ok('terrain : état de connectivité affiché', /En ligne|Hors ligne/.test(terrTxt));
+  await page.screenshot({ path: '.shots/page-terrain.png', fullPage: true });
 
   console.log(failed === 0 ? '\nCaptures de pages : tout est vert.' : `\n${failed} échec(s).`);
 } finally {

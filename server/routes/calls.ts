@@ -8,6 +8,11 @@ import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
 import { emitEvent, CALL_RESULT_LABELS } from '../utils/events.js';
+import {
+  canWriteContact,
+  CONTACT_WRITE_REFUSALS,
+  type ContactWriteBlock,
+} from '../utils/ownership.js';
 
 const callSchema = z.object({
   // clientRef : UUID généré sur le terrain. Hors-ligne, le même envoi peut être
@@ -244,6 +249,51 @@ router.get('/due-count', authMiddleware, async (req: AuthRequest, res: Response)
   }
 });
 
+type ReplayHit = { row: typeof calls.$inferSelect; foreign: boolean };
+
+/** Appel déjà en base pour ce clientRef, et à quel commercial il appartient. */
+async function findReplay(clientRef: string, userId: number): Promise<ReplayHit | null> {
+  const row = (await db.select().from(calls).where(eq(calls.clientRef, clientRef)))[0];
+  return row ? { row, foreign: row.userId !== userId } : null;
+}
+
+/**
+ * Réponse du chemin « rejeu ».
+ * - 200 + la ligne existante quand l'appel est bien à ce commercial : le rep
+ *   reçoit exactement ce qu'il a déjà envoyé, la file marque « sent ».
+ * - 409 quand le clientRef appartient à un AUTRE commercial. Renvoyer la ligne
+ *   ferait récupérer au B les notes du A, et la file client marquerait « sent »
+ *   un appel jamais écrit pour lui (perte silencieuse) : refus explicite +
+ *   trace serveur, pour que la collision reste diagnosable.
+ */
+function answerReplay(res: Response, hit: ReplayHit, userId: number): void {
+  if (!hit.foreign) {
+    res.json(hit.row);
+    return;
+  }
+  console.error(
+    `[calls] Collision clientRef ${hit.row.clientRef} : appel #${hit.row.id} (user ${hit.row.userId}) ` +
+    `réclamé par user ${userId} — envoi rejeté`
+  );
+  res.status(409).json({ error: 'clientRef déjà utilisé par un autre commercial' });
+}
+
+/**
+ * Refus d'écriture sur le prospect, dans le format canonique.
+ *
+ * Le code et le message viennent de `CONTACT_WRITE_REFUSALS` : un même refus
+ * doit être identique quelle que soit la route touchée (appel, note, RDV,
+ * recommandation), sinon le front ne peut pas le traiter uniformément — et ne
+ * peut pas le distinguer d'une vraie erreur serveur.
+ */
+function denyWrite(res: Response, reason: ContactWriteBlock): void {
+  const refusal = CONTACT_WRITE_REFUSALS[reason];
+  // La file hors-ligne marque l'entrée en « failed » sans rien dire au rep
+  // (offlineQueue.ts) : sans trace serveur, le refus est indiagnosticable.
+  console.warn(`[calls] écriture refusée (${reason}) — HTTP ${refusal.status}`);
+  res.status(refusal.status).json({ error: refusal.message });
+}
+
 router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { contactId, duration, result, objection, notes, nextStep, nextStepAt } = req.body;
@@ -253,20 +303,61 @@ router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, 
       return;
     }
 
-    if (!isAdmin(req)) {
-      const contact = (await db.select().from(contacts).where(eq(contacts.id, Number(contactId))))[0];
-      if (!contact || (contact.assignedTo !== null && contact.assignedTo !== req.user!.userId)) {
-        res.status(403).json({ error: 'Accès interdit' });
-        return;
-      }
+    // --- Contrôle d'accès, à l'entrée --------------------------------------
+    //
+    // La règle N'EST PAS rejouée ici : elle est dans `canWriteContact`
+    // (`utils/ownership.ts`), celle qu'appliquent déjà les notes internes et les
+    // rendez-vous. L'ancien test local ne regardait que `assigned_to`, si bien
+    // qu'un appel pouvait être enregistré sur un prospect ARCHIVÉ — la même
+    // écriture sur une note est refusée en 409, sur un appel elle passait en
+    // 200. Le prospect gelé réapparaissait donc dans l'historique et les
+    // compteurs, et l'application se comportait différemment selon le type
+    // d'écriture.
+    //
+    // La fiche est chargée pour TOUT le monde, admin compris : il doit voir
+    // l'archivage, et un `contactId` inexistant doit répondre 404 plutôt que de
+    // laisser PostgreSQL rejeter l'INSERT (violation de clé étrangère → 500).
+    //
+    // Le gel d'archive n'a pas d'exception admin, c'est le choix explicite de
+    // `canWriteContact` et le seul qui rende « archivé = gelé » vrai : l'admin
+    // reste libre partout ailleurs, et le contre-passement est
+    // `POST /api/contacts/:id/restore`.
+    const contact = (await db
+      .select({
+        id: contacts.id,
+        assignedTo: contacts.assignedTo,
+        // Lu, mais jamais testé par l'ancienne version : c'était le trou.
+        archivedAt: contacts.archivedAt,
+      })
+      .from(contacts)
+      .where(eq(contacts.id, Number(contactId))))[0];
+    if (!contact) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
     }
 
+    const decision = canWriteContact(req.user, contact);
+    // `shared_not_started` n'est pas appliqué, comme partout ailleurs : la
+    // réservation de la file partagée attend que le front affiche le refus
+    // (drapeau ENFORCE_SHARED_QUEUE_WRITE, contactExtras.ts).Ici, enregistrer un
+    // appel SUR la file partagée EST la revendication implicite : bloquer ce
+    // cas casserait le travail terrain, qui est justement ce que la règle
+    // cherche à protéger. Le comportement d'avant (prospect non assigné =>
+    // écriture ouverte) est donc conservé à l'identique.
+    if (!decision.ok && decision.reason !== 'shared_not_started') {
+      denyWrite(res, decision.reason);
+      return;
+    }
+
+    const userId = req.user!.userId;
     const clientRef = (req.body.clientRef as string | undefined) || null;
+
+    // Rejeu séquentiel (l'entrée est déjà en base) : chemin rapide, et surtout
+    // pas de valeur gaspillée dans la séquence `id` à chaque rejeu.
     if (clientRef) {
-      // Rejeu hors-ligne : on renvoie l'appel déjà enregistré (200, pas de doublon).
-      const existing = (await db.select().from(calls).where(eq(calls.clientRef, clientRef)))[0];
-      if (existing) {
-        res.json(existing);
+      const hit = await findReplay(clientRef, userId);
+      if (hit) {
+        answerReplay(res, hit, userId);
         return;
       }
     }
@@ -274,7 +365,7 @@ router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, 
     const [call] = await db.insert(calls).values({
       clientRef,
       contactId: Number(contactId),
-      userId: req.user!.userId,
+      userId,
       duration: duration || null,
       result,
       objection: objection || null,
@@ -283,7 +374,36 @@ router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, 
       // A bare "2026-03-04" must land at 09:00 local, not midnight UTC, so that
       // "due today" matches all day instead of only the first seconds.
       nextStepAt: nextStepAt ? new Date(`${nextStepAt}T09:00:00`) : null,
-    }).returning();
+    })
+      // Idempotence hors-ligne : deux rejeux du même clientRef partent en même
+      // temps au retour du réseau (deux onglets, la synchro + un envoi manuel).
+      // Un « SELECT puis INSERT » laisse une fenêtre entre les deux : les deux
+      // passent le SELECT, le second INSERT viole l'index unique (PG 23505),
+      // tombe dans le catch et répond 500 — et la file le reprogramme en boucle
+      // (src/lib/offlineQueue.ts). ON CONFLICT DO NOTHING confie l'arbitrage à
+      // l'index unique lui-même : atomique, sans fenêtre. Le perdant récupère
+      // zéro ligne de RETURNING et relit l'appel déjà écrit.
+      //
+      // Le `where` est obligatoire : idx_calls_client_ref est un index PARTIEL
+      // (`WHERE client_ref IS NOT NULL`), et PostgreSQL n'infère jamais un index
+      // partiel sans son prédicat — sans ce WHERE, chaque INSERT échouerait en
+      // 42P10 « there is no unique or exclusion constraint matching ».
+      .onConflictDoNothing({ target: calls.clientRef, where: sql`${calls.clientRef} is not null` })
+      .returning();
+
+    if (!call) {
+      // Course perdue : l'index a absorbé le doublon, on répond 200 avec la
+      // ligne gagnante — même chemin, même corps de réponse qu'un rejeu
+      // séquentiel. Sans clientRef, un DO NOTHING ne peut venir que d'une
+      // séquence `id` désynchronisée : vrai bug, on le laisse remonter en 500.
+      const hit = clientRef ? await findReplay(clientRef, userId) : null;
+      if (!hit) {
+        throw new Error('Insertion d\'appel absorbée sans clientRef rejouable');
+      }
+      answerReplay(res, hit, userId);
+      return;
+    }
+
     const c = (await db.select({ businessName: contacts.businessName })
       .from(contacts).where(eq(contacts.id, call.contactId!)))[0];
     await emitEvent({

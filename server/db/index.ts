@@ -16,23 +16,35 @@ pool.on('error', (err) => {
 export const db = drizzle(pool, { schema });
 
 // Bootstrap DDL so a fresh database works on first boot (no separate migrate step).
+//
+// ORDRE D'EXÉCUTION — NON NÉGOCIABLE
+// Le bloc ci-dessous part dans UNE SEULE requête multi-statement : PostgreSQL
+// l'exécute dans une TRANSACTION IMPLICITE, donc la moindre erreur annule tout.
+// C'est exactement le bug qui faisait échouer toute base neuve : un
+// `ALTER TABLE alerts DROP CONSTRAINT ...` était placé AVANT le
+// `CREATE TABLE alerts` de 24 lignes plus bas ; la transaction faisait rollback
+// et AUCUNE table n'était créée (42P01 « relation "alerts" does not exist »).
+// La prod ne l'a jamais vu — les tables existaient déjà — mais recette, CI,
+// docker-compose et tout poste de dev neuf partaient en échec, et le seul moyen
+// de les sauver était d'injecter un schema.sql de secours.
+//
+// D'où les 5 phases, dans cet ordre, à ne pas entremêler :
+//   1. TABLES       parents avant enfants (users → contacts → … → quote_views),
+//                   donc aucune référence ne peut manquer.
+//   2. COLONNES     les `ADD COLUMN IF NOT EXISTS` : ces colonnes sont
+//                   arrivées APRÈS la création d'origine, elles ne sont pas
+//                   dans le CREATE TABLE.
+//   3. INDEX        ceux qui portent sur une colonne de la phase 2 (indexer une
+//                   colonne absente = « column does not exist » = rollback).
+//   4. CONTRAINTES  DROP IF EXISTS + ADD, sur des tables déjà créées en phase 1.
+//   5. DONNÉES       normalisation d'historique et seeds ON CONFLICT DO NOTHING.
+//
+// TOUT reste idempotent : ce bloc rejoue à chaque démarrage sur une base DÉJÀ
+// peuplée. `IF NOT EXISTS`, `ON CONFLICT DO NOTHING`, et les couples DROP/ADD
+// de contraintes qui se rejouent à l'identique.
 async function initSchema() {
-  // Typo-tolerant search ("boulangerie" finds "Boulangerie Marten"). Kept out of
-  // the main block: creating an extension needs elevated privileges, and a
-  // failure here must not abort the schema bootstrap and take the API down.
-  try {
-    await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
-    await pool.query(`
-      CREATE INDEX IF NOT EXISTS idx_contacts_business_name_trgm ON contacts USING gin (business_name gin_trgm_ops);
-      CREATE INDEX IF NOT EXISTS idx_contacts_contact_name_trgm ON contacts USING gin (contact_name gin_trgm_ops);
-      CREATE INDEX IF NOT EXISTS idx_contacts_city_trgm ON contacts USING gin (city gin_trgm_ops);
-      CREATE INDEX IF NOT EXISTS idx_contacts_activity_trgm ON contacts USING gin (activity gin_trgm_ops);
-    `);
-  } catch (err) {
-    console.warn('pg_trgm unavailable, search falls back to plain ILIKE:', (err as Error).message);
-  }
-
   await pool.query(`
+  -- Phase 1 — Tables, parents avant enfants -------------------------------
   CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -115,33 +127,6 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_deals_assigned ON deals(assigned_to);
   CREATE INDEX IF NOT EXISTS idx_referrals_source ON referrals(source_contact_id);
 
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS language TEXT;
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS language_source TEXT;
-  CREATE INDEX IF NOT EXISTS idx_contacts_language ON contacts(language);
-
-
-  -- Scheduled follow-ups. Without this the "prochaine étape" note is write-only:
-  -- it was stored and returned by the API but rendered by no screen.
-  ALTER TABLE calls ADD COLUMN IF NOT EXISTS next_step_at TIMESTAMP;
-  CREATE INDEX IF NOT EXISTS idx_calls_next_step_at ON calls(next_step_at);
-
-  -- Referral status vocabulary: the web wrote 'convertie'/'perdue' while mobile
-  -- wrote 'signe'/'perdu'. Normalise to the canonical pair so counters and badges
-  -- agree regardless of which app recorded the referral.
-  UPDATE referrals SET status = 'signe' WHERE status = 'convertie';
-  UPDATE referrals SET status = 'perdu' WHERE status = 'perdue';
-
-  -- Opt-out flag, shared across every rep and every device.
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS dnc INTEGER DEFAULT 0;
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS dnc_reason TEXT;
-  CREATE INDEX IF NOT EXISTS idx_contacts_dnc ON contacts(dnc);
-
-  -- Archive replaces the cascade delete: the history of a prospect must not be
-  -- destroyed by a mis-click.
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP;
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
-  CREATE INDEX IF NOT EXISTS idx_contacts_archived ON contacts(archived_at);
-
   -- Append-only stage timeline for the prospect detail page (and funnel audits).
   CREATE TABLE IF NOT EXISTS contact_stage_history (
     id SERIAL PRIMARY KEY,
@@ -172,30 +157,6 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_activity_created ON activity_events (created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_actor ON activity_events (actor_user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_activity_contact ON activity_events (contact_id, created_at DESC);
-  -- Un événement ne doit JAMAIS bloquer une suppression technique (seed/undo) :
-  -- la contrainte créée sans ON DELETE (v1 de cette table) rendait le DELETE
-  -- contacts impossible dès qu'un prospect avait une activité.
-  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_contact_id_fkey;
-  ALTER TABLE activity_events ADD CONSTRAINT activity_events_contact_id_fkey
-    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
-  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_deal_id_fkey;
-  ALTER TABLE activity_events ADD CONSTRAINT activity_events_deal_id_fkey
-    FOREIGN KEY (deal_id) REFERENCES deals(id) ON DELETE SET NULL;
-  -- Idem pour l'auteur : l'événement survit à son auteur (SET NULL), sinon la
-  -- suppression d'un utilisateur échoue dès qu'il a une activité.
-  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_actor_user_id_fkey;
-  ALTER TABLE activity_events ADD CONSTRAINT activity_events_actor_user_id_fkey
-    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL;
-  -- Une alerte d'un contact supprimé n'a plus de sens : elle part en cascade.
-  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_contact_id_fkey;
-  ALTER TABLE alerts ADD CONSTRAINT alerts_contact_id_fkey
-    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
-  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_acked_by_fkey;
-  ALTER TABLE alerts ADD CONSTRAINT alerts_acked_by_fkey
-    FOREIGN KEY (acked_by) REFERENCES users(id) ON DELETE SET NULL;
-  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_user_id_fkey;
-  ALTER TABLE alerts ADD CONSTRAINT alerts_user_id_fkey
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
 
   -- Moteur d'alertes admin (cahier des charges P1). Les règles sont des
   -- données (activables/désactivables), les alertes sont des instances
@@ -226,20 +187,6 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_alerts_status ON alerts (status, opened_at DESC);
   CREATE INDEX IF NOT EXISTS idx_alerts_rule ON alerts (rule_code);
 
-  INSERT INTO alert_rules (code, label, severity, params) VALUES
-    ('deal_signe',                 'Contrat signé',                   'info', '{}'::jsonb),
-    ('rdv_obtenu',                 'RDV obtenu',                      'info', '{}'::jsonb),
-    ('rdv_passe_sans_relance',     'RDV passé sans relance',          'warn', '{"days":7}'::jsonb),
-    ('prospect_sans_appel_7j',     'Prospect sans appel depuis 7 jours', 'warn', '{"days":7}'::jsonb),
-    ('relance_echue',              'Relance échue',                   'warn', '{}'::jsonb),
-    ('devis_sans_reponse_5j',      'Devis sans réponse (5 jours)',    'warn', '{"days":5}'::jsonb),
-    ('dnc_massif',                 'Opt-out en masse (24 h)',         'warn', '{"min":3}'::jsonb),
-    ('import_termine',             'Import terminé',                  'info', '{}'::jsonb),
-    ('reponse_negative_frequente', 'Objection récurrente',            'warn', '{"min":3}'::jsonb),
-    ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
-  ON CONFLICT (code) DO NOTHING;
-
-
   -- P2 « Boîte du rep » -------------------------------------------------------
   -- Présence : le rep déclare son statut en un clic, l'admin le voit en direct.
   CREATE TABLE IF NOT EXISTS rep_presence (
@@ -266,8 +213,22 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_meetings_user_at ON meetings (user_id, at);
   CREATE INDEX IF NOT EXISTS idx_meetings_contact ON meetings (contact_id);
 
-  -- Notes internes horodatées + tags (#rdv, #devis…) : l'équipe assignée les
-  -- voit, les autres reps non.
+  -- Notes internes horodatées + tags (#rdv, #devis…).
+  --
+  -- VISIBILITÉ : ce commentaire décrivait autrefois « l'équipe assignée les
+  -- voit, les autres reps non ». C'était FAUX et le trou est resté : un rep voit
+  -- les notes de TOUT contact NON ASSIGNÉ (c'est la file de prospects), pas
+  -- seulement celles de son portefeuille. Seuls les contacts assignés À quelqu'un
+  -- d'autre sont réservés — l'admin voit tout.
+  --
+  -- La règle réelle, unique source de vérité dans utils/ownership.ts :
+  --   non assigné  lecture : tous les reps (file partagée)   écriture : à celui qui l'a travaillé
+  --   assigné      lecture : l'assigné + admin               écriture : l'assigné + admin
+  --   archivé      lecture : l'assigné + admin               écriture : personne (gelé)
+  -- L'archivage est un gel en ÉCRITURE, pas en lecture : l'historique d'un
+  -- archivé reste consultable (audit, fusion de doublons).
+  -- Ne pas dériver la visibilité des notes d'ici : elle est décidée en amont par
+  -- loadContactAccess / canWriteContact sur le contact parent, jamais ici.
   CREATE TABLE IF NOT EXISTS contact_notes (
     id SERIAL PRIMARY KEY,
     contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
@@ -344,10 +305,7 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_outbox_status ON email_outbox (status, created_at);
 
   -- P4 « Pilotage & qualité » -------------------------------------------------
-  -- Fusion de doublons (P4) : le doublon est archivé ET pointe vers son
-  -- survivant, donc aucune donnée n'est détruite et l'historique reste lisible.
-  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS merged_into INTEGER;
-  CREATE INDEX IF NOT EXISTS idx_contacts_merged ON contacts (merged_into);
+  -- (la colonne contacts.merged_into et son index sont posés en phase 2/3)
 
   -- Journal d'audit : avant/après de toute écriture sensible (fusion, purge,
   -- cible, probability). Conservé 1 an (politique de rétention §9).
@@ -370,16 +328,11 @@ async function initSchema() {
     probability REAL NOT NULL DEFAULT 0,
     updated_at TIMESTAMP NOT NULL DEFAULT NOW()
   );
-  INSERT INTO stage_probabilities (stage, probability) VALUES
-    ('identifie', 0.03), ('contacte', 0.08), ('interesse', 0.20),
-    ('rdv_programme', 0.35), ('proposition_envoyee', 0.55), ('signe', 1.00)
-  ON CONFLICT (stage) DO NOTHING;
 
   -- P5 « Terrain » -------------------------------------------------------------
   -- Idempotence hors-ligne : le rep saisit en file locale et rejoue à la
   -- reconnexion ; client_ref (UUID généré sur le terrain) absorbs les doublons.
-  ALTER TABLE calls ADD COLUMN IF NOT EXISTS client_ref TEXT;
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_client_ref ON calls (client_ref) WHERE client_ref IS NOT NULL;
+  -- (la colonne calls.client_ref et son index unique sont posés en phase 2/3)
 
   -- Argumentaires par langue : le rep appelle en DE/IT/FR, le script suit.
   CREATE TABLE IF NOT EXISTS scripts (
@@ -434,7 +387,162 @@ async function initSchema() {
     created_at TIMESTAMP NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, period_start)
   );
+
+  -- Phase 2 — Colonnes ajoutées après coup ---------------------------------
+  -- Toutes idempotentes (ADD COLUMN IF NOT EXISTS) : sur une base neuve la
+  -- colonne n'existe pas et est créée, sur une base ancienne elle est là et
+  -- l'instruction ne fait rien. L'ordre CREATE avant ALTER est vital : un
+  -- ALTER sur une table absente = 42P01 = rollback de TOUT le bloc.
+
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS language TEXT;
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS language_source TEXT;
+
+  -- Scheduled follow-ups. Without this the "prochaine étape" note is write-only:
+  -- it was stored and returned by the API but rendered by no screen.
+  ALTER TABLE calls ADD COLUMN IF NOT EXISTS next_step_at TIMESTAMP;
+
+  -- Opt-out flag, shared across every rep and every device.
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS dnc INTEGER DEFAULT 0;
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS dnc_reason TEXT;
+
+  -- Archive replaces the cascade delete: the history of a prospect must not be
+  -- destroyed by a mis-click.
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP;
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+
+  -- Fusion de doublons (P4) : le doublon est archivé ET pointe vers son
+  -- survivant, donc aucune donnée n'est détruite et l'historique reste lisible.
+  ALTER TABLE contacts ADD COLUMN IF NOT EXISTS merged_into INTEGER;
+
+  -- Idempotence hors-ligne : le rep saisit en file locale et rejoue à la
+  -- reconnexion ; client_ref (UUID généré sur le terrain) absorbs les doublons.
+  ALTER TABLE calls ADD COLUMN IF NOT EXISTS client_ref TEXT;
+
+  -- Phase 3 — Index sur les colonnes de la phase 2 -------------------------
+  -- Aucun ne peut précéder son ALTER : indexer une colonne absente lève
+  -- « column does not exist » et annule la transaction implicite.
+
+  CREATE INDEX IF NOT EXISTS idx_contacts_language ON contacts(language);
+  CREATE INDEX IF NOT EXISTS idx_calls_next_step_at ON calls(next_step_at);
+
+  -- Dernier appel par contact : le chemin le plus chaud du produit. La même
+  -- forme de requête est exécutée par « Ma journée » (server/utils/today.ts) et
+  -- le mode hors-ligne, par les relances du rep (routes/calls.ts /due et
+  -- /due-count, utils/actionQueries.ts), par le tableau de bord admin
+  -- (routes/admin.ts) et par la règle relance_echue du moteur d'alertes — donc
+  -- au moins deux fois par évaluation d'alertes :
+  --   SELECT DISTINCT ON (contact_id) ... FROM calls [WHERE next_step_at IS NOT NULL]
+  --   ORDER BY contact_id, date DESC
+  -- Aucun index unique ne couvrait ce tri : idx_calls_contact et idx_calls_date
+  -- sont deux btree séparés, donc PostgreSQL triait TOUTE la table à chaque
+  -- appel (Seq Scan → Sort → Unique, mesuré).
+  --
+  -- « date DESC » est indispensable et non décoratif : le plan veut un scan
+  -- AVANT le tri (contact_id croissant, date décroissante). Un index
+  -- (contact_id, date) ascendant ne se parcourrait qu'à l'envers, ce qui rend
+  -- contact_id décroissant et donc inexploitable pour ce DISTINCT ON.
+  --
+  -- Prédicat partiel : il reprend exactement le filtre porté par ces requêtes
+  -- (next_step_at IS NOT NULL, colonne ajoutée en phase 2 juste au-dessus,
+  -- donc déjà présente sur une base neuve). Seuls les appels porteurs d'une
+  -- promesse entrent dans l'index.
+  --
+  -- INCLUDE (next_step_at, next_step) n'est PAS un embellissement, c'est ce qui
+  -- fait gagner : sans lui, ces colonnes absentes de l'index obligent à un aller
+  -- dans le heap pour chaque ligne, et le plan ÉCARTE l'index et retrie quand
+  -- même. Mesuré sur 9 856 lignes (copie ×128 des 77 réelles) :
+  --   sans cet index        Seq/Bitmap + Sort     0,72 ms (relance) 0,80 ms (jour)
+  --   (contact_id, date DESC) seul                0,71 ms / 0,79 ms  (tri conservé)
+  --   + INCLUDE (next_step_at)                   0,30 ms / 0,79 ms  (tri conservé)
+  --   + INCLUDE (next_step_at, next_step)         0,31 ms / 0,27 ms  (Index Only, plus de tri)
+  -- Les colonnes ne servent qu'en feuille (Index Only Scan) : elles n'indexent
+  -- pas et ne trient pas, elles évitent juste le retour au heap.
+  CREATE INDEX IF NOT EXISTS idx_calls_contact_date
+    ON calls (contact_id, date DESC) INCLUDE (next_step_at, next_step)
+    WHERE next_step_at IS NOT NULL;
+
+  CREATE INDEX IF NOT EXISTS idx_contacts_dnc ON contacts(dnc);
+  CREATE INDEX IF NOT EXISTS idx_contacts_archived ON contacts(archived_at);
+  CREATE INDEX IF NOT EXISTS idx_contacts_merged ON contacts (merged_into);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_client_ref ON calls (client_ref) WHERE client_ref IS NOT NULL;
+
+  -- Phase 4 — Contraintes ---------------------------------------------------
+  -- DROP IF EXISTS puis ADD : le couple est rejouable à l'identique, donc
+  -- idempotent, et la version freshly créée (phase 1) comme la version de prod
+  -- convergent vers la même définition. Placé ici, et non au milieu de la
+  -- phase 1 : c'était précisément à cette place que ALTER TABLE alerts
+  -- s'exécutait avant son CREATE TABLE et faisait échouer toute base neuve.
+
+  -- Un événement ne doit JAMAIS bloquer une suppression technique (seed/undo) :
+  -- la contrainte créée sans ON DELETE (v1 de cette table) rendait le DELETE
+  -- contacts impossible dès qu'un prospect avait une activité.
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_contact_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_contact_id_fkey
+    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_deal_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_deal_id_fkey
+    FOREIGN KEY (deal_id) REFERENCES deals(id) ON DELETE SET NULL;
+  -- Idem pour l'auteur : l'événement survit à son auteur (SET NULL), sinon la
+  -- suppression d'un utilisateur échoue dès qu'il a une activité.
+  ALTER TABLE activity_events DROP CONSTRAINT IF EXISTS activity_events_actor_user_id_fkey;
+  ALTER TABLE activity_events ADD CONSTRAINT activity_events_actor_user_id_fkey
+    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL;
+  -- Une alerte d'un contact supprimé n'a plus de sens : elle part en cascade.
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_contact_id_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_contact_id_fkey
+    FOREIGN KEY (contact_id) REFERENCES contacts(id) ON DELETE CASCADE;
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_acked_by_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_acked_by_fkey
+    FOREIGN KEY (acked_by) REFERENCES users(id) ON DELETE SET NULL;
+  ALTER TABLE alerts DROP CONSTRAINT IF EXISTS alerts_user_id_fkey;
+  ALTER TABLE alerts ADD CONSTRAINT alerts_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE;
+
+  -- Phase 5 — Données (idempotent) ------------------------------------------
+
+  -- Referral status vocabulary: the web wrote 'convertie'/'perdue' while mobile
+  -- wrote 'signe'/'perdu'. Normalise to the canonical pair so counters and badges
+  -- agree regardless of which app recorded the referral.
+  UPDATE referrals SET status = 'signe' WHERE status = 'convertie';
+  UPDATE referrals SET status = 'perdu' WHERE status = 'perdue';
+
+  INSERT INTO alert_rules (code, label, severity, params) VALUES
+    ('deal_signe',                 'Contrat signé',                   'info', '{}'::jsonb),
+    ('rdv_obtenu',                 'RDV obtenu',                      'info', '{}'::jsonb),
+    ('rdv_passe_sans_relance',     'RDV passé sans relance',          'warn', '{"days":7}'::jsonb),
+    ('prospect_sans_appel_7j',     'Prospect sans appel depuis 7 jours', 'warn', '{"days":7}'::jsonb),
+    ('relance_echue',              'Relance échue',                   'warn', '{}'::jsonb),
+    ('devis_sans_reponse_5j',      'Devis sans réponse (5 jours)',    'warn', '{"days":5}'::jsonb),
+    ('dnc_massif',                 'Opt-out en masse (24 h)',         'warn', '{"min":3}'::jsonb),
+    ('import_termine',             'Import terminé',                  'info', '{}'::jsonb),
+    ('reponse_negative_frequente', 'Objection récurrente',            'warn', '{"min":3}'::jsonb),
+    ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
+  ON CONFLICT (code) DO NOTHING;
+
+  INSERT INTO stage_probabilities (stage, probability) VALUES
+    ('identifie', 0.03), ('contacte', 0.08), ('interesse', 0.20),
+    ('rdv_programme', 0.35), ('proposition_envoyee', 0.55), ('signe', 1.00)
+  ON CONFLICT (stage) DO NOTHING;
   `);
+
+  // Typo-tolerant search ("boulangerie" finds "Boulangerie Marten"). Placé
+  // APRÈS le DDL, et non avant : les index portent sur `contacts`, qui n'existe
+  // pas encore sur une base neuve — la requête échouait donc en 42P01, était
+  // avalée par le catch et signalée à tort comme « pg_trgm unavailable », et
+  // les 4 index n'étaient créés qu'au DEUXIÈME démarrage. Ils sont désormais
+  // posés dès le premier. Hors du bloc principal : créer une extension demande
+  // des privilèges élevés et cet échec ne doit pas emporter le schéma.
+  try {
+    await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    await pool.query(`
+      CREATE INDEX IF NOT EXISTS idx_contacts_business_name_trgm ON contacts USING gin (business_name gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_contacts_contact_name_trgm ON contacts USING gin (contact_name gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_contacts_city_trgm ON contacts USING gin (city gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_contacts_activity_trgm ON contacts USING gin (activity gin_trgm_ops);
+    `);
+  } catch (err) {
+    console.warn('pg_trgm unavailable, search falls back to plain ILIKE:', (err as Error).message);
+  }
 
   // Seeds : BLOCS SÉPARÉS et dollar-quoting. Dans le DDL principal, une
   // apostrophe dans un texte seed (« C'est trop cher ») faisait échouer tout

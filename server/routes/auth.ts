@@ -5,6 +5,7 @@ import { eq, and, ne } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
+import { streamTokenLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 
 const router = Router();
@@ -87,7 +88,12 @@ router.post('/login', async (req, res) => {
 
 // Jeton court pour le flux SSE (EventSource ne porte pas d'en-têtes ; un JWT
 // de session complet en URL finirait dans les logs). Cf. routes/stream.ts.
-router.post('/stream-token', authMiddleware, async (req: AuthRequest, res: Response) => {
+//
+// Le quota ciblé (30 / 15 min, clé IP + utilisateur) est posé APRÈS
+// `authMiddleware` : la route n'est atteinte qu'avec une session valide, et le
+// budget doit être celui de l'UTILISATEUR (un jeton = 10 min de flux
+// renouvelable en boucle), pas celui de son IP de sortie.
+router.post('/stream-token', authMiddleware, streamTokenLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const token = generateStreamToken({
       userId: req.user!.userId,

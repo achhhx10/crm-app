@@ -222,7 +222,15 @@ router.get('/sources', authMiddleware, async (req: AuthRequest, res: Response) =
       })
       .from(deals)
       .innerJoin(contacts, eq(deals.contactId, contacts.id))
-      .where(inPeriod(deals.createdAt, range.from, range.to))
+      // Même défaut que /diagnostics, corrigé de la même façon. Cet agrégat
+      // n'était scopé que sur la période : un commercial lisait les devis et le
+      // chiffre d'affaires signé de TOUS ses collègues, regroupés par origine.
+      // Les `prospects`/`qualified` du dessus sont eux bien scopés par
+      // `ownedContacts`, donc la ligne affichait « 3 prospects » à côté du CA
+      // du portefeuille entier — incohérent, et c'est la fuite. Même helper que
+      // /kpis, /funnel et /diagnostics : un rep ne voit que ses deals, un admin
+      // garde la vue consolidée (1=1 côté SQL).
+      .where(and(ownedDeals(req, userId), inPeriod(deals.createdAt, range.from, range.to)))
       .groupBy(contacts.source);
 
     const dealsBySource = new Map(dealRows.map((r: any) => [r.source ?? 'inconnu', r]));
@@ -268,11 +276,18 @@ router.get('/diagnostics', authMiddleware, async (req: AuthRequest, res: Respons
     const range = resolveRange(req.query as Record<string, unknown>);
     const userId = req.user!.userId;
 
+    // Ces deux agrégats sont lus en SQL brut, donc le filtre de propriété ne
+    // s'applique pas tout seul : sans `scope`, chaque commercial lisait le
+    // portefeuille entier — jusqu'à 200 devis ouverts avec leur montant, le plus
+    // ancien, et le cycle de vente des contrats signés de tous ses collègues.
+    // On réutilise le même helper que /kpis et /funnel : un commercial ne voit
+    // que ses deals, un admin garde la vue consolidée (1=1 côté SQL).
+    const scope = ownedDeals(req, userId);
 
     const openRows = await db.execute(sql`
       SELECT id, amount, EXTRACT(EPOCH FROM (NOW() - ${deals.createdAt})) / 86400 AS age
       FROM ${deals}
-      WHERE ${deals.status} = ${IN_PROGRESS}
+      WHERE ${scope} AND ${deals.status} = ${IN_PROGRESS}
       ORDER BY ${deals.createdAt} ASC
       LIMIT 200
     `).catch(() => ({ rows: [] as any[] }));
@@ -280,7 +295,8 @@ router.get('/diagnostics', authMiddleware, async (req: AuthRequest, res: Respons
     const signedRows = await db.execute(sql`
       SELECT EXTRACT(EPOCH FROM (${deals.signedAt} - ${deals.createdAt})) / 86400 AS days
       FROM ${deals}
-      WHERE ${deals.status} = ${SIGNED}
+      WHERE ${scope}
+        AND ${deals.status} = ${SIGNED}
         AND ${deals.signedAt} >= ${range.from} AND ${deals.signedAt} <= ${range.to}
         AND ${deals.createdAt} IS NOT NULL
     `).catch(() => ({ rows: [] as any[] }));
@@ -298,7 +314,15 @@ router.get('/diagnostics', authMiddleware, async (req: AuthRequest, res: Respons
       : null;
 
     const ages = (openRows.rows as any[]).map(r => clean(r.age)).filter(a => a >= 0);
+    // « Le plus ancien devis » doit être UN SEUL deal pour ses deux champs.
+    // `oldestAmount` se fie à l'ORDER BY created_at ASC de la requête, donc à
+    // rows[0]. `ages` n'est pas trié, et l'ordre de la requête est justement
+    // l'inverse de l'âge (le plus ancien en premier) : `ages[ages.length - 1]`
+    // désignait donc le plus RÉCENT, et les deux champs désignaient deux deals
+    // différents. On lit l'âge sur la même ligne que le montant, sans retoucher
+    // à la requête. Le garde `>= 0` est conservé (horodatage dans le futur).
     const oldest = (openRows.rows as any[])[0];
+    const oldestAge = oldest ? clean(oldest.age) : null;
 
     res.json({
       range,
@@ -314,7 +338,7 @@ router.get('/diagnostics', authMiddleware, async (req: AuthRequest, res: Respons
         averageAgeDays: ages.length
           ? Math.round(ages.reduce((a, b) => a + b, 0) / ages.length)
           : null,
-        oldestAgeDays: ages.length ? Math.round(ages[ages.length - 1]) : null,
+        oldestAgeDays: oldestAge !== null && oldestAge >= 0 ? Math.round(oldestAge) : null,
         oldestAmount: oldest ? Number(oldest.amount) : null,
       },
       limits: [

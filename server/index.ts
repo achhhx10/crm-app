@@ -2,7 +2,6 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -23,6 +22,8 @@ import loopRoutes from './routes/loop.js';
 import qualityRoutes from './routes/quality.js';
 import fieldRoutes from './routes/field.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
+import { initEventBus, stopEventBus } from './utils/events.js';
+import { globalLimiter, loginLimiter } from './middleware/rateLimit.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,9 +40,67 @@ app.use(helmet({
 }));
 
 // Logging
-app.use(morgan('short'));
+//
+// Volet 2 du correctif jeton-de-flux : le jeton court du SSE transite dans le
+// query string (?t=) parce qu'EventSource ne permet pas d'en-tête Authorization.
+// morgan('short') journaliserait donc ce jeton en clair à CHAQUE connexion temps
+// réel, et la ligne resterait dans l'historique Railway. On masque la valeur des
+// paramètres sensibles avant écriture : le log garde sa valeur d'exploitation,
+// le secret n'y est plus écrit.
+// Suite possible (hors périmètre, touche src/) : passer le jeton en en-tête et
+// lire le SSE via fetch + ReadableStream, ce qui supprimerait ?t= de l'URL —
+// le jeton ne transiterait plus jamais par un log, même hors morgan.
+const SENSITIVE_QUERY_KEYS = new Set([
+  't', 'token', 'access_token', 'accesstoken', 'jwt', 'authorization', 'code', 'secret', 'api_key', 'apikey',
+]);
+
+function redactSensitiveQuery(url: string): string {
+  const qIndex = url.indexOf('?');
+  if (qIndex === -1) return url;
+  const path = url.slice(0, qIndex);
+  const redacted = url
+    .slice(qIndex + 1)
+    .split('&')
+    .map((pair) => {
+      const eq = pair.indexOf('=');
+      if (eq === -1) return pair;
+      const rawKey = pair.slice(0, eq);
+      const rawValue = pair.slice(eq + 1);
+      let key = rawKey;
+      let value = rawValue;
+      try {
+        key = decodeURIComponent(rawKey);
+        value = decodeURIComponent(rawValue);
+      } catch {
+        // clé/valeur illisible : on compare tel quel, sans faire échouer le log
+      }
+      const sensitive = SENSITIVE_QUERY_KEYS.has(key.trim().toLowerCase())
+        // Filet de sécurité : tout paramètre dont la valeur a la forme d'un JWT
+        // (trois segments base64url) est masqué, quel que soit son nom.
+        || /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/.test(value.trim());
+      return sensitive ? `${rawKey}=[REDACTE]` : pair;
+    })
+    .join('&');
+  return `${path}?${redacted}`;
+}
+
+morgan.token('url-redacted', (req) => redactSensitiveQuery((req as express.Request).originalUrl || req.url || ''));
+app.use(morgan(
+  ':remote-addr - :remote-user [:date[clf]] ":method :url-redacted HTTP/:http-version" :status :res[content-length] - :response-time ms',
+));
 
 // CORS
+//
+// Le front est hébergé sur Vercel et l'API sur Railway : les appels sont donc
+// cross-origin, et la politique d'origines ci-dessous reste la seule barrière
+// (liste blanche CORS_ORIGIN). Les deux contextes sont couverts :
+//   - développement : le proxy Vite (/api -> :3001) sert le front, les requêtes
+//     sont same-origin et CORS n'intervient pas ; en accès direct
+//     (VITE_API_URL), localhost:5173 est déjà dans la liste.
+//   - production : Vercel -> Railway, cross-origin, liste blanche d'origines.
+// exposedHeaders ne dit rien de ce qu'une origine a le droit de demander : un
+// en-tête exposé rend simplement visible au JavaScript un en-tête déjà envoyé.
+// Rien n'est élargi ici, aucune protection n'est retirée.
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(s => s.trim());
 app.use(cors({
   origin: (origin, callback) => {
@@ -52,27 +111,26 @@ app.use(cors({
     }
   },
   credentials: true,
+  // Content-Disposition : sans lui, un navigateur en cross-origin masque
+  // l'en-tête au JS, et src/lib/api.ts ne peut pas lire le nom de fichier des
+  // exports (opt-out, audit, prospects) — il retombe alors sur un nom forgé
+  // localement. Ces exports sont des preuves de conformité RGPD : le nom de
+  // fichier doit venir du serveur.
+  exposedHeaders: ['Content-Disposition'],
 }));
 
-// Rate limiting - global
-const globalLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 300,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Trop de requêtes, veuillez réessayer plus tard' },
-});
+// Rate limiting — quotas, clés et messages sont définis dans
+// middleware/rateLimit.ts (UN seul endroit à ajuster). Migration sans changement :
+//   - globalLimiter : 300 / 15 min / IP, sur toutes les routes ;
+//   - loginLimiter  : 20 / 15 min, clé IP + email en minuscules.
+// L'ORDRE D'APPLICATION est inchangé et VOLONTAIRE, il est_NE PAS_ de le
+// bouger : les deux limiteurs passent avant `express.json()`, donc après
+// `app.set('trust proxy', 1)` — sans lui `req.ip` vaut l'adresse du proxy et
+// toutes les clés s'effondrent sur une seule IP. Et `loginLimiter` doit voir
+// le CORPS de la requête : sa clé contient l'email, il est donc monté avant
+// le parseur JSON (après, `req.body` serait vide et la clé se réduirait à l'IP,
+// verrouillant tout un bureau sur 20 tentatives).
 app.use(globalLimiter);
-
-// Rate limiting - login (keyed on IP + email so one office doesn't lock everyone out)
-const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  keyGenerator: (req) => `${ipKeyGenerator(req.ip as string)}:${String((req.body as any)?.email || '').toLowerCase()}`,
-  message: { error: 'Trop de tentatives de connexion, veuillez réessayer dans 15 minutes' },
-});
 app.use('/api/auth/login', loginLimiter);
 
 app.use(express.json({ limit: '1mb' }));
@@ -190,6 +248,15 @@ async function start() {
   const shutdown = async () => {
     console.log('Shutting down...');
     server.close(async () => {
+      // Le bus événementiel s'arrête AVANT `pool.end()` : son client LISTEN est
+      // une connexion pg DÉDIÉE (hors pool applicatif), donc `pool.end()` ne la
+      // ferme pas. Fermer dans l'autre ordre laisserait un socket ouvert et le
+      // process ne sortirait pas proprement avant le délai de 10 s.
+      try {
+        await stopEventBus();
+      } catch (err: any) {
+        console.error('stopEventBus:', err?.message ?? err);
+      }
       await pool.end();
       process.exit(0);
     });
@@ -197,6 +264,25 @@ async function start() {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+
+  // Bus d'événements inter-instance (P6) : appelé ICI, après `app.listen` et
+  // après l'enregistrement de SIGTERM/SIGINT, et NON attendu.
+  //   - un `connect()` lent (LISTEN, timeout 10 s) ne retarde ni l'ouverture
+  //     du port ni le câblage de l'arrêt : rien n'est `await`é avant l'écoute ;
+  //   - l'API sert le temps réel AVANT que le bus soit prêt. Les trous de ce
+  //     démarrage-là sont rattrapés par le rejeu `Last-Event-ID` / `?cursor=`
+  //     déjà en place dans routes/stream.ts ;
+  //   - `initEventBus` ne lève jamais et reste un NO-OP silencieux sans
+  //     `EVENT_BUS=pg` : le mode mémoire par défaut est préservé à l'identique.
+  // Le try/catch est une ceinture : une rejection ici deviendrait un
+  // `unhandledRejection` et le garde-fau du dessus tuerait l'API.
+  void (async () => {
+    try {
+      await initEventBus(pool);
+    } catch (err: any) {
+      console.error("Bus d'événements non démarré (l'API reste en bus mémoire) :", err?.message ?? err);
+    }
+  })();
 }
 
 start().catch((err) => {

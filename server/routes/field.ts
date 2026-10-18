@@ -1,14 +1,23 @@
 import { Router, Response } from 'express';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { contacts, meetings, quoteLinks, quoteViews, scripts } from '../db/schema.js';
+import { contacts, deals, meetings, quoteLinks, quoteViews, scripts } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
+import { scriptsCreateLimiter, scriptsReadLimiter, scriptsUpdateLimiter } from '../middleware/rateLimit.js';
 import { validate } from '../middleware/validate.js';
 import { buildToday } from '../utils/today.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
+import { audit } from '../utils/audit.js';
+import {
+  canWriteContact,
+  isAdmin,
+  CONTACT_WRITE_REFUSALS,
+  type ContactOwnershipRow,
+  type ContactWriteBlock,
+} from '../utils/ownership.js';
 
 /**
  * Terrain (cahier des charges §10, P5) :
@@ -65,7 +74,11 @@ router.get('/field/bootstrap', authMiddleware, async (req: AuthRequest, res: Res
 
 // ---------- Argumentaires par langue ----------
 
-router.get('/scripts', authMiddleware, async (req: AuthRequest, res: Response) => {
+// Quota ciblé lecture (120 / 15 min, clé IP + utilisateur) : la liste est
+// filtrée et plafonnée à 200 lignes, mais c'est la route la plus sollicitée de
+// la page terrain. 120 reste très au-dessus de l'usage humain et rend un
+// pompage de l'argumentaire (contenu commercial reproductible) sans effet.
+router.get('/scripts', authMiddleware, scriptsReadLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const language = req.query.language ? String(req.query.language) : null;
     const kind = req.query.kind ? String(req.query.kind) : null;
@@ -94,7 +107,11 @@ const scriptSchema = z.object({
   position: z.number().int().min(0).max(999).default(0),
 });
 
-router.post('/scripts', authMiddleware, requireRole('admin'), validate(scriptSchema), async (req: AuthRequest, res: Response) => {
+// Quota ciblé écriture (30 / 15 min, clé IP + admin) : un argumentaire est une
+// pièce commerciale de l'équipe ; une rafale de créations est un défaut
+// (import, double-envoi), pas un usage. Chaque POST émet aussi un événement
+// d'activité, donc la rafale pollue le fil temps réel de tout le monde.
+router.post('/scripts', authMiddleware, requireRole('admin'), scriptsCreateLimiter, validate(scriptSchema), async (req: AuthRequest, res: Response) => {
   try {
     const b = req.body as z.infer<typeof scriptSchema>;
     const [row] = await db.insert(scripts).values({
@@ -114,7 +131,10 @@ router.post('/scripts', authMiddleware, requireRole('admin'), validate(scriptSch
   }
 });
 
-router.put('/scripts/:id', authMiddleware, requireRole('admin'), validate(scriptSchema.partial()), async (req: AuthRequest, res: Response) => {
+// Quota ciblé écriture (60 / 15 min, clé IP + admin) : deux fois le quota de
+// création car la retouche d'un texte existant est un geste normal de
+// rédaction (correctifs, remise en service via `active`).
+router.put('/scripts/:id', authMiddleware, requireRole('admin'), scriptsUpdateLimiter, validate(scriptSchema.partial()), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
@@ -177,6 +197,104 @@ router.get('/agenda', authMiddleware, async (req: AuthRequest, res: Response) =>
 
 // ---------- Devis partageables ----------
 
+// ---------------------------------------------------------------------------
+// Devis : règle d'ownership — la règle elle-même N'EST PAS ici.
+//
+// Elle vit dans `server/utils/ownership.ts` :
+// - `canWriteContact` (ownership.ts:129) — fonction pure, sans dépendance base ;
+// - `CONTACT_WRITE_REFUSALS` (ownership.ts:159) — code HTTP + message français ;
+// - `ContactOwnershipRow` / `ContactWriteBlock` — les types du refus.
+//
+// `loadQuoteContactAccess` plus bas reprend la forme canonique de
+// `loadContactAccess` (contactExtras.ts:76, `mode: 'read' | 'write'`) : la route
+// ne charge que la fiche, c'est `canWriteContact` qui décide.
+//
+// Ce que cette route ajoute par-dessus, et qui n'est PAS dans `ownership.ts` :
+// - l'admin voit tout (`isAdmin`, ownership.ts:19) ;
+// - le créateur du devis y accède toujours ;
+// - le deal est filtré sur `deals.assignedTo` : `ownership.ts` ne couvre que les
+//   prospects, ce test reste donc local.
+//
+// Voisines alignées sur la même source : `calls.ts:339`, `deals.ts:78`,
+// `referrals.ts:206`.
+// ---------------------------------------------------------------------------
+
+/**
+ * Même réglage que `contactExtras.ts:53` et `deals.ts:57` : la réservation de la
+ * file partagée (`assigned_to IS NULL` réservé à celui qui l'a déjà travaillé)
+ * est implémentée dans `canWriteContact` mais PAS appliquée ici, parce que le
+ * front avale ces refus. Le comportement d'avant — devis possible sur un prospect
+ * non assigné — est donc conservé à l'identique.
+ *
+ * À passer à `true`, il faudra charger `hasWorkedIt` comme le fait
+ * `loadContactAccess` (contactExtras.ts:86-102) : sans lui, on refuserait toute
+ * écriture sur la file partagée au lieu de la réserver à celui qui l'a travaillée.
+ */
+const ENFORCE_SHARED_QUEUE_WRITE = false;
+
+type QuoteContactAccess =
+  | { ok: true }
+  | { ok: false; error: 403 | 404 | 409; reason: ContactWriteBlock | null };
+
+/**
+ * Charge le prospect du devis et applique la règle du mode demandé.
+ *
+ * `mode: 'read'`  → visibilité seule : un rep voit les devis d'un prospect non
+ *                    assigné (c'est la file) mais pas ceux d'un collègue, et
+ *                    l'archivage NE ferme PAS la lecture — un archivé reste
+ *                    auditable par son assigné et par l'admin.
+ * `mode: 'write'` → la règle d'écriture : gel d'archive (409) et réservation de
+ *                    la file partagée, via `canWriteContact`.
+ *
+ * La fiche est chargée pour TOUT le monde, admin compris : il doit voir
+ * l'archivage, et un `contactId` inexistant doit répondre 404 plutôt que de
+ * laisser PostgreSQL rejeter l'INSERT (clé étrangère → 500).
+ */
+async function loadQuoteContactAccess(
+  req: AuthRequest,
+  id: number,
+  mode: 'read' | 'write',
+): Promise<QuoteContactAccess> {
+  const contact = (await db.select({
+    assignedTo: contacts.assignedTo,
+    // Lu, mais jamais testé par la version précédente : c'était le trou.
+    archivedAt: contacts.archivedAt,
+  }).from(contacts).where(eq(contacts.id, id)))[0];
+  if (!contact) return { ok: false, error: 404, reason: null };
+
+  const uid = req.user!.userId;
+  if (mode === 'read') {
+    // Règle de visibilité, pas d'écriture : un rep ne voit pas les devis d'un
+    // collègue ; `assigned_to IS NULL` reste la file ouverte à tous.
+    if (!isAdmin(req.user) && contact.assignedTo !== null && contact.assignedTo !== uid) {
+      return { ok: false, error: 403, reason: null };
+    }
+    return { ok: true };
+  }
+
+  const row: ContactOwnershipRow = { assignedTo: contact.assignedTo, archivedAt: contact.archivedAt };
+  const decision = canWriteContact(req.user, row);
+  if (decision.ok) return { ok: true };
+  if (decision.reason === 'shared_not_started' && !ENFORCE_SHARED_QUEUE_WRITE) return { ok: true };
+  return { ok: false, error: CONTACT_WRITE_REFUSALS[decision.reason].status, reason: decision.reason };
+}
+
+/**
+ * Refus de devis sur un prospect, dans le format canonique : code et message
+ * viennent de `CONTACT_WRITE_REFUSALS`, comme pour les notes, les RDV, les
+ * appels et les recommandations, sinon le front ne peut pas les traiter
+ * uniformément.
+ */
+function denyQuoteContact(res: Response, access: { error: 403 | 404 | 409; reason: ContactWriteBlock | null }): void {
+  if (access.reason) {
+    console.warn(`[field] écriture devis refusée (${access.reason}) — HTTP ${access.error}`);
+  }
+  const message = access.reason
+    ? CONTACT_WRITE_REFUSALS[access.reason].message
+    : access.error === 404 ? 'Prospect introuvable' : 'Accès interdit';
+  res.status(access.error).json({ error: message });
+}
+
 const quoteSchema = z.object({
   dealId: z.number().int().positive().optional().nullable(),
   contactId: z.number().int().positive().optional().nullable(),
@@ -192,6 +310,33 @@ router.post('/quotes', authMiddleware, validate(quoteSchema), async (req: AuthRe
       res.status(400).json({ error: 'dealId ou contactId requis' });
       return;
     }
+    // F2 — contrôle d'ownership AVANT l'insertion : sans lui, un rep forgerait un
+    // lien public sur le prospect d'un collègue (montant exposé, sans journal).
+    // Un lien de devis est une sous-ressource écrite SUR le prospect, comme une
+    // note ou un rendez-vous : c'est donc la règle d'écriture (`canWriteContact`),
+    // pas la simple visibilité.
+    if (b.contactId) {
+      const access = await loadQuoteContactAccess(req, b.contactId, 'write');
+      if (!access.ok) { denyQuoteContact(res, access); return; }
+    }
+    if (b.dealId) {
+      const deal = (await db.select({ contactId: deals.contactId, assignedTo: deals.assignedTo })
+        .from(deals).where(eq(deals.id, b.dealId)))[0];
+      if (!deal) {
+        res.status(404).json({ error: 'Affaire introuvable' });
+        return;
+      }
+      // Même test que sur le contact (`calls.ts`), appliqué au `deals.assignedTo` :
+      // un deal sans contact rattaché (assignedTo null) reste atteignable, sinon non.
+      if (!isAdmin(req.user) && deal.assignedTo !== null && deal.assignedTo !== req.user!.userId) {
+        res.status(403).json({ error: 'Accès interdit' });
+        return;
+      }
+      if (deal.contactId) {
+        const access = await loadQuoteContactAccess(req, deal.contactId, 'write');
+        if (!access.ok) { denyQuoteContact(res, access); return; }
+      }
+    }
     // Token opaque (24 octets) : rien d'énumérable dans l'URL du client.
     const token = randomBytes(24).toString('base64url');
     const [row] = await db.insert(quoteLinks).values({
@@ -203,6 +348,15 @@ router.post('/quotes', authMiddleware, validate(quoteSchema), async (req: AuthRe
       expiresAt: new Date(Date.now() + b.expiresInDays * 86_400_000),
       createdBy: req.user!.userId,
     }).returning();
+    // F2 — trace en audit. Le token n'y entre PAS : c'est le secret de la vue
+    // publique, un journal lisible ne doit pas pouvoir rejouer les liens clients.
+    await audit({
+      entity: 'quote_link',
+      entityId: row.id,
+      action: 'created',
+      actorUserId: req.user!.userId,
+      after: { dealId: row.dealId, contactId: row.contactId, label: row.label, amount: row.amount, expiresAt: row.expiresAt },
+    });
     res.status(201).json({ ...row, url: `/q/${row.token}` });
   } catch (error) {
     console.error('Quote create error:', error);
@@ -210,17 +364,41 @@ router.post('/quotes', authMiddleware, validate(quoteSchema), async (req: AuthRe
   }
 });
 
+/**
+ * Colonnes communes de la liste. Le `token` en est volontairement absent :
+ * il est le secret de la route publique `GET /api/q/:token`.
+ */
+const quoteListColumns = {
+  id: quoteLinks.id,
+  label: quoteLinks.label,
+  amount: quoteLinks.amount,
+  expiresAt: quoteLinks.expiresAt,
+  views: quoteLinks.views,
+  createdAt: quoteLinks.createdAt,
+  dealId: quoteLinks.dealId,
+  contactId: quoteLinks.contactId,
+};
+
 router.get('/quotes', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const rows = await db.select({
-      id: quoteLinks.id, token: quoteLinks.token, label: quoteLinks.label, amount: quoteLinks.amount,
-      expiresAt: quoteLinks.expiresAt, views: quoteLinks.views, createdAt: quoteLinks.createdAt,
-      businessName: contacts.businessName,
-    })
-      .from(quoteLinks)
-      .leftJoin(contacts, eq(contacts.id, quoteLinks.contactId))
-      .orderBy(desc(quoteLinks.createdAt))
-      .limit(100);
+    // F1 — la liste est filtrée, plus seulement limitée : un rep ne voit que SES
+    // devis (`created_by`), l'admin voit tout le parc.
+    // Le `token` ne sort que dans le cas admin — pour un rep, toutes les lignes
+    // remontées sont les siennes (le front affiche et copie le lien, cf.
+    // `src/pages/TerrainPage.tsx:215`). Il n'est jamais lu pour un devis
+    // qu'il n'a pas créé, donc il ne peut pas fuir vers la vue publique.
+    const rows = isAdmin(req.user)
+      ? await db.select({ ...quoteListColumns, token: quoteLinks.token, businessName: contacts.businessName })
+        .from(quoteLinks)
+        .leftJoin(contacts, eq(contacts.id, quoteLinks.contactId))
+        .orderBy(desc(quoteLinks.createdAt))
+        .limit(100)
+      : await db.select({ ...quoteListColumns, businessName: contacts.businessName })
+        .from(quoteLinks)
+        .leftJoin(contacts, eq(contacts.id, quoteLinks.contactId))
+        .where(eq(quoteLinks.createdBy, req.user!.userId))
+        .orderBy(desc(quoteLinks.createdAt))
+        .limit(100);
     res.json({ quotes: rows });
   } catch (error) {
     console.error('Quote list error:', error);
@@ -240,14 +418,24 @@ router.get('/q/:token', async (req: AuthRequest, res: Response) => {
       res.status(410).send('Ce devis a expiré. Demandez-en un nouveau.');
       return;
     }
-    // Journal de consultation + compteur.
-    await db.insert(quoteViews).values({ quoteId: row.id });
-    await db.update(quoteLinks).set({ views: Number(row.views ?? 0) + 1 }).where(eq(quoteLinks.id, row.id));
+    // F4 — anti-gonflement : une seule vue journalisée et comptée par jeton et
+    // par heure. Un lien renvoyé dans un groupe de messagerie peut être ouvert
+    // des centaines de fois : sans cette fenêtre, `quote_views` grossit à l'infini.
+    const [last] = await db.select({ viewedAt: quoteViews.viewedAt })
+      .from(quoteViews)
+      .where(eq(quoteViews.quoteId, row.id))
+      .orderBy(desc(quoteViews.viewedAt))
+      .limit(1);
+    const counted = !last?.viewedAt || Date.now() - new Date(last.viewedAt).getTime() >= 3_600_000;
+    if (counted) {
+      await db.insert(quoteViews).values({ quoteId: row.id });
+      await db.update(quoteLinks).set({ views: Number(row.views ?? 0) + 1 }).where(eq(quoteLinks.id, row.id));
+    }
     res.json({
       label: row.label,
       amount: row.amount,
       expiresAt: row.expiresAt,
-      views: Number(row.views ?? 0) + 1,
+      views: Number(row.views ?? 0) + (counted ? 1 : 0),
     });
   } catch (error) {
     console.error('Quote view error:', error);
@@ -255,12 +443,45 @@ router.get('/q/:token', async (req: AuthRequest, res: Response) => {
   }
 });
 
+/**
+ * F3 — le journal des consultations est privé : il n'est rendu qu'à l'admin,
+ * au créateur du devis, ou au rep dont le deal ou le prospect du devis est
+ * affecté.
+ *
+ * Côté prospect, c'est le mode `read` de `loadQuoteContactAccess` : la
+ * visibilité. La règle d'écriture de la création (gel d'archive, file partagée)
+ * ne s'applique pas ici — un archivé reste lisible par son assigné et par l'admin.
+ */
+async function loadReadableQuote(req: AuthRequest, id: number): Promise<
+  { ok: true } | { ok: false; error: 403 | 404 }
+> {
+  const quote = (await db.select({
+    dealId: quoteLinks.dealId, contactId: quoteLinks.contactId, createdBy: quoteLinks.createdBy,
+  }).from(quoteLinks).where(eq(quoteLinks.id, id)))[0];
+  if (!quote) return { ok: false, error: 404 };
+  if (isAdmin(req.user) || quote.createdBy === req.user!.userId) return { ok: true };
+  if (quote.dealId) {
+    const deal = (await db.select({ assignedTo: deals.assignedTo }).from(deals).where(eq(deals.id, quote.dealId)))[0];
+    if (deal && deal.assignedTo === req.user!.userId) return { ok: true };
+  }
+  if (quote.contactId) {
+    const access = await loadQuoteContactAccess(req, quote.contactId, 'read');
+    if (access.ok) return { ok: true };
+  }
+  return { ok: false, error: 403 };
+}
+
 /** Journal des consultations (admin / rep du deal). */
 router.get('/quotes/:id/views', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
       res.status(404).json({ error: 'Devis introuvable' });
+      return;
+    }
+    const access = await loadReadableQuote(req, id);
+    if (!access.ok) {
+      res.status(access.error).json({ error: access.error === 404 ? 'Devis introuvable' : 'Accès interdit' });
       return;
     }
     const rows = await db.select({ viewedAt: quoteViews.viewedAt })

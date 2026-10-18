@@ -1,42 +1,154 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, exists, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { contactNotes, contacts, meetings, repTargets, users } from '../db/schema.js';
+import { calls, contactNotes, contacts, meetings, repTargets, users } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
+import {
+  canWriteContact,
+  isAdmin,
+  CONTACT_WRITE_REFUSALS,
+  type ContactWriteBlock,
+} from '../utils/ownership.js';
 
 /**
  * P2 — sous-ressources du rep sur un prospect : rendez-vous et notes internes,
  * plus les objectifs mensuels (posés par l'admin).
  *
- * Même règle de visibilité que la fiche (`/:id`) : un rep voit les prospects
- * qui lui sont assignés ou non assignés ; jamais ceux d'un collègue.
+ * VISIBILITÉ (inchangée) : un rep voit les prospects qui lui sont assignés ou
+ * non assignés ; jamais ceux d'un collègue.
+ *
+ * ÉCRITURE (corrigée) : la visibilité ne vaut pas autorisation. Un prospect
+ * ARCHIVÉ n'est plus modifiable — ni par un rep, ni par l'admin, ni par son
+ * assigné : il est gelé jusqu'à restauration explicite. Un prospect NON ASSIGNÉ
+ * reste lisible par tous (c'est la file de prospects à traiter) mais son
+ * écriture est réservée à celui qui l'a déjà travaillé.
+ *
+ * La règle elle-même vit dans `utils/ownership.ts` (`canWriteContact`) : elle
+ * est partagée avec les autres routes qui rejouaient le même test en local
+ * (`calls.ts`, `deals.ts`, `referrals.ts`, `field.ts`) et le dégradaient.
  */
 const router = Router();
 
-type ContactVisibility =
-  | { ok: true; contact: { id: number; businessName: string; assignedTo: number | null } }
-  | { ok: false; error: 403 | 404 };
+/**
+ * Durcissement « écriture réservée sur la file partagée », livré mais NON
+ * appliqué par défaut.
+ *
+ * Pourquoi ne pas l'activer : `ContactDetailPage.tsx` avale l'erreur des deux
+ * appels concernés — `catch {}` avec le commentaire « le formulaire reste
+ * rempli pour réessayer » (lignes 124-145) — et `api.ts` ne remonte rien
+ * d'autre qu'une exception. Un refus y serait donc totalement muet : le rep
+ * saisit sa note, clique « Ajouter », et la saisie est perdue sans le moindre
+ * message. Activer ce drapeau avant que le front affiche le refus reviendrait
+ * à perdre des notes de terrain en silence — régression plus grave que le
+ * trou qu'il ferme.
+ *
+ * À passer à `true` le jour où le client affiche le 403 (toast sur
+ * `addNote` / `scheduleMeeting`), et non avant. La règle, elle, est déjà
+ * implémentée et testable : voir `canWriteContact` dans `utils/ownership.ts`.
+ */
+const ENFORCE_SHARED_QUEUE_WRITE = false;
 
-/** Renvoie le prospect si l'utilisateur a le droit de le voir, sinon le refus. */
-async function loadVisibleContact(req: AuthRequest, id: number): Promise<ContactVisibility> {
+type ContactAccess =
+  | {
+      ok: true;
+      contact: { id: number; businessName: string; assignedTo: number | null; archivedAt: Date | null };
+    }
+  | { ok: false; error: 403 | 404 | 409; reason: ContactWriteBlock | null };
+
+/**
+ * Charge le prospect et applique la règle correspondant au mode.
+ *
+ * `mode: 'read'`  → visibilité seule (l'archivage ne ferme pas la lecture :
+ *                    la fusion de doublons archive une fiche dont l'historique
+ *                    doit rester auditable).
+ * `mode: 'write'` → en plus le gel d'archive et la réservation de la file
+ *                    partagée, via `canWriteContact`.
+ *
+ * Un seul aller-retour : `archived_at` et la revendication sont Lus dans la
+ * même requête que la fiche. Les trois EXISTS sont indexés
+ * (idx_calls_contact, idx_contact_notes_contact, idx_meetings_contact) et la
+ * requête porte sur une clé primaire, donc le surcoût est négligeable.
+ */
+async function loadContactAccess(
+  req: AuthRequest,
+  id: number,
+  mode: 'read' | 'write',
+): Promise<ContactAccess> {
+  const uid = req.user!.userId;
+  // « J'ai déjà travaillé ce prospect » : une trace à mon nom, elle existe déjà
+  // ou elle est en train d'être écrite (premier rep arrivé sur la file).
+  // `or()` est typé « SQL | undefined » (signature variadique) alors qu'il rend
+  // toujours une SQL ici : le repli ci-dessous ne sert qu'au typage.
+  const workedByMe = or(
+    exists(
+      db.select({ one: sql`1` })
+        .from(calls)
+        .where(and(eq(calls.contactId, contacts.id), eq(calls.userId, uid))),
+    ),
+    exists(
+      db.select({ one: sql`1` })
+        .from(contactNotes)
+        .where(and(eq(contactNotes.contactId, contacts.id), eq(contactNotes.authorId, uid))),
+    ),
+    exists(
+      db.select({ one: sql`1` })
+        .from(meetings)
+        .where(and(eq(meetings.contactId, contacts.id), eq(meetings.userId, uid))),
+    ),
+  ) ?? sql`false`;
+
   const contact = (await db.select({
     id: contacts.id,
     businessName: contacts.businessName,
     assignedTo: contacts.assignedTo,
+    // Lu, mais jamais testé par l'ancienne version : c'est le trou.
+    archivedAt: contacts.archivedAt,
+    workedByMe,
   }).from(contacts).where(eq(contacts.id, id)))[0];
-  if (!contact) return { ok: false, error: 404 };
-  if (req.user!.role !== 'admin' && contact.assignedTo !== null && contact.assignedTo !== req.user!.userId) {
-    return { ok: false, error: 403 };
+
+  if (!contact) return { ok: false, error: 404, reason: null };
+
+  // Lecture : la règle de visibilité historique, celle de la fiche (`/:id`).
+  // Un rep ne voit pas les prospects d'un collègue.
+  if (!isAdmin(req.user) && contact.assignedTo !== null && contact.assignedTo !== uid) {
+    return { ok: false, error: 403, reason: null };
   }
-  return { ok: true, contact };
+
+  // `workedByMe` ne sert qu'à la décision d'écriture : il n'a aucun intérêt
+  // hors serveur, il ne sort donc jamais du chargeur.
+  const row = {
+    id: contact.id,
+    businessName: contact.businessName,
+    assignedTo: contact.assignedTo,
+    archivedAt: contact.archivedAt,
+  };
+
+  if (mode === 'read') {
+    return { ok: true, contact: row };
+  }
+
+  const decision = canWriteContact(req.user, row, { hasWorkedIt: Boolean(contact.workedByMe) });
+  if (!decision.ok && !(decision.reason === 'shared_not_started' && !ENFORCE_SHARED_QUEUE_WRITE)) {
+    return { ok: false, error: CONTACT_WRITE_REFUSALS[decision.reason].status, reason: decision.reason };
+  }
+
+  return { ok: true, contact: row };
 }
 
-function deny(res: Response, error: number) {
-  res.status(error).json({ error: error === 403 ? 'Accès interdit' : 'Prospect non trouvé' });
+function deny(res: Response, error: 403 | 404 | 409, reason: ContactWriteBlock | null = null) {
+  if (reason) {
+    // Le client avale le refus (`ContactDetailPage.tsx` : `catch {}`) : sans
+    // trace serveur, un refus d'écriture est indiagnosticable.
+    console.warn(`[contactExtras] écriture refusée (${reason}) — HTTP ${error}`);
+  }
+  const message = reason
+    ? CONTACT_WRITE_REFUSALS[reason].message
+    : error === 403 ? 'Accès interdit' : 'Prospect non trouvé';
+  res.status(error).json({ error: message });
   return;
 }
 
@@ -53,8 +165,9 @@ router.post('/contacts/:id/meetings', authMiddleware, validate(meetingSchema), a
   try {
     const id = parseId(req.params.id);
     if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
-    const visible = await loadVisibleContact(req, id);
-    if (!visible.ok) { deny(res, visible.error); return; }
+    // Écriture : gel d'archive + réservation de la file partagée.
+    const access = await loadContactAccess(req, id, 'write');
+    if (!access.ok) { deny(res, access.error, access.reason); return; }
 
     // Un jour seul (« 2026-03-04 ») devient 10 h : un RDV du matin, pas minuit.
     const at = new Date(req.body.at.length === 10 ? `${req.body.at}T10:00:00` : req.body.at);
@@ -74,7 +187,7 @@ router.post('/contacts/:id/meetings', authMiddleware, validate(meetingSchema), a
       req,
       kind: 'meeting.scheduled',
       contactIds: [id],
-      summary: `Rendez-vous planifié — « ${visible.contact.businessName} »`,
+      summary: `Rendez-vous planifié — « ${access.contact.businessName} »`,
       payload: { meetingId: meeting.id, at: at.toISOString(), mode: meeting.mode },
     });
     res.status(201).json(meeting);
@@ -88,8 +201,8 @@ router.get('/contacts/:id/meetings', authMiddleware, async (req: AuthRequest, re
   try {
     const id = parseId(req.params.id);
     if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
-    const visible = await loadVisibleContact(req, id);
-    if (!visible.ok) { deny(res, visible.error); return; }
+    const access = await loadContactAccess(req, id, 'read');
+    if (!access.ok) { deny(res, access.error, access.reason); return; }
     const rows = await db
       .select({
         id: meetings.id,
@@ -119,8 +232,8 @@ router.get('/contacts/:id/notes', authMiddleware, async (req: AuthRequest, res: 
   try {
     const id = parseId(req.params.id);
     if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
-    const visible = await loadVisibleContact(req, id);
-    if (!visible.ok) { deny(res, visible.error); return; }
+    const access = await loadContactAccess(req, id, 'read');
+    if (!access.ok) { deny(res, access.error, access.reason); return; }
     const rows = await db
       .select({
         id: contactNotes.id,
@@ -151,8 +264,9 @@ router.post('/contacts/:id/notes', authMiddleware, validate(noteSchema), async (
   try {
     const id = parseId(req.params.id);
     if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
-    const visible = await loadVisibleContact(req, id);
-    if (!visible.ok) { deny(res, visible.error); return; }
+    // Écriture : gel d'archive + réservation de la file partagée.
+    const access = await loadContactAccess(req, id, 'write');
+    if (!access.ok) { deny(res, access.error, access.reason); return; }
     const tags = (req.body.tags || [])
       .map((t: string) => String(t).trim().replace(/^#/, '').toLowerCase())
       .filter(Boolean)
@@ -167,7 +281,7 @@ router.post('/contacts/:id/notes', authMiddleware, validate(noteSchema), async (
       req,
       kind: 'note.added',
       contactIds: [id],
-      summary: `Note${tags.length ? ` #${tags[0]}` : ''} — « ${visible.contact.businessName} »`,
+      summary: `Note${tags.length ? ` #${tags[0]}` : ''} — « ${access.contact.businessName} »`,
       payload: { noteId: note.id, tags },
     });
     res.status(201).json(note);

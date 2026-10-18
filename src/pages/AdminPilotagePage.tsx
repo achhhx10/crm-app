@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
+import { useToast } from '../components/ui/toast';
 import { api } from '../lib/api';
 import { STAGES } from '../lib/utils';
 
@@ -371,6 +372,9 @@ function ComplianceTab() {
   const [preview, setPreview] = useState<{ events: number; audit: number; eventsDays: number; auditDays: number } | null>(null);
   const [auditRows, setAuditRows] = useState<Awaited<ReturnType<typeof api.auditLog>>['audit']>([]);
   const [busy, setBusy] = useState(false);
+  const { toast } = useToast();
+  const [exporting, setExporting] = useState<'optouts' | 'audit' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -387,6 +391,27 @@ function ComplianceTab() {
     try { await api.retentionPurge({ confirm: true }); await load(); } finally { setBusy(false); }
   };
 
+  // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
+  const runExport = async (kind: 'optouts' | 'audit') => {
+    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l\'audit';
+    setExporting(kind);
+    setExportError(null);
+    try {
+      const { filename } = kind === 'optouts'
+        ? await api.exportOptoutsCsv()
+        : await api.exportAuditCsv();
+      toast(`${label} téléchargé (${filename})`, 'success');
+    } catch (err) {
+      const msg = err instanceof TypeError
+        ? 'Connexion à l\'API impossible. Vérifiez votre accès réseau.'
+        : `${label} impossible : ${err instanceof Error ? err.message : 'erreur inconnue'}`;
+      setExportError(msg);
+      toast(msg, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -396,15 +421,30 @@ function ComplianceTab() {
               <Download className="h-4 w-4 text-primary" aria-hidden="true" />
               Preuves d&apos;opt-out (LOPD)
             </CardTitle>
-            <CardDescription>Export CSV : motif et date pour chaque prospect having refused contact.</CardDescription>
+            <CardDescription>Export CSV : motif et date pour chaque prospect ayant refusé le contact.</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => window.open('/api/admin/compliance/optouts.csv', '_blank')}>
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" /> Opt-outs.csv
+            <Button
+              variant="outline"
+              onClick={() => void runExport('optouts')}
+              disabled={exporting !== null}
+              aria-busy={exporting === 'optouts'}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              {exporting === 'optouts' ? 'Export…' : 'Opt-outs.csv'}
             </Button>
-            <Button variant="outline" onClick={() => window.open('/api/admin/audit.csv', '_blank')}>
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" /> Audit.csv
+            <Button
+              variant="outline"
+              onClick={() => void runExport('audit')}
+              disabled={exporting !== null}
+              aria-busy={exporting === 'audit'}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              {exporting === 'audit' ? 'Export…' : 'Audit.csv'}
             </Button>
+            {exportError && (
+              <p role="alert" className="w-full text-sm text-destructive">{exportError}</p>
+            )}
           </CardContent>
         </Card>
 

@@ -64,7 +64,11 @@ function searchCondition(search: string) {
 
   const digits = digitsOnly(search);
   if (digits.length >= 4) {
-    textMatches.push(sql`${digitsPhone} LIKE ${'%' + digits} '%'} ESCAPE '\\'`);
+    // The whole LIKE pattern must be ONE bound parameter. A literal '%}' left
+    // after the interpolation emitted "LIKE $n '%' } ESCAPE ...", i.e. a LIKE
+    // with two operands: PostgreSQL rejected it with 42601 and the route threw
+    // a 500 on every phone search (the most common search in a CRM).
+    textMatches.push(sql`${digitsPhone} LIKE ${`%${digits}%`} ESCAPE '\\'`);
     // National significant number: search "22312345" against "+41221234567".
     if (digits.length >= 6) {
       textMatches.push(sql`right(${digitsPhone}, ${digits.length}) = ${digits}`);
@@ -327,8 +331,14 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
 
 router.get('/activities', authMiddleware, async (_req, res) => {
   try {
+    // Même défaut que /cities : la table entière partait en clair pour produire
+    // une liste de quelques centaines d'activités, puis était dédupliquée en
+    // JavaScript avec Array#indexOf, soit une complexité carrée qui bloquait
+    // l'event loop pendant des dizaines de secondes. La déduplication se fait
+    // donc en SQL (DISTINCT) : le filtre mémoire ne porte plus que sur un
+    // résultat déjà distinct, donc linéaire.
     const rows = await db
-      .select({ activity: contacts.activity })
+      .selectDistinct({ activity: contacts.activity })
       .from(contacts)
       .where(sql`${contacts.activity} IS NOT NULL AND ${contacts.activity} != ''`);
     const activities = rows
@@ -344,8 +354,13 @@ router.get('/activities', authMiddleware, async (_req, res) => {
 
 router.get('/cities', authMiddleware, async (_req, res) => {
   try {
+    // Deduplication happens in SQL. The table holds tens of thousands of rows
+    // for barely 1 500 distinct cities: shipping them all over the wire and
+    // then filtering with Array#indexOf was quadratic and blocked the event
+    // loop for tens of seconds, which blew the 20 s gate timeout half the time.
+    // DISTINCT returns each city once, so the in-memory pass is now linear.
     const rows = await db
-      .select({ city: contacts.city })
+      .selectDistinct({ city: contacts.city })
       .from(contacts)
       .where(sql`${contacts.city} IS NOT NULL AND ${contacts.city} != ''`);
     const cities = rows

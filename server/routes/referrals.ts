@@ -7,6 +7,11 @@ import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
 import { emitEvent } from '../utils/events.js';
+import {
+  canWriteContact,
+  CONTACT_WRITE_REFUSALS,
+  type ContactWriteBlock,
+} from '../utils/ownership.js';
 
 const referralSchema = z.object({
   sourceContactId: z.number().int().positive(),
@@ -40,6 +45,22 @@ function isAdmin(req: AuthRequest): boolean {
 }
 
 const REFERRAL_UPDATE_FIELDS = ['status', 'referredName', 'referredPhone', 'referredEmail', 'referredContactId'];
+
+/**
+ * Refus d'écriture sur le prospect, dans le format canonique.
+ *
+ * Code et message viennent de `CONTACT_WRITE_REFUSALS` : le refus doit être
+ * identique quelle que soit la sous-ressource écrite (note, RDV, appel,
+ * recommandation), sinon le front ne peut ni le traiter uniformément ni le
+ * distinguer d'une panne.
+ */
+function denyWrite(res: Response, reason: ContactWriteBlock): void {
+  const refusal = CONTACT_WRITE_REFUSALS[reason];
+  // Le client avale l'erreur de plusieurs écritures (`catch {}`) : sans trace
+  // serveur, un refus est indiagnosticable.
+  console.warn(`[referrals] écriture refusée (${reason}) — HTTP ${refusal.status}`);
+  res.status(refusal.status).json({ error: refusal.message });
+}
 
 async function userContactIds(userId: number): Promise<number[]> {
   const rows = await db.select({ id: contacts.id }).from(contacts)
@@ -84,6 +105,11 @@ router.get('/contact/:contactId', authMiddleware, async (req: AuthRequest, res: 
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
+    // LECTURE, pas écriture : c'est bien la règle de visibilité — un rep ne voit
+    // pas les recommandations d'un collègue, et l'archivage ne ferme PAS la
+    // lecture (la fusion de doublons archive une fiche dont l'historique doit
+    // rester auditable). Le gel d'archive concerne les écritures, plus bas :
+    // voir `canWriteContact` dans `utils/ownership.ts`.
     if (!isAdmin(req)) {
       const contact = (await db.select().from(contacts).where(eq(contacts.id, contactId)))[0];
       if (!contact || (contact.assignedTo !== null && contact.assignedTo !== req.user!.userId)) {
@@ -144,12 +170,48 @@ router.post('/', authMiddleware, validate(referralSchema), async (req: AuthReque
       return;
     }
 
-    if (!isAdmin(req)) {
-      const contact = (await db.select().from(contacts).where(eq(contacts.id, Number(sourceContactId))))[0];
-      if (!contact || (contact.assignedTo !== null && contact.assignedTo !== req.user!.userId)) {
-        res.status(403).json({ error: 'Accès interdit' });
-        return;
-      }
+    // --- Contrôle d'accès, à l'entrée --------------------------------------
+    //
+    // La règle N'EST PAS rejouée ici : elle est dans `canWriteContact`
+    // (`utils/ownership.ts`), celle qu'appliquent déjà les notes internes et les
+    // rendez-vous. L'ancien test local ne regardait que `assigned_to`, si bien
+    // qu'une recommandation pouvait être enregistrée sur un prospect ARCHIVÉ —
+    // la même écriture sur une note est refusée en 409, sur une recommandation
+    // elle passait en 200. Le prospect gelé réapparaissait ainsi dans
+    // l'historique et les statistiques, et l'application se comportait
+    // différemment selon le type d'écriture.
+    //
+    // La fiche est chargée pour TOUT le monde, admin compris : il doit voir
+    // l'archivage, et un `sourceContactId` inexistant doit répondre 404 plutôt
+    // que de laisser PostgreSQL rejeter l'INSERT (clé étrangère → 500).
+    //
+    // Le gel d'archive n'a pas d'exception admin, c'est le choix explicite de
+    // `canWriteContact` et le seul qui rende « archivé = gelé » vrai : l'admin
+    // reste libre partout ailleurs, et le contre-passement est
+    // `POST /api/contacts/:id/restore`.
+    const contact = (await db
+      .select({
+        id: contacts.id,
+        assignedTo: contacts.assignedTo,
+        // Lu, mais jamais testé par l'ancienne version : c'était le trou.
+        archivedAt: contacts.archivedAt,
+      })
+      .from(contacts)
+      .where(eq(contacts.id, Number(sourceContactId))))[0];
+    if (!contact) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+
+    const decision = canWriteContact(req.user, contact);
+    // `shared_not_started` n'est pas appliqué, comme partout ailleurs : la
+    // réservation de la file partagée attend que le front affiche le refus
+    // (drapeau ENFORCE_SHARED_QUEUE_WRITE, contactExtras.ts). Le comportement
+    // d'avant — recommandation possible sur un prospect non assigné, qui est la
+    // file de prospects à traiter — est donc conservé à l'identique.
+    if (!decision.ok && decision.reason !== 'shared_not_started') {
+      denyWrite(res, decision.reason);
+      return;
     }
 
     const [referral] = await db.insert(referrals).values({
@@ -186,12 +248,34 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
       return;
     }
 
-    if (!isAdmin(req)) {
-      const contact = existing.sourceContactId == null
-        ? undefined
-        : (await db.select().from(contacts).where(eq(contacts.id, existing.sourceContactId)))[0];
-      if (!contact || (contact.assignedTo !== null && contact.assignedTo !== req.user!.userId)) {
-        res.status(403).json({ error: 'Accès interdit' });
+    // Le prospect SOURCE est chargé pour tout le monde, admin compris : c'est
+    // lui qui est archivé ou non, et lui seul — le gel d'archive doit rendre
+    // toute écriture impossible, pas seulement celle des reps. Même règle que
+    // pour les notes, les RDV et les appels : `canWriteContact`
+    // (`utils/ownership.ts`).
+    const source = existing.sourceContactId == null
+      ? undefined
+      : (await db
+          .select({ assignedTo: contacts.assignedTo, archivedAt: contacts.archivedAt })
+          .from(contacts).where(eq(contacts.id, existing.sourceContactId)))[0];
+
+    // Comportement d'avant, conservé tel quel : recommandation sans prospect
+    // source, ou prospect d'un collègue → 403 pour un rep (l'admin n'a jamais
+    // été soumis à ce test et le reste).
+    if (!isAdmin(req)
+      && (!source || (source.assignedTo !== null && source.assignedTo !== req.user!.userId))) {
+      res.status(403).json({ error: 'Accès interdit' });
+      return;
+    }
+
+    if (source) {
+      const decision = canWriteContact(req.user, source);
+      // `shared_not_started` reste ouvert : la réservation de la file partagée
+      // n'est pas appliquée (drapeau ENFORCE_SHARED_QUEUE_WRITE,
+      // contactExtras.ts) et le prospect non assigné était modifiable avant ce
+      // correctif.
+      if (!decision.ok && decision.reason !== 'shared_not_started') {
+        denyWrite(res, decision.reason);
         return;
       }
     }

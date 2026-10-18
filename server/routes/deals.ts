@@ -8,6 +8,12 @@ import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
 import { emitEvent } from '../utils/events.js';
+import {
+  canWriteContact,
+  CONTACT_WRITE_REFUSALS,
+  type ContactOwnershipRow,
+  type ContactWriteBlock,
+} from '../utils/ownership.js';
 
 const dealSchema = z.object({
   contactId: z.number().int().positive(),
@@ -25,6 +31,56 @@ function isAdmin(req: AuthRequest): boolean {
 }
 
 const DEAL_UPDATE_FIELDS = ['contactId', 'amount', 'siteType', 'status'];
+
+// ---------------------------------------------------------------------------
+// ÉCRITURE : un deal s'écrit SUR un prospect, donc la règle d'ownership des
+// sous-ressources s'applique. Elle vit dans `utils/ownership.ts`
+// (`canWriteContact`) ; cette route la rejouait en local et la dégradait :
+// `db.select()` ramenait bien `archived_at`, mais aucun test ne le regardait.
+// Un deal pouvait donc être créé ou modifié sur un prospect archivé, alors que
+// la MÊME écriture sur une note interne ou un rendez-vous était refusée en 409
+// (`contactExtras.ts`). Même opération, deux verdicts selon le type d'écriture :
+// c'est le défaut corrigé ici.
+//
+// Les refus sont repris tels quels de `CONTACT_WRITE_REFUSALS` (409 pour un
+// prospect archivé, 403 sinon) au lieu d'être réinventés route par route.
+// ---------------------------------------------------------------------------
+
+/**
+ * Même réglage que `contactExtras.ts` : la réservation de la file partagée
+ * (`assigned_to IS NULL` réservé à celui qui l'a déjà travaillé) est
+ * implémentée dans `canWriteContact` mais PAS appliquée ici, parce que le
+ * client avale ces refus. La création de deal sur un prospect non attribué
+ * reste donc ouverte à tous les rep, comme elle l'est déjà — ce qui était le
+ * comportement d'avant ce correctif, à une exception près : le gel d'archive.
+ */
+const ENFORCE_SHARED_QUEUE_WRITE = false;
+
+/** Colonnes minimales d'un prospect pour trancher une écriture de deal. */
+async function loadDealContact(contactId: number): Promise<ContactOwnershipRow | null> {
+  const row = (await db.select({
+    assignedTo: contacts.assignedTo,
+    // Lu, mais jamais testé par la version précédente : c'était le trou.
+    archivedAt: contacts.archivedAt,
+  }).from(contacts).where(eq(contacts.id, contactId)))[0];
+  return row ?? null;
+}
+
+function denyDealWrite(res: Response, reason: ContactWriteBlock): void {
+  const refusal = CONTACT_WRITE_REFUSALS[reason];
+  // Trace serveur : sans elle, un refus d'écriture est indiagnosticable.
+  console.warn(`[deals] écriture refusée (${reason}) — HTTP ${refusal.status}`);
+  res.status(refusal.status).json({ error: refusal.message });
+}
+
+/** Renvoie `false` après avoir répondu si l'appelant ne peut pas écrire ici. */
+function allowDealWrite(req: AuthRequest, contact: ContactOwnershipRow, res: Response): boolean {
+  const decision = canWriteContact(req.user, contact);
+  if (decision.ok) return true;
+  if (decision.reason === 'shared_not_started' && !ENFORCE_SHARED_QUEUE_WRITE) return true;
+  denyDealWrite(res, decision.reason);
+  return false;
+}
 
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
@@ -126,6 +182,30 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
       return;
     }
 
+    // Un deal ne peut être créé que sur un prospect visible par l'appelant
+    // (assigned_to à lui ou non attribué) ; l'admin voit tout.
+    // Sans ce contrôle, un commercial peut créer un devis sur le prospect d'un
+    // collègue : le deal est crédité à lui (assigned_to) et le prévisionnel de
+    // la direction (quality.ts, GROUP BY d.assigned_to) lui attribue la vente
+    // d'un prospect qu'il ne possède pas. Même règle que calls.ts:256-262.
+    //
+    // La décision est désormais déléguée à `canWriteContact` au lieu d'être
+    // rejouée en local : le test d'avant ne regardait pas `archived_at`, donc un
+    // deal pouvait être créé sur un prospect archivé, alors que la même écriture
+    // sur une note ou un RDV y était refusée en 409. Le gel d'archive est
+    // désormais appliqué ici comme partout ailleurs, admin compris.
+    //
+    // Le périmètre couvert est sinon STRICTEMENT celui d'avant : assigné à moi
+    // ou non attribué = autorisé ; assigné à un collègue = 403 ; admin =
+    // autorisé (hors archivé). Seule l'archive change le verdict, et un
+    // prospect inexistant passe de « 500 sur violation de clé étrangère » à 403.
+    const contact = await loadDealContact(Number(contactId));
+    if (!contact) {
+      res.status(403).json({ error: 'Accès interdit' });
+      return;
+    }
+    if (!allowDealWrite(req, contact, res)) return;
+
     const [deal] = await db.insert(deals).values({
       contactId: Number(contactId),
       amount: amount ?? null,
@@ -171,6 +251,43 @@ router.put('/:id', authMiddleware, validate(dealUpdateSchema), async (req: AuthR
     const updates: Record<string, any> = {};
     for (const f of DEAL_UPDATE_FIELDS) {
       if (f in req.body) updates[f] = req.body[f];
+    }
+
+    // Cible de l'écriture : le prospect sur lequel le deal va se retrouver.
+    //
+    // `contactId` fait partie de DEAL_UPDATE_FIELDS et la boucle ci-dessus le
+    // recopie tel quel. Or le seul contrôle de la route portait sur
+    // `existing.assignedTo`, c'est-à-dire sur le DEAL, jamais sur le
+    // `contactId` NOUVEAU : un rep pouvait donc déplacer son deal vers le
+    // prospect d'un collègue. `assigned_to` ne bouge pas (ce n'est pas un vol
+    // de chiffre d'affaires direct), mais le deal apparaissait sur la fiche de
+    // l'autre et le prévisionnel de la direction (quality.ts) le pondérait avec
+    // le stage de ce prospect d'autrui — une fausse attribution commerciale.
+    const moves = updates.contactId !== undefined;
+    const targetContactId = moves ? Number(updates.contactId) : existing.contactId ?? null;
+
+    if (targetContactId !== null && Number.isInteger(targetContactId)) {
+      const target = await loadDealContact(targetContactId);
+      if (!target) {
+        // On n'écrit pas un deal dans le vide : l'UPDATE aurait levé une
+        // violation de clé étrangère, respondue en 500.
+        res.status(404).json({ error: 'Prospect non trouvé' });
+        return;
+      }
+      if (moves) {
+        // Ownership complet, sur la NOUVELLE cible — y compris le gel d'archive.
+        if (!allowDealWrite(req, target, res)) return;
+      } else if (target.archivedAt) {
+        // Le deal ne change pas de prospect : on n'exige donc PAS la propriété
+        // de la fiche (un deal survit à un transfert de prospect, et exiger la
+        // propriété ici verrouillerait des deals que l'appelant possède déjà).
+        // Seul le gel d'archive s'applique : toute écriture sur un prospect
+        // archivé est refusée, y compris pour l'admin, comme sur une note ou
+        // un RDV. Avant ce correctif, un PUT sur un deal de prospect archivé
+        // passait.
+        denyDealWrite(res, 'archived');
+        return;
+      }
     }
 
     if (updates.status === 'signe' && existing.status !== 'signe') {

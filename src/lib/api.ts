@@ -108,6 +108,70 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** Date du jour au format fichier : opt-outs_2026-10-18.csv */
+function fileDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Nom de fichier annoncé par Content-Disposition (gère filename* et filename). */
+function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(header);
+  if (star) {
+    try {
+      return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // Encodage invalide : on tente le format simple.
+    }
+  }
+  const simple = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
+  const name = (simple?.[1] ?? simple?.[2] ?? '').trim();
+  return name || null;
+}
+
+/**
+ * Télécharge un fichier protégé par le jeton (export CSV).
+ * window.open() n'envoie ni en-tête Authorization ni VITE_API_URL : d'où le fetch + blob.
+ */
+async function downloadProtected(path: string, fallbackName: string): Promise<{ filename: string; size: number }> {
+  await refreshTokenIfNeeded();
+  const token = getToken();
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (res.status === 401) {
+    localStorage.removeItem('crm_token');
+    localStorage.removeItem('crm_user');
+    window.location.href = '/login';
+    throw new Error('Session expirée, veuillez vous reconnecter.');
+  }
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error || (res.status === 403 ? 'Accès refusé.' : `Erreur serveur (${res.status}).`));
+  }
+  // Un /api codé en dur côté front renvoie index.html : on le détecte ici.
+  const type = res.headers.get('Content-Type') || '';
+  if (type.includes('text/html')) {
+    throw new Error("Réponse inattendue : l'API n'a pas été atteinte (VITE_API_URL absent ?).");
+  }
+
+  const blob = await res.blob();
+  if (blob.size === 0) throw new Error('Fichier exporté vide.');
+
+  const filename = filenameFromDisposition(res.headers.get('Content-Disposition')) || fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Libéré après le clic : sinon le blob fuit en mémoire à chaque export.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { filename, size: blob.size };
+}
+
 export const api = {
   // ---- Terrain (P5) ----
   /** Charge utile compacte pour l'usage hors-ligne (1 requête groupée). */
@@ -196,6 +260,12 @@ export const api = {
     request<{ eventsDeleted: number; auditDeleted: number }>('/admin/retention/purge', {
       method: 'POST', body: JSON.stringify(body),
     }),
+  /** Preuves d'opt-out RGPD (LOPD) — télécharge le CSV, renvoie son nom de fichier. */
+  exportOptoutsCsv: () =>
+    downloadProtected('/admin/compliance/optouts.csv', `opt-outs_${fileDate()}.csv`),
+  /** Journal d'audit complet — télécharge le CSV, renvoie son nom de fichier. */
+  exportAuditCsv: () =>
+    downloadProtected('/admin/audit.csv', `audit_${fileDate()}.csv`),
 
   // ---- Boucle de communication (P3) ----
   requests: (status = 'open') =>

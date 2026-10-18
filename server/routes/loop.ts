@@ -7,6 +7,7 @@ import {
   notifications, repTargets, users,
 } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
+import { digestSendLimiter } from '../middleware/rateLimit.js';
 import { validate } from '../middleware/validate.js';
 import { emitEvent, notify } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
@@ -352,7 +353,11 @@ router.post('/admin/digest/preview', authMiddleware, requireRole('admin'), async
   }
 });
 
-router.post('/admin/digest/send', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+// Quota ciblé (10 / 15 min, clé IP + admin) : cette route adresse un e-mail à
+// TOUS les reps. C'est l'action la plus visible et la plus facile à rejouer de
+// toute la boucle ; le plafond bloque la boucle (double-clic, script) sans
+// gêner l'usage réel, qui est d'envoier le digest une fois par jour.
+router.post('/admin/digest/send', authMiddleware, requireRole('admin'), digestSendLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const result = await queueDigest(req.user!.userId);
     res.json(result);
