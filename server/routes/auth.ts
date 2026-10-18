@@ -1,14 +1,98 @@
 import { Router, Response } from 'express';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
-import { eq, and, ne } from 'drizzle-orm';
+import { eq, and, ne, isNull, isNotNull } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { streamTokenLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
+import { audit } from '../utils/audit.js';
 
 const router = Router();
+
+// ---------------------------------------------------------------------------
+// INVARIANTS « DÉSACTIVATION DE COMPTE »
+// Partagés par /login, /stream-token, /me, /users/:id/disable et /refresh.
+// ---------------------------------------------------------------------------
+
+/**
+ * Message unique de rejet. Volontairement 401 et non 403 : front comme mobile
+ * vident leur session et redirigent vers /login sur TOUT 401
+ * (src/lib/api.ts et mobile/src/lib/api.ts), donc un 403 laisserait un rep
+ * désactivé « connecté » avec un écran mort devant lui.
+ */
+const ACCOUNT_DISABLED_ERROR = 'Compte désactivé. Contactez votre administrateur.';
+
+/** Type de la transaction Drizzle. Un helper qui reçoit le `tx` NE DOIT PAS
+ *  rappeler `db.` : il ouvrirait une autre connexion du pool, hors transaction,
+ *  et les verrous posés ici ne seraient pas tenus. */
+type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Ce qu'on expose d'un compte : jamais le hash du mot de passe. */
+function accountSnapshot(user: {
+  id: number; name: string; email: string; role: string; disabledAt: Date | null;
+}) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    disabledAt: user.disabledAt,
+  };
+}
+
+/**
+ * Nombre d'administrateurs ACTIFS, lu SOUS VERROU de lignes.
+ *
+ * `FOR UPDATE` sur les lignes `role='admin' AND disabled_at IS NULL` : deux
+ * désactivations concurrentes se sérialisent sur ces lignes, et la seconde
+ * relit le prédicat APRÈS avoir obtenu le verrou — en READ COMMITTED,
+ * PostgreSQL réévalue la ligne qu'elle s'apprête à verrouiller. Sans ça, deux
+ * admins désactivés « en même temps » passent tous les deux le test `count > 1`
+ * et le CRM se retrouve avec ZÉRO administrateur : plus personne ne peut se
+ * connecter pour piloter, et plus aucun moyen de revenir en arrière depuis
+ * l'interface. Le verrou doit être tenu par la transaction qui APPLIQUE le
+ * changement (cf. handleDisable), sinon il est relâché avant l'écriture.
+ */
+async function lockActiveAdminCount(tx: DbTx): Promise<number> {
+  const admins = await tx.select({ id: users.id }).from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)))
+    .for('update');
+  return admins.length;
+}
+
+/**
+ * Coupe la session d'un compte désactivé (ou disparu) à partir d'un jeton déjà
+ * vérifié par `authMiddleware`. Renvoie `true` si la requête a été répondue.
+ *
+ * POURQUOI C'EST ICI ET PAS DANS LE MIDDLEWARE : `authMiddleware` valide la
+ * SIGNATURE du jeton et n'interroge jamais la base ; un jeton déjà délivré
+ * reste donc accepté jusqu'à son expiration (7 jours sur cette API). Chaque
+ * route d'authentification repasse par ici, ce qui ferme la session côté client
+ * (front comme mobile réagissent à un 401 en purgeant le jeton local et en
+ * renvoyant vers /login). Le filet COMPLET — toutes les routes, pas seulement
+ * /api/auth — se pose dans `server/middleware/auth.ts`, qui n'appartient pas à
+ * cette correction :
+ *   SELECT 1 FROM users
+ *    WHERE id = $1 AND (disabled_at IS NULL OR disabled_at <= to_timestamp($2))
+ * où $2 est le claim `iat` du jeton : un jeton émis AVANT la désactivation est
+ * alors refusé sans attendre son expiration, et il ne faut ni nouvelle colonne
+ * ni modification de utils/jwt.ts (jsonwebtoken pose `iat` tout seul).
+ */
+async function endsDisabledSession(userId: number, res: Response): Promise<boolean> {
+  const account = (await db.select({ disabledAt: users.disabledAt }).from(users)
+    .where(eq(users.id, userId)))[0];
+  if (!account) {
+    res.status(401).json({ error: 'Utilisateur non trouvé' });
+    return true;
+  }
+  if (account.disabledAt) {
+    res.status(401).json({ error: ACCOUNT_DISABLED_ERROR });
+    return true;
+  }
+  return false;
+}
 
 router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
@@ -25,9 +109,16 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const existing = (await db.select().from(users).where(eq(users.email, normalizedEmail)))[0];
+    const existing = (await db.select({ disabledAt: users.disabledAt }).from(users).where(eq(users.email, normalizedEmail)))[0];
     if (existing) {
-      res.status(400).json({ error: 'Cet email est déjà utilisé' });
+      // Un rep désactivé garde son email : c'est son identité de connexion. Le
+      // dire évite qu'un admin recrée le compte en doublon et rompe le lien
+      // entre l'utilisateur et l'historique qui lui reste rattaché.
+      res.status(400).json({
+        error: existing.disabledAt
+          ? 'Cet email appartient à un compte désactivé : réactivez-le au lieu de le recréer'
+          : 'Cet email est déjà utilisé',
+      });
       return;
     }
 
@@ -70,6 +161,16 @@ router.post('/login', async (req, res) => {
       return;
     }
 
+    // Testé APRÈS le mot de passe, jamais avant : répondre « compte désactivé »
+    // dès la simple saisie d'un email transformerait ce formulaire en oracle
+    // d'existence de compte. Ici le demandeur a déjà prouvé qu'il en est le
+    // titulaire. 403 et non 401 : à ce stade il n'y a pas de session à couper,
+    // et le client ne fait rien de spécial d'un 401 sur /login.
+    if (user.disabledAt) {
+      res.status(403).json({ error: ACCOUNT_DISABLED_ERROR });
+      return;
+    }
+
     const token = generateToken({
       userId: user.id,
       email: user.email,
@@ -95,6 +196,12 @@ router.post('/login', async (req, res) => {
 // renouvelable en boucle), pas celui de son IP de sortie.
 router.post('/stream-token', authMiddleware, streamTokenLimiter, async (req: AuthRequest, res: Response) => {
   try {
+    // Le jeton de flux est rejoué toutes les 8 min par un client qui garde son
+    // onglet ouvert : sans cette revalidation, un rep désactivé conserverait son
+    // « temps réel » jusqu'à la fin du flux en cours (10 min) puis pourrait le
+    // renouveler indéfiniment. Coût : une lecture d'index par renouvellement.
+    if (await endsDisabledSession(req.user!.userId, res)) return;
+
     const token = generateStreamToken({
       userId: req.user!.userId,
       email: req.user!.email,
@@ -108,6 +215,12 @@ router.post('/stream-token', authMiddleware, streamTokenLimiter, async (req: Aut
 
 router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
+    // Point de rendez-vous de la session : c'est ici que le client constate son
+    // état. Un 401 purge son stockage et le renvoie vers /login — donc un rep
+    // désactivé perd sa session dès le prochain chargement de l'app, pas au
+    // bout de 7 jours.
+    if (await endsDisabledSession(req.user!.userId, res)) return;
+
     const user = (await db.select().from(users).where(eq(users.id, req.user!.userId)))[0];
     if (!user) {
       res.status(404).json({ error: 'Utilisateur non trouvé' });
@@ -121,7 +234,13 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
 
 router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => {
   try {
-    const allUsers = await db.select({ id: users.id, name: users.name, email: users.email, role: users.role }).from(users);
+    // Les comptes désactivés RESTENT listés : c'est la seule façon pour l'admin
+    // de les voir, de comprendre pourquoi un rep a disparu des écrans et de les
+    // réactiver. `disabledAt` est donc exposé (le front affiche déjà le reste de
+    // la ligne telle quelle — champ ignoré s'il n'est pas lu).
+    const allUsers = await db.select({
+      id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    }).from(users);
     res.json(allUsers);
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
@@ -134,6 +253,8 @@ router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => 
 // flow to handle a change of ownership.
 router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
+    if (await endsDisabledSession(req.user!.userId, res)) return;
+
     const me = (await db.select().from(users).where(eq(users.id, req.user!.userId)))[0];
     if (!me) {
       res.status(401).json({ error: 'Utilisateur non trouvé' });
@@ -178,24 +299,209 @@ router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.delete('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+/**
+ * DÉSACTIVATION — la suppression physique n'existe plus.
+ *
+ * Décision client : un rep qui part ne disparaît pas de l'historique. Il garde
+ * ses appels, ses notes, ses rendez-vous, ses passages de stade, ses objectifs,
+ * et son portefeuille reste rattaché à LUI — c'est ce qui rend l'historique
+ * consultable par l'admin au moment où il compte le plus (litige, contrôle,
+ * audit). C'est exactement ce que le `db.delete(users)` d'avant détruisait :
+ * CASCADE sur brief_acks / notifications / rep_presence / rep_targets / alerts,
+ * SET NULL sur tous les auteurs, portefeuilles renvoyés à la file partagée.
+ *
+ * DEUX ROUTES, ET POURQUOI — un DELETE qui ne supprime plus est un piège :
+ *   - pour le lecteur : DELETE annonce une disparition et n'en produit aucune ;
+ *     le prochain qui relit ce fichier peut se croire autorisé à remettre un
+ *     `db.delete(users)` « comme avant » ;
+ *   - pour l'appelant : le mobile (mobile/src/lib/api.ts:64) et le front
+ *     (src/lib/api.ts:380) appellent DÉJÀ cette route et lisent la réponse
+ *     comme un succès. La changer casse deux clients que cette correction ne
+ *     possède pas.
+ * On tranche donc dans les deux sens : `POST /users/:id/disable` est la route
+ * explicite, et `DELETE /users/:id` reste, dépréciée, en surcharge de
+ * compatibilité qui délègue à la même implémentation en annonçant sa
+ * dépréciation (RFC 8594) — les appels existants ne cassent pas, et les
+ * nouveaux appels n'ont plus à deviner la sémantique du verbe.
+ */
+async function handleDisable(req: AuthRequest, res: Response, id: number): Promise<void> {
+  const actorId = req.user!.userId;
+
+  // Garde-fou n°1 — pas d'auto-désactivation. Se désactiver soi-même retire le
+  // seul utilisateur qui sait se réactiver, et la session est coupée dans la
+  // foulée : plus personne ne pourrait rien piloter depuis l'interface.
+  if (id === actorId) {
+    res.status(400).json({ error: 'Vous ne pouvez pas désactiver votre propre compte' });
+    return;
+  }
+
+  const target = (await db.select({
+    id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+  }).from(users).where(eq(users.id, id)))[0];
+
+  if (!target) {
+    res.status(404).json({ error: 'Utilisateur non trouvé' });
+    return;
+  }
+
+  // Idempotence : rejouer la désactivation ne doit pas réécrire disabled_at (on
+  // perdrait la date réelle de la coupure, celle qui sert d'horloge de
+  // révocation) ni journaliser un événement qui n'a rien changé.
+  if (target.disabledAt) {
+    res.json({ success: true, disabled: true, alreadyDisabled: true, user: accountSnapshot(target) });
+    return;
+  }
+
+  const outcome = await db.transaction(async (tx) => {
+    // Garde-fou n°2 — il doit rester au moins un administrateur ACTIF. Le
+    // décompte tient le verrou jusqu'à l'écriture (cf. lockActiveAdminCount) :
+    // sans lui, deux admins désactivés en parallèle passent tous les deux le
+    // test et il ne reste plus personne pour réactiver le dernier.
+    if (target.role === 'admin' && (await lockActiveAdminCount(tx)) <= 1) {
+      return { lastAdmin: true as const, rows: [] };
+    }
+    const rows = await tx.update(users)
+      .set({ disabledAt: new Date(), disabledBy: actorId })
+      // Le `isNull` ferme la course entre deux désactivations concurrentes du
+      // MÊME utilisateur : la seconde ne réécrit pas l'horloge de révocation.
+      .where(and(eq(users.id, id), isNull(users.disabledAt)))
+      .returning({
+        id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      });
+    return { lastAdmin: false as const, rows };
+  });
+
+  if (outcome.lastAdmin) {
+    res.status(400).json({ error: 'Impossible : il doit rester au moins un administrateur actif' });
+    return;
+  }
+  if (outcome.rows.length === 0) {
+    // L'autre désactivation concurrente a gagné : l'état demandé est atteint.
+    res.json({ success: true, disabled: true, alreadyDisabled: true });
+    return;
+  }
+
+  const [disabled] = outcome.rows;
+  await audit({
+    entity: 'users',
+    entityId: id,
+    action: 'disable',
+    actorUserId: actorId,
+    before: accountSnapshot(target),
+    after: accountSnapshot(disabled),
+  });
+
+  res.json({ success: true, disabled: true, user: accountSnapshot(disabled) });
+}
+
+/**
+ * Réactivation — le symétrique indispensable : sans elle, une désactivation
+ * erronée (mauvais clic sur la mauvaise ligne) serait définitive, alors que le
+ * client a justement refusé le DELETE parce qu'il est irréversible.
+ */
+async function handleEnable(req: AuthRequest, res: Response, id: number): Promise<void> {
+  // Même sens que l'auto-désactivation, et cela ferme un trou réel : un admin
+  // désactivé dont le jeton n'a pas encore expiré passerait `requireRole` (qui
+  // lit le rôle DANS le jeton, pas en base) et pourrait se réactiver lui-même.
+  if (id === req.user!.userId) {
+    res.status(400).json({ error: 'Vous ne pouvez pas réactiver votre propre compte' });
+    return;
+  }
+
+  const target = (await db.select({
+    id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+  }).from(users).where(eq(users.id, id)))[0];
+
+  if (!target) {
+    res.status(404).json({ error: 'Utilisateur non trouvé' });
+    return;
+  }
+
+  if (!target.disabledAt) {
+    res.json({ success: true, disabled: false, alreadyActive: true, user: accountSnapshot(target) });
+    return;
+  }
+
+  const [reactivated] = await db.update(users)
+    .set({ disabledAt: null, disabledBy: null })
+    .where(and(eq(users.id, id), isNotNull(users.disabledAt)))
+    .returning({
+      id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    });
+
+  if (!reactivated) {
+    res.json({ success: true, disabled: false, alreadyActive: true, user: accountSnapshot(target) });
+    return;
+  }
+
+  await audit({
+    entity: 'users',
+    entityId: id,
+    action: 'enable',
+    actorUserId: req.user!.userId,
+    before: accountSnapshot(target),
+    after: accountSnapshot(reactivated),
+  });
+
+  res.json({ success: true, disabled: false, user: accountSnapshot(reactivated) });
+}
+
+/** Route explicite : c'est elle qu'il faut appeler désormais. */
+router.post('/users/:id/disable', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
       res.status(404).json({ error: 'Utilisateur non trouvé' });
       return;
     }
-    if (id === req.user!.userId) {
-      res.status(400).json({ error: 'Vous ne pouvez pas supprimer votre propre compte' });
-      return;
-    }
-    const deleted = await db.delete(users).where(eq(users.id, id)).returning({ id: users.id });
-    if (deleted.length === 0) {
+    await handleDisable(req, res, id);
+  } catch (error) {
+    console.error('Disable user error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/users/:id/enable', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
       res.status(404).json({ error: 'Utilisateur non trouvé' });
       return;
     }
-    res.json({ success: true });
+    await handleEnable(req, res, id);
   } catch (error) {
+    console.error('Enable user error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * RAPPEL — cette route NE SUPPRIME PLUS RIEN.
+ *
+ * Elle est conservée parce que deux clients hors périmètre de cette correction
+ * l'appellent déjà (mobile/src/lib/api.ts:64, src/lib/api.ts:380) et attendent
+ * `200 { success: true }` : la retirer les mettrait hors service. Elle délègue
+ * donc à la désactivation et signale sa dépréciation (RFC 8594), pour que les
+ * appels sortants restent identifiables et puissent basculer sans rupture.
+ *
+ * NOTE D'INTÉGRATION (fichiers clients hors réservation) : les libellés disent
+ * encore « Supprimer », « Action définitive », « Utilisateur supprimé ». Le
+ * comportement réel est « désactivé » ; seul le texte est à corriger.
+ */
+router.delete('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    res.setHeader('Deprecation', 'true');
+    res.setHeader('Warning', '299 - "DELETE /api/auth/users/:id est obsolète : plus rien n\'est supprimé, le compte est DÉSACTIVÉ. Utiliser POST /api/auth/users/:id/disable."');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    await handleDisable(req, res, id);
+  } catch (error) {
+    console.error('Disable user (DELETE) error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
@@ -220,6 +526,9 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
 
     const { name, email, role, password } = req.body ?? {};
     const patch: Partial<typeof users.$inferInsert> = {};
+    // Retrograder un admin pose les mêmes contraintes qu'en désactiver un : on
+    // le signale ici, on l'applique sous verrou dans la transaction finale.
+    let lastAdminGuard = false;
 
     if (name !== undefined) {
       const trimmed = String(name).trim();
@@ -255,12 +564,16 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
         res.status(400).json({ error: 'Vous ne pouvez pas modifier votre propre rôle' });
         return;
       }
+      // Depuis que la désactivation existe, `role = 'admin'` ne suffit plus à
+      // dire « administrateur en service » : un admin désactivé ne peut plus se
+      // connecter ni rien piloter, et le décompte doit donc porter sur les
+      // admins ACTIFS (cf. lockActiveAdminCount).
       if (target.role === 'admin' && role !== 'admin') {
-        const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
-        if (admins.length <= 1) {
-          res.status(400).json({ error: 'Impossible : il doit rester au moins un administrateur' });
-          return;
-        }
+        // Le verrou « dernier administrateur » se pose plus bas, DANS la
+        // transaction qui applique la rétrogradation, pour partager exactement
+        // le même garde-fou que la désactivation (et le même verrou de lignes).
+        // Le message d'erreur est émis si aucune ligne n'est écrite.
+        lastAdminGuard = true;
       }
       patch.role = role;
     }
@@ -278,8 +591,22 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
-    const [updated] = await db.update(users).set(patch).where(eq(users.id, id))
-      .returning({ id: users.id, name: users.name, email: users.email, role: users.role });
+    // Une rétrogradation d'admin passe par la MÊME transaction verrouillée que la
+    // désactivation : décompte des admins actifs et écriture sous un seul et même
+    // verrou, sinon deux rétrogradations parallèles passent toutes les deux.
+    // Zéro ligne écrite = garde-fou bloqué (l'utilisateur ne peut pas avoir
+    // disparu entre-temps : il vient d'être lu).
+    const rows = await db.transaction(async (tx) => {
+      if (lastAdminGuard && (await lockActiveAdminCount(tx)) <= 1) return [];
+      return tx.update(users).set(patch).where(eq(users.id, id))
+        .returning({ id: users.id, name: users.name, email: users.email, role: users.role });
+    });
+    const [updated] = rows;
+
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'Impossible : il doit rester au moins un administrateur actif' });
+      return;
+    }
 
     res.json(updated);
   } catch (error) {
@@ -291,9 +618,22 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
 router.post('/refresh', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     // Re-check the user still exists (a deleted user must not be able to refresh).
-    const user = (await db.select({ id: users.id, email: users.email, role: users.role }).from(users).where(eq(users.id, req.user!.userId)))[0];
+    //
+    // Et surtout : un compte DÉSACTIVÉ ne doit pas pouvoir renouveler son jeton.
+    // C'est le mécanisme existant qui rend la désactivation immédiate côté
+    // client — le front rafraîchit tout seul quand le jeton approche de
+    // l'expiration (src/lib/api.ts) et la fenêtre « Rester connecté » appelle
+    // aussi cette route (src/components/SessionWarning.tsx) ; les deux
+    // tombent sur ce 401 et purgent la session.
+    const user = (await db.select({
+      id: users.id, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    }).from(users).where(eq(users.id, req.user!.userId)))[0];
     if (!user) {
       res.status(401).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if (user.disabledAt) {
+      res.status(401).json({ error: ACCOUNT_DISABLED_ERROR });
       return;
     }
     const newToken = generateToken({

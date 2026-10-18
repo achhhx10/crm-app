@@ -1,11 +1,14 @@
-import { Router, Response } from 'express';
+import { Router, Request, Response } from 'express';
 import { z } from 'zod';
+import { ipKeyGenerator } from 'express-rate-limit';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
 import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
-import { eq, desc, asc, sql, and, count, or, isNull, inArray, SQL } from 'drizzle-orm';
+import { eq, desc, asc, gt, sql, and, count, or, isNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
+import { createLimiter } from '../middleware/rateLimit.js';
+import { audit } from '../utils/audit.js';
 import { emitEvent, stageLabel } from '../utils/events.js';
 
 const contactSchema = z.object({
@@ -145,6 +148,78 @@ function pickAllowedFields(body: any, fields: string[]) {
     if (f in body) picked[f] = body[f];
   }
   return picked;
+}
+
+/**
+ * Champs gelés dans l'audit d'un prospect.
+ *
+ * Liste fermée et assumée : un `select *` conviendrait, mais la trace est
+ * RELUE (fiche du prospect, console admin, export CSV) et doit rester stable
+ * d'une action à l'autre — toutes les lignes `entity = 'contact'` partagent
+ * donc la même forme, quel que soit le point d'entrée (POST /, PUT /:id,
+ * masse, archivage, restauration).
+ *
+ * On garde tout ce que la fiche affiche et tout ce qui porte une décision
+ * commerciale : identité, contact, étape, assignation, opt-out, archivage et
+ * fusion. Sont exclues les colonnes purement techniques jamais saisies à la
+ * main (place_id, latitude, longitude, detail_url).
+ */
+const AUDITED_CONTACT_FIELDS = [
+  'businessName', 'contactName', 'phone', 'email', 'activity', 'city',
+  'googleRating', 'googleReviews', 'hasSite', 'siteUrl', 'siteStatus',
+  'source', 'stage', 'language', 'assignedTo', 'objection', 'notes',
+  'dnc', 'dncReason', 'archivedAt', 'archivedBy', 'mergedInto',
+] as const;
+
+/**
+ * Instantané JSON-safe d'un prospect pour `audit_log.before` / `after`.
+ *
+ * `undefined` est normalisé en `null` (une colonne vide n'est pas « absente »
+ * dans un JSONB : sans cela, avant/après ne serait pas comparable champ à
+ * champ) et les Date sont sérialisées en ISO par l'appelant, pour que la même
+ * valeur sorte du CSV, de l'API et de la base.
+ */
+function contactAuditSnapshot(row: any): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!row) return out;
+  for (const f of AUDITED_CONTACT_FIELDS) {
+    const v = row[f];
+    out[f] = v === undefined ? null : (v instanceof Date ? v.toISOString() : v);
+  }
+  return out;
+}
+
+/**
+ * Écrit UNE ligne d'audit par prospect — jamais une ligne groupée.
+ *
+ * Pourquoi pas un `emitEvent` groupé : le fil temps réel ne conserve qu'un
+ * seul `contactId` (`utils/events.ts`, `contactId: contactIds[0]`), donc sur
+ * un désassign de N prospects, N-1 n'ont AUCUNE trace. Le journal d'audit,
+ * lui, doit répondre « qu'est-il arrivé à CE prospect ? » (exigence client :
+ * l'historique complet depuis sa fiche) : un agrégat par lot y perdrait N-1
+ * lignes. Même modèle que `recordStageHistory` — une ligne par entité
+ * réellement modifiée — et le grouped `emitEvent` reste inchangé pour le fil.
+ *
+ * `audit()` est append-only et aval (try/catch interne : une panne d'écriture
+ * ne fait jamais échouer l'action métier), donc paralléliser par lots est
+ * sans risque pour l'intégrité, et évite 500 allers-retours séquentiels sur
+ * une opération de masse.
+ */
+async function auditEachContact(
+  items: Array<{ entityId: number; action: string; before: unknown; after: unknown }>,
+  actorUserId: number | null,
+): Promise<void> {
+  const BATCH = 25;
+  for (let i = 0; i < items.length; i += BATCH) {
+    await Promise.all(items.slice(i, i + BATCH).map((item) => audit({
+      entity: 'contact',
+      entityId: item.entityId,
+      action: item.action,
+      actorUserId,
+      before: item.before,
+      after: item.after,
+    })));
+  }
 }
 
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
@@ -610,6 +685,18 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
       objection: objection || null,
       notes: notes || null,
     }).returning();
+    // Trace d'audit AVANT l'annonce temps réel : la preuve d'écriture prime
+    // sur la notification (si l'une des deux échoue, l'action est faite et
+    // l'admin doit pouvoir le constater). `before` est null : avant cet
+    // instant, le prospect n'existait pas.
+    await audit({
+      entity: 'contact',
+      entityId: contact.id,
+      action: 'create',
+      actorUserId: req.user!.userId,
+      before: null,
+      after: contactAuditSnapshot(contact),
+    });
     await emitEvent({
       req,
       kind: 'contact.created',
@@ -655,8 +742,7 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       return;
     }
 
-    const previousStages = await db.select({ id: contacts.id, stage: contacts.stage, businessName: contacts.businessName })
-      .from(contacts).where(inArray(contacts.id, targetIds));
+    const previousStages = await db.select().from(contacts).where(inArray(contacts.id, targetIds));
 
     await db.update(contacts).set({ stage, updatedAt: new Date() }).where(inArray(contacts.id, targetIds));
     const changed = previousStages.filter((r) => r.stage !== stage);
@@ -665,6 +751,15 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       stage,
       req.user?.userId ?? null,
     );
+    // UNE ligne d'audit par prospect réellement déplacé : c'est ce qui rend
+    // l'historique d'un prospect complet après un glissement de masse.
+    // Les prospects déjà au bon stage ne produisent rien (rien n'a changé).
+    await auditEachContact(changed.map((r) => ({
+      entityId: r.id,
+      action: 'stage_change',
+      before: contactAuditSnapshot(r),
+      after: contactAuditSnapshot({ ...r, stage }),
+    })), req.user?.userId ?? null);
     // Le fil « En direct » reste lisible : un événement par prospect jusqu'à 10,
     // au-delà un seul résumé (éviter 1000 lignes pour un glissement de masse).
     if (changed.length > 0 && changed.length <= 10) {
@@ -693,50 +788,616 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
   }
 });
 
-router.put('/bulk-assign', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+// ---------------------------------------------------------------------------
+// AFFECTATION PAR VILLES — aperçu obligatoire, puis application confirmée
+// ---------------------------------------------------------------------------
+
+/** Nombre maximal de villes dans une seule requête (borne la taille du IN). */
+const MAX_VILLES = 200;
+
+/**
+ * PLAFOND DUR d'une affectation par villes : 5 000 lignes.
+ *
+ * Pourquoi 5 000, et pas 1 000 ou 30 000 :
+ *
+ * - La base fait 39 260 prospects actifs : 29 815 en file partagée et 9 441 sur
+ *   le SuperAdmin (mesuré). Un plafond à 5 000 rend mathématiquement impossible
+ *   de vider la file partagée ou de dépouiller un rep en un seul appel : c'est
+ *   la seule garantie qui tient même si l'admin se trompe de saisie sur
+ *   `expectedCount`. Le plafond est donc choisi SOUS la taille des deux
+ *   portefeuilles réels, pas au-dessus.
+ * - Au-dessus : la plus grosse ville réelle (Neuchâtel) pèse 1 854 prospects,
+ *   donc un territoire « ville + 2 voisines » passe sans jamais toucher au
+ *   plafond. Au-delà de 5 000, l'opération n'a plus le profil d'un
+ *   découpage géographique.
+ * - Le refus n'a PAS de porte de sortie. Passer au-dessus impose de découper par
+ *   ville : chaque découpe repasse alors par l'aperçu et par `expectedCount`,
+ *   donc reste journalisée et opposable. Un drapeau « je confirme quand même »
+ *   aurait exactement le même effet que pas de garde-fou du tout.
+ */
+const PLAFOND_AFFECTATION_VILLE = 5_000;
+
+/** Taille d'un lot de lecture + écriture (curseur `id > dernierId`). */
+const LOT_AFFECTATION = 500;
+
+/**
+ * Clé de comptage « IP + utilisateur », alignée sur `cleUtilisateur` du module
+ * partagé `middleware/rateLimit.ts`.
+ *
+ * Le helper de ce module n'est pas exporté et ce fichier ne peut pas le
+ * modifier : on en reproduit les deux règles (IP via `ipKeyGenerator` — jamais
+ * l'IP brute, voir ERR_ERL_KEY_GEN_IPV6 — puis identifiant utilisateur). Sans
+ * la partie utilisateur, tout un bureau partageant une IP se verrouillerait
+ * mutuellement sur une opération de masse.
+ */
+const cleAffectation = (req: Request): string =>
+  `${ipKeyGenerator(req.ip ?? '')}#${(req as AuthRequest).user?.userId ?? ''}`;
+
+/**
+ * Quota de l'APERÇU (POST /contacts/bulk-assign/preview) : 60 / 15 min.
+ *
+ * L'aperçu ne modifie rien mais fait deux `GROUP BY` sur `contacts` (index
+ * `idx_contacts_city`) : il est appelé à chaque changement de sélection dans
+ * l'écran de l'admin, pas une fois par session. 60 laisse de la marge au
+ * réglage fin tout en bornant le balayage.
+ *
+ * Le compteur et la fenêtre restent la propriété du module partagé — seul
+ * `createLimiter` est appelé ici, aucun compteur n'est écrit dans ce fichier.
+ */
+const apercuAffectationLimiter = createLimiter({
+  limit: 60,
+  message: 'Trop d\'aperçus d\'affectation demandés, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleAffectation,
+});
+
+/**
+ * Quota de l'AFFECTATION (PUT /contacts/bulk-assign) : 30 / 15 min.
+ *
+ * 30 est calibré sur l'usage réel de la case à cocher existante (quelques
+ * affectations par session d'admin, jamais des centaines) tout en rendant une
+ * boucle — script forget, double-clic, session rejouée — incapable de répéter
+ * une opération de masse. Plus large que `retentionPurgeLimiter` (5) parce que
+ * l'affectation est réversible par construction (un prospect rendu à la file
+ * partagée ou à son propriétaire) alors qu'une purge est destructive.
+ */
+const affectationLimiter = createLimiter({
+  limit: 30,
+  message: 'Trop d\'affectations de masse demandées, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleAffectation,
+});
+
+/** Cible d'une affectation par villes, normalisée par `resoudreCibleAffectation`. */
+interface CibleAffectation {
+  /** Valeurs EXACTES telles que servies par `GET /contacts/cities`. */
+  villes: string[];
+  /** `null` = retour à la file partagée. */
+  ownerId: number | null;
+  /** `true` = autorise à reprendre le portefeuille d'un collègue. */
+  reassign: boolean;
+}
+
+/**
+ * LA RÈGLE DE NON-VOL — le cœur de la fonctionnalité.
+ *
+ * Un prospect sans propriétaire est dans la file partagée : le prendre est
+ * normal. Un prospect déjà assigné est le portefeuille d'un collègue : le
+ * reprendre par défaut serait du vol.
+ *
+ * Sans `reassign`, le périmètre se limite donc à :
+ *   • `assigned_to IS NULL`      → la file partagée, seizure normale ;
+ *   • `assigned_to = <cible>`    → déjà au rep visé, donc idempotent.
+ *
+ * `assignedTo: null` (retour à la file partagée) applique EXACTEMENT la même
+ * règle : la cible est « personne », donc le périmètre par défaut ne retient que
+ * les prospects déjà sans propriétaire. Un désassign par ville est donc sans
+ * effet tant que `reassign` n'est pas mis — c'est symétrique, et c'est
+ * volontaire : retirer à un collègue les prospects de sa ville sans le dire est
+ * exactement le même vol que les prendre.
+ */
+function filtrePropriete(cible: CibleAffectation): SQL | undefined {
+  if (cible.reassign) return undefined;
+  if (cible.ownerId === null) return isNull(contacts.assignedTo);
+  return or(isNull(contacts.assignedTo), eq(contacts.assignedTo, cible.ownerId));
+}
+
+/** Une ligne de l'aperçu : le détail par ville, dans l'ordre demandé. */
+interface CompteVille {
+  ville: string;
+  /** Lignes RÉELLEMENT écrites pour cette ville (périmètre après non-vol). */
+  nombre: number;
+  sansProprietaire: number;
+  dejaAuRepVise: number;
+  appartenantAUnAutre: number;
+  archivesExclus: number;
+}
+
+const somme = (lignes: CompteVille[], cle: keyof Omit<CompteVille, 'ville'>): number =>
+  lignes.reduce((acc, l) => acc + (l[cle] as number), 0);
+
+/**
+ * Compte l'opération EN SQL — jamais de lignes ramenées en mémoire.
+ *
+ * Trois requêtes groupées sur `contacts`, toutes servies par
+ * `idx_contacts_city`, sur ~39 000 lignes / 1 449 villes :
+ *   1. actives, `GROUP BY city` avec quatre `count(*) FILTER` ;
+ *   2. archives, `GROUP BY city` — ce que le verrou `archived_at IS NULL`
+ *      laisse dehors, compté tous propriétaires confondus ;
+ *   3. les villes demandées qui existent vraiment (garde-fou 400).
+ *
+ * DÉFINITION DE `nombre` (et donc de `total`) — le point qui change tout :
+ * `nombre` est la taille de l'ENSEMBLE D'ÉCRITURE, c'est-à-dire les lignes
+ * visées par les prédicats (villes + verrou archives + règle de non-vol). Ce
+ * n'est PAS le nombre de lignes dont la valeur change : les prospects déjà au
+ * rep visé y figurent, parce qu'ils font partie de ce que l'on écrit, et
+ * qu'omettre les archives serait faux. C'est ce qui rend le `PUT`
+ * idempotent : rejouer la même requête recalcule exactement le même `total`,
+ * donc passe le garde-fou `expectedCount` et ne modifie plus rien.
+ * `dejaAuRepVise` isole de son côté les lignes déjà conformes (elles ne
+ * produiront aucune ligne d'audit), et `changed` est renvoyé à l'application.
+ */
+async function compterAffectation(cible: CibleAffectation): Promise<{
+  parVille: CompteVille[];
+  total: number;
+  villesInconnues: string[];
+}> {
+  const filtre = filtrePropriete(cible);
+
+  const actives = await db.select({
+    ville: contacts.city,
+    nombre: sql<number>`(count(*) FILTER (WHERE ${filtre ?? sql`true`}))::int`,
+    sansProprietaire: sql<number>`(count(*) FILTER (WHERE ${contacts.assignedTo} IS NULL))::int`,
+    dejaAuRepVise: sql<number>`(count(*) FILTER (WHERE ${contacts.assignedTo} = ${cible.ownerId}))::int`,
+    // `IS DISTINCT FROM` se comporte exactement comme il faut quand la cible
+    // est la file partagée : « différent de personne » = « possède un
+    // propriétaire ».
+    appartenantAUnAutre: sql<number>`(count(*) FILTER (WHERE ${contacts.assignedTo} IS NOT NULL AND ${contacts.assignedTo} IS DISTINCT FROM ${cible.ownerId}))::int`,
+  })
+    .from(contacts)
+    .where(and(inArray(contacts.city, cible.villes), isNull(contacts.archivedAt)))
+    .groupBy(contacts.city);
+
+  const archives = await db.select({
+    ville: contacts.city,
+    nombre: sql<number>`count(*)::int`,
+  })
+    .from(contacts)
+    .where(and(inArray(contacts.city, cible.villes), sql`${contacts.archivedAt} IS NOT NULL`))
+    .groupBy(contacts.city);
+
+  const connues = await db
+    .selectDistinct({ ville: contacts.city })
+    .from(contacts)
+    .where(inArray(contacts.city, cible.villes));
+
+  const setConnues = new Set(connues.map((r) => r.ville));
+
+  // Ordre demandé par l'admin, villes inconnues comprises : un nom mal orthographié
+  // apparaît à 0 dans `parVille` ET dans `villesInconnues`, jamais en silence.
+  const parVille = cible.villes.map<CompteVille>((ville) => {
+    const a = actives.find((r) => r.ville === ville);
+    const arch = archives.find((r) => r.ville === ville);
+    return {
+      ville,
+      nombre: Number(a?.nombre ?? 0),
+      sansProprietaire: Number(a?.sansProprietaire ?? 0),
+      dejaAuRepVise: Number(a?.dejaAuRepVise ?? 0),
+      appartenantAUnAutre: Number(a?.appartenantAUnAutre ?? 0),
+      archivesExclus: Number(arch?.nombre ?? 0),
+    };
+  });
+
+  return {
+    parVille,
+    total: parVille.reduce((acc, l) => acc + l.nombre, 0),
+    villesInconnues: cible.villes.filter((v) => !setConnues.has(v)),
+  };
+}
+
+/** Ce que l'admin doit lire AVANT de cliquer, en français. */
+function avertissementAffectation(
+  cible: CibleAffectation,
+  parVille: CompteVille[],
+  total: number,
+  cibleDesactivee: boolean,
+): string | null {
+  const messages: string[] = [];
+  const autres = somme(parVille, 'appartenantAUnAutre');
+  if (autres > 0 && !cible.reassign) {
+    messages.push(`${autres} prospect(s) appartiennent à un ou plusieurs autres reps : ils ne seront PAS déplacés. Utilisez "reassign": true pour reprendre ce portefeuille.`);
+  }
+  if (cible.ownerId === null && !cible.reassign && total > 0) {
+    messages.push('Ces prospects sont déjà dans la file partagée : sans "reassign": true, aucun changement ne sera effectué.');
+  }
+  if (total > PLAFOND_AFFECTATION_VILLE) {
+    messages.push(`Opération refusée : ${total} lignes dépassent le plafond dur de ${PLAFOND_AFFECTATION_VILLE}. Découpez par ville.`);
+  }
+  if (cibleDesactivee) {
+    messages.push('Le commercial visé est désactivé : les prospects lui seront assignés mais il ne travaillera pas dessus.');
+  }
+  return messages.length > 0 ? messages.join(' ') : null;
+}
+
+type ResolutionCible =
+  | { ok: true; cible: CibleAffectation; ownerName: string | null; cibleDesactivee: boolean; villesInconnues: string[] }
+  | { ok: false; status: number; corps: Record<string, unknown> };
+
+/**
+ * Valide et normalise le corps d'une affectation par villes.
+ *
+ * Share entre l'aperçu et l'application : les deux doivent répondre sur EXACTEMENT
+ * la même cible, sinon l'aperçu peut promettre un compte que l'application
+ * refuse (ou pire, l'inverse).
+ */
+async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
+  const brutes = body?.cities;
+  if (!Array.isArray(brutes) || brutes.length === 0) {
+    return { ok: false, status: 400, corps: { error: 'cities (tableau de villes) est requis' } };
+  }
+  if (brutes.length > MAX_VILLES) {
+    return {
+      ok: false,
+      status: 400,
+      corps: { error: `Trop de villes demandées (${brutes.length}) : maximum ${MAX_VILLES} par opération.` },
+    };
+  }
+
+  // Normalisation : espaces de bord, vides, doublons (insensible à la casse).
+  // Les valeurs conservées sont celles ENVOYÉES, car la comparaison SQL est
+  // exacte : c'est ce qui laisse `idx_contacts_city` servir le IN.
+  const villes: string[] = [];
+  const vues = new Set<string>();
+  for (const v of brutes) {
+    if (typeof v !== 'string') {
+      return { ok: false, status: 400, corps: { error: 'Chaque ville doit être une chaîne de caractères' } };
+    }
+    const propre = v.trim();
+    if (!propre) continue;
+    if (propre.length > 120) {
+      return { ok: false, status: 400, corps: { error: `Nom de ville trop long (${propre.length} caractères, maximum 120)` } };
+    }
+    const cle = propre.toLowerCase();
+    if (vues.has(cle)) continue;
+    vues.add(cle);
+    villes.push(propre);
+  }
+  if (villes.length === 0) {
+    return { ok: false, status: 400, corps: { error: 'Aucune ville exploitable dans cities' } };
+  }
+
+  // Propriétaire : null = file partagée, sinon l'utilisateur doit exister.
+  let ownerId: number | null = null;
+  let ownerName: string | null = null;
+  let cibleDesactivee = false;
+  const brut = body?.assignedTo;
+  if (brut !== null && brut !== undefined && brut !== '') {
+    ownerId = Number(brut);
+    if (!Number.isInteger(ownerId) || ownerId <= 0) {
+      return { ok: false, status: 400, corps: { error: 'assignedTo invalide' } };
+    }
+    const owner = (await db
+      .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+      .from(users)
+      .where(eq(users.id, ownerId)))[0];
+    if (!owner) {
+      return { ok: false, status: 400, corps: { error: 'Utilisateur inconnu' } };
+    }
+    ownerName = owner.name;
+    // Un rep désactivé reste assignable (la route historique le fait aussi,
+    // pour ne pas casser un contrat existant) — mais l'aperçu le dit.
+    cibleDesactivee = Boolean(owner.disabledAt);
+  }
+
+  // Silence interdit : si AUCUNE ville demandée n'existe, on refuse, on ne
+  // renvoie pas un « 0 prospects » qui ressemble à un succès.
+  const connues = await db
+    .selectDistinct({ ville: contacts.city })
+    .from(contacts)
+    .where(inArray(contacts.city, villes));
+  const villesInconnues = villes.filter((v) => !connues.some((r) => r.ville === v));
+  if (connues.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      corps: {
+        error: `Aucune des ${villes.length} ville(s) demandée(s) n'existe dans les prospects`,
+        villesInconnues,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    cible: { villes, ownerId, reassign: body?.reassign === true },
+    ownerName,
+    cibleDesactivee,
+    villesInconnues,
+  };
+}
+
+/**
+ * POST /contacts/bulk-assign/preview — l'aperçu OBLIGATOIRE.
+ *
+ * Rien n'est écrit ici. La réponse est la carte exacte de ce que l'application
+ * ferait, et son `total` est la valeur que l'administrateur devra renvoyer
+ * dans `expectedCount` pour lever le garde-fou anti-dérapage.
+ */
+router.post('/bulk-assign/preview', authMiddleware, requireRole('admin'), apercuAffectationLimiter, async (req: AuthRequest, res: Response) => {
   try {
-    const { ids, assignedTo } = req.body;
-    if (!ids || !Array.isArray(ids) || ids.length === 0) {
-      res.status(400).json({ error: 'ids (array) requis' });
+    const resolution = await resoudreCibleAffectation(req.body);
+    if (!resolution.ok) {
+      res.status(resolution.status).json(resolution.corps);
       return;
     }
-    const numericIds = [...new Set(ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))];
-    if (numericIds.length === 0) {
-      res.status(400).json({ error: 'ids invalides' });
+    const { cible, ownerName, cibleDesactivee, villesInconnues } = resolution;
+    const { parVille, total } = await compterAffectation(cible);
+
+    res.json({
+      total,
+      parVille,
+      sansProprietaire: somme(parVille, 'sansProprietaire'),
+      dejaAuRepVise: somme(parVille, 'dejaAuRepVise'),
+      appartenantAUnAutre: somme(parVille, 'appartenantAUnAutre'),
+      archivesExclus: somme(parVille, 'archivesExclus'),
+      villesInconnues,
+      assignedTo: cible.ownerId,
+      assignedToNom: ownerName,
+      reassign: cible.reassign,
+      plafond: PLAFOND_AFFECTATION_VILLE,
+      depassePlafond: total > PLAFOND_AFFECTATION_VILLE,
+      avertissement: avertissementAffectation(cible, parVille, total, cibleDesactivee),
+    });
+  } catch (error) {
+    console.error('Bulk assign preview error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * PUT /contacts/bulk-assign — deux modes, une seule route.
+ *
+ *  • `ids` présent  → sélection à la case (comportement historique, inchangé :
+ *    l'admin a coché ces lignes une à une, il les a vues, il n'y a rien à
+ *    découvrir. Ce mode n'est PAS soumis au garde-fou `expectedCount` : le
+ *    casser casserait l'écran existant, et il n'en a pas besoin — les ids
+ *    travels dans la requête, donc il ne peut pas y avoir « plus que prévu ».
+ *
+ *  • `cities` présent → affectation par villes. Passe par l'aperçu, puis exige
+ *    `confirm: true` ET `expectedCount` exact (voir le garde-fou ci-dessous).
+ */
+router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const corps = req.body ?? {};
+    const { ids, assignedTo } = corps;
+    if (ids !== undefined && ids !== null) {
+      if (!Array.isArray(ids) || ids.length === 0) {
+        res.status(400).json({ error: 'ids (array) requis' });
+        return;
+      }
+      const numericIds = [...new Set(ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))];
+      if (numericIds.length === 0) {
+        res.status(400).json({ error: 'ids invalides' });
+        return;
+      }
+
+      // null unassigns; otherwise the user must exist.
+      let ownerId: number | null = null;
+      let ownerName: string | null = null;
+      if (assignedTo !== null && assignedTo !== undefined && assignedTo !== '') {
+        ownerId = Number(assignedTo);
+        if (!Number.isInteger(ownerId) || ownerId <= 0) {
+          res.status(400).json({ error: 'assignedTo invalide' });
+          return;
+        }
+        const owner = (await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, ownerId)))[0];
+        if (!owner) {
+          res.status(400).json({ error: 'Utilisateur inconnu' });
+          return;
+        }
+        ownerName = owner.name;
+      }
+
+      // AVANT l'écriture : l'assignation réelle de chaque prospect visé. Sans
+      // cette lecture, `before` ne contiendrait que la nouvelle valeur et la
+      // trace ne prouverait pas QUI avait le prospect — or c'est précisément
+      // ce qu'un désassign contesté doit démontrer.
+      const previousOwners = await db.select().from(contacts).where(inArray(contacts.id, numericIds));
+
+      await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
+        .where(inArray(contacts.id, numericIds));
+      // Une ligne par prospect dont l'assignation a RÉELLEMENT changé : un
+      // désassign de N prospects doit produire N lignes d'audit.
+      const moved = previousOwners.filter((r) => r.assignedTo !== ownerId);
+      await auditEachContact(moved.map((r) => ({
+        entityId: r.id,
+        action: ownerId === null ? 'unassign' : 'assign',
+        before: contactAuditSnapshot(r),
+        after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
+      })), req.user!.userId);
+      // Les reps concernés doivent voir la file se remplir/vider : la visibilité
+      // de l'événement est calculée sur les assignés APRÈS la réassignation.
+      await emitEvent({
+        req,
+        kind: 'contact.assigned',
+        contactIds: numericIds,
+        summary: ownerId
+          ? `${numericIds.length} prospect(s) assigné(s) à ${ownerName ?? 'un collègue'}`
+          : `Fin d'assignation sur ${numericIds.length} prospect(s)`,
+        payload: { assignedTo: ownerId, count: numericIds.length },
+      });
+      res.json({ success: true, mode: 'ids', updated: numericIds.length, changed: moved.length, assignedTo: ownerId });
       return;
     }
 
-    // null unassigns; otherwise the user must exist.
-    let ownerId: number | null = null;
-    let ownerName: string | null = null;
-    if (assignedTo !== null && assignedTo !== undefined && assignedTo !== '') {
-      ownerId = Number(assignedTo);
-      if (!Number.isInteger(ownerId) || ownerId <= 0) {
-        res.status(400).json({ error: 'assignedTo invalide' });
-        return;
-      }
-      const owner = (await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, ownerId)))[0];
-      if (!owner) {
-        res.status(400).json({ error: 'Utilisateur inconnu' });
-        return;
-      }
-      ownerName = owner.name;
+    // ---- Mode villes ------------------------------------------------------
+
+    // 1. Confirmation explicite, sur le modèle de la purge de rétention
+    //    (`confirm: z.literal(true)`) : sans elle, rien n'est compté ni écrit.
+    if (corps.confirm !== true) {
+      res.status(400).json({
+        error: 'Confirmation requise : renvoyer "confirm": true pour appliquer une affectation par villes (affichez d\'abord l\'aperçu).',
+      });
+      return;
+    }
+    // 2. Confirmation OPTIMISTE. `expectedCount` est le `total` que l'aperçu a
+    //    affiché. Si la base a bougé entre l'aperçu et le clic, le compte ne
+    //    correspond plus et l'opération est refusée AVANT toute écriture.
+    if (!Number.isInteger(corps.expectedCount) || Number(corps.expectedCount) < 0) {
+      res.status(400).json({
+        error: 'expectedCount est requis et doit être le nombre de lignes annoncé par l\'aperçu (entier >= 0).',
+      });
+      return;
+    }
+    const expectedCount = Number(corps.expectedCount);
+
+    const resolution = await resoudreCibleAffectation(corps);
+    if (!resolution.ok) {
+      res.status(resolution.status).json(resolution.corps);
+      return;
+    }
+    const { cible, ownerName, cibleDesactivee, villesInconnues } = resolution;
+
+    // 3. MÊMES prédicats que l'aperçu, rejoués ici : c'est ce qui rend
+    //    `expectedCount` une vraie comparaison et non un simple décalage de
+    //    quelques secondes entre deux requêtes différentes.
+    const { parVille, total } = await compterAffectation(cible);
+
+    // 4. Plafond dur : refusé, pas surchargeable. Voir la justification de
+    //    PLAFOND_AFFECTATION_VILLE — on découpe par ville, chaque découpe
+    //    repassant par l'aperçu et par le garde-fou de dérive.
+    //
+    //    422, et NON 409 : les deux refus sont distincts et le client les
+    //    distingue. 409 = « la base a bougé depuis ton aperçu », et l'écran
+    //    répond à ce code en relançant l'aperçu (le garde-fou nº 5, plus
+    //    bas, sert exactement à ça). Un plafond, lui, est déterministe :
+    //    relancer l'aperçu renverrait le même compte et le même refus, donc
+    //    le 409 faisait boucler l'interface sur un échec définitif tout en
+    //    affichant « la base a changé entre-temps », message faux. Le 422
+    //    dit la bonne chose : la requête est recevable, l'opération ne l'est
+    //    pas, et il faut découper.
+    if (total > PLAFOND_AFFECTATION_VILLE) {
+      res.status(422).json({
+        error: `Opération refusée : ${total} lignes à modifier dépassent le plafond dur de ${PLAFOND_AFFECTATION_VILLE}. Découpez l'opération par ville.`,
+        total,
+        plafond: PLAFOND_AFFECTATION_VILLE,
+      });
+      return;
     }
 
-    await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
-      .where(inArray(contacts.id, numericIds));
-    // Les reps concernés doivent voir la file se remplir/vider : la visibilité
-    // de l'événement est calculée sur les assignés APRÈS la réassignation.
+    // 5. LE GARDE-FOU ANTI-DÉRAPAGE. Sans lui, un admin qui a lu « 50 prospects »
+    //    peut en déplacer 30 000 : entre l'aperçu et le clic, la file partagée
+    //    s'est agrandie, ou une ville a été vidée dans l'autre sens.
+    if (total !== expectedCount) {
+      res.status(409).json({
+        error: `Opération annulée : l'aperçu annonçait ${expectedCount} prospect(s) à modifier, mais la base en contient maintenant ${total}. `
+          + `Les données ont changé entre l'aperçu et la validation — un imports, un désassign ou un archivage est intervenu. `
+          + `Relancez l'aperçu et confirmez sur les nouveaux chiffres.`,
+        attendu: expectedCount,
+        total,
+      });
+      return;
+    }
+
+    const ownerId = cible.ownerId;
+    const filtre = filtrePropriete(cible);
+    const base = [inArray(contacts.city, cible.villes), isNull(contacts.archivedAt)];
+    if (filtre) base.push(filtre);
+    const perimetre = and(...base) as SQL;
+
+    // 6. ÉCRITURE PAR LOTS, curseur `id > dernierId` (comme le modèle de lots
+    //    de 25 de auditEachContact). La mémoire reste bornée à LOT_AFFECTATION
+    //    lignes : on ne ramène JAMAIS 30 000 prospects en mémoire.
+    //
+    //    `perimetre` est RÉAPPLIQUÉ dans l'UPDATE : si un prospect change de
+    //    propriétaire entre la lecture et l'écriture (il vient d'être réassigné
+    //    à quelqu'un d'autre), il est retiré du lot et non écrit. Conséquence
+    //    décisive pour la sécurité : l'application ne peut jamais écrire
+    //    PLUS de lignes que l'aperçu n'en a annoncées — seulement moins.
+    const maintenant = new Date();
+    let curseur = 0;
+    let ecrit = 0;
+    let change = 0;
+    const echantillon: number[] = [];
+
+    for (;;) {
+      const lot = await db.select().from(contacts)
+        .where(and(perimetre, gt(contacts.id, curseur)))
+        .orderBy(asc(contacts.id))
+        .limit(LOT_AFFECTATION);
+      if (lot.length === 0) break;
+      curseur = lot[lot.length - 1].id;
+
+      const touches = await db.update(contacts)
+        .set({ assignedTo: ownerId, updatedAt: maintenant })
+        .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
+        .returning({ id: contacts.id });
+      const touchesIds = new Set(touches.map((r: any) => r.id));
+      ecrit += touches.length;
+
+      // Une ligne d'audit par prospect RÉELLEMENT déplacé — jamais une ligne
+      // groupée, jamais une ligne pour un prospect déjà conforme. Une ligne
+      // d'audit qui décrit un mouvement qui n'a pas eu lieu est pire que pas de
+      // ligne du tout (cf. le modèle de PUT /bulk-archive).
+      const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
+      change += moves.length;
+      await auditEachContact(moves.map((r: any) => ({
+        entityId: r.id,
+        action: ownerId === null ? 'unassign' : 'assign',
+        before: contactAuditSnapshot(r),
+        after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
+      })), req.user!.userId);
+
+      for (const r of moves) {
+        if (echantillon.length < 200) echantillon.push(r.id);
+      }
+      if (lot.length < LOT_AFFECTATION) break;
+    }
+
+    const avertissements: string[] = [];
+    // On ne réaffich ici que l'avertissement « info » : le message de refus de
+    // plafond n'a pas lieu d'être, on est passé au-delà du contrôle (test sur
+    // la valeur, pas sur le texte — un libellé traduit ne doit jamais pouvoir
+    // faire basculer une garde).
+    if (total <= PLAFOND_AFFECTATION_VILLE && !cibleDesactivee) {
+      const avertissementPrevu = avertissementAffectation(cible, parVille, total, cibleDesactivee);
+      if (avertissementPrevu) avertissements.push(avertissementPrevu);
+    }
+    if (ecrit !== total) {
+      avertissements.push(`${total - ecrit} prospect(s) ont été modifiés par une autre opération pendant l'écriture et n'ont pas été touchés.`);
+    }
+
+    const libelle = ownerId === null ? 'la file partagée' : (ownerName ?? 'un collègue');
     await emitEvent({
       req,
       kind: 'contact.assigned',
-      contactIds: numericIds,
-      summary: ownerId
-        ? `${numericIds.length} prospect(s) assigné(s) à ${ownerName ?? 'un collègue'}`
-        : `Fin d'assignation sur ${numericIds.length} prospect(s)`,
-      payload: { assignedTo: ownerId, count: numericIds.length },
+      // Échantillon borné : `emitEvent` résout la visibilité des reps avec un
+      // `id = ANY(...)` ; y verser 5 000 identifiants n'apporterait rien.
+      contactIds: echantillon,
+      summary: ownerId === null
+        ? `Fin d'assignation sur ${ecrit} prospect(s) de ${cible.villes.length} ville(s) — ${libelle}`
+        : `${ecrit} prospect(s) de ${cible.villes.length} ville(s) assigné(s) à ${libelle}`,
+      payload: {
+        assignedTo: ownerId,
+        reassign: cible.reassign,
+        count: ecrit,
+        changed: change,
+        villes: cible.villes,
+      },
     });
-    res.json({ success: true, updated: numericIds.length, assignedTo: ownerId });
+
+    res.json({
+      success: true,
+      mode: 'villes',
+      total,
+      updated: ecrit,
+      changed: change,
+      assignedTo: ownerId,
+      assignedToNom: ownerName,
+      reassign: cible.reassign,
+      villes: cible.villes,
+      villesInconnues,
+      parVille,
+      avertissement: avertissements.length > 0 ? avertissements.join(' ') : null,
+    });
   } catch (error) {
     console.error('Bulk assign error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -763,10 +1424,24 @@ router.put('/bulk-archive', authMiddleware, requireRole('admin'), async (req: Au
       res.status(400).json({ error: 'ids invalides' });
       return;
     }
+    // Même verrou que l'UPDATE ci-dessous (`archived_at IS NULL`) : on ne peut
+    // journaliser que des lignes que l'on archive RÉELLEMENT, sinon un
+    // archivage concurrent laisserait une trace d'un archivage qui n'a pas eu
+    // lieu.
+    const archivable = await db.select().from(contacts)
+      .where(and(inArray(contacts.id, numericIds), isNull(contacts.archivedAt)));
+    const now = new Date();
     const archived = await db.update(contacts)
-      .set({ archivedAt: new Date(), archivedBy: req.user!.userId, updatedAt: new Date() })
+      .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
       .where(and(inArray(contacts.id, numericIds), isNull(contacts.archivedAt)))
       .returning({ id: contacts.id });
+    const archivedIds = new Set(archived.map((r) => r.id));
+    await auditEachContact(archivable.filter((r) => archivedIds.has(r.id)).map((r) => ({
+      entityId: r.id,
+      action: 'archive',
+      before: contactAuditSnapshot(r),
+      after: contactAuditSnapshot({ ...r, archivedAt: now, archivedBy: req.user!.userId }),
+    })), req.user!.userId);
     res.json({ success: true, archived: archived.length });
   } catch (error) {
     console.error('Bulk archive error:', error);
@@ -816,6 +1491,20 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       ...allowed,
       updatedAt: new Date(),
     }).where(eq(contacts.id, id)).returning();
+
+    // Trace d'audit : `existing` a été lu AVANT l'écriture, c'est donc le
+    // véritable avant. Un PUT sans aucun champ autorisé ne modifie rien (au
+    // mieux un updatedAt) et ne produit donc pas de ligne.
+    if (Object.keys(allowed).length > 0) {
+      await audit({
+        entity: 'contact',
+        entityId: id,
+        action: 'update',
+        actorUserId: req.user?.userId ?? null,
+        before: contactAuditSnapshot(existing),
+        after: contactAuditSnapshot(contact),
+      });
+    }
 
     // Un PUT modifie potentiellement plusieurs choses : priorité d'affichage
     // stage > opt-out > « mise à jour générique » — un seul événement par action.
@@ -871,8 +1560,7 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
 router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id)!;
-    const existing = (await db.select({ archivedAt: contacts.archivedAt, businessName: contacts.businessName })
-      .from(contacts).where(eq(contacts.id, id)))[0];
+    const existing = (await db.select().from(contacts).where(eq(contacts.id, id)))[0];
     if (!existing) {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
@@ -881,10 +1569,19 @@ router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: Au
       res.status(409).json({ error: 'Prospect déjà archivé' });
       return;
     }
+    const now = new Date();
     const [row] = await db.update(contacts)
-      .set({ archivedAt: new Date(), archivedBy: req.user!.userId, updatedAt: new Date() })
+      .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
       .where(eq(contacts.id, id))
       .returning({ id: contacts.id });
+    await audit({
+      entity: 'contact',
+      entityId: id,
+      action: 'archive',
+      actorUserId: req.user!.userId,
+      before: contactAuditSnapshot(existing),
+      after: contactAuditSnapshot({ ...existing, archivedAt: now, archivedBy: req.user!.userId }),
+    });
     await emitEvent({
       req,
       kind: 'contact.updated',
@@ -902,8 +1599,7 @@ router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: Au
 router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: AuthRequest, res: Response) => {
   try {
     const id = Number(_req.params.id);
-    const existing = (await db.select({ archivedAt: contacts.archivedAt, businessName: contacts.businessName })
-      .from(contacts).where(eq(contacts.id, id)))[0];
+    const existing = (await db.select().from(contacts).where(eq(contacts.id, id)))[0];
     if (!existing) {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
@@ -915,6 +1611,14 @@ router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: A
     await db.update(contacts)
       .set({ archivedAt: null, archivedBy: null, updatedAt: new Date() })
       .where(eq(contacts.id, id));
+    await audit({
+      entity: 'contact',
+      entityId: id,
+      action: 'restore',
+      actorUserId: _req.user!.userId,
+      before: contactAuditSnapshot(existing),
+      after: contactAuditSnapshot({ ...existing, archivedAt: null, archivedBy: null }),
+    });
     await emitEvent({
       req: _req,
       kind: 'contact.updated',

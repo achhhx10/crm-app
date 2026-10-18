@@ -418,6 +418,34 @@ async function initSchema() {
   -- reconnexion ; client_ref (UUID généré sur le terrain) absorbs les doublons.
   ALTER TABLE calls ADD COLUMN IF NOT EXISTS client_ref TEXT;
 
+  -- PHASE 2 — DÉSACTIVATION DE COMPTE (remplace la suppression physique).
+  --
+  -- users est la clé de voûte de l'historique : un DELETE dessus effaçait en
+  -- cascade les acquittements de briefs, les notifications, la présence, les
+  -- objectifs et les alertes du rep, et mettait à NULL tous les auteurs de ses
+  -- appels, notes, RDV et passages de stade. La décision client est la
+  -- désactivation : la ligne reste, ses données restent RATTACHÉES À LUI.
+  --
+  --   disabled_at  = NULL  → compte actif
+  --                <> NULL  → ne peut plus se connecter (login, refresh, /me)
+  --   disabled_by  = l'admin qui a fait l'action (traçabilité, comme archived_by)
+  --
+  -- disabled_by référence users LUI-MÊME : d'où ON DELETE SET NULL — une
+  -- réassignation ou une purge manuelle de l'admin auteur ne doit ni échouer sur
+  -- cette contrainte, ni emporter le rep désactivé avec elle. Même choix que
+  -- contacts.archived_by, deux blocs plus haut.
+  --
+  -- IDEMPOTENCE : ADD COLUMN IF NOT EXISTS — absent sur une base neuve (il est
+  -- ajouté ici, la CREATE TABLE de la phase 1 restant le contrat d'origine),
+  -- présent sur la base de prod (l'instruction ne fait rien). Le DDL rejoué au
+  -- deuxième démarrage ne peut donc ni échouer ni dupliquer la contrainte.
+  -- Pas d'index : users tient dans une poignée de lignes (une poignée d'humains,
+  -- pas de prospects) et les seules requêtes sur ces colonnes sont un login par
+  -- email (index unique users_email_key, déjà là) et un décompte d'admins
+  -- actifs — un Seq Scan sur une table de 5 lignes bat n'importe quel index.
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMP;
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+
   -- Phase 3 — Index sur les colonnes de la phase 2 -------------------------
   -- Aucun ne peut précéder son ALTER : indexer une colonne absente lève
   -- « column does not exist » et annule la transaction implicite.

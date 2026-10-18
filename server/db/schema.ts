@@ -1,4 +1,4 @@
-import { pgTable, text, integer, real, serial, timestamp, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, real, serial, timestamp, jsonb, AnyPgColumn } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -6,6 +6,27 @@ export const users = pgTable('users', {
   email: text('email').unique().notNull(),
   password: text('password').notNull(),
   role: text('role').default('demarcheur').notNull(),
+  // DÉACTIVATION, jamais de suppression physique.
+  //
+  // `users` est la racine de presque tout l'historique du CRM : la supprimer
+  // déclenchait des CASCADE (brief_acks, notifications, rep_presence,
+  // rep_targets, alerts) et laissait en SET NULL tous les auteurs
+  // (calls.user_id, contact_notes.author_id, meetings.user_id,
+  // contact_stage_history.changed_by, audit_log.actor_user_id,
+  // activity_events.actor_user_id) — l'historique d'un commercial devenait
+  // illisible juste au moment où l'admin voulait le consulter (litige,
+  // contrôle interne, audit). On garde donc la ligne : `disabled_at` non nul
+  // signifie « ne peut plus se connecter », et toutes ses données restent
+  // rattachées à LUI (contacts.assigned_to, deals.assigned_to, calls.user_id…).
+  //
+  // `disabled_at` est aussi l'horloge de révocation : un jeton émis AVANT
+  // cette date est considéré périmé (comparaison avec le claim `iat` du JWT,
+  // cf. middleware/auth.ts) — c'est ce qui permet de couper une session déjà
+  // ouverte sans attendre l'expiration du jeton.
+  disabledAt: timestamp('disabled_at'),
+  // Référence croisée sur la table qui se déclare : Drizzle exige le type de
+  // retour explicite (`AnyPgColumn`) pour casser le cycle d'inférence du TS.
+  disabledBy: integer('disabled_by').references((): AnyPgColumn => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

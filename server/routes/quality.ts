@@ -652,16 +652,192 @@ router.get('/admin/compliance/optouts.csv', ...admin, async (_req: AuthRequest, 
   }
 });
 
-router.get('/admin/audit.csv', ...admin, async (_req: AuthRequest, res: Response) => {
+/**
+ * Bornes de lecture du journal d'audit.
+ *
+ * Elles sont nommées et regroupées ici parce qu'elles engagent des
+ * compromis : une page doit rester lisible, un export doit rester ouvrable
+ * dans un tableur, et AUCUNE des deux ne doit tronquer en silence.
+ *
+ * - Page : 100 par défaut (l'ancien plafond), 500 au maximum.
+ * - Export : 5 000 lignes, ET par ligne trois cellules bornées — 1 000
+ *   caractères pour `avant`/`apres`, 800 pour le résumé `changements`.
+ *   Le pire cas (toutes les cellules saturées) est donc de l'ordre de
+ *   5 000 × 2,9 ko ≈ 14 Mo, et un historique réel de prospects de
+ *   5 000 × 2 ko ≈ 10 Mo. Un CSV de plusieurs Mo est le prix de la preuve
+ *   complète ; c'est pour ça qu'il est borné ET que la troncature est
+ *   toujours ANNONCÉE : au-delà, on ne coupe jamais en douce, on le dit
+ *   (suffixe `TRONQUE_…` dans le nom de fichier, colonne `tronque`,
+ *   en-têtes HTTP et trace d'audit).
+ */
+const AUDIT_PAGE_LIMIT_DEFAULT = 100;
+const AUDIT_PAGE_LIMIT_MAX = 500;
+const AUDIT_EXPORT_MAX_ROWS = 5_000;
+const AUDIT_CELL_MAX_CHARS = 1_000;
+/** Le résumé « champ: avant → après » est plus bavard que l'identifiant des champs : budget plus serré. */
+const AUDIT_DIFF_MAX_CHARS = 800;
+
+/** Colonnes communes à la lecture JSON et à l'export CSV (mêmes données, donc même preuve). */
+const AUDIT_COLUMNS = {
+  id: auditLog.id,
+  entity: auditLog.entity,
+  entityId: auditLog.entityId,
+  action: auditLog.action,
+  actorUserId: auditLog.actorUserId,
+  actorName: users.name,
+  createdAt: auditLog.createdAt,
+  before: auditLog.before,
+  after: auditLog.after,
+};
+
+/**
+ * Filtres de lecture, partagés par la liste et le CSV : « l'historique de
+ * CETTE fiche » se demande et s'exporte avec exactement les mêmes paramètres.
+ * `entityId` est ce qui manquait pour suivre un prospect depuis sa fiche —
+ * l'index `idx_audit_entity (entity, entity_id, created_at DESC)` couvre
+ * déjà ce prédicat, aucun index supplémentaire n'est nécessaire.
+ *
+ * ⚠️ `entityId` est volontairement INDÉPENDANT de `entity` : les identifiants
+ * se partagent entre entités (`entity='users'` et `entity='contact'` ont tous
+ * deux des id numériques), donc deviner `entity='contact'` quand le client
+ * n'envoie qu'un id CACHERAIT des lignes d'audit au lieu d'en révéler. Pour
+ * l'historique d'une fiche, le bon appel est donc
+ * `?entity=contact&entityId=<id>`, et la réponse renvoie toujours les
+ * filtres réellement appliqués (`filters`) pour que l'appelant puisse le
+ * vérifier plutôt que le supposer.
+ */
+function auditFilters(query: Record<string, unknown>) {
+  const conditions = [];
+  const entity = typeof query.entity === 'string' && query.entity.trim() !== '' ? query.entity.trim() : null;
+  const entityId = parseId(query.entityId);
+  const action = typeof query.action === 'string' && query.action.trim() !== '' ? query.action.trim() : null;
+  if (entity) conditions.push(eq(auditLog.entity, entity));
+  if (entityId !== null) conditions.push(eq(auditLog.entityId, entityId));
+  if (action) conditions.push(eq(auditLog.action, action));
+  return { conditions, entity, entityId, action };
+}
+
+/**
+ * Champs dont la valeur a changé entre `before` et `after`.
+ *
+ * Dérivé à la lecture, jamais stocké : les lignes d'audit écrites avant ce
+ * correctif (merge, unmerge, cibles…) restent exploitables sans migration,
+ * et `before`/`after` restent la seule source de vérité.
+ */
+function changedFields(before: any, after: any): string[] {
+  // Un tableau n'est pas un objet à comparer champ à champ : sans ce garde,
+  // un `before`/`after` de type liste renverrait des index numériques comme
+  // s'ils étaient des champs de fiche.
+  if (!isPlainJson(before) || !isPlainJson(after)) return [];
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  const out: string[] = [];
+  for (const k of keys) {
+    if (JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null)) out.push(k);
+  }
+  return out;
+}
+
+function isPlainJson(v: any): v is Record<string, any> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** « stage: identifie → contacte | dnc: 0 → 1 » — lisible sans ouvrir la base. */
+function formatDiff(before: any, after: any): string {
+  return changedFields(before, after)
+    .map((f) => `${f}: ${JSON.stringify(before?.[f] ?? null)} → ${JSON.stringify(after?.[f] ?? null)}`)
+    .join(' | ');
+}
+
+/**
+ * Sérialise une cellule avant/après en la bornant. Une cellule de plusieurs
+ * kilo-octets (notes, historique de fusion) rendrait le CSV illisible et le
+ * fichier ingérable ; on tronque donc ICI, et on l'annonce dans la cellule
+ * elle-même — la ligne complète reste consultable dans l'API ou en base.
+ *
+ * `max` est paramétré parce que les trois cellules textuelles n'ont pas le
+ * même poids : `avant`/`apres` portent la preuve, `changements` n'est qu'un
+ * résumé (et se borne donc plus tôt). Sans ce paramètre, un prospect dont les
+ * `notes` font 40 ko produirait une cellule de 40 ko dans `changements`
+ * alors que la colonne `avant` était, elle, correctement bornée.
+ */
+function auditCell(value: unknown, max = AUDIT_CELL_MAX_CHARS): string {
+  if (value === null || value === undefined) return '';
+  let s: string;
+  if (typeof value === 'string') s = value;
+  else {
+    try { s = JSON.stringify(value) ?? ''; } catch { s = String(value); }
+  }
+  if (s.length <= max) return s;
+  const lost = s.length - max;
+  return `${s.slice(0, max)}…[tronqué : ${lost} caractère(s) de plus, lire la ligne complète]`;
+}
+
+router.get('/admin/audit.csv', ...admin, async (req: AuthRequest, res: Response) => {
   try {
-    const rows = await db.select().from(auditLog).orderBy(desc(auditLog.createdAt)).limit(10_000);
-    const header = 'horodatage,entite,id,action,acteur';
-    const lines = rows.map((r) => [
-      new Date(r.createdAt ?? Date.now()).toISOString(), r.entity, r.entityId, r.action, r.actorUserId,
+    const { conditions, entity, entityId, action } = auditFilters(req.query);
+    // Une ligne de plus que le plafond : c'est elle qui dit si l'export est
+    // complet ou s'il a été amputationné.
+    const rows = await db
+      .select(AUDIT_COLUMNS)
+      .from(auditLog)
+      .leftJoin(users, eq(auditLog.actorUserId, users.id))
+      .where(and(...conditions))
+      .orderBy(desc(auditLog.id))
+      .limit(AUDIT_EXPORT_MAX_ROWS + 1);
+    const truncated = rows.length > AUDIT_EXPORT_MAX_ROWS;
+    const kept = truncated ? rows.slice(0, AUDIT_EXPORT_MAX_ROWS) : rows;
+
+    // L'export doit permettre de RECONSTITUER ce qui a changé, pas seulement
+    // qu'un événement a eu lieu : d'où `avant`, `apres`, les champs touchés et
+    // le rendu `champ: avant → après`. L'acteur sort en NOM (l'id seul était
+    // illisible) et l'id est conservé en colonne séparée pour les jointures.
+    const header = 'horodatage,entite,id,action,acteur,acteur_id,champs_modifies,changements,avant,apres,tronque';
+    const lines = kept.map((r) => [
+      new Date(r.createdAt ?? Date.now()).toISOString(),
+      r.entity,
+      r.entityId,
+      r.action,
+      // Acteur supprimé (ON DELETE SET NULL) ou action système : nom null,
+      // l'id reste pour la piste d'audit.
+      r.actorName ?? (r.actorUserId != null ? `utilisateur #${r.actorUserId} (supprimé)` : 'système'),
+      r.actorUserId,
+      changedFields(r.before, r.after).join(' '),
+      auditCell(formatDiff(r.before, r.after), AUDIT_DIFF_MAX_CHARS),
+      auditCell(r.before),
+      auditCell(r.after),
+      truncated ? 'oui' : 'non',
+      // TOUTE cellule passe par csvCell : séparateur, guillemets, retour ligne
+      // et neutralisation des formules (=, +, -, @). Les cellules JSON
+      // commençant par « { » sont sans danger par construction, mais on ne
+      // fait pas confiance à la forme du contenu : la preuve d'audit ne doit
+      // pas pouvoir introduire de formule dans le tableur de l'admin.
     ].map(csvCell).join(','));
-    await audit({ entity: 'audit_log', action: 'export', actorUserId: _req.user!.userId, after: { count: rows.length } });
+
+    // L'export est lui-même un acte d'administration : il se journalise avec
+    // son périmètre, pour prouver QUI a sorti QUOI.
+    await audit({
+      entity: 'audit_log', action: 'export', actorUserId: req.user!.userId,
+      after: {
+        count: kept.length,
+        entity, entityId, action,
+        truncated,
+        maxRows: AUDIT_EXPORT_MAX_ROWS,
+        maxCellChars: AUDIT_CELL_MAX_CHARS,
+        maxDiffChars: AUDIT_DIFF_MAX_CHARS,
+        at: new Date().toISOString(),
+      },
+    });
+
+    const filename = [
+      'audit',
+      entityId !== null ? `contact_${entityId}` : entity,
+      truncated ? `TRONQUE_${kept.length}lignes` : null,
+    ].filter(Boolean).join('_') + '.csv';
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="audit.csv"');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    // Pour un appelant programmatique : l'export est-il complet ?
+    res.setHeader('X-Audit-Export-Rows', String(kept.length));
+    res.setHeader('X-Audit-Export-Truncated', truncated ? 'true' : 'false');
     res.send(`﻿${[header, ...lines].join('\n')}`);
   } catch (error) {
     console.error('Audit export error:', error);
@@ -671,19 +847,54 @@ router.get('/admin/audit.csv', ...admin, async (_req: AuthRequest, res: Response
 
 router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => {
   try {
-    const entity = req.query.entity ? String(req.query.entity) : null;
+    const { conditions, entity, entityId, action } = auditFilters(req.query);
+    const limit = Math.min(AUDIT_PAGE_LIMIT_MAX, Math.max(1, Number(req.query.limit) || AUDIT_PAGE_LIMIT_DEFAULT));
+
+    // PAGINATION PAR CURSEUR (keyset) sur audit_log.id — pas d'offset.
+    //
+    // * Un offset saute ou répète des lignes dès qu'une écriture arrive entre
+    //   deux appels : sur un journal qui ne fait QUE grossir, l'historique
+    //   affiché « bouge » sous les yeux de l'admin et une ligne peut être
+    //   manquée. Le curseur est stable.
+    // * Le curseur porte sur `id`, colonne BIGSERIAL strictement croissante
+    //   allouée à l'insertion : l'ordre de lecture est donc l'ordre réel
+    //   d'écriture, sans trou ni doublon, et il est couvert par l'index
+    //   primaire. On ne se cale pas sur `created_at` : PostgreSQL y stocke
+    //   la microseconde alors que le curseur ne survit qu'au JS Date
+    //   (milliseconde) — deux lignes de la même milliseconde seraient alors
+    //   arbitrées au hasard et l'une des deux pourrait être perdue.
+    const cursor = parseId(req.query.cursor);
     const rows = await db
-      .select({
-        id: auditLog.id, entity: auditLog.entity, entityId: auditLog.entityId,
-        action: auditLog.action, actorUserId: auditLog.actorUserId, actorName: users.name,
-        createdAt: auditLog.createdAt,
-      })
+      .select(AUDIT_COLUMNS)
       .from(auditLog)
       .leftJoin(users, eq(auditLog.actorUserId, users.id))
-      .where(entity ? eq(auditLog.entity, entity) : undefined)
-      .orderBy(desc(auditLog.createdAt))
-      .limit(100);
-    res.json({ audit: rows });
+      .where(and(...(cursor !== null ? [...conditions, lt(auditLog.id, cursor)] : conditions)))
+      .orderBy(desc(auditLog.id))
+      .limit(limit + 1);
+
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    res.json({
+      audit: page.map((r) => ({
+        id: r.id,
+        entity: r.entity,
+        entityId: r.entityId,
+        action: r.action,
+        actorUserId: r.actorUserId,
+        actorName: r.actorName,
+        createdAt: r.createdAt,
+        before: r.before ?? null,
+        after: r.after ?? null,
+        // Dérivé, non stocké : le lecteur sait quoi regarder sans having à
+        // comparer deux JSON à la main.
+        changedFields: changedFields(r.before, r.after),
+      })),
+      limit,
+      hasMore,
+      // `null` = fin du journal : plus rien à lire, pas de troncature muette.
+      nextCursor: hasMore ? String(page[page.length - 1].id) : null,
+      filters: { entity, entityId, action },
+    });
   } catch (error) {
     console.error('Audit list error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -691,6 +902,20 @@ router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => 
 });
 
 // ---------- Purge par politique de rétention ----------
+
+/**
+ * DURÉE DE CONSERVATION DE L'AUDIT — point d'entrée unique de la politique.
+ *
+ * ATTENTION — NE PAS CHANGER ICI SANS ARBITRAGE CLIENT : un arbitrage est en
+ * cours sur la durée (365 j aujourd'hui, voir `server/db/index.ts`, commentaire
+ * « Conservé 1 an »). La valeur n'est écrite qu'ici, et l'endpoint continue
+ * d'accepter un `auditDays` explicite dans le corps de la purge : modifier
+ * ce constant change la valeur par défaut, pas le contrat.
+ *
+ * (La borne basse/zéro du filtre reste dans la route : c'est l'action
+ * destructive, pas la politique.)
+ */
+const RETENTION_AUDIT_DAYS_DEFAULT = 365;
 
 const purgeSchema = z.object({
   confirm: z.literal(true),
@@ -705,7 +930,7 @@ const purgeSchema = z.object({
 router.post('/admin/retention/purge', ...admin, retentionPurgeLimiter, validate(purgeSchema), async (req: AuthRequest, res: Response) => {
   try {
     const eventsDays = req.body.eventsDays ?? 90;
-    const auditDays = req.body.auditDays ?? 365;
+    const auditDays = req.body.auditDays ?? RETENTION_AUDIT_DAYS_DEFAULT;
     const eventsCut = new Date(Date.now() - eventsDays * 86_400_000);
     const auditCut = new Date(Date.now() - auditDays * 86_400_000);
 
@@ -729,7 +954,7 @@ router.post('/admin/retention/purge', ...admin, retentionPurgeLimiter, validate(
 router.get('/admin/retention/preview', ...admin, async (req: AuthRequest, res: Response) => {
   try {
     const eventsDays = Number(req.query.eventsDays) || 90;
-    const auditDays = Number(req.query.auditDays) || 365;
+    const auditDays = Number(req.query.auditDays) || RETENTION_AUDIT_DAYS_DEFAULT;
     const [ev, au] = await Promise.all([
       db.select({ n: sql<number>`count(*)::int` }).from(activityEvents)
         .where(lt(activityEvents.createdAt, new Date(Date.now() - eventsDays * 86_400_000))),

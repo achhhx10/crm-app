@@ -19,6 +19,26 @@ function getToken(): string | null {
   return localStorage.getItem('crm_token');
 }
 
+/**
+ * Erreur d'API portant le statut HTTP.
+ *
+ * `request()` leva jusqu'ici une `Error` simple : les appelants ne pouvaient
+ * afficher que `err.message` et ne pouvaient pas distinguer un 409 (la base a
+ * changé sous l'aperçu) d'un 403 d'un 500. Étendre `Error` garde tous les
+ * consommateurs existants (`instanceof Error`, `err.message`) inchangés.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly payload: Record<string, unknown> | null;
+
+  constructor(status: number, message: string, payload: Record<string, unknown> | null = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
 /** Événement d'activité temps réel (journal + flux SSE), forme alignée sur server/utils/events.ts. */
 export interface LiveEvent {
   id: number;
@@ -30,6 +50,105 @@ export interface LiveEvent {
   summary: string;
   payload: Record<string, unknown>;
   createdAt: string;
+}
+
+/**
+ * Compte commercial renvoyé par `GET /auth/users`.
+ *
+ * `disabledAt` est exposé par l'API : un compte désactivé ne peut plus recevoir
+ * de prospects, il faut donc pouvoir l'exclure des sélecteurs côté interface.
+ */
+export interface TeamUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  /** ISO string, ou null si le compte est actif. */
+  disabledAt: string | null;
+}
+
+/**
+ * Aperçu (dry-run) d'une affectation en masse par ville — n'écrit rien.
+ *
+ * Les 13 champs ci-dessous ont été relevés sur la RÉPONSE RÉELLE de
+ * `POST /contacts/bulk-assign/preview` (13/13 présents, aux noms exacts). La
+ * version précédente n'en déclarait que 5 : les compteurs affichés, mais ni
+ * `villesInconnues`, ni `plafond`, ni `depassePlafond`, ni `avertissement`. Le
+ * typage ne signalait donc rien alors que le serveur envoyait déjà les quatre
+ * derniers — ils étaient simplement invisibles du côté interface.
+ */
+export interface BulkAssignPreview {
+  /** Taille de l'ENSEMBLE D'ÉCRITURE : villes + archives exclues + règle de non-vol. */
+  total: number;
+  /** Une ligne par ville demandée, dans l'ordre demandé, villes inconnues comprises. */
+  parVille: Array<{
+    ville: string;
+    /** Lignes réellement écrites pour cette ville (périmètre après non-vol). */
+    nombre: number;
+    sansProprietaire: number;
+    dejaAuRepVise: number;
+    appartenantAUnAutre: number;
+    archivesExclus: number;
+  }>;
+  sansProprietaire: number;
+  dejaAuRepVise: number;
+  appartenantAUnAutre: number;
+  archivesExclus: number;
+  /** Villes demandées absentes de la base. La requête n'est refusée (400) que si TOUTES le sont. */
+  villesInconnues: string[];
+  /** Destinataire normalisé : null = retour à la file partagée. */
+  assignedTo: number | null;
+  /** Nom du destinataire, ou null pour la file partagée. */
+  assignedToNom: string | null;
+  /** Reprendre ou non le portefeuille des collègues. */
+  reassign: boolean;
+  /** Plafond dur appliqué par le serveur (5 000). */
+  plafond: number;
+  /** true = l'opération sera refusée en 422. L'interface doit alors bloquer le clic. */
+  depassePlafond: boolean;
+  /** Message en français à lire avant de confirmer, ou null si tout est conforme. */
+  avertissement: string | null;
+}
+
+/** Corps d'application de l'affectation par ville. `confirm: true` est obligatoire. */
+export interface BulkAssignCitiesPayload {
+  cities: string[];
+  /** null = retirer le propriétaire (retour à la file partagée). */
+  assignedTo: number | null;
+  /** Autorise à prendre les prospects qui appartiennent à un autre rep. */
+  reassign: boolean;
+  /** Nombre vu à l'aperçu ; le serveur refuse si le nombre réel diffère. */
+  expectedCount: number;
+  confirm: true;
+}
+
+/**
+ * Réponse d'application. `PUT /contacts/bulk-assign` sert deux modes depuis la
+ * même route, donc la forme dépend de ce qui a été envoyé.
+ *
+ * Le mode `villes` est celui de l'écran d'affectation : `updated` y est le
+ * nombre de lignes RÉELLEMENT écrites, et `changed` le nombre de lignes dont
+ * la valeur a changé (les prospects déjà conformes sont écrits mais comptés à
+ * part). La version précédente déclarait des champs au hasard (`affected`,
+ * `assigned`, `reassigned`, `unassigned`) qu'aucun mode ne renvoie jamais,
+ * avec un index `[key: string]: unknown` qui désactivait toute vérification.
+ */
+export interface BulkAssignResult {
+  success: true;
+  mode: 'villes';
+  /** Taille de l'ensemble d'écriture annoncée par l'aperçu. */
+  total: number;
+  /** Lignes réellement écrites. */
+  updated: number;
+  /** Lignes dont la valeur a réellement changé. */
+  changed: number;
+  assignedTo: number | null;
+  assignedToNom: string | null;
+  reassign: boolean;
+  villes: string[];
+  villesInconnues: string[];
+  parVille: BulkAssignPreview['parVille'];
+  avertissement: string | null;
 }
 
 function parseJwt(token: string): any {
@@ -103,7 +222,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as any).error || 'Erreur serveur');
+    throw new ApiError(
+      res.status,
+      (data as any).error || 'Erreur serveur',
+      data && typeof data === 'object' ? (data as Record<string, unknown>) : null,
+    );
   }
   return data as T;
 }
@@ -366,7 +489,7 @@ export const api = {
         body: JSON.stringify({ name, email, password, role }),
       }),
     me: () => request<any>('/auth/me'),
-    users: () => request<any[]>('/auth/users'),
+    users: () => request<TeamUser[]>('/auth/users'),
     createUser: (data: { name: string; email: string; password: string; role: string }) =>
       request<any>('/auth/register', {
         method: 'POST',
@@ -402,6 +525,21 @@ export const api = {
       request<any>('/contacts/bulk-stage', { method: 'PUT', body: JSON.stringify({ ids, stage }) }),
     bulkAssign: (ids: number[], assignedTo: number | null) =>
       request<any>('/contacts/bulk-assign', { method: 'PUT', body: JSON.stringify({ ids, assignedTo }) }),
+    /**
+     * Aperçu d'une affectation par ville. N'écrit rien : sert à afficher le
+     * nombre exact qui sera confirmé, et à révéler `appartenantAUnAutre`.
+     */
+    bulkAssignCitiesPreview: (cities: string[], assignedTo: number | null) =>
+      request<BulkAssignPreview>('/contacts/bulk-assign/preview', {
+        method: 'POST',
+        body: JSON.stringify({ cities, assignedTo }),
+      }),
+    /** Application de l'affectation par ville, après confirmation explicite. */
+    bulkAssignCities: (payload: BulkAssignCitiesPayload) =>
+      request<BulkAssignResult>('/contacts/bulk-assign', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
     bulkArchive: (ids: number[]) =>
       request<any>('/contacts/bulk-archive', { method: 'PUT', body: JSON.stringify({ ids }) }),
     archive: (id: number) =>

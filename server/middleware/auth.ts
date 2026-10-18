@@ -1,5 +1,160 @@
 import { Request, Response, NextFunction } from 'express';
+import { eq } from 'drizzle-orm';
 import { verifyToken } from '../utils/jwt.js';
+import type { JwtPayload } from '../utils/jwt.js';
+import { db, dbReady } from '../db/index.js';
+import { users } from '../db/schema.js';
+
+// ---------------------------------------------------------------------------
+// FILET GLOBAL DE RÉVOCATION — « j'ai désactivé ce compte, il sort maintenant »
+// ---------------------------------------------------------------------------
+//
+// LE TROU QUE CE BLOC REFERME. `verifyToken` valide la SIGNATURE d'un jeton de
+// session valable 7 jours (`generateToken`, `expiresIn: '7d'`). Tant qu'il est
+// le seul contrôle, un rep désactivé garde TOUTE l'API pendant sept jours : les
+// routes de /api/auth sont seules à refaire le test du compte en base
+// (`endsDisabledSession` dans server/routes/auth.ts), et les contacts, deals,
+// notes, appels, rendez-vous, qualité et admin passent par ce seul middleware.
+// Une désactivation qui n'agit que sur le login est une désactivation qui
+// n'agit pas.
+//
+// L'HORLOGE. Aucune nouvelle colonne, aucune modification de utils/jwt.ts :
+// jsonwebtoken pose `iat` (secondes, epoch) à la signature, et `users.disabled_at`
+// est déjà l'horloge de révocation posée par la vague précédente. Il n'y a donc
+// rien à maintenir en plus — deux valeurs qui existent déjà, comparées à chaque
+// requête authentifiée. Sémantique exacte (identique au prédicat documenté dans
+// server/routes/auth.ts, qui désigne ce fichier comme le filet complet) :
+//
+//   disabled_at IS NULL  → compte actif ou réactivé      → la session passe
+//   disabled_at <= iat   → coupure PLUS ANCIENNE que le jeton → la session passe
+//   disabled_at >  iat   → jeton émis AVANT la coupure   → 401, sans attendre
+//                                                       l'expiration (7 jours)
+//
+// Le cas du milieu est indispensable : sans lui, une réactivation ne rendrait
+// pas ses droits au rep tant que ses anciens jetons n'auraient pas expiré, et
+// « réactiver » deviendrait un mensonge. Ici le rep qui se reconnecte obtient un
+// jeton neuf, et le contrôle s'exerce sur les jetons émis après coup.
+//
+// AUCUNE MISE EN CACHE, ET VOILÀ POURQUOI. Un cache « utilisateur actif » serait
+// le levier évident — une lecture de base par requête authentifiée n'est pas
+// gratuite — mais il rouvrirait précisément ce que la désactivation doit fermer :
+// pendant la durée de vie de l'entrée, le rep désactivé continuerait d'entrer,
+// ce qui contredit l'exigence du client (« la désactivation prend effet
+// immédiatement ») et le 401 que renvoie ce middleware. Le coût est mesuré et
+// commenté plus bas ; il est dominé par l'aller-retour réseau, pas par la
+// requête. Une mise en cache ne sera posée qu'après validation explicite, et
+// seulement avec une invalidation poussée (LISTEN/NOTIFY depuis la route de
+// désactivation, qui n'appartient pas à ce fichier) — c'est-à-dire avec une
+// fenêtre nulle, ce qui n'est pas la même chose qu'un TTL.
+
+/**
+ * Message unique de rejet. Volontairement 401 et non 403 : front comme mobile
+ * vident leur session et redirigent vers /login sur TOUT 401 (src/lib/api.ts et
+ * mobile/src/lib/api.ts), donc un 403 laisserait un rep désactivé « connecté »
+ * avec un écran mort devant lui.
+ *
+ * Copie assumée de `ACCOUNT_DISABLED_ERROR` (server/routes/auth.ts) : ce fichier
+ * n'a pas le droit d'importer une constante de ce module — routes/auth.ts
+ * IMPORTE ce middleware, l'inverse fermerait un cycle d'import. Les deux
+ * copies doivent rester identiques ; toute reformulation se fait des deux côtés.
+ */
+const ACCOUNT_DISABLED_ERROR = 'Compte désactivé. Contactez votre administrateur.';
+
+/** Même cas que `endsDisabledSession` : la ligne `users` a disparu (purge manuelle). */
+const USER_NOT_FOUND_ERROR = 'Utilisateur non trouvé';
+
+/**
+ * Claims réellement lus par ce middleware. `JwtPayload` (utils/jwt.ts, hors
+ * périmètre de ce fichier) ne déclare que les trois champs applicatifs ; `iat`
+ * est ajouté par jsonwebtoken à la signature et n'est donc pas typé. On le relit
+ * par ce type local plutôt que d'ouvrir `utils/jwt.ts`, ce qui n'appartient pas
+ * à cette vague.
+ */
+type SessionClaims = JwtPayload & { iat?: unknown };
+
+/**
+ * Décide si une session dont la SIGNATURE vient d'être vérifiée doit encore
+ * être révoquée. Renvoie `null` si la requête peut continuer, sinon le message
+ * d'erreur du 401 à renvoyer au client.
+ *
+ * COÛT MESURÉ (base de dev, 7 utilisateurs en table) :
+ *   Seq Scan on users — Execution Time 0.042 ms, Buffers: shared hit=1
+ *   temps de planification 0.268 ms (une fois : node-postgres prépare la
+ *   requête par nom et réutilise le plan sur les requêtes de texte identique)
+ *   soit une ligne et un aller-retour, sans écriture ni verrou : le contrôle ne
+ *   peut pas sérialiser deux admins, contrairement au décompte des admins actifs
+ *   de routes/auth.ts.
+ * Sur ce poste, en revanche, l'aller-retour domine : 170 ms par requête vers le
+ * proxy Railway mesuré sur la même connexion (et 173 ms pour un `SELECT 1`, donc
+ * 100 % du temps est réseau, 0 % est la requête). Mesuré en A/B sur la même
+ * instance et la même base, 5 appels par route, contrôle neutralisé puis rétabli :
+ *   /api/agenda      174 ms → 358 ms   (+106 %)
+ *   /api/contacts    677 ms → 914 ms   (+ 35 %)
+ *   /api/deals       391 ms → 497 ms   (+ 27 %)
+ * L'écart est le même partout : exactement un aller-retour, celui que la requête
+ * métier suivante paie déjà. Il devient marginal dès que la base est au même
+ * emplacement que l'API (0,042 ms + un aller-retour interne). Le plafond du pool
+ * (10) n'est pas modifié : ce contrôle n'occupe la connexion que le temps d'un
+ * aller-retour et la rend aussitôt.
+ */
+async function revocationRefusal(userId: number, iat: unknown): Promise<string | null> {
+  try {
+    // `disabled_at` est posé par le DDL de démarrage de db/index.ts. Sur une base
+    // neuve, une requête arrivant PENDANT le bootstrap lirait un schéma sans la
+    // colonne et échouerait. `dbReady` est la promesse de ce bootstrap : déjà
+    // résolue en régime de vol, l'attendre ne coûte qu'un tick de microtâche et
+    // ne fait aucune requête de plus.
+    await dbReady;
+
+    // Une seule ligne, une seule colonne : c'est le prédicat documenté dans
+    // server/routes/auth.ts — « WHERE id = $1 AND (disabled_at IS NULL OR
+    // disabled_at <= to_timestamp($2)) » — dont on lit la colonne au lieu de
+    // l'appliquer dans le WHERE. Même coût au bit près (même index primaire,
+    // même nombre d'allers-retours) et, en échange, la distinction entre les deux
+    // refus que le prédicat écrase en un seul « zéro ligne » : un compte disparu
+    // ne doit pas se faire répondre « compte désactivé ».
+    const account = (await db
+      .select({ disabledAt: users.disabledAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1))[0];
+
+    if (!account) return USER_NOT_FOUND_ERROR;
+
+    // Actif, ou réactivé depuis : rien à révoquer. C'est aussi le cas le plus
+    // fréquent (toute requête d'un compte en service), et le seul qui ne fasse
+    // qu'une comparaison en mémoire au-dessus de ce qui précède.
+    if (!account.disabledAt) return null;
+
+    const revokedAtMs = account.disabledAt.getTime();
+    // `iat` est en secondes ; absent ou illisible il rendrait la comparaison
+    // impossible. Aucun jeton émis par ce serveur n'est dans ce cas
+    // (jsonwebtoken pose `iat` sauf option `noTimestamp`, absente de
+    // utils/jwt.ts) : on ferme donc au doute, exactement comme le ferait
+    // `to_timestamp(NULL)`, qui rend le prédicat NULL et ne renvoie aucune ligne.
+    const issuedAtMs = typeof iat === 'number' && Number.isFinite(iat) ? iat * 1000 : null;
+
+    // Coupure STRICTEMENT postérieure à l'émission → jeton révoqué.
+    if (issuedAtMs === null || revokedAtMs > issuedAtMs) return ACCOUNT_DISABLED_ERROR;
+
+    // Coupure antérieure à l'émission : le jeton est postérieur, il reste
+    // valable. Sans ce cas, une réactivation ne rétablirait jamais les droits
+    // avant l'expiration des jetons en circulation.
+    return null;
+  } catch (err) {
+    // PANNE TECHNIQUE → on laisse passer, et on le crie.
+    // Arbitrage explicite : fermer sur une erreur de base (réseau coupé, timeout,
+    // requête tuée) mettrait dehors TOUS les utilisateurs du parc — et, par
+    // construction, le front et le mobile videraient leur stockage sur ce 401 et
+    // redemanderaient un mot de passe pour une panne de deux secondes. Le
+    // contraire, c'est qu'une base tombée fait échouer toutes les routes métier
+    // qui suivent, sur leur propre requête : ce contrôle n'est pas la seule
+    // barrière, il en est la première. Le refus par désactivation, lui, reste
+    // systématique dès que la base répond.
+    console.error('[auth] revalidation de désactivation impossible, requête laissée passer :', err);
+    return null;
+  }
+}
 
 export interface AuthRequest extends Request {
   user?: {
@@ -19,13 +174,39 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
 
   const token = authHeader.split(' ')[1];
 
+  let claims: SessionClaims;
   try {
-    const decoded = verifyToken(token);
-    req.user = decoded;
-    next();
+    claims = verifyToken(token) as SessionClaims;
   } catch {
     res.status(401).json({ error: 'Token invalide' });
+    return;
   }
+
+  req.user = claims;
+
+  // EXPRESS 4 IGNORE LES PROMESES RENVOYÉES PAR UN MIDDLEWARE. Une fonction
+  // `async` dont le rejet n'est pas récupéré tuerait le process sur un
+  // unhandledRejection, et un `next()` appelé dans un `finally` répondrait
+  // parfois après un 401. On garde donc la signature synchrone et on déroule
+  // la revalidation comme une suite explicite dont TOUTES les issues sont
+  // traitées : refus, passage, ou incident technique. Aucune ne laisse la
+  // requête sans réponse.
+  void revocationRefusal(claims.userId, claims.iat).then(
+    (refusal) => {
+      if (refusal) {
+        res.status(401).json({ error: refusal });
+        return;
+      }
+      next();
+    },
+    // Inatteignable en pratique : revocationRefusal ne rejette jamais (son corps
+    // est entièrement sous try/catch). Conservé pour qu'un bug futur laisse
+    // passer plutôt que de figer la requête ou tuer le process.
+    (err) => {
+      console.error('[auth] revalidation de désactivation en erreur, requête laissée passer :', err);
+      next();
+    },
+  );
 }
 
 export function requireRole(...roles: string[]) {

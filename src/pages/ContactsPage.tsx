@@ -1,18 +1,22 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, ApiError, type BulkAssignPreview, type TeamUser } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Segmented } from '../components/ui/segmented';
 import { Card, CardContent } from '../components/ui/card';
-import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
-import { Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X, Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star } from 'lucide-react';
+import {
+  Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
+  Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
+  MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert,
+} from 'lucide-react';
 import { useToast } from '../components/ui/toast';
-import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, opportunityScore, opportunityMeta } from '../lib/utils';
+import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, opportunityScore, opportunityMeta, cn } from '../lib/utils';
 import { StageBadge, DncBadge } from '../components/ui/status-badges';
 import type { Contact } from '../types';
 
@@ -204,6 +208,755 @@ function RowActionsMenu({
   );
 }
 
+/* ------------------------------------------------------------------ *
+ * Affectation en masse par ville
+ * ------------------------------------------------------------------ */
+
+/** La liste fait ~1 449 entrées : jamais rendue d'un bloc, toujours paginée. */
+const CITY_PAGE_SIZE = 40;
+/** Nombre maximum de villes détaillées dans l'aperçu avant le « … et N autres ». */
+const PREVIEW_CITY_ROWS = 10;
+
+/** « geneve » doit trouver « Genève » : on compare sans accents ni casse. */
+const COMBINING_MARKS = /[̀-ͯ]/g;
+
+function foldForSearch(value: string): string {
+  return value.normalize('NFD').replace(COMBINING_MARKS, '').toLowerCase();
+}
+
+interface CityPickerPanelProps {
+  /** Liste déjà chargée par la page (GET /contacts/cities) — aucun 2e appel. */
+  cities: string[];
+  /** Effectifs connus, issus d'un aperçu précédent. */
+  counts: Record<string, number>;
+  selected: string[];
+  onChange: (next: string[]) => void;
+}
+
+/**
+ * Corps du sélecteur de villes : recherche, multi-sélection, pagination.
+ *
+ * Une liste déroulante de 1 449 entrées était le défaut exact relevé en revue
+ * visuelle. Ici la liste est PAGINÉE (40 par page, indicateur de résultats
+ * explicite) et n'a aucune zone de hauteur fixe : pas de ligne coupée en plein
+ * milieu, puisqu'il n'y a pas de débordement à masquer.
+ *
+ * Ce panneau vit DANS la boîte principale (étape 1), pas dans une boîte
+ * empilée : deux modales superposées se disputent la touche Échap et le focus,
+ * et l'utilisateur ne sait plus laquelle est au-dessus.
+ */
+function CityPickerPanel({ cities, counts, selected, onChange }: CityPickerPanelProps) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [onlySelected, setOnlySelected] = useState(false);
+
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  // Une ville devenue vide reste cochée dans l'état mais plus rien à affecter :
+  // elle sort des compteurs pour ne pas contredire l'avertissement de l'étape 2.
+  const effectiveSelected = useMemo(() => selected.filter(c => counts[c] !== 0), [selected, counts]);
+  const effectiveSet = useMemo(() => new Set(effectiveSelected), [effectiveSelected]);
+
+  const filtered = useMemo(() => {
+    const needle = foldForSearch(query.trim());
+    const base = onlySelected ? cities.filter(c => effectiveSet.has(c)) : cities;
+    if (!needle) return base;
+    return base.filter(c => foldForSearch(c).includes(needle));
+  }, [cities, query, onlySelected, effectiveSet]);
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / CITY_PAGE_SIZE));
+  // Un filtre réduit la liste : on revient en page 1 plutôt que d'afficher « page 4 sur 1 ».
+  const safePage = Math.min(page, pageCount);
+  const rows = filtered.slice((safePage - 1) * CITY_PAGE_SIZE, safePage * CITY_PAGE_SIZE);
+  const from = filtered.length === 0 ? 0 : (safePage - 1) * CITY_PAGE_SIZE + 1;
+  const to = Math.min(safePage * CITY_PAGE_SIZE, filtered.length);
+
+  const toggle = (city: string) => {
+    // Une ville sans prospect ne peut pas être affectée : on refuse, et le
+    // navigateur ne voit pas de case cochable dessus.
+    if (counts[city] === 0) return;
+    onChange(selectedSet.has(city) ? selected.filter(c => c !== city) : [...selected, city]);
+  };
+
+  const selectableRows = rows.filter(c => counts[c] !== 0);
+  const allRowsSelected = selectableRows.length > 0 && selectableRows.every(c => selectedSet.has(c));
+
+  return (
+    <>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Choisissez les villes dont tous les prospects seront pris d&apos;un coup.
+        {effectiveSelected.length > 0 && (
+          <> <span className="font-medium text-foreground tabular-nums">{effectiveSelected.length}</span> ville{effectiveSelected.length > 1 ? 's' : ''} sélectionnée{effectiveSelected.length > 1 ? 's' : ''}.</>
+        )}
+      </p>
+
+      <div className="relative mt-3">
+        <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+        <Input
+          className="pl-9"
+          value={query}
+          autoFocus
+          onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+          placeholder="Rechercher une ville…"
+          aria-label="Rechercher une ville"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => { setQuery(''); setPage(1); }}
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted"
+            aria-label="Effacer la recherche"
+          >
+            Effacer
+          </button>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div role="group" aria-label="Portée de la liste" className="flex rounded-md border p-0.5">
+          <button
+            type="button"
+            onClick={() => { setOnlySelected(false); setPage(1); }}
+            aria-pressed={!onlySelected}
+            className={cn(
+              'rounded px-2.5 py-1 text-xs font-medium transition-colors',
+              !onlySelected ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted',
+            )}
+          >
+            Toutes les villes
+          </button>
+          <button
+            type="button"
+            onClick={() => { setOnlySelected(true); setPage(1); }}
+            aria-pressed={onlySelected}
+            className={cn(
+              'rounded px-2.5 py-1 text-xs font-medium transition-colors',
+              onlySelected ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted',
+            )}
+          >
+            Ma sélection ({effectiveSelected.length})
+          </button>
+        </div>
+        <div className="flex-1" />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={selectableRows.length === 0}
+          onClick={() => {
+            if (allRowsSelected) {
+              onChange(selected.filter(c => !selectableRows.includes(c)));
+            } else {
+              const next = new Set(selected);
+              selectableRows.forEach(c => next.add(c));
+              onChange(cities.filter(c => next.has(c)));
+            }
+          }}
+        >
+          {allRowsSelected ? 'Retirer cette page' : `Tout cocher cette page (${selectableRows.length})`}
+        </Button>
+        {effectiveSelected.length > 0 && (
+          <Button type="button" size="sm" variant="ghost" onClick={() => onChange([])}>
+            Tout désélectionner
+          </Button>
+        )}
+      </div>
+
+      {/* Liste paginée : pas de conteneur à hauteur fixe, donc aucune ligne coupée. */}
+      <div className="mt-3 rounded-md border">
+        {rows.length === 0 ? (
+          <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+            {cities.length === 0
+              ? 'Chargement des villes…'
+              : onlySelected
+                ? 'Aucune ville sélectionnée pour l’instant.'
+                : `Aucune ville ne correspond à « ${query.trim()} ».`}
+          </p>
+        ) : (
+          <ul className="divide-y">
+            {rows.map(city => {
+              const known = counts[city];
+              const empty = known === 0;
+              const isOn = selectedSet.has(city);
+              return (
+                <li key={city}>
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isOn}
+                    disabled={empty}
+                    onClick={() => toggle(city)}
+                    title={empty ? 'Aucun prospect dans cette ville : rien à affecter.' : undefined}
+                    className={cn(
+                      'flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm transition-colors',
+                      empty ? 'cursor-not-allowed text-muted-foreground/60' : 'hover:bg-muted/50',
+                      isOn && !empty && 'bg-muted/40',
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border',
+                        isOn && !empty ? 'border-primary bg-primary text-primary-foreground' : 'border-input',
+                        empty && 'opacity-40',
+                      )}
+                    >
+                      {isOn && !empty && <Check className="h-3 w-3" />}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">{city}</span>
+                    {known != null ? (
+                      <span className={cn('flex-shrink-0 text-xs tabular-nums', empty ? 'text-muted-foreground/70' : 'text-muted-foreground')}>
+                        {empty ? 'aucun prospect' : `${known.toLocaleString('fr-CH')} prospect${known > 1 ? 's' : ''}`}
+                      </span>
+                    ) : (
+                      <span className="flex-shrink-0 text-xs text-muted-foreground/50" title="Effectif inconnu : l'aperçu le calculera">
+                        effectif inconnu
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {/* Indicateur de résultats : impossible de croire que la liste s'arrête là. */}
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="tabular-nums">
+          {filtered.length === 0
+            ? 'Aucun résultat'
+            : `${from}–${to} sur ${filtered.length.toLocaleString('fr-CH')} ville${filtered.length > 1 ? 's' : ''}`}
+          {Object.keys(counts).length > 0 && ' · effectifs issus du dernier aperçu'}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button" size="sm" variant="outline"
+            disabled={safePage <= 1}
+            onClick={() => setPage(safePage - 1)}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" /> Précédent
+          </Button>
+          <span className="px-1 tabular-nums">Page {safePage} / {pageCount}</span>
+          <Button
+            type="button" size="sm" variant="outline"
+            disabled={safePage >= pageCount}
+            onClick={() => setPage(safePage + 1)}
+          >
+            Suivant <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+interface BulkAssignCitiesDialogProps {
+  open: boolean;
+  onClose: () => void;
+  cities: string[];
+  /** Effectifs par ville connus (renseignés par les aperçus successifs). */
+  cityCounts: Record<string, number>;
+  /** Comptes actifs uniquement : un compte désactivé ne peut rien recevoir. */
+  activeTeam: TeamUser[];
+  disabledTeamCount: number;
+  /** L'aperçu renseigne les effectifs par ville : ils servent ensuite au sélecteur. */
+  onPreview: (parVille: BulkAssignPreview['parVille']) => void;
+  onApplied: (message: string) => void;
+}
+
+/** Traduit une erreur d'API en français, en ne divulguant jamais de code brut. */
+function bulkAssignErrorMessage(err: unknown): string {
+  if (err instanceof TypeError) {
+    return "Connexion à l'API impossible. Vérifiez votre accès réseau puis réessayez.";
+  }
+  if (err instanceof ApiError) {
+    const serverMessage = typeof err.payload?.error === 'string' ? err.payload.error : '';
+    switch (err.status) {
+      case 400:
+        return serverMessage
+          ? `Villes refusées par le serveur : ${serverMessage}`
+          : 'Une ou plusieurs villes sont inconnues de la base. Refermez le sélecteur et escolha à nouveau.';
+      case 403:
+        return 'Vos droits ne permettent pas cette affectation en masse (désactivation insuffisante).';
+      case 409:
+        return 'La base a changé entre-temps : le nombre de prospects ne correspond plus à l’aperçu. Vérifiez de nouveau.';
+      case 422:
+        return serverMessage
+          ? `Plafond dépassé : ${serverMessage}`
+          : 'Plafond d’affectation dépassé. Réduisez le nombre de villes avant de réessayer.';
+      default:
+        return serverMessage || `Erreur serveur (${err.status}).`;
+    }
+  }
+  return err instanceof Error ? err.message : 'Erreur inconnue.';
+}
+
+/**
+ * Affectation / retrait en masse par ville.
+ *
+ * Le parcours est volontairement en trois temps, comme la purge de rétention :
+ * choix → aperçu dry-run → confirmation explicite. Rien n'est écrit avant le
+ * dernier clic, et le nombre confirmé est exactement celui affiché à l'aperçu.
+ */
+function BulkAssignCitiesDialog({
+  open, onClose, cities, cityCounts, activeTeam, disabledTeamCount, onPreview, onApplied,
+}: BulkAssignCitiesDialogProps) {
+  const [selectedCities, setSelectedCities] = useState<string[]>([]);
+  const [step, setStep] = useState<'villes' | 'destinataire'>('villes');
+  const [assignee, setAssignee] = useState('');           // '' | 'none' | '<id>'
+  const [reassign, setReassign] = useState(false);
+  const [preview, setPreview] = useState<BulkAssignPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+  const previewedKeyRef = useRef('');
+
+  const assignedTo = assignee === '' ? null : assignee === 'none' ? null : Number(assignee);
+  const isRemoval = assignee === 'none';
+
+  // Une ville peut devenir vide entre deux aperçus (ses prospects ont été
+  // archivés entre-temps). Elle reste cochée dans le sélecteur mais ne doit
+  // plus partir dans la requête : on la retire du lot réellement envoyé.
+  const effectiveCities = useMemo(
+    () => selectedCities.filter(c => cityCounts[c] !== 0),
+    [selectedCities, cityCounts],
+  );
+  const droppedCities = selectedCities.length - effectiveCities.length;
+
+  const reset = useCallback(() => {
+    setSelectedCities([]);
+    setAssignee('');
+    setReassign(false);
+    setPreview(null);
+    setPreviewError(null);
+    setConfirmOpen(false);
+    setApplyError(null);
+    setStep('villes');
+    seqRef.current++;
+    previewedKeyRef.current = '';
+  }, []);
+
+  // Fermer sans appliquer ne jette pas les villes saisies : les ressaisir est
+  // le reproche numéro un sur un sélecteur de 1 449 entrées.
+  const close = () => {
+    setPreview(null);
+    setPreviewError(null);
+    setConfirmOpen(false);
+    setApplyError(null);
+    setStep('villes');
+    seqRef.current++;
+    previewedKeyRef.current = '';
+    onClose();
+  };
+
+  // L'aperçu est déclenché dès que les deux entrées sont réunies, et uniquement
+  // à ce moment-là : impossible d'appliquer un nombre jamais vu.
+  useEffect(() => {
+    if (!open) return;
+    if (effectiveCities.length === 0 || assignee === '') {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    // Garde-fou : la même combinaison n'est jamais calculée deux fois de suite
+    // (aller-retour dans le sélecteur de villes, retrait d'une ville vide).
+    const key = `${assignee}|${[...effectiveCities].sort().join(',')}`;
+    if (key === previewedKeyRef.current) return;
+    previewedKeyRef.current = key;
+
+    const batch = [...effectiveCities];
+    const seq = ++seqRef.current;
+    setPreviewing(true);
+    setPreviewError(null);
+    setPreview(null);
+    setReassign(false);
+    const handle = setTimeout(async () => {
+      try {
+        const res = await api.contacts.bulkAssignCitiesPreview(batch, assignedTo);
+        if (seq !== seqRef.current) return;
+        setPreview(res);
+        onPreview(res.parVille || []);
+      } catch (err) {
+        if (seq !== seqRef.current) return;
+        setPreviewError(bulkAssignErrorMessage(err));
+      } finally {
+        if (seq === seqRef.current) setPreviewing(false);
+      }
+    }, 300);
+    return () => clearTimeout(handle);
+    // `onPreview` est stable côté parent ; il est volontairement hors dépendances
+    // pour ne pas relancer l'aperçu à chaque rendu du parent.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, effectiveCities, assignee]);
+
+  const apply = async () => {
+    if (!preview) return;
+    setApplying(true);
+    setApplyError(null);
+    try {
+      const res = await api.contacts.bulkAssignCities({
+        cities: [...effectiveCities],
+        assignedTo,
+        reassign,
+        // Le nombre affiché à l'aperçu est le nombre confirmé : c'est lui que
+        // le serveur compare au sien et refuse toute divergence.
+        expectedCount: preview.total,
+        confirm: true,
+      });
+      // `updated` est le nombre de lignes RÉELLEMENT écrites : c'est lui qui
+      // est affiché. `total` n'est que le compte annoncé par l'aperçu, il peut
+      // être plus grand si une autre opération a concurrently modifié la base.
+      const done = res.updated;
+      onApplied(
+        isRemoval
+          ? `${done} prospect(s) remis à la file partagée.`
+          : `${done} prospect(s) affecté(s) à ${activeTeam.find(u => u.id === assignedTo)?.name ?? 'ce commercial'}.`
+      );
+      reset();
+      onClose();
+    } catch (err) {
+      const message = bulkAssignErrorMessage(err);
+      setApplyError(message);
+      // 409 : la base a bougé. On rouvre l'aperçu plutôt que de laisser un
+      // nombre faux affiché sous un message d'erreur.
+      if (err instanceof ApiError && err.status === 409) {
+        seqRef.current++;
+        previewedKeyRef.current = '';
+        setPreviewing(true);
+        try {
+          const fresh = await api.contacts.bulkAssignCitiesPreview([...effectiveCities], assignedTo);
+          setPreview(fresh);
+          onPreview(fresh.parVille || []);
+        } catch { /* le message d'erreur reste affiché */ } finally {
+          setPreviewing(false);
+        }
+      }
+      throw err; // ConfirmDialog garde la boîte ouverte.
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const canPreview = effectiveCities.length > 0 && assignee !== '';
+  const stolen = preview?.appartenantAUnAutre ?? 0;
+  const willMove = preview ? (reassign ? preview.total : preview.total - stolen) : 0;
+  const targetLabel = isRemoval
+    ? 'la file partagée (aucun propriétaire)'
+    : activeTeam.find(u => u.id === assignedTo)?.name ?? '—';
+  const cityLabel = effectiveCities.length === 1
+    ? `la ville ${effectiveCities[0]}`
+    : `les ${effectiveCities.length} villes sélectionnées`;
+
+  const topCities = preview
+    ? [...preview.parVille].sort((a, b) => b.nombre - a.nombre).slice(0, PREVIEW_CITY_ROWS)
+    : [];
+
+  return (
+    <>
+      <Dialog open={open} onClose={close} className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {step === 'villes' ? 'Affecter des prospects — 1. Villes' : 'Affecter des prospects — 2. Destinataire et aperçu'}
+          </DialogTitle>
+        </DialogHeader>
+
+        {step === 'villes' ? (
+          <>
+            <CityPickerPanel
+              cities={cities}
+              counts={cityCounts}
+              selected={selectedCities}
+              onChange={setSelectedCities}
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={close}>Annuler</Button>
+              <Button type="button" onClick={() => setStep('destinataire')} disabled={effectiveCities.length === 0}>
+                Continuer
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Tous les prospects de {cityLabel} vont au même destinataire. Rien n&apos;est écrit avant
+              votre confirmation, et l&apos;aperçu ci-dessous est le nombre exact qui sera appliqué.
+            </p>
+
+            {/* --- Rappel des villes retenues --- */}
+            <div className="mt-4 space-y-1.5">
+              <span className="block text-xs font-medium text-muted-foreground">1. Villes</span>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full justify-between"
+                onClick={() => setStep('villes')}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <MapPin className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {selectedCities.length} ville{selectedCities.length > 1 ? 's' : ''} sélectionnée{selectedCities.length > 1 ? 's' : ''}
+                  </span>
+                </span>
+                <span className="flex-shrink-0 text-xs font-normal opacity-80">Modifier</span>
+              </Button>
+              <p className="truncate text-xs text-muted-foreground">
+                {selectedCities.slice(0, 3).join(', ')}
+                {selectedCities.length > 3 && ` +${selectedCities.length - 3} autre${selectedCities.length - 4 > 0 ? 's' : ''}`}
+              </p>
+              {droppedCities > 0 && (
+                <p className="text-xs text-warning">
+                  {droppedCities} ville{droppedCities > 1 ? 's' : ''} sans prospect
+                  {droppedCities > 1 ? ' ont été écartées' : ' a été écartée'} : rien à y affecter.
+                </p>
+              )}
+            </div>
+
+            {/* --- Étape 2 : le destinataire --- */}
+          <div className="mt-3 space-y-1.5">
+            <label htmlFor="bulk-city-assignee" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Users className="h-3.5 w-3.5" aria-hidden="true" /> 2. Commercial
+            </label>
+            <Select
+              id="bulk-city-assignee"
+              value={assignee}
+              onChange={(e) => { setAssignee(e.target.value); setReassign(false); }}
+            >
+              <option value="">Choisir un destinataire…</option>
+              <option value="none">File partagée — retirer le propriétaire</option>
+              {activeTeam.map(u => (
+                <option key={u.id} value={String(u.id)}>{u.name}</option>
+              ))}
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              {isRemoval
+                ? 'Les prospects perdront leur propriétaire et rejoindront la file partagée.'
+                : disabledTeamCount > 0
+                  ? `${disabledTeamCount} compte${disabledTeamCount > 1 ? 's' : ''} désactivé${disabledTeamCount > 1 ? 's' : ''} masqué${disabledTeamCount > 1 ? 's' : ''} : un compte désactivé ne peut plus recevoir de prospects.`
+                  : 'Les comptes désactivés sont automatiquement exclus de cette liste.'}
+            </p>
+          </div>
+
+          {/* --- Étape 3 : l'aperçu, obligatoire --- */}
+          <div className="mt-4 space-y-1.5">
+            <span className="block text-xs font-medium text-muted-foreground">3. Aperçu</span>
+
+            {!canPreview && (
+              <p className="rounded-md border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">
+                Choisissez au moins une ville et un destinataire : le nombre exact s’affichera ici.
+              </p>
+            )}
+
+            {canPreview && previewing && (
+              <p className="flex items-center justify-center gap-2 rounded-md border px-3 py-4 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Calcul de l’aperçu…
+              </p>
+            )}
+
+            {canPreview && !previewing && previewError && (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-3 text-sm text-destructive">
+                {previewError}
+              </p>
+            )}
+
+            {canPreview && !previewing && preview && (
+              <div className="space-y-3 rounded-md border p-3">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="text-2xl font-bold tabular-nums">{preview.total.toLocaleString('fr-CH')}</span>
+                  <span className="text-sm text-muted-foreground">
+                    prospect{preview.total > 1 ? 's' : ''} sur {cityLabel}
+                  </span>
+                </div>
+
+                {/* Répartition : les quatre cases sont toujours remplies, pas de grille étirée. */}
+                <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+                  <PreviewStat label="Sans propriétaire" value={preview.sansProprietaire} hint="prêts à être pris" />
+                  <PreviewStat label="Déjà chez ce commercial" value={preview.dejaAuRepVise} hint="inchangés" />
+                  <PreviewStat
+                    label="Chez un autre commercial"
+                    value={preview.appartenantAUnAutre}
+                    hint={preview.appartenantAUnAutre > 0 ? 'seront ignorés' : 'rien à reprendre'}
+                    tone={preview.appartenantAUnAutre > 0 ? 'warning' : 'muted'}
+                  />
+                  <PreviewStat label="Archives exclus" value={preview.archivesExclus} hint="hors périmètre" />
+                </div>
+
+                {topCities.length > 0 && (
+                  <div className="rounded-md border">
+                    {/* tableLayout:fixed => chaque ligne démarre au même x, quelle que soit
+                        la longueur du nom de la ville. */}
+                    <table className="w-full text-sm" style={{ tableLayout: 'fixed', minWidth: 320 }}>
+                      <thead>
+                        <tr className="border-b">
+                          <th scope="col" className="px-3 py-1.5 text-left text-xs font-medium text-muted-foreground">Ville</th>
+                          <th scope="col" className="w-28 px-3 py-1.5 text-right text-xs font-medium text-muted-foreground">Prospects</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {topCities.map(c => (
+                          <tr key={c.ville} className="border-b last:border-b-0">
+                            <td className="px-3 py-1.5"><span className="block truncate">{c.ville}</span></td>
+                            <td className="px-3 py-1.5 text-right tabular-nums">{c.nombre.toLocaleString('fr-CH')}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {preview.parVille.length > PREVIEW_CITY_ROWS && (
+                      <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
+                        … et {preview.parVille.length - PREVIEW_CITY_ROWS} autre{preview.parVille.length - PREVIEW_CITY_ROWS > 1 ? 's' : ''} ville{preview.parVille.length - PREVIEW_CITY_ROWS > 1 ? 's' : ''} ({effectiveCities.length} au total).
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Le point de sûreté : on nomme le risque avant de le proposer. */}
+                {stolen > 0 && (
+                  <label
+                    className={cn(
+                      'flex cursor-pointer items-start gap-2.5 rounded-md border p-3 text-sm',
+                      reassign ? 'border-warning bg-warning/5' : 'border-warning/50',
+                    )}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={reassign}
+                      onChange={(e) => setReassign(e.target.checked)}
+                      className="mt-0.5 rounded"
+                    />
+                    <span>
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <ShieldAlert className="h-4 w-4 text-warning" aria-hidden="true" />
+                        Prendre les {stolen.toLocaleString('fr-CH')} prospects d&apos;un autre commercial
+                      </span>
+                      <span className="mt-1 block text-muted-foreground">
+                        Sans cette case, ces {stolen} prospects restent à leur commercial actuel :{' '}
+                        {willMove.toLocaleString('fr-CH')} seront traités, {preview.total.toLocaleString('fr-CH')} au total.
+                        Avec elle, les {stolen} changent de propriétaire.
+                      </span>
+                    </span>
+                  </label>
+                )}
+
+                {isRemoval && (
+                  <p className="flex items-start gap-2 rounded-md border border-warning/50 bg-warning/5 p-3 text-sm">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning" aria-hidden="true" />
+                    <span>
+                      Ces prospects retournent à la <strong>file partagée</strong> : plus personne n’en a la charge,
+                      ils redeviennent les premiers que l’équipe prendra.
+                    </span>
+                  </p>
+                )}
+
+                {preview.total === 0 && (
+                  <p className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                    Aucun prospect ne correspond à ces villes. Choisissez d’autres villes.
+                  </p>
+                )}
+
+                {/* Le serveur rédigge lui-même l'avertissement à partir des
+                    chiffres réels (portefeuilles strangers, cible désactivée,
+                    plafond) : il est affiché tel quel plutôt que recalculé
+                    côté interface, qui n'a pas les mêmes données. */}
+                {preview.avertissement && (
+                  <p
+                    role="alert"
+                    className={cn(
+                      'rounded-md border px-3 py-2 text-sm',
+                      preview.depassePlafond || stolen > 0
+                        ? 'border-warning/50 bg-warning/5 text-warning'
+                        : 'border-muted-foreground/30 bg-muted/5 text-muted-foreground',
+                    )}
+                  >
+                    {preview.avertissement}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {applyError && (
+            <p role="alert" className="mt-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+              {applyError}
+            </p>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>Annuler</Button>
+            <Button
+              type="button"
+              onClick={() => setConfirmOpen(true)}
+              // `depassePlafond` est calculé par le serveur à partir des MÊMES
+              // prédicats que l'application : sans ce garde, l'utilisateur
+              // confirmait une opération que le serveur refuse d'office en
+              // 422, et le message d'erreur n'arrivait qu'après la confirmation.
+              disabled={
+                !preview || previewing || preview.total === 0 || applying
+                || preview.depassePlafond
+              }
+            >
+              {preview?.depassePlafond
+                ? `Plafond dépassé (${preview.total.toLocaleString('fr-CH')} > ${preview.plafond.toLocaleString('fr-CH')})`
+                : isRemoval
+                  ? `Retirer ${preview ? preview.total.toLocaleString('fr-CH') : ''} prospects…`
+                  : `Affecter ${preview ? preview.total.toLocaleString('fr-CH') : ''} prospects…`}
+            </Button>
+          </DialogFooter>
+          </>
+        )}
+      </Dialog>
+
+      {/* Deuxième temps : confirmation explicite, comme la purge de rétention. */}
+      <ConfirmDialog
+        open={confirmOpen && !!preview}
+        title={isRemoval ? 'Confirmer le retrait ?' : 'Confirmer l’affectation ?'}
+        description={preview
+          ? [
+              // L'erreur d'application vit DANS la confirmation : la boîte reste
+              // ouverte en cas d'échec, un message hors de la boîte serait invisible.
+              applyError || '',
+              `${preview.total.toLocaleString('fr-CH')} prospect${preview.total > 1 ? 's' : ''} de ${cityLabel} ${isRemoval ? 'vont retourner à la file partagée' : `seront affectés à ${targetLabel}`}.`,
+              stolen > 0
+                ? (reassign
+                  ? `Dont ${stolen.toLocaleString('fr-CH')} seront pris au commercial qui les détient actuellement.`
+                  : `${stolen.toLocaleString('fr-CH')} prospects resteront à leur commercial actuel.`)
+                : '',
+              preview.archivesExclus > 0
+                ? `${preview.archivesExclus.toLocaleString('fr-CH')} prospect(s) archivé(s) sont exclus de l’opération.`
+                : '',
+            ].filter(Boolean).join('\n')
+          : ''}
+        confirmLabel={isRemoval ? 'Retirer les prospects' : 'Affecter les prospects'}
+        destructive={reassign || isRemoval}
+        onConfirm={apply}
+        onClose={() => setConfirmOpen(false)}
+      />
+    </>
+  );
+}
+
+function PreviewStat({
+  label, value, hint, tone = 'default',
+}: { label: string; value: number; hint: string; tone?: 'default' | 'warning' | 'muted' }) {
+  return (
+    <div className={cn(
+      'min-w-0 rounded-md border p-2.5',
+      tone === 'warning' && value > 0 ? 'border-warning/60 bg-warning/5' : '',
+      tone === 'muted' && 'opacity-70',
+    )}>
+      <p className="truncate text-xs text-muted-foreground" title={label}>{label}</p>
+      <p className={cn(
+        'mt-0.5 text-lg font-semibold tabular-nums',
+        tone === 'warning' && value > 0 && 'text-warning',
+      )}>
+        {value.toLocaleString('fr-CH')}
+      </p>
+      <p className="truncate text-xs text-muted-foreground" title={hint}>{hint}</p>
+    </div>
+  );
+}
+
 export function ContactsPage() {
   const { toast } = useToast();
   const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
@@ -272,8 +1025,26 @@ export function ContactsPage() {
   const dncFilter = dncFilterUrl;
   const assigneeFilter = assigneeFilterUrl;
   const [bulkAssignee, setBulkAssignee] = useState('');
-  const [team, setTeam] = useState<{ id: number; name: string }[]>([]);
+  const [team, setTeam] = useState<TeamUser[]>([]);
+  const [bulkCitiesOpen, setBulkCitiesOpen] = useState(false);
+  // Effectifs par ville, alimentés par les aperçus : le sélecteur de villes
+  // affiche le nombre quand il est connu et refuse une ville vide.
+  const [cityCounts, setCityCounts] = useState<Record<string, number>>({});
   const { widths, save: saveWidths } = useColumnWidths();
+
+  // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
+  // jamais comme destinataire. C'est une règle de sûreté, pas du cosmétique.
+  const activeTeam = useMemo(() => team.filter(u => !u.disabledAt), [team]);
+  const disabledTeamCount = team.length - activeTeam.length;
+
+  const handlePreviewParVille = useCallback((parVille: BulkAssignPreview['parVille']) => {
+    if (!parVille?.length) return;
+    setCityCounts(prev => {
+      const next = { ...prev };
+      parVille.forEach(c => { next[c.ville] = c.nombre; });
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     loadContacts();
@@ -284,9 +1055,9 @@ export function ContactsPage() {
 
   useEffect(() => {
     if (!isAdmin) return;
-    // GET /auth/users returns a bare array.
+    // GET /auth/users renvoie un tableau nu, comptes désactivés compris.
     api.auth.users()
-      .then((res: any) => setTeam(Array.isArray(res) ? res : res?.users || []))
+      .then((res) => setTeam(Array.isArray(res) ? res : []))
       .catch(() => setTeam([]));
   }, [isAdmin]);
 
@@ -602,7 +1373,13 @@ export function ContactsPage() {
                 aria-label="Filtrer par commercial">
                 <option value="all">Tous les commerciaux</option>
                 <option value="unassigned">Non assignés</option>
-                {team.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+                {/* Un rep désactivé garde son historique : il reste filtrable, mais
+                    le mot « désactivé » est écrit — pas de brut dans l'interface. */}
+                {team.map(u => (
+                  <option key={u.id} value={String(u.id)}>
+                    {u.name}{u.disabledAt ? ' (désactivé)' : ''}
+                  </option>
+                ))}
               </Select>
             ) : null}
             <Select className="w-auto min-w-[9rem]" value={archivedFilter} onChange={(e) => patch({ preset: null, archived: e.target.value, page: null })}
@@ -708,10 +1485,15 @@ export function ContactsPage() {
               <>
                 <Select value={bulkAssignee} onChange={(e) => setBulkAssignee(e.target.value)} aria-label="Assigner à un commercial">
                   <option value="">Assigner à...</option>
-                  {team.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+                  {activeTeam.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
                   <option value="__none__">Personne (désassigner)</option>
                 </Select>
                 <Button size="sm" onClick={handleBulkAssign} disabled={!bulkAssignee}>Assigner</Button>
+                {disabledTeamCount > 0 && (
+                  <span className="text-xs text-muted-foreground">
+                    {disabledTeamCount} compte{disabledTeamCount > 1 ? 's' : ''} désactivé{disabledTeamCount > 1 ? 's' : ''} exclu{disabledTeamCount > 1 ? 's' : ''}
+                  </span>
+                )}
               </>
             )}
             {isAdmin && (
@@ -722,7 +1504,23 @@ export function ContactsPage() {
             <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
               <X className="h-3 w-3 mr-1" /> Désélectionner
             </Button>
+            {/* Sépare les deux notions : « les lignes cochées » et « les villes » ne
+                se mélangent jamais dans un même groupe de boutons. */}
+            <div className="hidden h-6 w-px self-center bg-border sm:block" aria-hidden="true" />
           </>
+        )}
+        {isAdmin && (
+          // Toujours visible, sélection ou non : une affectation par ville ne
+          // dépend pas des cases à cocher de la page courante.
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setBulkCitiesOpen(true)}
+            aria-haspopup="dialog"
+            title="Affecter ou retirer tous les prospects de villes entières"
+          >
+            <MapPin className="h-3 w-3 mr-1" /> Affecter par ville
+          </Button>
         )}
         {hiddenCount > 0 && (
           <Button size="sm" variant="outline" onClick={() => setShowHidden(!showHidden)}>
@@ -870,6 +1668,24 @@ export function ContactsPage() {
           <span className="flex items-center px-4 text-sm text-muted-foreground">Page {page} / {totalPages}</span>
           <Button variant="outline" disabled={page === totalPages} onClick={() => setPage(page + 1)}>Suivant</Button>
         </div>
+      )}
+
+      {/* Affectation en masse par ville — déclenchée depuis la barre d'actions. */}
+      {isAdmin && (
+        <BulkAssignCitiesDialog
+          open={bulkCitiesOpen}
+          onClose={() => setBulkCitiesOpen(false)}
+          cities={cities}
+          cityCounts={cityCounts}
+          activeTeam={activeTeam}
+          disabledTeamCount={disabledTeamCount}
+          onPreview={handlePreviewParVille}
+          onApplied={(message) => {
+            toast(message, 'success');
+            setSelectedIds(new Set());
+            loadContacts();
+          }}
+        />
       )}
 
       {/* Add/Edit Dialog */}
