@@ -21,6 +21,7 @@ import meRoutes from './routes/me.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
 import qualityRoutes from './routes/quality.js';
+import fieldRoutes from './routes/field.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
 import { dbReady, pool } from './db/index.js';
 
@@ -105,6 +106,8 @@ app.use('/api/me', meRoutes);
 app.use('/api', loopRoutes);
 // Pilotage & qualité : console données, prévisionnel, conformité, rétention.
 app.use('/api', qualityRoutes);
+// Terrain : bootstrap hors-ligne, argumentaires, agenda, devis partageables.
+app.use('/api', fieldRoutes);
 // Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
 // chemins /api/contacts/:id/... cohérents avec le reste.
 app.use('/api', contactExtrasRoutes);

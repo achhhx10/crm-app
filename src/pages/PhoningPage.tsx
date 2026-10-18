@@ -5,6 +5,7 @@ import {
   Star, Globe, GlobeLock, MapPin, Loader2, Phone, AlertCircle, Ban, Edit,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { enqueueCall, isOffline } from '../lib/offlineQueue';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
 import { useToast } from '../components/ui/toast';
 import { Button } from '../components/ui/button';
@@ -360,6 +361,25 @@ export function PhoningPage() {
     if (!form.result) { toast('Choisis un résultat avant d\'enregistrer', 'error'); return; }
     savingRef.current = true;
     setSaving(true);
+    // Hors-ligne : l'appel part dans la file locale et sera rejoué à la
+    // reconnexion (clientRef = idempotence côté serveur). Le rep avance dans sa
+    // file au lieu de rester bloqué sur une erreur réseau.
+    if (isOffline()) {
+      enqueueCall({
+        contactId: current.id,
+        duration: elapsed > 0 ? elapsed : null,
+        result: form.result,
+        objection: form.objection || null,
+        notes: form.notes || null,
+        nextStep: form.nextStep || null,
+        nextStepAt: form.nextStepAt || null,
+      });
+      savingRef.current = false;
+      setSaving(false);
+      toast('Hors ligne : appel mis en file, synchronisé au retour du réseau.', 'info');
+      goNext();
+      return;
+    }
     try {
       await api.calls.create({
         contactId: current.id,

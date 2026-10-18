@@ -18,7 +18,7 @@ const API = (process.env.API_URL || 'https://crm-app-production-9a59.up.railway.
 
 let token = process.env.CRM_TOKEN || '';
 
-async function check(label, path, { expect = [200], shape, method = 'GET', body: payload } = {}) {
+async function check(label, path, { expect = [200], shape, method = 'GET', body: payload, allowHtml = false } = {}) {
   const url = `${API}${path}`;
   let status = 0;
   let body = '';
@@ -49,7 +49,9 @@ async function check(label, path, { expect = [200], shape, method = 'GET', body:
   // Both Railway and Vercel answer unknown API paths with the SPA index.html
   // and HTTP 200. A status-only check happily calls that a success, so reject
   // any HTML payload before looking at the expected status.
-  if (contentType.includes('text/html')) {
+  // allowHtml : page PUBLIQUE servie en HTML à dessein (devis client). Sans
+  // ce drapeau, la garde anti-fallback SPA reste maximale partout ailleurs.
+  if (contentType.includes('text/html') && !allowHtml) {
     console.error(
       `  ✗ ${label}\n      ${path}\n      HTTP ${status} mais réponse HTML (fallback SPA) — la route n'existe pas`,
     );
@@ -190,6 +192,18 @@ const CHECKS = [
   ['notes (prospect inexistant = 404)', '/contacts/999999999/notes', { expect: [404] }],
   ['rendez-vous (prospect inexistant = 404)', '/contacts/999999999/meetings', { method: 'POST', expect: [404], body: { at: '2030-01-01' } }],
   ['objectifs (liste admin)', '/admin/targets', { shape: [{ path: 'targets', type: 'array' }] }],
+  // P5 : terrain (bootstrap hors-ligne, argumentaires, agenda, devis).
+  ['bootstrap hors-ligne', '/field/bootstrap', {
+    shape: [{ path: 'items', type: 'array' }, { path: 'scripts', type: 'array' }, { path: 'generatedAt', type: 'string' }],
+  }],
+  ['argumentaires', '/scripts', { shape: [{ path: 'scripts', type: 'array' }] }],
+  ['agenda', '/agenda', { shape: [{ path: 'meetings', type: 'array' }] }],
+  ['devis (liste)', '/quotes', { shape: [{ path: 'quotes', type: 'array' }] }],
+  ['devis (inconnu = 404)', '/q/token-inexistant-1234', { expect: [404], allowHtml: true }],
+  ['devis (token aléatoire = 404)', '/q/aaaaaaaaaaaaaaa', { expect: [404], allowHtml: true }],
+  ['argumentaire (validation)', '/scripts', {
+    method: 'POST', expect: [400], body: { language: 'f', kind: 'inconnu', title: '', body: '' },
+  }],
   // P3 : boucle de communication (demandes, briefs, notifications, digest).
   ['notifications (lecture)', '/notifications', { shape: [{ path: 'notifications', type: 'array' }, { path: 'unread', type: 'number' }] }],
   ['demandes (rep/admin)', '/requests', { shape: [{ path: 'requests', type: 'array' }] }],

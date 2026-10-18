@@ -10,6 +10,9 @@ import { parseId } from '../utils/paramId.js';
 import { emitEvent, CALL_RESULT_LABELS } from '../utils/events.js';
 
 const callSchema = z.object({
+  // clientRef : UUID généré sur le terrain. Hors-ligne, le même envoi peut être
+  // rejoué après reconnexion : la clé unique absorbe le doublon.
+  clientRef: z.string().max(64).optional().nullable(),
   contactId: z.number().int().positive(),
   duration: z.number().int().positive().optional().nullable(),
   result: z.string().min(1, 'Le résultat est requis'),
@@ -258,7 +261,18 @@ router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, 
       }
     }
 
+    const clientRef = (req.body.clientRef as string | undefined) || null;
+    if (clientRef) {
+      // Rejeu hors-ligne : on renvoie l'appel déjà enregistré (200, pas de doublon).
+      const existing = (await db.select().from(calls).where(eq(calls.clientRef, clientRef)))[0];
+      if (existing) {
+        res.json(existing);
+        return;
+      }
+    }
+
     const [call] = await db.insert(calls).values({
+      clientRef,
       contactId: Number(contactId),
       userId: req.user!.userId,
       duration: duration || null,

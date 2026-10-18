@@ -239,6 +239,7 @@ async function initSchema() {
     ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
   ON CONFLICT (code) DO NOTHING;
 
+
   -- P2 « Boîte du rep » -------------------------------------------------------
   -- Présence : le rep déclare son statut en un clic, l'admin le voit en direct.
   CREATE TABLE IF NOT EXISTS rep_presence (
@@ -374,6 +375,51 @@ async function initSchema() {
     ('rdv_programme', 0.35), ('proposition_envoyee', 0.55), ('signe', 1.00)
   ON CONFLICT (stage) DO NOTHING;
 
+  -- P5 « Terrain » -------------------------------------------------------------
+  -- Idempotence hors-ligne : le rep saisit en file locale et rejoue à la
+  -- reconnexion ; client_ref (UUID généré sur le terrain) absorbs les doublons.
+  ALTER TABLE calls ADD COLUMN IF NOT EXISTS client_ref TEXT;
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_client_ref ON calls (client_ref) WHERE client_ref IS NOT NULL;
+
+  -- Argumentaires par langue : le rep appelle en DE/IT/FR, le script suit.
+  CREATE TABLE IF NOT EXISTS scripts (
+    id SERIAL PRIMARY KEY,
+    language TEXT NOT NULL DEFAULT 'fr',
+    kind TEXT NOT NULL DEFAULT 'appel',        -- appel | relance | rdv | objection
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_scripts_language ON scripts (language, kind, position);
+  -- Unicité AVANT le seed : sans elle, ON CONFLICT DO NOTHING neconflictait
+  -- rien et les scripts par défaut étaient réinsérés à CHAQUE boot.
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_scripts_unique ON scripts (language, kind, title);
+
+
+  -- Devis partageable par lien (token, expiration, journal des vues).
+  CREATE TABLE IF NOT EXISTS quote_links (
+    id SERIAL PRIMARY KEY,
+    deal_id INTEGER REFERENCES deals(id) ON DELETE CASCADE,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    label TEXT,
+    amount REAL,
+    expires_at TIMESTAMP,
+    views INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE TABLE IF NOT EXISTS quote_views (
+    id BIGSERIAL PRIMARY KEY,
+    quote_id INTEGER NOT NULL REFERENCES quote_links(id) ON DELETE CASCADE,
+    viewed_at TIMESTAMP NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_quote_views ON quote_views (quote_id, viewed_at DESC);
+
   -- Objectifs mensuels par commercial (posés par l'admin, lus par le rep).
   CREATE TABLE IF NOT EXISTS rep_targets (
     id SERIAL PRIMARY KEY,
@@ -389,6 +435,54 @@ async function initSchema() {
     UNIQUE (user_id, period_start)
   );
   `);
+
+  // Seeds : BLOCS SÉPARÉS et dollar-quoting. Dans le DDL principal, une
+  // apostrophe dans un texte seed (« C'est trop cher ») faisait échouer tout
+  // le statement, donc ANNULAIT la création de 3 tables (transaction implicite).
+  // Ici un seed raté ne peut plus casser le schéma : l'app démarre, l'admin
+  // peut recréer les contenus manquants depuis /admin/pilotage.
+  try {
+    await pool.query(`
+      INSERT INTO scripts (language, kind, title, body, position) VALUES
+        ('fr', 'appel', $script$Ouverture (prospect sans site)$script$, $script$
+« Bonjour, je suis {votre nom} de {agence}. On fait des sites web pour les commerces du coin — je vous ai appelé parce que votre site est très peu visible sur Google. Je vous prends 30 secondes ? »
+$script$, 1),
+        ('de', 'appel', $script$Eröffnung (ohne Website)$script$, $script$
+« Guten Tag, mein Name ist {votre nom} von {agence}. Wir machen Websites für lokale Betriebe — ich habe Sie angerufen, weil Ihre Website bei Google kaum sichtbar ist. Ich brauche 30 Sekunden? »
+$script$, 1),
+        ('it', 'appel', $script$Apertura (senza sito)$script$, $script$
+« Buongiorno, sono {votre nom} di {agence}. Facciamo siti web per attività locali — l'ho chiamata perché il suo sito è poco visibile su Google. Le servo trenta secondi? »
+$script$, 1),
+        ('fr', 'objection', $script$« C'est trop cher »$script$, $script$
+« Je comprends. Nos clients récupèrent en moyenne 3 à 5 fois le prix en nouveaux clients. On commence petit : diagnostic gratuit et devis clair, sans engagement. »
+$script$, 1),
+        ('fr', 'rdv', $script$Prise de RDV$script$, $script$
+« Je passe jeudi à 14 h ? Je vous montre 3 exemples du même secteur que le vôtre, ça prend 20 minutes. »
+$script$, 1)
+      ON CONFLICT DO NOTHING;
+    `);
+  } catch (err) {
+    console.warn('scripts par défaut non chargés (non bloquant):', (err as Error).message);
+  }
+
+  try {
+    await pool.query(`
+      INSERT INTO alert_rules (code, label, severity, params) VALUES
+    ('deal_signe',                 'Contrat signé',                   'info', '{}'::jsonb),
+    ('rdv_obtenu',                 'RDV obtenu',                      'info', '{}'::jsonb),
+    ('rdv_passe_sans_relance',     'RDV passé sans relance',          'warn', '{"days":7}'::jsonb),
+    ('prospect_sans_appel_7j',     'Prospect sans appel depuis 7 jours', 'warn', '{"days":7}'::jsonb),
+    ('relance_echue',              'Relance échue',                   'warn', '{}'::jsonb),
+    ('devis_sans_reponse_5j',      'Devis sans réponse (5 jours)',    'warn', '{"days":5}'::jsonb),
+    ('dnc_massif',                 'Opt-out en masse (24 h)',         'warn', '{"min":3}'::jsonb),
+    ('import_termine',             'Import terminé',                  'info', '{}'::jsonb),
+    ('reponse_negative_frequente', 'Objection récurrente',            'warn', '{"min":3}'::jsonb),
+    ('repos_sans_activite',        'Commercial inactif (48 h)',       'warn', '{"hours":48}'::jsonb)
+  ON CONFLICT (code) DO NOTHING;
+    `);
+  } catch (err) {
+    console.warn('règles d\'alerte par défaut non chargées (non bloquant):', (err as Error).message);
+  }
 }
 
 export const dbReady = initSchema().catch((err) => {

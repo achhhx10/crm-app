@@ -109,6 +109,46 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // ---- Terrain (P5) ----
+  /** Charge utile compacte pour l'usage hors-ligne (1 requête groupée). */
+  fieldBootstrap: () =>
+    request<{
+      generatedAt: string;
+      items: Array<{ kind: string; contactId: number; businessName: string | null; city: string | null; phone: string | null; priority: number; label: string; ageDays: number | null; link: string }>;
+      done: { calls: number; rdv: number };
+      scripts: Array<{ id: number; language: string; kind: string; title: string; body: string; position: number }>;
+      meetings: Array<{ id: number; at: string; mode: string; address: string | null; status: string; contactId: number | null; businessName: string | null; city: string | null }>;
+    }>('/field/bootstrap'),
+  scripts: (params: { language?: string; kind?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.language) q.set('language', params.language);
+    if (params.kind) q.set('kind', params.kind);
+    const s = q.toString();
+    return request<{ scripts: Array<{ id: number; language: string; kind: string; title: string; body: string; position: number }> }>(
+      `/scripts${s ? '?' + s : ''}`);
+  },
+  createScript: (data: { language: string; kind: string; title: string; body: string; position?: number }) =>
+    request<any>('/scripts', { method: 'POST', body: JSON.stringify(data) }),
+  updateScript: (id: number, data: Partial<{ language: string; kind: string; title: string; body: string; position: number; active: boolean }>) =>
+    request<any>(`/scripts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  agenda: (params: { from?: string; to?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.from) q.set('from', params.from);
+    if (params.to) q.set('to', params.to);
+    const s = q.toString();
+    return request<{
+      meetings: Array<{ id: number; at: string; mode: string; address: string | null; notes: string | null; status: string; contactId: number | null; businessName: string | null; city: string | null; phone: string | null; latitude: number | null; longitude: number | null }>;
+      from: string; to: string;
+    }>(`/agenda${s ? '?' + s : ''}`);
+  },
+  createQuote: (data: { dealId?: number | null; contactId?: number | null; label?: string | null; amount?: number | null; expiresInDays?: number }) =>
+    request<{ id: number; token: string; url: string; expiresAt: string; views: number }>('/quotes', {
+      method: 'POST', body: JSON.stringify({ expiresInDays: 30, ...data }),
+    }),
+  quotes: () => request<{ quotes: Array<{ id: number; token: string; label: string; amount: number | null; expiresAt: string; views: number; createdAt: string; businessName: string | null }> }>('/quotes'),
+  quoteViews: (id: number) =>
+    request<{ views: Array<{ viewedAt: string }> }>(`/quotes/${id}/views`),
+
   // ---- Pilotage & qualité (P4) ----
   dataQuality: () =>
     request<{

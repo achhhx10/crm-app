@@ -45,6 +45,7 @@ const UsersPage = lazyRetry(() => import('./pages/UsersPage').then(m => ({ defau
 const AdminLivePage = lazyRetry(() => import('./pages/AdminLivePage').then(m => ({ default: m.AdminLivePage })));
 const TodayPage = lazyRetry(() => import('./pages/TodayPage').then(m => ({ default: m.TodayPage })));
 const AdminPilotagePage = lazyRetry(() => import('./pages/AdminPilotagePage').then(m => ({ default: m.AdminPilotagePage })));
+const TerrainPage = lazyRetry(() => import('./pages/TerrainPage').then(m => ({ default: m.TerrainPage })));
 const SettingsPage = lazyRetry(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 
 const loadingFallback = (
@@ -188,6 +189,16 @@ export default function App() {
                 <PrivateRoute>
                   <Suspense fallback={loadingFallback}>
                     <TodayPage />
+                  </Suspense>
+                </PrivateRoute>
+              }
+            />
+            <Route
+              path="/terrain"
+              element={
+                <PrivateRoute>
+                  <Suspense fallback={loadingFallback}>
+                    <TerrainPage />
                   </Suspense>
                 </PrivateRoute>
               }

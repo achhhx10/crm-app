@@ -63,6 +63,8 @@ export const calls = pgTable('calls', {
   notes: text('notes'),
   nextStep: text('next_step'),
   nextStepAt: timestamp('next_step_at'),
+  // Idempotence hors-ligne : le même envoi terrain ne crée pas deux appels.
+  clientRef: text('client_ref'),
 });
 
 export const deals = pgTable('deals', {
@@ -251,6 +253,40 @@ export const stageProbabilities = pgTable('stage_probabilities', {
   stage: text('stage').primaryKey(),
   probability: real('probability').notNull().default(0),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// P5 — argumentaires par langue (le rep appelle en DE/IT/FR).
+export const scripts = pgTable('scripts', {
+  id: serial('id').primaryKey(),
+  language: text('language').default('fr'),
+  kind: text('kind').default('appel'),
+  title: text('title').notNull(),
+  body: text('body').notNull(),
+  position: integer('position').default(0),
+  active: integer('active').default(1),
+  updatedBy: integer('updated_by'),
+  updatedAt: timestamp('updated_at').defaultNow(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P5 — liens de devis partageables + journal des vues (le client l'ouvre).
+export const quoteLinks = pgTable('quote_links', {
+  id: serial('id').primaryKey(),
+  dealId: integer('deal_id'),
+  contactId: integer('contact_id'),
+  token: text('token').unique().notNull(),
+  label: text('label'),
+  amount: real('amount'),
+  expiresAt: timestamp('expires_at'),
+  views: integer('views').default(0),
+  createdBy: integer('created_by'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const quoteViews = pgTable('quote_views', {
+  id: serial('id').primaryKey(),
+  quoteId: integer('quote_id').notNull(),
+  viewedAt: timestamp('viewed_at').defaultNow(),
 });
 
 // P2 — objectifs mensuels par commercial.

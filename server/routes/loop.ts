@@ -18,7 +18,6 @@ import { buildDigestHtml, queueDigest } from '../utils/digest.js';
  * notifications in-app, digest quotidien.
  */
 const router = Router();
-router.use(authMiddleware);
 
 const REASONS = ['lead_fraude', 'recherche_technique', 'refus_appel', 'autre'] as const;
 const REASON_LABELS: Record<string, string> = {
@@ -36,7 +35,7 @@ const requestSchema = z.object({
   message: z.string().max(1000).optional().nullable(),
 });
 
-router.post('/requests', validate(requestSchema), async (req: AuthRequest, res: Response) => {
+router.post('/requests', authMiddleware, validate(requestSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { contactId, reasonCode, message } = req.body as { contactId?: number | null; reasonCode: string; message?: string | null };
     if (contactId) {
@@ -81,7 +80,7 @@ router.post('/requests', validate(requestSchema), async (req: AuthRequest, res: 
 });
 
 // Mes demandes (rep) ou toutes (admin).
-router.get('/requests', async (req: AuthRequest, res: Response) => {
+router.get('/requests', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     // L'admin travaille une FILE (ouvertes) ; le rep SUIT ses demandes (toutes).
     const status = String(req.query.status || (req.user!.role === 'admin' ? 'open' : 'all'));
@@ -115,7 +114,7 @@ router.get('/requests', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.post('/requests/:id/answer', requireRole('admin'), validate(z.object({ answer: z.string().min(1, 'La réponse est requise').max(2000) })), async (req: AuthRequest, res: Response) => {
+router.post('/requests/:id/answer', authMiddleware, requireRole('admin'), validate(z.object({ answer: z.string().min(1, 'La réponse est requise').max(2000) })), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
@@ -157,7 +156,7 @@ router.post('/requests/:id/answer', requireRole('admin'), validate(z.object({ an
   }
 });
 
-router.post('/requests/:id/close', requireRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/requests/:id/close', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
@@ -185,7 +184,7 @@ const briefSchema = z.object({
   userIds: z.array(z.number().int().positive()).optional().nullable(), // vide/absent = toute l'équipe
 });
 
-router.post('/briefs', requireRole('admin'), validate(briefSchema), async (req: AuthRequest, res: Response) => {
+router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { title, body, userIds } = req.body as { title: string; body?: string | null; userIds?: number[] | null };
     const targets = Array.isArray(userIds) && userIds.length > 0
@@ -223,7 +222,7 @@ router.post('/briefs', requireRole('admin'), validate(briefSchema), async (req: 
   }
 });
 
-router.get('/briefs', async (req: AuthRequest, res: Response) => {
+router.get('/briefs', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const rows = await db
       .select({
@@ -256,7 +255,7 @@ router.get('/briefs', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.post('/briefs/:id/ack', async (req: AuthRequest, res: Response) => {
+router.post('/briefs/:id/ack', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
@@ -289,7 +288,7 @@ router.post('/briefs/:id/ack', async (req: AuthRequest, res: Response) => {
 
 // ---------- Notifications ----------
 
-router.get('/notifications', async (req: AuthRequest, res: Response) => {
+router.get('/notifications', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const unreadOnly = req.query.unread === '1';
     const rows = await db
@@ -319,7 +318,7 @@ router.get('/notifications', async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.post('/notifications/:id/read', async (req: AuthRequest, res: Response) => {
+router.post('/notifications/:id/read', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) {
@@ -343,7 +342,7 @@ router.post('/notifications/:id/read', async (req: AuthRequest, res: Response) =
 
 // ---------- Digest quotidien (admin) ----------
 
-router.post('/admin/digest/preview', requireRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/admin/digest/preview', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const { html } = await buildDigestHtml();
     res.json({ html });
@@ -353,7 +352,7 @@ router.post('/admin/digest/preview', requireRole('admin'), async (req: AuthReque
   }
 });
 
-router.post('/admin/digest/send', requireRole('admin'), async (req: AuthRequest, res: Response) => {
+router.post('/admin/digest/send', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const result = await queueDigest(req.user!.userId);
     res.json(result);
@@ -363,7 +362,7 @@ router.post('/admin/digest/send', requireRole('admin'), async (req: AuthRequest,
   }
 });
 
-router.get('/admin/outbox', requireRole('admin'), async (_req: AuthRequest, res: Response) => {
+router.get('/admin/outbox', authMiddleware, requireRole('admin'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(20);
     res.json({ outbox: rows });

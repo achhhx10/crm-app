@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge } from 'lucide-react';
+import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge, MapPinned } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -11,6 +11,7 @@ const mainNavItems = [
   { to: '/pipeline', icon: GitBranch, label: 'Pipeline' },
   { to: '/contacts', icon: Users, label: 'Prospects' },
   { to: '/phoning', icon: PhoneCall, label: 'Phoning' },
+  { to: '/terrain', icon: MapPinned, label: 'Terrain' },
   // Badge shows how many scheduled callbacks are due, so a follow-up written
   // on the calling screen is not silently forgotten until the next morning.
   { to: '/followups', icon: BellRing, label: 'À relancer' },
