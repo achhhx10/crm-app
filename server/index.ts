@@ -170,6 +170,36 @@ app.use('/api', fieldRoutes);
 // chemins /api/contacts/:id/... cohérents avec le reste.
 app.use('/api', contactExtrasRoutes);
 
+// JSON 404 for unknown API routes — DOIT rester ici, c'est-à-dire APRÈS le
+// montage de TOUS les routeurs ci-dessus et AVANT le repli SPA `app.get('*')`.
+//
+// Pourquoi l'ordre est un invariant de correction, pas un détail de style :
+// Express teste les handlers dans l'ordre d'enregistrement et s'arrête au
+// premier qui répond. Enregistré dans l'autre sens, ce 404 était du code
+// mort pour les GET : le catch-all SPA, plus haut dans la pile, répondait
+// `200 text/html` (index.html) à TOUTE route /api inconnue, et le client ne
+// pouvait plus distinguer « endpoint absent » d'une réponse valide. Seul un
+// POST/PUT/DELETE, que `app.get('*')` ne capte pas, atteignait réellement ce
+// bloc — d'où un comportement asymétrique et trompeur exactement sur les GET,
+// ceux qu'utilisent le front et les sondes de monitoring.
+//
+// Les deux bornes qui rendent ce placement correct :
+//   - APRÈS les `app.use('/api/...')` : un `app.use('/api', …)` répond pour
+//     TOUT ce qui arrive sous /api. Remonté plus haut, il court-circuiterait
+//     les routes existantes (`/api/health`, `/api/q/:token`, les SSE, …) et
+//     l'API ne répondrait plus du tout.
+//   - AVANT `express.static` et le catch-all : `dist/` ne contient aucun
+//     dossier `api/` (les assets sont servis sous `/assets/...`), donc aucune
+//     ressource statique n'est masquée par ce bloc, et aucune route /api ne
+//     peut plus fuir vers index.html.
+//
+// Le repli SPA reste le DERNIER filet pour tout ce qui n'est pas sous /api :
+// une route front inconnue (/pipeline, /contacts, un lien périmé…) rend toujours
+// l'application, sinon le navigateur afficherait une page blanche.
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Route introuvable' });
+});
+
 // Serve frontend (same-origin mode; when the frontend is hosted separately
 // e.g. Vercel, dist/ simply isn't present and the API runs standalone)
 const distPath = path.join(__dirname, '../dist');
@@ -194,11 +224,6 @@ if (fs.existsSync(distPath)) {
     res.json({ status: 'ok', service: 'crm-api' });
   });
 }
-
-// JSON 404 for unknown API routes
-app.use('/api', (_req, res) => {
-  res.status(404).json({ error: 'Route introuvable' });
-});
 
 // Global error handler (must be last)
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

@@ -99,6 +99,28 @@ const AUTORISE_DISTANT = process.env.CHARGE_ALLOW_REMOTE === '1';
 // la main trop tôt.
 const ATTENTE_MS = Math.max(SEUIL_MAX_MS * 2, 5_000);
 
+// Délai de grâce AVANT de photographier l'état « pret » des clients.
+//
+// `ouvrirClient` marque `ouvert = true` dès la réception des EN-TÊTES, puis
+// lance la lecture du corps en « fire-and-forget » : c'est cette boucle, plus
+// tard, qui ingère l'événement « ready » et pose `pret`. Photographier `pret`
+// dans le même tick que la fin de la montée est donc une course : en local le
+// corps arrive dans la même tick et ça passe ; sur une cible distante (~500 ms
+// d'aller-retour) le dernier client connecté n'a pas encore ingéré son `ready`
+// et le gate tombe à N-1 alors que tout est Healthy — un échec de harnais, pas
+// de serveur (200 sockets ouvertes, 0 erreur, réceptions complètes ensuite).
+//
+// DURÉE — 750 ms. Elle doit couvrir le trajet du premier chunk de corps, soit
+// un aller-retour réseau, PLUS la marge de gigue sous 200 sockets simultanées.
+// Un aller-retour mesuré en production vaut ~500 ms : 750 ms = 1,5 aller-retour,
+// assez pour absorber la gigue sans devenir un timeout en soi. On s'arrête
+// volontairement sous le seuil p95 du test (1 000 ms) : si un `ready` met plus
+// de 750 ms à arriver, il faut le voir, pas le masquer. Coût : 12 % du budget
+// d'attente d'une ronde (ATTENTE_MS = 6 000 ms), aucune requête consommée, et
+// AUCUN effet sur la mesure de montée — `M.montee` est calculé AVANT cet
+// attente, donc le « temps de connexion du N-ième client » reste exact.
+const DELAI_PRET_MS = 750;
+
 const results = [];
 const ok = (label, cond, detail = '') => {
   results.push(!!cond);
@@ -428,6 +450,11 @@ async function main() {
   };
   await Promise.all(Array.from({ length: Math.min(RAMPE, CLIENTS) }, ouvreur));
   M.montee = performance.now() - tRamp;
+
+  // Délai de grâce (voir DELAI_PRET_MS) : laisse les boucles de lecture ingérer
+  // l'événement « ready » du dernier client avant de compter. Placé ici, après
+  // M.montee, pour ne pas gonfler la mesure de montée.
+  await sleep(DELAI_PRET_MS);
 
   const ouverts = clients.filter((c) => c.ouvert);
   const prets = ouverts.filter((c) => c.pret);
