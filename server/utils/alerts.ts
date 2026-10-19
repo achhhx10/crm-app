@@ -181,6 +181,7 @@ const RULES: Record<string, RuleDef> = {
         SELECT c.city, COUNT(*)::int AS n
         FROM contacts c
         WHERE COALESCE(c.dnc, 0) = 1
+          AND c.archived_at IS NULL
           AND c.updated_at > now() - interval '24 hours'
           AND c.city IS NOT NULL AND c.city != ''
         GROUP BY c.city

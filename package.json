@@ -30,7 +30,8 @@
     "clean:test-accounts:apply": "node scripts/clean-test-accounts.mjs --apply",
     "self-test:test-accounts": "node scripts/clean-test-accounts.mjs --self-test",
     "clean:test-contacts": "node scripts/clean-test-contacts.mjs",
-    "clean:test-contacts:apply": "node scripts/clean-test-contacts.mjs --apply --include-active"
+    "clean:test-contacts:apply": "node scripts/clean-test-contacts.mjs --apply --include-active",
+    "verify:archived": "tsx --env-file=.env scripts/verify-archived.mts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

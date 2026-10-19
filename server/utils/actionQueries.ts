@@ -49,18 +49,31 @@ export function daysAgo(days: number): Date {
  * 0 prospect à lui — le `LIMIT 20` était saturé par la file partagée, qui
  * compte ~28 000 lignes contre 15 pour ce rep.
  *
- * La branche admin reste `1=1` : les trois appelants interpolent ce scope avec
- * un `AND` (ou un `WHERE`) en tête, et `AND 1=1` doit rester valide.
+ * L'ARCHIVE, MAINTENANT INCLUSE ICI — c'était un report, et il a coûté un bug.
  *
- * VOLONTAIREMENT HORS PÉRIMÈTRE : `archived_at IS NULL` n'est PAS ajouté ici.
- * L'archivage est une règle distincte de l'ownership (voir le bandeau de
- * `utils/ownership.ts`) et ne fait pas partie de la violation corrigée. Le
- * signaler, pas le changer dans le même geste.
+ * Cette fonction portait un commentaire disant que `archived_at IS NULL` était
+ * « volontairement hors périmètre : le signaler, pas le changer dans le même
+ * geste ». Or `ownedContacts` — la règle que cette fonction prétend recopier —
+ * l'inclut depuis toujours, et pour une raison explicite : « archived rows are
+ * excluded here rather than per query so a future aggregate cannot silently
+ * count rows the prospect list already hides ». En omettant ce filtre, la copie
+ * n'était plus une copie : elle laissait les archivés remonter dans les listes
+ * d'action.
+ *
+ * Cas réel : le prospect 19190 « Bar L'Oasis Salon de thé » (Montreux), archivé
+ * le 18/10 par l'admin, resté `assigned_to = 3`. Il apparaissait dans « Prêts à
+ * appeler » du compte de Yacine comme un prospect jamais appelé, avec un bouton
+ * vers sa fiche. Un prospect archivé est GELÉ : il ne doit plus rien demander à
+ * personne.
+ *
+ * La leçon n'est pas « ajouter un filtre » mais « arrêter de recopier la règle ».
+ * Tant qu'elle vit à deux endroits, elle divergera à nouveau.
  */
 export function ownershipScope(userId: number, isAdmin: boolean) {
-  return isAdmin
+  const ownership = isAdmin
     ? sql`1=1`
     : sql`${contacts.assignedTo} = ${userId}`;
+  return sql`(${ownership}) AND ${contacts.archivedAt} IS NULL`;
 }
 
 /** Callbacks that came due. Only the most recent call per contact counts, so a
