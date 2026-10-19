@@ -69,10 +69,29 @@ const client = new pg.Client({
 });
 await client.connect();
 
-/** Les deux marqueurs d'un prospect de test. Volontairement stricts. */
+/**
+ * Les marqueurs d'un prospect de test. Volontairement stricts.
+ *
+ * L'expression est écrite UNE fois et réutilisée par les trois requêtes
+ * (archives visées, actifs visés, archives conservées). Elle était recopiée
+ * dans chacune : une divergence aurait suffi à afficher « propre » en laissant
+ * des lignes derrière.
+ *
+ * `Qualité [AB]` avec DIX chiffres : ces lignes portent `1792281328`, pas un
+ * horodatage en millisecondes, et échappaient donc à la règle des treize
+ * chiffres. Deux résidus actifs auraient survécu à une purge pourtant annoncée
+ * complète.
+ */
+const MARQUEUR_SQL = `(
+  business_name ~ '[0-9]{13}'
+  OR business_name ~ '^Chronometre directe [0-9]'
+  OR business_name ~ '^Qualité [AB] [0-9]{10}$'
+)`;
+
 const MARQUEURS = [
   ["horodatage en millisecondes", () => `business_name ~ '[0-9]{13}'`],
   ["essai de charge « Chronometre directe »", () => `business_name ~ '^Chronometre directe [0-9]'`],
+  ["« Qualité A/B » à horodatage court", () => `business_name ~ '^Qualité [AB] [0-9]{10}$'`],
 ];
 
 const cibles = new Map();
@@ -89,7 +108,7 @@ for (const [label, condition] of MARQUEURS) {
 // puisqu'ils apparaissent dans la liste de travail.
 const { rows: actifsVises } = await client.query(`
   SELECT id, business_name FROM contacts
-  WHERE archived_at IS NULL AND (business_name ~ '[0-9]{13}' OR business_name ~ '^Chronometre directe [0-9]')
+  WHERE archived_at IS NULL AND ${MARQUEUR_SQL}
   ORDER BY id
 `);
 if (INCLURE_ACTIFS) {
@@ -104,7 +123,7 @@ const ids = [...cibles.keys()];
 
 const { rows: restants } = await client.query(`
   SELECT id, business_name FROM contacts
-  WHERE archived_at IS NOT NULL AND NOT (business_name ~ '[0-9]{13}' OR business_name ~ '^Chronometre directe [0-9]')
+  WHERE archived_at IS NOT NULL AND NOT ${MARQUEUR_SQL}
   ORDER BY id
 `);
 
