@@ -81,9 +81,23 @@ async function main() {
   const repMe = await get(repToken, '/contacts?limit=1&assignedTo=me');
   ok('rep : « me » ne deborde pas sur la file', repMe.json?.total === candidat.portefeuille, `total=${repMe.json?.total}`);
 
-  const repExportQueue = await get(repToken, '/contacts/export?assignedTo=unassigned');
-  const lignesExport = (repExportQueue.text || '').trim().split('\n').filter(Boolean).length;
-  ok('rep : export « non assignes » vide (entete seul)', repExportQueue.status === 200 && lignesExport <= 1, `lignes=${lignesExport}`);
+  // ---- 4. l'export CSV est un outil d'admin -------------------------------
+  // Le bouton est masqué côté front, mais la preuve est ici : un jeton de rep
+  // valide doit être refusé par le serveur, y compris sur ses propres ids.
+  const repExport = await get(repToken, '/contacts/export');
+  ok('rep : export CSV refusé (403)', repExport.status === 403, `HTTP ${repExport.status}`);
+  const contientCsv = /Entreprise,Contact|\uFEFFEntreprise/.test(repExport.text || '');
+  ok('rep : le refus ne contient aucune donnée CSV', !contientCsv, `${(repExport.text || '').length} octet(s)`);
+
+  const repIds = (repAll.json?.contacts || []).map((c: any) => c.id).slice(0, 3);
+  const repExportIds = await get(repToken, `/contacts/export?ids=${repIds.join(',')}`);
+  ok('rep : export d’une sélection de SES ids refusé aussi (403)', repExportIds.status === 403,
+    `HTTP ${repExportIds.status} ids=${repIds.join(',')}`);
+
+  const adminExport = await get(adminToken, '/contacts/export?city=Neuch%C3%A2tel');
+  const enteteAdmin = (adminExport.text || '').replace(/^\uFEFF/, '').split('\n')[0] || '';
+  ok('admin : export CSV accessible', adminExport.status === 200 && enteteAdmin.startsWith('Entreprise,Contact'),
+    `HTTP ${adminExport.status} — ${enteteAdmin.slice(0, 40)}`);
 
   const pipeline = await get(repToken, '/contacts/pipeline?includeTerminal=1');
   const pipelineTotal = pipeline.json?.total;

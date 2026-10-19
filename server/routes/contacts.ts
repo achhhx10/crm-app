@@ -522,7 +522,16 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
   }
 });
 
-router.get('/export', authMiddleware, async (req: AuthRequest, res: Response) => {
+/**
+ * Export CSV des prospects — RÉSERVÉ À L'ADMINISTRATEUR.
+ *
+ * L'export est un outil de pilotage, pas de terrain : il sort de l'application
+ * un fichier qui circule ensuite par mail. Un démarcheur n'a donc pas à
+ * exporter, même son propre portefeuille. La condition de portefeuille plus bas
+ * est conservée comme défense en profondeur : si le garde RBAC venait à sauter,
+ * un rep retomberait sur SES prospects, jamais sur la file partagée.
+ */
+router.get('/export', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const { search, stage, activity, minRating, hasSite, city, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo } = req.query;
 

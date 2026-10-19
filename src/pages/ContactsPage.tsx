@@ -1836,9 +1836,14 @@ export function ContactsPage() {
           </Button>
         )}
         <div className="flex-1" />
-        <Button size="sm" variant="outline" onClick={handleExport}>
-          <Download className="h-3 w-3 mr-1" /> Export CSV
-        </Button>
+        {/* Export = outil de pilotage, réservé à l'admin. Masqué entièrement
+            côté terrain (pas de bouton désactivé qui laisserait croire à un
+            droit perdu) ; la vraie garde est serveur (requireRole admin). */}
+        {isAdmin && (
+          <Button size="sm" variant="outline" onClick={handleExport}>
+            <Download className="h-3 w-3 mr-1" /> Export CSV
+          </Button>
+        )}
       </div>
 
       {/* Table */}
