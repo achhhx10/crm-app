@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
   scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL, SHARED_QUEUE_TERM,
+  PLAFOND_AFFECTATION,
   type BulkAssignPreview, type TeamUser,
 } from '../lib/api';
 import { Button } from '../components/ui/button';
@@ -18,7 +19,7 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
-  MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert,
+  MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert, Hash,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, opportunityScore, opportunityMeta, cn } from '../lib/utils';
@@ -509,6 +510,12 @@ function BulkAssignCitiesDialog({
   const [selectedCities, setSelectedCities] = useState<string[]>([]);
   const [step, setStep] = useState<'villes' | 'destinataire'>('villes');
   const [assignee, setAssignee] = useState('');           // '' | 'none' | '<id>'
+  /**
+   * Quota de distribution, en texte : un champ numérique contrôlé doit
+   * accepter un état vide (« pas de quota ») que `number` ne sait pas
+   * représenter. La conversion et la validation se font juste en dessous.
+   */
+  const [limite, setLimite] = useState('');
   const [reassign, setReassign] = useState(false);
   const [preview, setPreview] = useState<BulkAssignPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -522,6 +529,22 @@ function BulkAssignCitiesDialog({
   const assignedTo = assignee === '' ? null : assignee === 'none' ? null : Number(assignee);
   const isRemoval = assignee === 'none';
 
+  /**
+   * Quota saisi, ou `null` pour « tout le périmètre ».
+   *
+   * Un quota invalide n'est PAS arrondi ni ignoré : il bloque l'aperçu. La
+   * raison est la même que partout ailleurs dans cet écran — un quota ignoré
+   * silencieusement se traduirait par une affectation de 1 458 prospects alors
+   * que l'administrateur en a tapé 50, et il ne le verrait qu'après.
+   */
+  const limiteNum = limite.trim() === '' ? null : Number(limite);
+  const limiteError = (() => {
+    if (limiteNum === null) return null;
+    if (!Number.isInteger(limiteNum) || limiteNum <= 0) return 'Indiquez un nombre entier supérieur à 0, ou laissez vide.';
+    if (limiteNum > PLAFOND_AFFECTATION) return `Maximum ${PLAFOND_AFFECTATION.toLocaleString('fr-CH')} par opération.`;
+    return null;
+  })();
+
   // Une ville peut devenir vide entre deux aperçus (ses prospects ont été
   // archivés entre-temps). Elle reste cochée dans le sélecteur mais ne doit
   // plus partir dans la requête : on la retire du lot réellement envoyé.
@@ -534,6 +557,7 @@ function BulkAssignCitiesDialog({
   const reset = useCallback(() => {
     setSelectedCities([]);
     setAssignee('');
+    setLimite('');
     setReassign(false);
     setPreview(null);
     setPreviewError(null);
@@ -566,9 +590,17 @@ function BulkAssignCitiesDialog({
       setPreviewError(null);
       return;
     }
+    // Un quota invalide arrête tout : pas d'aperçu, pas de nombre, pas de clic
+    // possible. Une valeur refusée vaut mieux qu'une valeur devinée — deviner
+    // « 0 » attribuerait rien, deviner « tout » attribuerait une ville entière.
+    if (limiteError !== null) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
     // Garde-fou : la même combinaison n'est jamais calculée deux fois de suite
     // (aller-retour dans le sélecteur de villes, retrait d'une ville vide).
-    const key = `${assignee}|${[...effectiveCities].sort().join(',')}`;
+    const key = `${assignee}|${limiteNum ?? ''}|${[...effectiveCities].sort().join(',')}`;
     if (key === previewedKeyRef.current) return;
     previewedKeyRef.current = key;
 
@@ -580,7 +612,7 @@ function BulkAssignCitiesDialog({
     setReassign(false);
     const handle = setTimeout(async () => {
       try {
-        const res = await api.contacts.bulkAssignCitiesPreview(batch, assignedTo);
+        const res = await api.contacts.bulkAssignCitiesPreview(batch, assignedTo, limiteNum);
         if (seq !== seqRef.current) return;
         setPreview(res);
         onPreview(res.parVille || []);
@@ -595,7 +627,7 @@ function BulkAssignCitiesDialog({
     // `onPreview` est stable côté parent ; il est volontairement hors dépendances
     // pour ne pas relancer l'aperçu à chaque rendu du parent.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, effectiveCities, assignee]);
+  }, [open, effectiveCities, assignee, limiteNum, limiteError]);
 
   const apply = async () => {
     if (!preview) return;
@@ -606,6 +638,9 @@ function BulkAssignCitiesDialog({
         cities: [...effectiveCities],
         assignedTo,
         reassign,
+        // Le quota repart à l'identique : l'aperçu et l'écriture doivent
+        // sélectionner les mêmes lignes, pas seulement le même nombre.
+        limit: limiteNum,
         // Le nombre affiché à l'aperçu est le nombre confirmé : c'est lui que
         // le serveur compare au sien et refuse toute divergence.
         expectedCount: preview.total,
@@ -655,8 +690,13 @@ function BulkAssignCitiesDialog({
     ? `la ville ${effectiveCities[0]}`
     : `les ${effectiveCities.length} villes sélectionnées`;
 
+  // Trié par TAILLE DU PÉRIMÈTRE, pas par nombre attribué : avec un quota, le
+  // quota s'épuise dans les premières villes et les suivantes affichent 0. Les
+  // trier par nombre les reléguerait en bas de tableau, où elles disparaissent
+  // — alors que ce sont elles qui indiquent où prendre la suite. Sans quota,
+  // les deux tris sont identiques.
   const topCities = preview
-    ? [...preview.parVille].sort((a, b) => b.nombre - a.nombre).slice(0, PREVIEW_CITY_ROWS)
+    ? [...preview.parVille].sort((a, b) => b.disponibles - a.disponibles).slice(0, PREVIEW_CITY_ROWS)
     : [];
 
   return (
@@ -744,6 +784,34 @@ function BulkAssignCitiesDialog({
             </p>
           </div>
 
+          {/* --- Combien : le quota de distribution ---
+              Vide = tout le périmètre, comportement inchangé pour qui ne s'en
+              sert pas. Renseigné = un volume choisi (« 50 pour celui-ci »),
+              pris ville par ville dans l'ordre choisi puis par identifiant
+              croissant. C'est cet ordre qui rend le geste répétable : « 50 de
+              plus » prend les 50 suivants au lieu de repiocher au hasard. */}
+          <div className="mt-3 space-y-1.5">
+            <label htmlFor="bulk-city-limit" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Hash className="h-3.5 w-3.5" aria-hidden="true" /> Nombre de prospects
+            </label>
+            <Input
+              id="bulk-city-limit"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              placeholder="Tous (aucune limite)"
+              value={limite}
+              onChange={(e) => setLimite(e.target.value)}
+              aria-invalid={limiteError !== null}
+            />
+            <p className={limiteError ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
+              {limiteError ?? (limite.trim() === ''
+                ? 'Laissez vide pour attribuer tout ce que les villes retenues contiennent.'
+                : 'Pris ville par ville dans l’ordre choisi : relancer le même nombre attribue les suivants, sans doublon ni trou.')}
+            </p>
+          </div>
+
           {/* --- Étape 3 : l'aperçu, obligatoire --- */}
           <div className="mt-4 space-y-1.5">
             <span className="block text-xs font-medium text-muted-foreground">3. Aperçu</span>
@@ -775,6 +843,17 @@ function BulkAssignCitiesDialog({
                   </span>
                 </div>
 
+                {/* Le quota a-t-il tronqué ? Sans cette ligne, « 50 » se lit
+                    comme « ces villes contiennent 50 prospects », et
+                    l'administrateur croit avoir tout distribué. */}
+                {preview.limite !== null && (
+                  <p className="text-xs text-muted-foreground">
+                    {preview.total < preview.disponiblesTotal
+                      ? `Limité à ${preview.limite.toLocaleString('fr-CH')} : ${preview.disponiblesTotal.toLocaleString('fr-CH')} prospects sont disponibles dans les villes retenues. Les suivants resteront à attribuer.`
+                      : `Sous la limite demandée (${preview.limite.toLocaleString('fr-CH')}) : les villes retenues n’en contiennent que ${preview.disponiblesTotal.toLocaleString('fr-CH')}.`}
+                  </p>
+                )}
+
                 {/* Répartition : les quatre cases sont toujours remplies, pas de grille étirée. */}
                 <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
                   <PreviewStat label="Sans propriétaire" value={preview.sansProprietaire} hint="prêts à être pris" />
@@ -803,7 +882,12 @@ function BulkAssignCitiesDialog({
                         {topCities.map(c => (
                           <tr key={c.ville} className="border-b last:border-b-0">
                             <td className="px-3 py-1.5"><span className="block truncate">{c.ville}</span></td>
-                            <td className="px-3 py-1.5 text-right tabular-nums">{c.nombre.toLocaleString('fr-CH')}</td>
+                            <td className="px-3 py-1.5 text-right tabular-nums">
+                              {c.nombre.toLocaleString('fr-CH')}
+                              {c.disponibles > c.nombre && (
+                                <span className="text-xs text-muted-foreground"> sur {c.disponibles.toLocaleString('fr-CH')}</span>
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>

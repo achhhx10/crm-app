@@ -270,13 +270,23 @@ export function ownerFilterFor(raw: string | null, admin: boolean): OwnerFilterV
  * derniers — ils étaient simplement invisibles du côté interface.
  */
 export interface BulkAssignPreview {
-  /** Taille de l'ENSEMBLE D'ÉCRITURE : villes + archives exclues + règle de non-vol. */
+  /** Taille de l'ENSEMBLE D'ÉCRITURE : villes + archives exclues + règle de non-vol, APRÈS quota. */
   total: number;
+  /**
+   * Périmètre AVANT le quota. `total < disponiblesTotal` signifie que le quota
+   * a tronqué la demande — l'écran doit le dire, sinon « 50 » laisse croire
+   * que la ville n'offrait que 50 prospects.
+   */
+  disponiblesTotal: number;
+  /** Quota demandé, ou null pour « tout le périmètre ». */
+  limite: number | null;
   /** Une ligne par ville demandée, dans l'ordre demandé, villes inconnues comprises. */
   parVille: Array<{
     ville: string;
-    /** Lignes réellement écrites pour cette ville (périmètre après non-vol). */
+    /** Lignes réellement écrites pour cette ville (périmètre après non-vol et après quota). */
     nombre: number;
+    /** Périmètre de la ville avant quota. */
+    disponibles: number;
     sansProprietaire: number;
     dejaAuRepVise: number;
     appartenantAUnAutre: number;
@@ -302,6 +312,17 @@ export interface BulkAssignPreview {
   avertissement: string | null;
 }
 
+/**
+ * Plafond dur d'une affectation en masse, côté serveur.
+ *
+ * Écrit ici parce que l'interface DOIT bloquer avant l'appel : le serveur
+ * répond 422, et un 422 sur cet écran ne se rattrape pas tout seul. La valeur
+ * duplique `PLAFOND_AFFECTATION_VILLE` (`server/routes/contacts.ts`) — si elle
+ * change là-bas sans changer ici, l'interface proposera un nombre que le
+ * serveur refusera, ce qui reste un refus explicite et non une écriture fausse.
+ */
+export const PLAFOND_AFFECTATION = 5000;
+
 /** Corps d'application de l'affectation par ville. `confirm: true` est obligatoire. */
 export interface BulkAssignCitiesPayload {
   cities: string[];
@@ -311,6 +332,12 @@ export interface BulkAssignCitiesPayload {
   reassign: boolean;
   /** Nombre vu à l'aperçu ; le serveur refuse si le nombre réel diffère. */
   expectedCount: number;
+  /**
+   * Quota : nombre maximum de prospects à attribuer. Absent = tout le
+   * périmètre. La sélection est déterministe (villes dans l'ordre demandé, puis
+   * `id` croissant), donc deux appels identiques prennent les mêmes lignes.
+   */
+  limit?: number | null;
   confirm: true;
 }
 
@@ -485,6 +512,26 @@ async function downloadProtected(path: string, fallbackName: string): Promise<{ 
   // Libéré après le clic : sinon le blob fuit en mémoire à chaque export.
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return { filename, size: blob.size };
+}
+
+/**
+ * Aperçu de la remise à zéro des portefeuilles des démarcheurs.
+ *
+ * `horsPerimetre` n'est pas un détail : il rappelle que les portefeuilles tenus
+ * par un compte `admin` ne sont PAS vidés. Sans ce rappel, un administrateur
+ * pourrait croire avoir tout remis à zéro alors que le plus gros portefeuille
+ * — le sien — n'a pas bougé.
+ */
+export interface PortfolioResetPreview {
+  total: number;
+  nbDemarcheurs: number;
+  parRep: Array<{ userId: number; nom: string; desactive: boolean; nombre: number }>;
+  horsPerimetre: {
+    total: number;
+    parRep: Array<{ userId: number; nom: string; nombre: number }>;
+    raison: string;
+  };
+  definition: string;
 }
 
 export const api = {
@@ -757,10 +804,10 @@ export const api = {
      * Aperçu d'une affectation par ville. N'écrit rien : sert à afficher le
      * nombre exact qui sera confirmé, et à révéler `appartenantAUnAutre`.
      */
-    bulkAssignCitiesPreview: (cities: string[], assignedTo: number | null) =>
+    bulkAssignCitiesPreview: (cities: string[], assignedTo: number | null, limit?: number | null) =>
       request<BulkAssignPreview>('/contacts/bulk-assign/preview', {
         method: 'POST',
-        body: JSON.stringify({ cities, assignedTo }),
+        body: JSON.stringify({ cities, assignedTo, limit: limit ?? null }),
       }),
     /** Application de l'affectation par ville, après confirmation explicite. */
     bulkAssignCities: (payload: BulkAssignCitiesPayload) =>
@@ -770,7 +817,15 @@ export const api = {
       }),
     bulkArchive: (ids: number[]) =>
       request<any>('/contacts/bulk-archive', { method: 'PUT', body: JSON.stringify({ ids }) }),
-    archive: (id: number) =>
+    /** Aperçu (lecture seule) de la remise à zéro des portefeuilles des démarcheurs. */
+    portfolioResetPreview: () =>
+      request<PortfolioResetPreview>('/contacts/portfolio-reset/preview', { method: 'POST' }),
+    /** Remise à zéro. `expectedCount` est le `total` de l'aperçu. */
+    portfolioReset: (expectedCount: number) =>
+      request<{ success: true; total: number; updated: number; changed: number; avertissement: string | null }>(
+        '/contacts/portfolio-reset',
+        { method: 'PUT', body: JSON.stringify({ confirm: true, expectedCount }) },
+      ),    archive: (id: number) =>
       request<any>(`/contacts/${id}/archive`, { method: 'POST' }),
     restore: (id: number) =>
       request<any>(`/contacts/${id}/restore`, { method: 'POST' }),

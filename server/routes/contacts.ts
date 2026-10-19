@@ -933,6 +933,27 @@ interface CibleAffectation {
   ownerId: number | null;
   /** `true` = autorise à reprendre le portefeuille d'un collègue. */
   reassign: boolean;
+  /**
+   * Nombre MAXIMUM de prospects à attribuer dans cette opération, ou `null`
+   * pour « tout le périmètre ».
+   *
+   * L'administrateur veut distribuer un volume choisi (« 50 pour celui-ci »)
+   * et non systématiquement des villes entières, dont certaines en comptent
+   * 1 500. Sans plafond par opération, distribuer 40 prospects veut dire
+   * ouvrir 40 fenêtres et vérifier 40 fois ; avec lui, c'est un nombre.
+   *
+   * Ce n'est PAS un plafond de sécurité — celui-là existe déjà
+   * (`PLAFOND_AFFECTATION_VILLE`) et refuse au-delà. C'est un quota de
+   * distribution, et il change la taille de l'ensemble d'écriture.
+   *
+   * L'ORDRE EST LA GARANTIE : les prospects sont pris ville par ville dans
+   * l'ordre demandé, et par `id` croissant à l'intérieur d'une ville. Deux
+   * conséquences que l'administrateur peut vérifier : la même demande donne
+   * toujours les mêmes lignes, et « 50 de plus » prend les 50 suivants au lieu
+   * de repiocher au hasard. C'est ce qui rend le quota utilisable pour
+   * distribuer sans doublon ni trou.
+   */
+  limite: number | null;
 }
 
 /**
@@ -964,6 +985,13 @@ interface CompteVille {
   ville: string;
   /** Lignes RÉELLEMENT écrites pour cette ville (périmètre après non-vol). */
   nombre: number;
+  /**
+   * Périmètre AVANT application du quota : ce que la ville offre. `nombre` est
+   * le sous-ensemble qui sera pris. Les deux sont renvoyés parce qu'un quota
+   * qui tronque doit le dire : « 50 sur 1 458 disponibles à Strasbourg » se
+   * comprend, « 50 » tout court laisse croire que la ville en contient 50.
+   */
+  disponibles: number;
   sansProprietaire: number;
   dejaAuRepVise: number;
   appartenantAUnAutre: number;
@@ -1032,17 +1060,37 @@ async function compterAffectation(cible: CibleAffectation): Promise<{
 
   // Ordre demandé par l'admin, villes inconnues comprises : un nom mal orthographié
   // apparaît à 0 dans `parVille` ET dans `villesInconnues`, jamais en silence.
-  const parVille = cible.villes.map<CompteVille>((ville) => {
+  const parVilleBrute = cible.villes.map<CompteVille>((ville) => {
     const a = actives.find((r) => r.ville === ville);
     const arch = archives.find((r) => r.ville === ville);
+    const disponibles = Number(a?.nombre ?? 0);
     return {
       ville,
-      nombre: Number(a?.nombre ?? 0),
+      nombre: disponibles,
+      disponibles,
       sansProprietaire: Number(a?.sansProprietaire ?? 0),
       dejaAuRepVise: Number(a?.dejaAuRepVise ?? 0),
       appartenantAUnAutre: Number(a?.appartenantAUnAutre ?? 0),
       archivesExclus: Number(arch?.nombre ?? 0),
     };
+  });
+
+  // Le quota se consomme VILLE PAR VILLE, dans l'ordre demandé, et s'arrête
+  // quand il est épuisé : les villes suivantes restent à 0. C'est cet ordre qui
+  // rend l'opération reproductible, et c'est aussi ce qui la rend lisible —
+  // l'aperçu montre exactement où le quota a été pris, au lieu d'un total dont
+  // personne ne peut dire d'où il vient.
+  //
+  // L'ordre d'écriture du `PUT` est le MÊME (voir la boucle d'écriture) : sans
+  // cette symétrie, l'aperçu annoncerait un ensemble et l'écriture en
+  // toucherait un autre, ce que `expectedCount` ne détecterait pas puisqu'il ne
+  // compare qu'un nombre.
+  let restant = cible.limite ?? Infinity;
+  const parVille = parVilleBrute.map<CompteVille>((l) => {
+    if (!Number.isFinite(restant)) return l;
+    const pris = Math.max(0, Math.min(l.disponibles, restant));
+    restant -= pris;
+    return { ...l, nombre: pris };
   });
 
   return {
@@ -1164,9 +1212,35 @@ async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
     };
   }
 
+  // Quota de distribution (« attribue-lui 50 prospects »). Absent = tout le
+  // périmètre, comportement historique conservé à l'identique.
+  //
+  // Refusé plutôt que corrigé quand il est absurde : un quota négatif, nul ou
+  // non entier est une erreur d'appel, pas une intention à deviner. Et il est
+  // borné par le plafond dur, sinon il servirait à le contourner — ce qui
+  // serait la pire des deux erreurs, puisque le plafond est un refus assumé.
+  let limite: number | null = null;
+  const limiteBrute = body?.limit;
+  if (limiteBrute !== null && limiteBrute !== undefined && limiteBrute !== '') {
+    const n = Number(limiteBrute);
+    if (!Number.isInteger(n) || n <= 0) {
+      return { ok: false, status: 400, corps: { error: 'limit doit être un entier strictement positif' } };
+    }
+    if (n > PLAFOND_AFFECTATION_VILLE) {
+      return {
+        ok: false,
+        status: 400,
+        corps: {
+          error: `limit (${n}) dépasse le plafond dur de ${PLAFOND_AFFECTATION_VILLE} par opération.`,
+        },
+      };
+    }
+    limite = n;
+  }
+
   return {
     ok: true,
-    cible: { villes, ownerId, reassign: body?.reassign === true },
+    cible: { villes, ownerId, reassign: body?.reassign === true, limite },
     ownerName,
     cibleDesactivee,
     villesInconnues,
@@ -1193,6 +1267,11 @@ router.post('/bulk-assign/preview', authMiddleware, requireRole('admin'), apercu
     res.json({
       total,
       parVille,
+      // Total du périmètre AVANT quota. L'écart avec `total` est l'information
+      // qui manque le plus à un quota : sans elle, « 50 » ne dit pas si la
+      // demande a été satisfaite ou si la ville n'en offrait que 50.
+      disponiblesTotal: somme(parVille, 'disponibles'),
+      limite: cible.limite,
       sansProprietaire: somme(parVille, 'sansProprietaire'),
       dejaAuRepVise: somme(parVille, 'dejaAuRepVise'),
       appartenantAUnAutre: somme(parVille, 'appartenantAUnAutre'),
@@ -1371,44 +1450,67 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     //    à quelqu'un d'autre), il est retiré du lot et non écrit. Conséquence
     //    décisive pour la sécurité : l'application ne peut jamais écrire
     //    PLUS de lignes que l'aperçu n'en a annoncées — seulement moins.
+    //
+    //    QUOTA : la boucle parcourt les villes DANS L'ORDRE DEMANDÉ puis `id`
+    //    croissant, exactement comme `compterAffectation`. Cet ordre n'est pas
+    //    cosmétique — c'est lui qui garantit que l'ensemble annoncé à l'aperçu
+    //    et l'ensemble écrit sont le MÊME. Un `ORDER BY` divergent ici
+    //    produirait le pire des cas : un compte juste et des lignes fausses,
+    //    que `expectedCount` validerait sans broncher puisqu'il ne compare
+    //    qu'un nombre.
     const maintenant = new Date();
-    let curseur = 0;
     let ecrit = 0;
     let change = 0;
     const echantillon: number[] = [];
+    let restant = cible.limite ?? Infinity;
 
-    for (;;) {
-      const lot = await db.select().from(contacts)
-        .where(and(perimetre, gt(contacts.id, curseur)))
-        .orderBy(asc(contacts.id))
-        .limit(LOT_AFFECTATION);
-      if (lot.length === 0) break;
-      curseur = lot[lot.length - 1].id;
+    for (const ville of cible.villes) {
+      if (restant <= 0) break;
+      let curseur = 0;
 
-      const touches = await db.update(contacts)
-        .set({ assignedTo: ownerId, updatedAt: maintenant })
-        .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
-        .returning({ id: contacts.id });
-      const touchesIds = new Set(touches.map((r: any) => r.id));
-      ecrit += touches.length;
+      for (;;) {
+        const tailleLot = Number.isFinite(restant)
+          ? Math.min(LOT_AFFECTATION, restant)
+          : LOT_AFFECTATION;
+        if (tailleLot <= 0) break;
 
-      // Une ligne d'audit par prospect RÉELLEMENT déplacé — jamais une ligne
-      // groupée, jamais une ligne pour un prospect déjà conforme. Une ligne
-      // d'audit qui décrit un mouvement qui n'a pas eu lieu est pire que pas de
-      // ligne du tout (cf. le modèle de PUT /bulk-archive).
-      const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
-      change += moves.length;
-      await auditEachContact(moves.map((r: any) => ({
-        entityId: r.id,
-        action: ownerId === null ? 'unassign' : 'assign',
-        before: contactAuditSnapshot(r),
-        after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
-      })), req.user!.userId);
+        const lot = await db.select().from(contacts)
+          .where(and(perimetre, eq(contacts.city, ville), gt(contacts.id, curseur)))
+          .orderBy(asc(contacts.id))
+          .limit(tailleLot);
+        if (lot.length === 0) break;
+        curseur = lot[lot.length - 1].id;
 
-      for (const r of moves) {
-        if (echantillon.length < 200) echantillon.push(r.id);
+        const touches = await db.update(contacts)
+          .set({ assignedTo: ownerId, updatedAt: maintenant })
+          .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
+          .returning({ id: contacts.id });
+        const touchesIds = new Set(touches.map((r: any) => r.id));
+        ecrit += touches.length;
+        // Le quota se consomme sur les lignes RÉELLEMENT écrites, pas sur
+        // celles lues. Une ligne volée entre la lecture et l'écriture ne
+        // consomme donc pas de quota : elle est simplement reprise au tour
+        // suivant, dans la même ville, au lieu d'être perdue pour le rep.
+        if (Number.isFinite(restant)) restant -= touches.length;
+
+        // Une ligne d'audit par prospect RÉELLEMENT déplacé — jamais une ligne
+        // groupée, jamais une ligne pour un prospect déjà conforme. Une ligne
+        // d'audit qui décrit un mouvement qui n'a pas eu lieu est pire que pas de
+        // ligne du tout (cf. le modèle de PUT /bulk-archive).
+        const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
+        change += moves.length;
+        await auditEachContact(moves.map((r: any) => ({
+          entityId: r.id,
+          action: ownerId === null ? 'unassign' : 'assign',
+          before: contactAuditSnapshot(r),
+          after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
+        })), req.user!.userId);
+
+        for (const r of moves) {
+          if (echantillon.length < 200) echantillon.push(r.id);
+        }
+        if (lot.length < tailleLot) break;
       }
-      if (lot.length < LOT_AFFECTATION) break;
     }
 
     const avertissements: string[] = [];
@@ -1459,6 +1561,199 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     });
   } catch (error) {
     console.error('Bulk assign error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * REMISE À ZÉRO des portefeuilles des démarcheurs.
+ *
+ * Le pendant de l'affectation, demandé pour redistribuer proprement : vider
+ * tous les portefeuilles tenus par des démarcheurs, pour que l'administrateur
+ * puisse ensuite confier à chacun un nombre choisi de prospects, au lieu
+ * d'hériter d'une répartition qu'il n'a pas faite.
+ *
+ * CE QUE CETTE OPÉRATION NE FAIT PAS, et c'est le point le plus important :
+ *  • elle ne supprime AUCUNE ligne de `contacts` — elle remet `assigned_to` à
+ *    NULL. Le prospect, ses appels, ses notes, ses rendez-vous et ses devis
+ *    restent intacts ;
+ *  • elle n'archive rien : un prospect désattribué retourne dans la file
+ *    partagée, où l'admin le voit et peut le réattribuer ;
+ *  • elle ne touche PAS les portefeuilles tenus par un compte au rôle `admin`.
+ *    Le SuperAdmin détient à lui seul une part importante du portefeuille
+ *    assigné ; le vider au passage viderait un portefeuille de travail que
+ *    personne n'a demandé à vider. La périmètre est donc `role = 'demarcheur'`,
+ *    et l'aperçu écrit ce qui reste dehors.
+ *
+ * Elle est RÉVERSIBLE, et la réversibilité ne repose sur rien de nouveau :
+ * chaque ligne désattribuée produit une ligne d'`audit_log` portant `before`
+ * (l'ancien propriétaire) — le journal est append-only et n'est jamais purgé.
+ * Rejouer `before` suffit à rendre à chacun ses prospects.
+ */
+async function compterPortefeuillesDemarcheurs(): Promise<{
+  parRep: { userId: number; nom: string; desactive: boolean; nombre: number }[];
+  total: number;
+  idsDemarcheurs: number[];
+}> {
+  const idsDemarcheurs = (
+    await db.select({ id: users.id }).from(users).where(eq(users.role, 'demarcheur'))
+  ).map((r) => r.id);
+
+  const lignes = await db
+    .select({
+      userId: users.id,
+      nom: users.name,
+      disabledAt: users.disabledAt,
+      nombre: sql<number>`count(${contacts.id})::int`,
+    })
+    .from(users)
+    .innerJoin(contacts, and(eq(contacts.assignedTo, users.id), isNull(contacts.archivedAt)))
+    .where(eq(users.role, 'demarcheur'))
+    .groupBy(users.id, users.name, users.disabledAt);
+
+  const parRep = lignes
+    .map((l) => ({
+      userId: l.userId,
+      nom: l.nom,
+      desactive: Boolean(l.disabledAt),
+      nombre: Number(l.nombre),
+    }))
+    .sort((a, b) => b.nombre - a.nombre);
+
+  return { parRep, total: parRep.reduce((acc, l) => acc + l.nombre, 0), idsDemarcheurs };
+}
+
+router.post('/portfolio-reset/preview', authMiddleware, requireRole('admin'), apercuAffectationLimiter, async (_req: AuthRequest, res: Response) => {
+  try {
+    const { parRep, total } = await compterPortefeuillesDemarcheurs();
+    // Ce qui N'EST PAS visé : les portefeuilles des comptes admin. Le dire
+    // évite que l'administrateur croie avoir tout vidé alors que son propre
+    // portefeuille — souvent le plus gros — n'a pas bougé.
+    const portefeuillesAdmin = await db
+      .select({
+        userId: users.id,
+        nom: users.name,
+        nombre: sql<number>`count(${contacts.id})::int`,
+      })
+      .from(users)
+      .innerJoin(contacts, and(eq(contacts.assignedTo, users.id), isNull(contacts.archivedAt)))
+      .where(eq(users.role, 'admin'))
+      .groupBy(users.id, users.name);
+
+    res.json({
+      total,
+      parRep,
+      nbDemarcheurs: parRep.length,
+      horsPerimetre: {
+        total: portefeuillesAdmin.reduce((acc, l) => acc + Number(l.nombre), 0),
+        parRep: portefeuillesAdmin.map((l) => ({ userId: l.userId, nom: l.nom, nombre: Number(l.nombre) })),
+        raison: 'Comptes au rôle admin : la remise à zéro ne vide que les portefeuilles des démarcheurs.',
+      },
+      definition: 'Prospects actifs (non archivés) dont le propriétaire est un compte au rôle « démarcheur ». La remise à zéro remet leur propriétaire à NULL : ils retournent dans la file partagée. Aucune note, aucun appel, aucun rendez-vous n’est supprimé.',
+    });
+  } catch (error) {
+    console.error('Portfolio reset preview error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.put('/portfolio-reset', authMiddleware, requireRole('admin'), affectationLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const corps = req.body ?? {};
+    if (corps.confirm !== true) {
+      res.status(400).json({
+        error: 'Confirmation requise : renvoyer "confirm": true (affichez d\'abord l\'aperçu).',
+      });
+      return;
+    }
+    if (!Number.isInteger(corps.expectedCount) || Number(corps.expectedCount) < 0) {
+      res.status(400).json({
+        error: 'expectedCount est requis et doit être le nombre de lignes annoncé par l\'aperçu (entier >= 0).',
+      });
+      return;
+    }
+    const expectedCount = Number(corps.expectedCount);
+
+    const { idsDemarcheurs, total } = await compterPortefeuillesDemarcheurs();
+    // Même garde-fou que l'affectation par villes : la base a-t-elle bougé
+    // depuis l'aperçu ? Ici l'enjeu est plus grand, la périmètre est tout le
+    // portefeuille des démarcheurs.
+    if (total !== expectedCount) {
+      res.status(409).json({
+        error: `Opération annulée : l'aperçu annonçait ${expectedCount} prospect(s), la base en contient maintenant ${total}. Relancez l'aperçu et confirmez sur les nouveaux chiffres.`,
+        attendu: expectedCount,
+        total,
+      });
+      return;
+    }
+
+    if (idsDemarcheurs.length === 0 || total === 0) {
+      res.json({ success: true, total: 0, updated: 0, changed: 0 });
+      return;
+    }
+
+    const maintenant = new Date();
+    let curseur = 0;
+    let ecrit = 0;
+    const echantillon: number[] = [];
+
+    // Périmètre réappliqué à l'écriture, comme partout ailleurs : un prospect
+    // qui change de main entre la lecture et l'écriture est retiré du lot. On
+    // ne peut donc jamais écrire PLUS que l'aperçu, seulement moins.
+    const perimetre = and(
+      inArray(contacts.assignedTo, idsDemarcheurs),
+      isNull(contacts.archivedAt),
+    ) as SQL;
+
+    for (;;) {
+      const lot = await db.select().from(contacts)
+        .where(and(perimetre, gt(contacts.id, curseur)))
+        .orderBy(asc(contacts.id))
+        .limit(LOT_AFFECTATION);
+      if (lot.length === 0) break;
+      curseur = lot[lot.length - 1].id;
+
+      const touches = await db.update(contacts)
+        .set({ assignedTo: null, updatedAt: maintenant })
+        .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
+        .returning({ id: contacts.id });
+      const touchesIds = new Set(touches.map((r: any) => r.id));
+      ecrit += touches.length;
+
+      const moves = lot.filter((r: any) => touchesIds.has(r.id));
+      await auditEachContact(moves.map((r: any) => ({
+        entityId: r.id,
+        action: 'unassign',
+        before: contactAuditSnapshot(r),
+        after: contactAuditSnapshot({ ...r, assignedTo: null }),
+      })), req.user!.userId);
+
+      for (const r of moves) {
+        if (echantillon.length < 200) echantillon.push(r.id);
+      }
+      if (lot.length < LOT_AFFECTATION) break;
+    }
+
+    await emitEvent({
+      req,
+      kind: 'contact.assigned',
+      contactIds: echantillon,
+      summary: `Remise à zéro des portefeuilles : ${ecrit} prospect(s) rendus à la file partagée`,
+      payload: { assignedTo: null, count: ecrit, reset: true },
+    });
+
+    res.json({
+      success: true,
+      mode: 'portfolio-reset',
+      total,
+      updated: ecrit,
+      changed: ecrit,
+      avertissement: ecrit !== total
+        ? `${total - ecrit} prospect(s) ont été modifiés par une autre opération pendant l'écriture et n'ont pas été touchés.`
+        : null,
+    });
+  } catch (error) {
+    console.error('Portfolio reset error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
