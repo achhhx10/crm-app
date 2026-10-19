@@ -97,7 +97,52 @@ ok('quota > plafond refusé (400)', qTrop.s === 400, `HTTP ${qTrop.s}`);
 const qFlou = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: [grande[0]], assignedTo: null, limit: 12.5 });
 ok('quota décimal refusé (400)', qFlou.s === 400, `HTTP ${qFlou.s}`);
 
-// 7. Aperçu de remise à zéro — LECTURE SEULE
+// 7. Filtre « site internet » — un prédicat de PÉRIMÈTRE, pas d'affichage.
+//    Le total « tous » doit être exactement la somme des deux sous-ensembles :
+//    un filtre appliqué d'un seul côté (aperçu sans écriture, ou l'inverse)
+//    ferait apparaître ici un écart.
+const avecSite = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: [grande[0]], assignedTo: null, site: 'avec' });
+const sansSite = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: [grande[0]], assignedTo: null, site: 'sans' });
+ok('site : avec + sans = tous', (avecSite.j?.total ?? -1) + (sansSite.j?.total ?? -1) === p1.total,
+  `${avecSite.j?.total} + ${sansSite.j?.total} = ${(avecSite.j?.total ?? 0) + (sansSite.j?.total ?? 0)} vs ${p1.total}`);
+ok('site : le filtre est renvoyé par l’aperçu',
+  avecSite.j?.site === 'avec' && sansSite.j?.site === 'sans',
+  `${avecSite.j?.site} / ${sansSite.j?.site}`);
+const siteInconnu = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: [grande[0]], assignedTo: null, site: 'peut-etre' });
+ok('site inconnu refusé (400), pas deviné', siteInconnu.s === 400, `HTTP ${siteInconnu.s}`);
+
+// 8. Répartition par propriétaire : la somme doit couvrir EXACTEMENT les
+//    prospects protégés par la règle de non-vol. C'est ce qui permet à l'écran
+//    de nommer « chez qui » au lieu du vague « un autre commercial ».
+const neuch = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Neuchâtel'], assignedTo: null });
+const sommeProprietaires = (neuch.j?.parProprietaire ?? []).reduce((a: number, p: any) => a + p.nombre, 0);
+ok('parProprietaire : somme = appartenantAUnAutre', sommeProprietaires === neuch.j?.appartenantAUnAutre,
+  `${sommeProprietaires} vs ${neuch.j?.appartenantAUnAutre}`);
+ok('parProprietaire : chaque ligne est nommée', (neuch.j?.parProprietaire ?? []).every((p: any) => typeof p.nom === 'string' && p.nom.length > 0));
+
+// 9. `reassign` change le PÉRIMÈTRE, pas seulement l'intention : le total doit
+//    augmenter exactement du nombre de prospects protégés.
+const protege = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Neuchâtel'], assignedTo: 2, reassign: false });
+const repris = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Neuchâtel'], assignedTo: 2, reassign: true });
+ok('reassign : élargit le périmètre', (repris.j?.total ?? 0) > (protege.j?.total ?? 0),
+  `${protege.j?.total} → ${repris.j?.total}`);
+ok('reassign : écart = appartenantAUnAutre', (repris.j?.total ?? 0) - (protege.j?.total ?? 0) === protege.j?.appartenantAUnAutre,
+  `écart ${(repris.j?.total ?? 0) - (protege.j?.total ?? 0)} vs ${protege.j?.appartenantAUnAutre}`);
+
+// 10. Orthographe : une variante accentuée est résolue vers la graphie stockée,
+//     mais deux communes DISTINCTES ne sont jamais fusionnées.
+const neuchSansAccent = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Neuchatel'], assignedTo: null });
+ok('« Neuchatel » résolu vers « Neuchâtel »',
+  neuchSansAccent.j?.total === neuch.j?.total && neuchSansAccent.j?.parVille?.[0]?.ville === 'Neuchâtel',
+  `${neuchSansAccent.j?.parVille?.[0]?.ville} : ${neuchSansAccent.j?.total} vs ${neuch.j?.total}`);
+const brugg = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Brugg'], assignedTo: null });
+const bruegg = await call(A, 'POST', '/contacts/bulk-assign/preview', { cities: ['Brügg'], assignedTo: null });
+ok('Brugg et Brügg restent deux périmètres distincts',
+  brugg.j?.parVille?.[0]?.ville === 'Brugg' && bruegg.j?.parVille?.[0]?.ville === 'Brügg'
+  && (brugg.j?.total ?? 0) > 0 && (bruegg.j?.total ?? 0) > 0,
+  `${brugg.j?.parVille?.[0]?.ville}:${brugg.j?.total} | ${bruegg.j?.parVille?.[0]?.ville}:${bruegg.j?.total}`);
+
+// 11. Aperçu de remise à zéro — LECTURE SEULE
 const rst = await call(A, 'POST', '/contacts/portfolio-reset/preview');
 ok('reset : aperçu accessible', rst.s === 200, `HTTP ${rst.s}`);
 ok('reset : total = somme des rep', rst.j?.total === (rst.j?.parRep || []).reduce((a: number, r: any) => a + r.nombre, 0),

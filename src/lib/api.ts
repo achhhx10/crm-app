@@ -311,6 +311,20 @@ export interface BulkAssignPreview {
   assignedToNom: string | null;
   /** Reprendre ou non le portefeuille des collègues. */
   reassign: boolean;
+  /** Filtre site effectivement appliqué par le serveur. */
+  site: FiltreSite;
+  /**
+   * Répartition des prospects protégés par la règle de non-vol, par
+   * propriétaire. Sert à nommer « chez qui » ils sont, au lieu du vague
+   * « un autre commercial » — qui était faux quand le portefeuille était
+   * celui du SuperAdmin lui-même.
+   */
+  parProprietaire: Array<{
+    userId: number;
+    nom: string | null;
+    role: string | null;
+    nombre: number;
+  }>;
   /** Plafond dur appliqué par le serveur (5 000). */
   plafond: number;
   /** true = l'opération sera refusée en 422. L'interface doit alors bloquer le clic. */
@@ -330,6 +344,15 @@ export interface BulkAssignPreview {
  */
 export const PLAFOND_AFFECTATION = 5000;
 
+/**
+ * Filtre « site internet » de l'affectation.
+ *
+ * Le serveur s'appuie sur `contacts.site_status` (vocabulaire canonique :
+ * `site_fonctionnel` / `pas_de_site`), jamais sur `has_site` qui contient
+ * encore des `'non'` hérités d'un ancien vocabulaire.
+ */
+export type FiltreSite = 'tous' | 'avec' | 'sans';
+
 /** Corps d'application de l'affectation par ville. `confirm: true` est obligatoire. */
 export interface BulkAssignCitiesPayload {
   cities: string[];
@@ -337,6 +360,8 @@ export interface BulkAssignCitiesPayload {
   assignedTo: number | null;
   /** Autorise à prendre les prospects qui appartiennent à un autre rep. */
   reassign: boolean;
+  /** Restreint le périmètre aux prospects avec ou sans site. */
+  site?: FiltreSite;
   /** Nombre vu à l'aperçu ; le serveur refuse si le nombre réel diffère. */
   expectedCount: number;
   /**
@@ -826,11 +851,27 @@ export const api = {
     /**
      * Aperçu d'une affectation par ville. N'écrit rien : sert à afficher le
      * nombre exact qui sera confirmé, et à révéler `appartenantAUnAutre`.
+     *
+     * `reassign` fait partie de l'aperçu, et pas seulement de l'écriture :
+     * sans lui, cocher la case ne rafraîchirait pas le nombre affiché, qui
+     * resterait celui du périmètre protégé.
      */
-    bulkAssignCitiesPreview: (cities: string[], assignedTo: number | null, limit?: number | null) =>
+    bulkAssignCitiesPreview: (params: {
+      cities: string[];
+      assignedTo: number | null;
+      limit?: number | null;
+      reassign?: boolean;
+      site?: FiltreSite;
+    }) =>
       request<BulkAssignPreview>('/contacts/bulk-assign/preview', {
         method: 'POST',
-        body: JSON.stringify({ cities, assignedTo, limit: limit ?? null }),
+        body: JSON.stringify({
+          cities: params.cities,
+          assignedTo: params.assignedTo,
+          limit: params.limit ?? null,
+          reassign: params.reassign === true,
+          site: params.site ?? 'tous',
+        }),
       }),
     /** Application de l'affectation par ville, après confirmation explicite. */
     bulkAssignCities: (payload: BulkAssignCitiesPayload) =>

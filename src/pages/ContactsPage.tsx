@@ -4,7 +4,7 @@ import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
   scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL, SHARED_QUEUE_TERM,
   PLAFOND_AFFECTATION,
-  type BulkAssignPreview, type TeamUser,
+  type BulkAssignPreview, type FiltreSite, type TeamUser,
 } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -517,6 +517,12 @@ function BulkAssignCitiesDialog({
    */
   const [limite, setLimite] = useState('');
   const [reassign, setReassign] = useState(false);
+  /**
+   * Périmètre « site internet ». C'est un filtre de PÉRIMÈTRE, pas un filtre
+   * d'affichage : il est envoyé à l'aperçu ET à l'écriture, sinon le nombre
+   * confirmé porterait sur un ensemble plus large que celui annoncé.
+   */
+  const [site, setSite] = useState<FiltreSite>('tous');
   const [preview, setPreview] = useState<BulkAssignPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -559,6 +565,7 @@ function BulkAssignCitiesDialog({
     setAssignee('');
     setLimite('');
     setReassign(false);
+    setSite('tous');
     setPreview(null);
     setPreviewError(null);
     setConfirmOpen(false);
@@ -600,7 +607,9 @@ function BulkAssignCitiesDialog({
     }
     // Garde-fou : la même combinaison n'est jamais calculée deux fois de suite
     // (aller-retour dans le sélecteur de villes, retrait d'une ville vide).
-    const key = `${assignee}|${limiteNum ?? ''}|${[...effectiveCities].sort().join(',')}`;
+    // `reassign` fait partie de la clé : cocher la case change le PÉRIMÈTRE,
+    // pas seulement l'intention, donc l'aperçu doit être recalculé.
+    const key = `${assignee}|${limiteNum ?? ''}|${site}|${reassign ? 'reassign' : 'protect'}|${[...effectiveCities].sort().join(',')}`;
     if (key === previewedKeyRef.current) return;
     previewedKeyRef.current = key;
 
@@ -609,10 +618,15 @@ function BulkAssignCitiesDialog({
     setPreviewing(true);
     setPreviewError(null);
     setPreview(null);
-    setReassign(false);
     const handle = setTimeout(async () => {
       try {
-        const res = await api.contacts.bulkAssignCitiesPreview(batch, assignedTo, limiteNum);
+        const res = await api.contacts.bulkAssignCitiesPreview({
+          cities: batch,
+          assignedTo,
+          limit: limiteNum,
+          reassign,
+          site,
+        });
         if (seq !== seqRef.current) return;
         setPreview(res);
         onPreview(res.parVille || []);
@@ -627,7 +641,7 @@ function BulkAssignCitiesDialog({
     // `onPreview` est stable côté parent ; il est volontairement hors dépendances
     // pour ne pas relancer l'aperçu à chaque rendu du parent.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, effectiveCities, assignee, limiteNum, limiteError]);
+  }, [open, effectiveCities, assignee, limiteNum, limiteError, site, reassign]);
 
   const apply = async () => {
     if (!preview) return;
@@ -638,6 +652,9 @@ function BulkAssignCitiesDialog({
         cities: [...effectiveCities],
         assignedTo,
         reassign,
+        // Le filtre site repart à l'identique : l'aperçu et l'écriture doivent
+        // porter sur le MÊME ensemble, pas seulement sur le même nombre.
+        site,
         // Le quota repart à l'identique : l'aperçu et l'écriture doivent
         // sélectionner les mêmes lignes, pas seulement le même nombre.
         limit: limiteNum,
@@ -667,7 +684,13 @@ function BulkAssignCitiesDialog({
         previewedKeyRef.current = '';
         setPreviewing(true);
         try {
-          const fresh = await api.contacts.bulkAssignCitiesPreview([...effectiveCities], assignedTo);
+          const fresh = await api.contacts.bulkAssignCitiesPreview({
+            cities: [...effectiveCities],
+            assignedTo,
+            limit: limiteNum,
+            reassign,
+            site,
+          });
           setPreview(fresh);
           onPreview(fresh.parVille || []);
         } catch { /* le message d'erreur reste affiché */ } finally {
@@ -682,7 +705,19 @@ function BulkAssignCitiesDialog({
 
   const canPreview = effectiveCities.length > 0 && assignee !== '';
   const stolen = preview?.appartenantAUnAutre ?? 0;
-  const willMove = preview ? (reassign ? preview.total : preview.total - stolen) : 0;
+  // `preview.total` EST déjà l'ensemble d'écriture : quand `reassign` est faux,
+  // la règle de non-vol est appliquée côté serveur et les prospects d'autrui
+  // sont déjà hors du total. Retrancher `stolen` une seconde fois affichait un
+  // nombre inférieur à ce que le bouton allait réellement écrire.
+  const willMove = preview?.total ?? 0;
+  /**
+   * « Chez un autre commercial » ne dit pas de qui il s'agit. La répartition
+   * vient du serveur, qui nomme les propriétaires réels — y compris le cas
+   * déroutant où le portefeuille protégé est celui du SuperAdmin lui-même.
+   */
+  const proprietairesLabel = (preview?.parProprietaire ?? [])
+    .map(p => `${p.nom ?? 'compte supprimé'} (${p.nombre.toLocaleString('fr-CH')})`)
+    .join(', ');
   const targetLabel = isRemoval
     ? 'la file partagée (aucun propriétaire)'
     : activeTeam.find(u => u.id === assignedTo)?.name ?? '—';
@@ -714,7 +749,7 @@ function BulkAssignCitiesDialog({
               cities={cities}
               counts={cityCounts}
               selected={selectedCities}
-              onChange={setSelectedCities}
+              onChange={(next) => { setSelectedCities(next); setReassign(false); }}
             />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={close}>Annuler</Button>
@@ -759,10 +794,34 @@ function BulkAssignCitiesDialog({
               )}
             </div>
 
-            {/* --- Étape 2 : le destinataire --- */}
+            {/* --- Site internet : filtre de PÉRIMÈTRE, pas d'affichage --- */}
+            <div className="mt-3 space-y-1.5">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" /> 2. Site internet
+              </span>
+              <Segmented<FiltreSite>
+                ariaLabel="Filtrer les prospects selon la présence d’un site internet"
+                value={site}
+                onChange={(valeur) => { setSite(valeur); setReassign(false); }}
+                options={[
+                  { value: 'tous', label: 'Tous' },
+                  { value: 'avec', label: 'Avec site' },
+                  { value: 'sans', label: 'Sans site' },
+                ]}
+              />
+              <p className="text-xs text-muted-foreground">
+                {site === 'avec'
+                  ? 'Seuls les prospects dont le site est fonctionnel seront pris en compte.'
+                  : site === 'sans'
+                    ? 'Seuls les prospects sans site fonctionnel seront pris en compte.'
+                    : 'Tous les prospects des villes retenues, avec ou sans site.'}
+              </p>
+            </div>
+
+            {/* --- Étape 3 : le destinataire --- */}
           <div className="mt-3 space-y-1.5">
             <label htmlFor="bulk-city-assignee" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Users className="h-3.5 w-3.5" aria-hidden="true" /> 2. Commercial
+              <Users className="h-3.5 w-3.5" aria-hidden="true" /> 3. Commercial
             </label>
             <Select
               id="bulk-city-assignee"
@@ -792,7 +851,7 @@ function BulkAssignCitiesDialog({
               plus » prend les 50 suivants au lieu de repiocher au hasard. */}
           <div className="mt-3 space-y-1.5">
             <label htmlFor="bulk-city-limit" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Hash className="h-3.5 w-3.5" aria-hidden="true" /> Nombre de prospects
+              <Hash className="h-3.5 w-3.5" aria-hidden="true" /> 4. Nombre de prospects
             </label>
             <Input
               id="bulk-city-limit"
@@ -802,7 +861,7 @@ function BulkAssignCitiesDialog({
               step={1}
               placeholder="Tous (aucune limite)"
               value={limite}
-              onChange={(e) => setLimite(e.target.value)}
+              onChange={(e) => { setLimite(e.target.value); setReassign(false); }}
               aria-invalid={limiteError !== null}
             />
             <p className={limiteError ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
@@ -814,7 +873,7 @@ function BulkAssignCitiesDialog({
 
           {/* --- Étape 3 : l'aperçu, obligatoire --- */}
           <div className="mt-4 space-y-1.5">
-            <span className="block text-xs font-medium text-muted-foreground">3. Aperçu</span>
+            <span className="block text-xs font-medium text-muted-foreground">5. Aperçu</span>
 
             {!canPreview && (
               <p className="rounded-md border border-dashed px-3 py-4 text-center text-sm text-muted-foreground">
@@ -843,6 +902,12 @@ function BulkAssignCitiesDialog({
                   </span>
                 </div>
 
+                {preview.site !== 'tous' && (
+                  <p className="text-xs text-muted-foreground">
+                    Périmètre : {preview.site === 'avec' ? 'prospects avec site fonctionnel' : 'prospects sans site fonctionnel'} uniquement.
+                  </p>
+                )}
+
                 {/* Le quota a-t-il tronqué ? Sans cette ligne, « 50 » se lit
                     comme « ces villes contiennent 50 prospects », et
                     l'administrateur croit avoir tout distribué. */}
@@ -859,9 +924,11 @@ function BulkAssignCitiesDialog({
                   <PreviewStat label="Sans propriétaire" value={preview.sansProprietaire} hint="prêts à être pris" />
                   <PreviewStat label="Déjà chez ce commercial" value={preview.dejaAuRepVise} hint="inchangés" />
                   <PreviewStat
-                    label="Chez un autre commercial"
+                    label="Chez un autre propriétaire"
                     value={preview.appartenantAUnAutre}
-                    hint={preview.appartenantAUnAutre > 0 ? 'seront ignorés' : 'rien à reprendre'}
+                    hint={preview.appartenantAUnAutre > 0
+                      ? (reassign ? 'inclus dans l’aperçu' : 'exclus de l’aperçu')
+                      : 'rien à reprendre'}
                     tone={preview.appartenantAUnAutre > 0 ? 'warning' : 'muted'}
                   />
                   <PreviewStat label="Archives exclus" value={preview.archivesExclus} hint="hors périmètre" />
@@ -917,12 +984,24 @@ function BulkAssignCitiesDialog({
                     <span>
                       <span className="flex items-center gap-1.5 font-medium">
                         <ShieldAlert className="h-4 w-4 text-warning" aria-hidden="true" />
-                        Prendre les {stolen.toLocaleString('fr-CH')} prospects d&apos;un autre commercial
+                        Reprendre les {stolen.toLocaleString('fr-CH')} prospects déjà attribués
                       </span>
                       <span className="mt-1 block text-muted-foreground">
-                        Sans cette case, ces {stolen} prospects restent à leur commercial actuel :{' '}
-                        {willMove.toLocaleString('fr-CH')} seront traités, {preview.total.toLocaleString('fr-CH')} au total.
-                        Avec elle, les {stolen} changent de propriétaire.
+                        {proprietairesLabel && (
+                          <>Ils appartiennent à {proprietairesLabel}. </>
+                        )}
+                        {reassign ? (
+                          <>
+                            Ils seront repris à leur propriétaire actuel : l’aperçu ci-dessus les inclut
+                            déjà ({preview.total.toLocaleString('fr-CH')} au total).
+                          </>
+                        ) : (
+                          <>
+                            Sans cette case, ils restent à leur propriétaire actuel et ne sont pas
+                            touchés : {willMove.toLocaleString('fr-CH')} prospect{willMove > 1 ? 's' : ''} seront
+                            traités. Avec elle, les {stolen.toLocaleString('fr-CH')} changent de propriétaire.
+                          </>
+                        )}
                       </span>
                     </span>
                   </label>
@@ -1008,8 +1087,8 @@ function BulkAssignCitiesDialog({
               `${preview.total.toLocaleString('fr-CH')} prospect${preview.total > 1 ? 's' : ''} de ${cityLabel} ${isRemoval ? 'vont retourner à la file partagée' : `seront affectés à ${targetLabel}`}.`,
               stolen > 0
                 ? (reassign
-                  ? `Dont ${stolen.toLocaleString('fr-CH')} seront pris au commercial qui les détient actuellement.`
-                  : `${stolen.toLocaleString('fr-CH')} prospects resteront à leur commercial actuel.`)
+                  ? `Dont ${stolen.toLocaleString('fr-CH')} déjà attribués${proprietairesLabel ? ` à ${proprietairesLabel}` : ''}, repris par cette opération.`
+                  : `${stolen.toLocaleString('fr-CH')} prospects déjà attribués resteront à leur propriétaire actuel (non touchés).`)
                 : '',
               preview.archivesExclus > 0
                 ? `${preview.archivesExclus.toLocaleString('fr-CH')} prospect(s) archivé(s) sont exclus de l’opération.`

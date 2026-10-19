@@ -4,7 +4,7 @@ import { ipKeyGenerator } from 'express-rate-limit';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
 import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
-import { eq, desc, asc, gt, sql, and, count, or, isNull, inArray, SQL } from 'drizzle-orm';
+import { eq, desc, asc, gt, sql, and, count, or, isNull, isNotNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { createLimiter } from '../middleware/rateLimit.js';
@@ -927,6 +927,24 @@ const affectationLimiter = createLimiter({
   keyGenerator: cleAffectation,
 });
 
+/**
+ * Filtre « site internet » de l'affectation.
+ *
+ * `site_status` est la source de vérité : ses deux valeurs couvrent exactement
+ * les 39 262 prospects actifs (32 530 `site_fonctionnel`, 6 732
+ * `pas_de_site`). `has_site`, lui, porte encore 2 287 `'non'` hérités d'un
+ * ancien vocabulaire — s'en servir ferait disparaître ces lignes du filtre.
+ */
+type FiltreSite = 'tous' | 'avec' | 'sans';
+
+/** Un propriétaire du périmètre, pour nommer ce que l'aperçu s'apprête à ignorer. */
+interface Proprietaire {
+  userId: number;
+  nom: string | null;
+  role: string | null;
+  nombre: number;
+}
+
 /** Cible d'une affectation par villes, normalisée par `resoudreCibleAffectation`. */
 interface CibleAffectation {
   /** Valeurs EXACTES telles que servies par `GET /contacts/cities`. */
@@ -935,6 +953,8 @@ interface CibleAffectation {
   ownerId: number | null;
   /** `true` = autorise à reprendre le portefeuille d'un collègue. */
   reassign: boolean;
+  /** Restreint le périmètre aux prospects ayant (ou n'ayant pas) un site. */
+  site: FiltreSite;
   /**
    * Nombre MAXIMUM de prospects à attribuer dans cette opération, ou `null`
    * pour « tout le périmètre ».
@@ -982,6 +1002,22 @@ function filtrePropriete(cible: CibleAffectation): SQL | undefined {
   return or(isNull(contacts.assignedTo), eq(contacts.assignedTo, cible.ownerId));
 }
 
+/**
+ * Le filtre « site » est un prédicat de PÉRIMÈTRE, pas un filtre d'affichage :
+ * il est appliqué dans le comptage ET dans l'UPDATE, exactement comme la règle
+ * de non-vol. C'est ce qui garantit que l'aperçu et l'écriture parlent du même
+ * ensemble — un filtre appliqué d'un seul côté produirait un compte faux que
+ * `expectedCount` validerait sans broncher.
+ *
+ * `coalesce` pour « sans site » : une colonne nulle ne doit pas disparaître du
+ * filtre. Un prospect sans valeur connue n'a pas de site fonctionnel.
+ */
+function filtreSite(cible: CibleAffectation): SQL | undefined {
+  if (cible.site === 'avec') return eq(contacts.siteStatus, 'site_fonctionnel');
+  if (cible.site === 'sans') return sql`coalesce(${contacts.siteStatus}, 'pas_de_site') <> 'site_fonctionnel'`;
+  return undefined;
+}
+
 /** Une ligne de l'aperçu : le détail par ville, dans l'ordre demandé. */
 interface CompteVille {
   ville: string;
@@ -1024,12 +1060,16 @@ const somme = (lignes: CompteVille[], cle: keyof Omit<CompteVille, 'ville'>): nu
  * `dejaAuRepVise` isole de son côté les lignes déjà conformes (elles ne
  * produiront aucune ligne d'audit), et `changed` est renvoyé à l'application.
  */
-async function compterAffectation(cible: CibleAffectation): Promise<{
+async function compterAffectation(cible: CibleAffectation, avecProprietaires = false): Promise<{
   parVille: CompteVille[];
   total: number;
   villesInconnues: string[];
+  parProprietaire: Proprietaire[];
 }> {
   const filtre = filtrePropriete(cible);
+  const site = filtreSite(cible);
+  const conditionsActives = [inArray(contacts.city, cible.villes), isNull(contacts.archivedAt)];
+  if (site) conditionsActives.push(site);
 
   const actives = await db.select({
     ville: contacts.city,
@@ -1042,15 +1082,18 @@ async function compterAffectation(cible: CibleAffectation): Promise<{
     appartenantAUnAutre: sql<number>`(count(*) FILTER (WHERE ${contacts.assignedTo} IS NOT NULL AND ${contacts.assignedTo} IS DISTINCT FROM ${cible.ownerId}))::int`,
   })
     .from(contacts)
-    .where(and(inArray(contacts.city, cible.villes), isNull(contacts.archivedAt)))
+    .where(and(...conditionsActives))
     .groupBy(contacts.city);
+
+  const conditionsArchives = [inArray(contacts.city, cible.villes), sql`${contacts.archivedAt} IS NOT NULL`];
+  if (site) conditionsArchives.push(site);
 
   const archives = await db.select({
     ville: contacts.city,
     nombre: sql<number>`count(*)::int`,
   })
     .from(contacts)
-    .where(and(inArray(contacts.city, cible.villes), sql`${contacts.archivedAt} IS NOT NULL`))
+    .where(and(...conditionsArchives))
     .groupBy(contacts.city);
 
   const connues = await db
@@ -1095,10 +1138,46 @@ async function compterAffectation(cible: CibleAffectation): Promise<{
     return { ...l, nombre: pris };
   });
 
+  // Qui détient les lignes que la règle de non-vol protège ? L'aperçu ne dit
+  // pas seulement « 1 610 chez un autre commercial » : il doit pouvoir nommer
+  // le propriétaire. Sans cela, l'administrateur lit un compte sans savoir
+  // qu'il s'agit de son propre portefeuille — cas réel : les 1 610 prospects
+  // de Neuchâtel appartenaient au SuperAdmin, pas à un démarcheur.
+  let parProprietaire: Proprietaire[] = [];
+  if (avecProprietaires) {
+    const conditionsProprietaires = [
+      inArray(contacts.city, cible.villes),
+      isNull(contacts.archivedAt),
+      isNotNull(contacts.assignedTo),
+      sql`${contacts.assignedTo} IS DISTINCT FROM ${cible.ownerId}`,
+    ];
+    if (site) conditionsProprietaires.push(site);
+
+    const lignes = await db.select({
+      userId: contacts.assignedTo,
+      nom: users.name,
+      role: users.role,
+      nombre: sql<number>`count(*)::int`,
+    })
+      .from(contacts)
+      .leftJoin(users, eq(users.id, contacts.assignedTo))
+      .where(and(...conditionsProprietaires))
+      .groupBy(contacts.assignedTo, users.name, users.role)
+      .orderBy(desc(sql`count(*)`));
+
+    parProprietaire = lignes.map((l) => ({
+      userId: Number(l.userId),
+      nom: l.nom ?? null,
+      role: l.role ?? null,
+      nombre: Number(l.nombre),
+    }));
+  }
+
   return {
     parVille,
     total: parVille.reduce((acc, l) => acc + l.nombre, 0),
     villesInconnues: cible.villes.filter((v) => !setConnues.has(v)),
+    parProprietaire,
   };
 }
 
@@ -1108,14 +1187,27 @@ function avertissementAffectation(
   parVille: CompteVille[],
   total: number,
   cibleDesactivee: boolean,
+  proprietaires: Proprietaire[] = [],
 ): string | null {
   const messages: string[] = [];
   const autres = somme(parVille, 'appartenantAUnAutre');
   if (autres > 0 && !cible.reassign) {
-    messages.push(`${autres} prospect(s) appartiennent à un ou plusieurs autres reps : ils ne seront PAS déplacés. Utilisez "reassign": true pour reprendre ce portefeuille.`);
+    // Nommer le propriétaire n'est pas cosmétique : « un autre commercial »
+    // était faux quand le portefeuille appartenait au SuperAdmin lui-même.
+    const noms = proprietaires.map((p) => p.nom ?? 'un compte supprimé');
+    const qui = noms.length === 0
+      ? 'd’autres comptes'
+      : noms.length <= 3
+        ? noms.join(', ')
+        : `${noms.slice(0, 3).join(', ')} et ${noms.length - 3} autre${noms.length - 3 > 1 ? 's' : ''}`;
+    messages.push(
+      `${autres} prospect(s) appartiennent déjà à ${qui} : ils ne seront pas déplacés sans cocher « Reprendre les prospects déjà attribués ».`,
+    );
   }
   if (cible.ownerId === null && !cible.reassign && total > 0) {
-    messages.push('Ces prospects sont déjà dans la file partagée : sans "reassign": true, aucun changement ne sera effectué.');
+    messages.push(
+      'Ces prospects n’ont déjà pas de propriétaire : cette opération ne changerait rien. Cochez « Reprendre les prospects déjà attribués » pour retirer aussi ceux qui en ont un.',
+    );
   }
   if (total > PLAFOND_AFFECTATION_VILLE) {
     messages.push(`Opération refusée : ${total} lignes dépassent le plafond dur de ${PLAFOND_AFFECTATION_VILLE}. Découpez par ville.`);
@@ -1198,11 +1290,59 @@ async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
 
   // Silence interdit : si AUCUNE ville demandée n'existe, on refuse, on ne
   // renvoie pas un « 0 prospects » qui ressemble à un succès.
-  const connues = await db
+  //
+  // ORTHOGRAPHE — une variante d'accent ou de casse crée une entrée fantôme
+  // dans le sélecteur ET un périmètre séparé pour la même ville. On ne devine
+  // jamais : la correspondance n'est appliquée que si le nom exact n'existe
+  // pas et qu'UNE SEULE ville stockée correspond à l'identique aux accents et
+  // à la casse près. « Brugg » (Argovie) et « Brügg » (Berne) restent donc
+  // distinctes : leurs deux graphies exactes existent, aucune n'est réécrite.
+  const normVille = (s: string) => s
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ').trim();
+
+  let connues = await db
     .selectDistinct({ ville: contacts.city })
     .from(contacts)
     .where(inArray(contacts.city, villes));
-  const villesInconnues = villes.filter((v) => !connues.some((r) => r.ville === v));
+  let villesInconnues = villes.filter((v) => !connues.some((r) => r.ville === v));
+
+  if (villesInconnues.length > 0) {
+    const toutes = await db
+      .selectDistinct({ ville: contacts.city })
+      .from(contacts)
+      .where(isNotNull(contacts.city));
+
+    // `null` = plusieurs villes partagent cette forme normalisée : ambigu,
+    // donc on ne réécrit pas.
+    const parForme = new Map<string, string | null>();
+    for (const r of toutes) {
+      if (!r.ville) continue;
+      const forme = normVille(r.ville);
+      const deja = parForme.get(forme);
+      if (deja === undefined) parForme.set(forme, r.ville);
+      else if (deja !== r.ville) parForme.set(forme, null);
+    }
+
+    let reecrite = false;
+    for (let i = 0; i < villes.length; i++) {
+      if (connues.some((c) => c.ville === villes[i])) continue;
+      const canonique = parForme.get(normVille(villes[i]));
+      if (canonique && canonique !== villes[i]) {
+        villes[i] = canonique;
+        reecrite = true;
+      }
+    }
+
+    if (reecrite) {
+      connues = await db
+        .selectDistinct({ ville: contacts.city })
+        .from(contacts)
+        .where(inArray(contacts.city, villes));
+      villesInconnues = villes.filter((v) => !connues.some((r) => r.ville === v));
+    }
+  }
+
   if (connues.length === 0) {
     return {
       ok: false,
@@ -1240,9 +1380,21 @@ async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
     limite = n;
   }
 
+  // Filtre « site » : vocabulaire fermé, jamais deviné. Une valeur inconnue
+  // est une erreur d'appel, pas une intention — la corriger en silence ferait
+  // écrire sur un périmètre plus large que celui annoncé.
+  let site: FiltreSite = 'tous';
+  const siteBrut = body?.site;
+  if (siteBrut !== undefined && siteBrut !== null && siteBrut !== '') {
+    if (siteBrut !== 'tous' && siteBrut !== 'avec' && siteBrut !== 'sans') {
+      return { ok: false, status: 400, corps: { error: 'site doit valoir "tous", "avec" ou "sans"' } };
+    }
+    site = siteBrut;
+  }
+
   return {
     ok: true,
-    cible: { villes, ownerId, reassign: body?.reassign === true, limite },
+    cible: { villes, ownerId, reassign: body?.reassign === true, limite, site },
     ownerName,
     cibleDesactivee,
     villesInconnues,
@@ -1264,7 +1416,7 @@ router.post('/bulk-assign/preview', authMiddleware, requireRole('admin'), apercu
       return;
     }
     const { cible, ownerName, cibleDesactivee, villesInconnues } = resolution;
-    const { parVille, total } = await compterAffectation(cible);
+    const { parVille, total, parProprietaire } = await compterAffectation(cible, true);
 
     res.json({
       total,
@@ -1282,9 +1434,14 @@ router.post('/bulk-assign/preview', authMiddleware, requireRole('admin'), apercu
       assignedTo: cible.ownerId,
       assignedToNom: ownerName,
       reassign: cible.reassign,
+      site: cible.site,
+      // Qui détient les lignes protégées par la règle de non-vol. Sans ces
+      // noms, l'admin lit « 1 610 chez un autre commercial » alors que le
+      // portefeuille est le sien (cas réel : Neuchâtel / SuperAdmin).
+      parProprietaire,
       plafond: PLAFOND_AFFECTATION_VILLE,
       depassePlafond: total > PLAFOND_AFFECTATION_VILLE,
-      avertissement: avertissementAffectation(cible, parVille, total, cibleDesactivee),
+      avertissement: avertissementAffectation(cible, parVille, total, cibleDesactivee, parProprietaire),
     });
   } catch (error) {
     console.error('Bulk assign preview error:', error);
@@ -1399,7 +1556,7 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     // 3. MÊMES prédicats que l'aperçu, rejoués ici : c'est ce qui rend
     //    `expectedCount` une vraie comparaison et non un simple décalage de
     //    quelques secondes entre deux requêtes différentes.
-    const { parVille, total } = await compterAffectation(cible);
+    const { parVille, total, parProprietaire } = await compterAffectation(cible, true);
 
     // 4. Plafond dur : refusé, pas surchargeable. Voir la justification de
     //    PLAFOND_AFFECTATION_VILLE — on découpe par ville, chaque découpe
@@ -1429,7 +1586,7 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     if (total !== expectedCount) {
       res.status(409).json({
         error: `Opération annulée : l'aperçu annonçait ${expectedCount} prospect(s) à modifier, mais la base en contient maintenant ${total}. `
-          + `Les données ont changé entre l'aperçu et la validation — un imports, un désassign ou un archivage est intervenu. `
+          + `Les données ont changé entre l'aperçu et la validation — un import, un désassign ou un archivage est intervenu. `
           + `Relancez l'aperçu et confirmez sur les nouveaux chiffres.`,
         attendu: expectedCount,
         total,
@@ -1439,8 +1596,14 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
 
     const ownerId = cible.ownerId;
     const filtre = filtrePropriete(cible);
+    const filtreSiteCible = filtreSite(cible);
     const base = [inArray(contacts.city, cible.villes), isNull(contacts.archivedAt)];
     if (filtre) base.push(filtre);
+    // Le filtre site est un prédicat de PÉRIMÈTRE : il doit être dans
+    // l'écriture, pas seulement dans l'aperçu. Sinon `expectedCount` compare
+    // un compte filtré à un ensemble non filtré, et le nombre valide une
+    // écriture plus large que ce que l'admin a lu.
+    if (filtreSiteCible) base.push(filtreSiteCible);
     const perimetre = and(...base) as SQL;
 
     // 6. ÉCRITURE PAR LOTS, curseur `id > dernierId` (comme le modèle de lots
@@ -1521,7 +1684,7 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     // la valeur, pas sur le texte — un libellé traduit ne doit jamais pouvoir
     // faire basculer une garde).
     if (total <= PLAFOND_AFFECTATION_VILLE && !cibleDesactivee) {
-      const avertissementPrevu = avertissementAffectation(cible, parVille, total, cibleDesactivee);
+      const avertissementPrevu = avertissementAffectation(cible, parVille, total, cibleDesactivee, parProprietaire);
       if (avertissementPrevu) avertissements.push(avertissementPrevu);
     }
     if (ecrit !== total) {

@@ -553,6 +553,32 @@ async function initSchema() {
   UPDATE referrals SET status = 'signe' WHERE status = 'convertie';
   UPDATE referrals SET status = 'perdu' WHERE status = 'perdue';
 
+  -- ORTHOGRAPHE DES VILLES — une graphie fautive crée une entrée fantôme dans
+  -- le sélecteur d'affectation ET un périmètre séparé pour la même ville.
+  --
+  -- Les correspondances ci-dessous ont été vérifiées (recherche web + lecture
+  -- des coordonnées des prospects) avant d'être écrites ici. Deux groupes sont
+  -- volontairement ABSENTS :
+  --   • Brugg (Argovie) et Brügg (Berne) sont deux communes distinctes, toutes
+  --     deux correctement orthographiées : les fusionner serait une faute.
+  --     Les coordonnées le confirment (47.47-47.50 / 8.18-8.23 contre
+  --     47.11-47.12 / 7.26-7.28).
+  --   • Épendes existe en FR et en VD, mais s'écrit avec un accent dans les
+  --     deux cas : la correction des 5 lignes sans accent est donc juste, même
+  --     si le CRM ne distingue pas les cantons.
+  --
+  -- Chaque UPDATE est idempotent : une fois la graphie corrigée, la clause
+  -- WHERE ne trouve plus rien.
+  UPDATE contacts SET city = 'Neuchâtel'    WHERE city = 'Neuchatel';
+  UPDATE contacts SET city = 'Vésenaz'      WHERE city = 'Vesenaz';
+  UPDATE contacts SET city = 'Quartino'     WHERE city = 'quartino';
+  UPDATE contacts SET city = 'Viganello'    WHERE city = 'VIGANELLO';
+  UPDATE contacts SET city = 'Échandens'    WHERE city = 'Echandens';
+  UPDATE contacts SET city = 'Les Acacias'  WHERE city = 'les acacias';
+  UPDATE contacts SET city = 'Bourguillon'  WHERE city = 'BOURGUILLON';
+  UPDATE contacts SET city = 'Chez-le-Bart' WHERE city = 'Chez-Le-Bart';
+  UPDATE contacts SET city = 'Épendes'      WHERE city = 'Ependes';
+
   INSERT INTO alert_rules (code, label, severity, params) VALUES
     ('deal_signe',                 'Contrat signé',                   'info', '{}'::jsonb),
     ('rdv_obtenu',                 'RDV obtenu',                      'info', '{}'::jsonb),
