@@ -68,6 +68,65 @@ export interface TeamUser {
 }
 
 /**
+ * Réponse de `POST /auth/users/:id/disable` et `POST /auth/users/:id/enable`.
+ *
+ * Les deux routes sont idempotentes : rejouer l'action renvoie `success: true`
+ * avec `alreadyDisabled` / `alreadyActive` plutôt qu'une erreur, et
+ * `alreadyDisabled: true` ne réécrit PAS `disabledAt` (cette date est l'horloge
+ * de révocation des sessions, cf. server/middleware/auth.ts).
+ */
+export interface AccountStateResult {
+  success: true;
+  /** État ATTEINT après l'appel, pas l'état demandé. */
+  disabled: boolean;
+  alreadyDisabled?: boolean;
+  alreadyActive?: boolean;
+  /** Absent quand la course concurrente a été perdue et l'état était déjà atteint. */
+  user?: TeamUser;
+}
+
+/** Forme minimale d'un rep, pour filtrer sans dépendre de `TeamUser` complet. */
+export interface RepLike {
+  id: number;
+  name: string;
+  disabledAt?: string | null;
+}
+
+/**
+ * Un compte désactivé ne peut plus se connecter ni recevoir de prospects : il ne
+ * doit donc JAMAIS être proposé comme destinataire d'une affectation.
+ */
+export function isRepActive(rep: RepLike | null | undefined): boolean {
+  return !!rep && !rep.disabledAt;
+}
+
+/**
+ * Destinataires possibles d'une affectation : la roster moins les désactivés.
+ *
+ * À appliquer à la LECTURE, jamais à la source. `api.auth.users()` renvoie
+ * volontairement tout le monde — un rep qui part reste l'auteur de son
+ * historique, et l'admin doit pouvoir le voir dans les filtres et le réactiver.
+ * C'est au moment de CHOISIR le destinataire qu'on filtre.
+ *
+ * `disabledAt` est optionnel dans `RepLike` parce que certains sélecteurs
+ * recopient le compte dans un type plus pauvre (`ContactTeamMember` =
+ * `{ id, name }`) et perdent le champ au passage : le filtre est alors correct
+ * mais ne peut rien écarter tant que le type ne propage pas `disabledAt`.
+ */
+export function assignableReps<T extends RepLike>(reps: T[]): T[] {
+  return reps.filter(isRepActive);
+}
+
+/**
+ * Nom affiché d'un rep dans un CONTEXTE D'HISTORIQUE (filtre par commercial,
+ * portefeuille, journal, auteur d'un appel). Un rep désactivé n'est pas effacé
+ * de ces listes — il est distingué.
+ */
+export function repLabel(rep: RepLike): string {
+  return isRepActive(rep) ? rep.name : `${rep.name} (désactivé)`;
+}
+
+/**
  * Aperçu (dry-run) d'une affectation en masse par ville — n'écrit rien.
  *
  * Les 13 champs ci-dessous ont été relevés sur la RÉPONSE RÉELLE de
@@ -489,6 +548,17 @@ export const api = {
         body: JSON.stringify({ name, email, password, role }),
       }),
     me: () => request<any>('/auth/me'),
+    /**
+     * Roster complète, comptes DÉSACTIVÉS COMPRIS — c'est voulu : un rep qui
+     * part reste l'auteur de son historique, et l'admin doit pouvoir le voir et
+     * le réactiver.
+     *
+     * Deux usages, donc deux traitements, à choisir explicitement :
+     *   - contexte d'HISTORIQUE (filtre par commercial, portefeuille, journal) :
+     *     garder la liste entière et distinguer via `repLabel()` ;
+     *   - contexte d'AFFECTATION (destinataire d'un prospect) : passer par
+     *     `assignableReps()`, sinon on propose un compte qui ne peut rien recevoir.
+     */
     users: () => request<TeamUser[]>('/auth/users'),
     createUser: (data: { name: string; email: string; password: string; role: string }) =>
       request<any>('/auth/register', {
@@ -500,7 +570,18 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
-    deleteUser: (id: number) => request<any>(`/auth/users/${id}`, { method: 'DELETE' }),
+    /**
+     * DÉSACTIVER un compte — la suppression physique n'existe plus.
+     *
+     * Le compte reste dans la base : ses appels, notes, rendez-vous et son
+     * portefeuille restent rattachés à lui, et la session est coupée
+     * immédiatement. L'opération est réversible via `enableUser`.
+     */
+    disableUser: (id: number) =>
+      request<AccountStateResult>(`/auth/users/${id}/disable`, { method: 'POST' }),
+    /** RÉACTIVER un compte : son portefeuille historique redevient actif à l'identique. */
+    enableUser: (id: number) =>
+      request<AccountStateResult>(`/auth/users/${id}/enable`, { method: 'POST' }),
     updateMe: (data: { name?: string; currentPassword?: string; newPassword?: string }) =>
       request<any>('/auth/me', { method: 'PUT', body: JSON.stringify(data) }),
   },

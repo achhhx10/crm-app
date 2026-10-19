@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { api, assignableReps, isRepActive, repLabel } from '../../lib/api';
 import { STAGES } from '../../lib/utils';
 import type { Contact } from '../../types';
 import { Button } from '../ui/button';
@@ -7,9 +7,22 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
 
+/**
+ * Roster d'un commercial vue par le dialogue d'édition.
+ *
+ * `disabledAt` n'est pas décoratif : c'est le seul champ qui permet de
+ * REFUSER un compte désactivé comme destinataire. Le type était
+ * `{ id, name }`, qui ne satisfait pas `RepLike` : le filtre `assignableReps()`
+ * était alors parfaitement correct et n'écartait rien. Le champ est donc
+ * déclaré ici, et les deux appelants (`ContactDetailPage`, `ContactsPage`)
+ * doivent conserver une roster complète — le tri se fait au moment du CHOIX,
+ * pas sur la source.
+ */
 export interface ContactTeamMember {
   id: number;
   name: string;
+  /** ISO string, ou null/absent si le compte est actif. */
+  disabledAt?: string | null;
 }
 
 export interface ContactEditValues {
@@ -91,9 +104,12 @@ export function ContactEditDialog({
     }
     let cancelled = false;
     api.auth.users()
-      .then((res: any) => {
+      .then((res) => {
         if (cancelled) return;
-        setTeamMembers(Array.isArray(res) ? res : res?.users || []);
+        // Roster COMPLÈTE, `disabledAt` compris, et typée : c'est ce champ qui
+        // permet de refuser un destinataire désactivé. Le filtrage se fait plus
+        // bas, au moment du choix.
+        setTeamMembers(Array.isArray(res) ? res : []);
       })
       .catch(() => {
         if (!cancelled) setTeamMembers([]);
@@ -107,13 +123,77 @@ export function ContactEditDialog({
     ? [...sources, contact.source]
     : sources;
 
+  /**
+   * Destinataires calculés À LA LECTURE DU SÉLECTEUR, jamais sur la source.
+   * `api.auth.users()` reste une roster complète côté appelant (un rep parti
+   * doit rester lisible et réactivable) ; c'est ici, à l'endroit où l'on
+   * choisit un destinataire, que les comptes désactivés tombent.
+   */
+  const assignable = useMemo(() => assignableReps(teamMembers), [teamMembers]);
+  const disabledMembers = useMemo(() => teamMembers.filter(m => !isRepActive(m)), [teamMembers]);
+
+  /**
+   * Destinataire DÉJÀ enregistré sur le prospect, lorsqu'il est désactivé.
+   * Sans cette option verrouillée, le `<select>` afficherait un champ vide et
+   * personne ne verrait que ce prospect n'a plus de propriétaire capable de
+   * le travailler.
+   */
+  const strandedAssignee = useMemo(() => {
+    const id = Number(values.assignedTo);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const member = teamMembers.find(m => m.id === id);
+    return member && !isRepActive(member) ? member : null;
+  }, [values.assignedTo, teamMembers]);
+
+  /** Ce que l'admin lit sous le sélecteur : jamais un vide sans explication. */
+  const assigneeHint = useMemo(() => {
+    if (strandedAssignee) {
+      return `Ce prospect est actuellement confié à ${repLabel(strandedAssignee)} : il ne sera jamais travaillé tant que le compte reste désactivé.`;
+    }
+    if (assignable.length === 0) {
+      const n = teamMembers.length;
+      if (n === 0) {
+        return "Roster indisponible : aucun commercial à proposer. Enregistrez sans commercial, le prospect restera dans la file partagée.";
+      }
+      return n === 1
+        ? "Aucun compte actif : le seul commercial de la roster est désactivé. Réactivez un compte pour lui affecter ce prospect."
+        : `Aucun compte actif : les ${n} commerciaux de la roster sont désactivés. Réactivez un compte pour lui affecter ce prospect.`;
+    }
+    const n = disabledMembers.length;
+    return n > 0
+      ? `${n} compte${n > 1 ? 's' : ''} désactivé${n > 1 ? 's' : ''} masqué${n > 1 ? 's' : ''} : un compte désactivé ne peut plus recevoir de prospects.`
+      : 'Les comptes désactivés sont automatiquement exclus de cette liste.';
+  }, [strandedAssignee, assignable.length, disabledMembers.length, teamMembers.length]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (saving) return;
     setError('');
+    const assignedTo = values.assignedTo.trim();
+
+    // Dernier rempart, avant l'écriture : `PUT /contacts/:id` accepte aujourd'hui
+    // n'importe quel `assignedTo` sans vérifier l'état du compte. Un portefeuille
+    // mort en silence coûte plus cher qu'un enregistrement refusé.
+    if (isAdmin && /^\d+$/.test(assignedTo) && Number(assignedTo) > 0) {
+      const connu = teamMembers.find(m => String(m.id) === assignedTo);
+      if (connu && !isRepActive(connu)) {
+        setError(`${repLabel(connu)} ne peut pas recevoir de prospect : un compte désactivé ne se connecte plus et son portefeuille ne serait jamais travaillé. Choisissez un compte actif, ou « Personne » pour remettre le prospect dans la file partagée.`);
+        return;
+      }
+      // Roster chargée mais destinataire inconnu : liste périmée, on refuse
+      // plutôt que d'écrire une affectation vers un compte qui n'existe pas.
+      if (!connu && teamMembers.length > 0) {
+        setError('Destinataire absent de la roster : la liste des commerciaux est peut-être périmée. Rechargez la page, ou choisissez « Personne ».');
+        return;
+      }
+      // Roster indisponible (`teamMembers` vide) : la valeur est celle du
+      // prospect, la saisie ne change donc rien à son portefeuille. On laisse
+      // passer plutôt que de bloquer une correction sans rapport — et l'écran
+      // le dit sous le sélecteur.
+    }
+
     setSaving(true);
     try {
-      const assignedTo = values.assignedTo.trim();
       const payload: Record<string, unknown> = {
         ...values,
         dnc: values.dnc,
@@ -215,9 +295,36 @@ export function ContactEditDialog({
             <label htmlFor="contact-assigned" className="text-sm font-medium">Commercial assigné</label>
             <Select id="contact-assigned" value={values.assignedTo} onChange={e => setValues({ ...values, assignedTo: e.target.value })}
               className="mt-1">
-              <option value="">Personne</option>
-              {teamMembers.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
+              <option value="">Personne (file partagée)</option>
+              {/* Valeur DÉJÀ enregistrée sur le prospect, si elle est désactivée :
+                  affichée pour être lisible, `disabled` pour être impossible à
+                  resélectionner. Les désactivés restent donc visibles ici, mais
+                  jamais proposés comme destinataire. */}
+              {strandedAssignee && (
+                <option value={String(strandedAssignee.id)} disabled>
+                  {repLabel(strandedAssignee)}
+                </option>
+              )}
+              {assignable.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
             </Select>
+            <p className="text-xs text-muted-foreground mt-1">{assigneeHint}</p>
+            {strandedAssignee && (
+              <div className="mt-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                <p>
+                  Prospect sans propriétaire actif : personne ne le travaillera. Réaffectez-le
+                  à un compte actif, ou remettez-le dans la file partagée.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => setValues({ ...values, assignedTo: '' })}
+                >
+                  Remettre dans la file partagée
+                </Button>
+              </div>
+            )}
           </div>
         )}
         <div className="rounded-lg border border-border p-3">

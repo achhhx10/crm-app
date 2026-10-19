@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api, type TeamUser } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -49,7 +49,11 @@ export function ContactDetailPage() {
   const [notFound, setNotFound] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [showCall, setShowCall] = useState(false);
-  const [team, setTeam] = useState<{ id: number; name: string }[]>([]);
+  // Roster COMPLÈTE, comptes désactivés compris, et typée `TeamUser` : le type
+  // précédent `{ id, name }[]` perdait `disabledAt`, et le dialogue d'édition —
+  // seul endroit qui décide d'un destinataire — n'avait alors aucun moyen de
+  // distinguer un rep actif d'un rep parti.
+  const [team, setTeam] = useState<TeamUser[]>([]);
   const [meetings, setMeetings] = useState<Array<{ id: number; at: string; mode: string; address: string | null; status: string; userName: string | null }>>([]);
   const [notes, setNotes] = useState<Array<{ id: number; body: string; tags: string[]; createdAt: string; authorName: string | null }>>([]);
   const [noteDraft, setNoteDraft] = useState('');
@@ -98,9 +102,20 @@ export function ContactDetailPage() {
 
   useEffect(() => {
     if (!isAdmin) return;
+    let cancelled = false;
+    // On NE filtre PAS ici : cette roster n'alimente que le sélecteur
+    // d'affectation, qui écarte les désactivés au moment du choix
+    // (`assignableReps`, dans ContactEditDialog). Un rep parti reste lisible.
     api.auth.users()
-      .then((res: any) => setTeam(Array.isArray(res) ? res : res?.users || []))
-      .catch(() => setTeam([]));
+      .then((res) => {
+        if (!cancelled) setTeam(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        if (!cancelled) setTeam([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isAdmin]);
 
   const reloadContact = async () => {
@@ -624,7 +639,8 @@ export function ContactDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Edit contact */}
+      {/* Roster entière, désactivés compris : c'est le dialogue qui refuse un
+          destinataire désactivé, pas cette page qui tronque la liste. */}
       <ContactEditDialog
         open={showEdit}
         contact={contact}

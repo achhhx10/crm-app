@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError, type BulkAssignPreview, type TeamUser } from '../lib/api';
+import { api, ApiError, assignableReps, repLabel, type BulkAssignPreview, type TeamUser } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -1034,7 +1034,9 @@ export function ContactsPage() {
 
   // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
   // jamais comme destinataire. C'est une règle de sûreté, pas du cosmétique.
-  const activeTeam = useMemo(() => team.filter(u => !u.disabledAt), [team]);
+  // `team` reste la roster COMPLÈTE ; c'est cette vue, au moment du choix,
+  // qui s'en sépare. Le filtre vit dans `assignableReps()` — pas ici.
+  const activeTeam = useMemo(() => assignableReps(team), [team]);
   const disabledTeamCount = team.length - activeTeam.length;
 
   const handlePreviewParVille = useCallback((parVille: BulkAssignPreview['parVille']) => {
@@ -1374,10 +1376,11 @@ export function ContactsPage() {
                 <option value="all">Tous les commerciaux</option>
                 <option value="unassigned">Non assignés</option>
                 {/* Un rep désactivé garde son historique : il reste filtrable, mais
-                    le mot « désactivé » est écrit — pas de brut dans l'interface. */}
+                    le mot « désactivé » est écrit — pas de brut dans l'interface.
+                    `repLabel()` est la source unique de cette formulation. */}
                 {team.map(u => (
                   <option key={u.id} value={String(u.id)}>
-                    {u.name}{u.disabledAt ? ' (désactivé)' : ''}
+                    {repLabel(u)}
                   </option>
                 ))}
               </Select>
@@ -1688,7 +1691,9 @@ export function ContactsPage() {
         />
       )}
 
-      {/* Add/Edit Dialog */}
+      {/* Roster entière : c'est ContactEditDialog qui refuse un destinataire
+            désactivé (et qui sait nommer le destinataire actuel s'il l'est),
+            donc lui passer la roster déjà filtrée le rendrait aveugle. */}
       <ContactEditDialog
         open={showForm}
         contact={editingContact}

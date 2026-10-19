@@ -494,6 +494,25 @@ async function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_contacts_merged ON contacts (merged_into);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_calls_client_ref ON calls (client_ref) WHERE client_ref IS NOT NULL;
 
+  -- Notes par auteur : R4 du tableau de bord commercial (routes/admin.ts),
+  -- notes7 / notes30 / derniere_note agrégés par author_id. calls et meetings
+  -- sont couverts par idx_calls_user et idx_meetings_user_at ; contact_notes,
+  -- non — seul idx_contact_notes_contact (contact_id) existait. Sans cet index
+  -- la passe R4 est un Seq Scan intégral à chaque ouverture du panneau,
+  -- invisible aujourd'hui (25 lignes ≈ 0,08 ms) et linéaire ensuite.
+  --
+  -- created_at DESC n'est pas décoratif : les compteurs portent sur des
+  -- FENÊTRES GLISSANTES (7 et 30 jours), donc sur les lignes les plus récentes ;
+  -- l'ordre descendant est celui que le plan parcourt en premier.
+  --
+  -- Contrairement aux index ci-dessus, author_id n'est PAS une colonne de la
+  -- phase 2 : elle est dans le CREATE TABLE contact_notes d'origine (phase 1),
+  -- donc aucune contrainte d'ordonnancement ne s'applique. Il est regroupé ici
+  -- parce que c'est le bloc « index ajoutés après coup » du bootstrap. Les lignes
+  -- à author_id IS NULL n'entrent pas dans le btree — c'est exactement la
+  -- population que R4 filtre de toute façon.
+  CREATE INDEX IF NOT EXISTS idx_contact_notes_author ON contact_notes (author_id, created_at DESC);
+
   -- Phase 4 — Contraintes ---------------------------------------------------
   -- DROP IF EXISTS puis ADD : le couple est rejouable à l'identique, donc
   -- idempotent, et la version freshly créée (phase 1) comme la version de prod

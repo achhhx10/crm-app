@@ -61,7 +61,18 @@ export const api = {
     users: () => request<any[]>('/auth/users'),
     createUser: (data: { name: string; email: string; password: string; role: string }) =>
       request<any>('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
-    deleteUser: (id: number) => request<any>(`/auth/users/${id}`, { method: 'DELETE' }),
+    /**
+     * DÉSACTIVER un compte — la suppression physique n'existe plus côté serveur.
+     *
+     * L'ancien appel `DELETE /auth/users/:id` ne supprimait rien : la route
+     * délègue à la désactivation et répond `Deprecation: true`. On appelle donc
+     * la route explicite. `users()` renvoie `disabledAt` sur chaque compte :
+     * `mobile/src/pages/UsersPage.tsx` doit le lire pour distinguer actif et
+     * désactivé, et ne jamais proposer un désactivé comme destinataire.
+     */
+    disableUser: (id: number) => request<any>(`/auth/users/${id}/disable`, { method: 'POST' }),
+    /** Réactivation : rend son portefeuille historique à l'identique. */
+    enableUser: (id: number) => request<any>(`/auth/users/${id}/enable`, { method: 'POST' }),
   },
   contacts: {
     list: (params?: Record<string, string>) => {
