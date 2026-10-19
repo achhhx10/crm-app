@@ -18,6 +18,8 @@
  * Usage :
  *   CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api node scripts/verify-alerts.mjs
  */
+import { purgerComptesDeTest } from './lib/test-users.mjs';
+
 const API = (process.env.API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 const ADMIN = { email: process.env.CRM_EMAIL || 'admin@crm.com', password: process.env.CRM_PASSWORD || 'admin123' };
 const REP = { email: process.env.CRM_REP_EMAIL || 'alice@crm.com', password: process.env.CRM_REP_PASSWORD || 'alice123' };
@@ -139,8 +141,16 @@ async function main() {
   } finally {
     if (contactId) await req(adminToken, 'POST', `/contacts/${contactId}/archive`);
     if (tempRepId) {
+      // La route DELETE ne SUPPRIME plus : elle DÉSACTIVE (décision de
+      // gouvernance — on ne perd jamais l'historique d'un démarcheur). Asserter
+      // `status === 200` revenait donc à valider une désactivation en croyant
+      // valider une suppression : c'est ainsi que 40 comptes de test se sont
+      // empilés sans qu'aucune gate ne rougisse. L'assertion porte désormais sur
+      // l'ABSENCE en base — la seule preuve qui vaille.
       const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
-      ok('rep temporaire supprimé', del.status === 200, `HTTP ${del.status}`);
+      const purge = await purgerComptesDeTest([tempRepId]);
+      if (purge.avertissement) console.warn(`  ! ${purge.avertissement}`);
+      ok('rep temporaire supprimé', purge.ok, `HTTP ${del.status} · ${purge.detail}`);
     }
   }
 }

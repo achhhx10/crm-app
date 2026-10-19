@@ -40,6 +40,8 @@
  * Usage :
  *   CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api node scripts/verify-field.mjs
  */
+import { purgerComptesDeTest } from './lib/test-users.mjs';
+
 const API = (process.env.API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 const ADMIN = { email: process.env.CRM_EMAIL || 'admin@crm.com', password: process.env.CRM_PASSWORD || 'admin123' };
 const REP = { email: process.env.CRM_REP_EMAIL || 'alice@crm.com', password: process.env.CRM_REP_PASSWORD || 'alice123' };
@@ -562,12 +564,15 @@ async function main() {
       // La purge doit RÉUSSIR : un DELETE qui échoue en silence empile des
       // comptes de test qui faussent les gates suivants.
       const del = await req(adminToken, 'DELETE', `/auth/users/${id}`);
-      // Statut ET contenu : un 200 text/html ne prouverait pas que le compte a
-      // disparu. Et la relecture (`GET /auth/users/:id`) est impossible sans
-      // rôle : on exige donc le `success` explicite de la route.
+      // Le contrat HTTP de la route est vérifié séparément de la disparition —
+      // les mélanger était le défaut : la route répondait 200 en DÉSACTIVANT,
+      // donc l'assertion était verte pendant que le compte restait en base.
+      const routeOk = del.status === 200 && isJsonResponse(del) && del.json?.success === true;
+      const purge = await purgerComptesDeTest([id]);
+      if (purge.avertissement) console.warn(`  ! ${purge.avertissement}`);
       ok(`compte commercial de test supprimé (${id})`,
-        del.status === 200 && isJsonResponse(del) && del.json?.success === true,
-        `HTTP ${del.status} · ${del.contentType || 'sans content-type'} · ${(del.body || '').slice(0, 60)}`);
+        routeOk && purge.ok,
+        `HTTP ${del.status} · ${del.contentType || 'sans content-type'} · ${purge.detail}`);
     }
   }
 }

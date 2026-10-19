@@ -18,6 +18,8 @@
  * Usage :
  *   CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api node scripts/verify-today.mjs
  */
+import { purgerComptesDeTest } from './lib/test-users.mjs';
+
 const API = (process.env.API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 const ADMIN = { email: process.env.CRM_EMAIL || 'admin@crm.com', password: process.env.CRM_PASSWORD || 'admin123' };
 const REP = { email: process.env.CRM_REP_EMAIL || 'alice@crm.com', password: process.env.CRM_REP_PASSWORD || 'alice123' };
@@ -73,6 +75,17 @@ async function main() {
   const contactName = `Vérif journée rep ${stamp}`;
   let contactId = null;
   let adminContactId = null;
+  /**
+   * Lead DISTINCT du prospect principal.
+   *
+   * Avant la fermeture de la file partagée, cette assertion passait par
+   * ACCIDENT : « Ma journée » d'un rep incluait les prospects sans
+   * propriétaire, donc des « leads sans site » qu'il n'avait jamais eus. La
+   * gate validait la fuite qu'on a fermée depuis. Le lead doit donc être
+   * réellement attribué au rep, sinon l'assertion ne teste plus rien de
+   * légitime — elle teste juste que la file partagée déborde encore.
+   */
+  let leadContactId = null;
 
   try {
     // 1. présence
@@ -116,6 +129,20 @@ async function main() {
     const notesList = await req(repToken, 'GET', `/contacts/${contactId}/notes`);
     const tags = (notesList.json?.notes || [])[0]?.tags || [];
     ok('tags normalisés (#a-suivre)', tags.includes('a-suivre') && !tags.includes('#a-suivre'), tags.join(','));
+
+    // Lead SANS site mais JOIGNABLE, réellement attribué au rep : c'est le seul
+    // moyen que la ligne « lead » de Ma journée corresponde à quelque chose qu'il
+    // possède. `coldHotQuery` exige un téléphone (un lead sans site qu'on ne
+    // peut pas appeler n'est pas actionnable), donc le prospect de test doit en
+    // avoir un — un lead muet ne prouverait rien.
+    const lead = await req(repToken, 'POST', '/contacts', {
+      businessName: `${contactName} (lead)`,
+      phone: '+41 79 111 22 33',
+      siteStatus: 'pas_de_site',
+      googleRating: 4.2,
+    });
+    leadContactId = lead.json?.id;
+    ok('rep : lead sans site attribué au rep', lead.status === 200 && !!leadContactId, `id=${leadContactId}`);
 
     // 3. Ma journée
     const today = await req(repToken, 'GET', '/me/today');
@@ -164,12 +191,20 @@ async function main() {
     ok('le rep ne peut pas poser d’objectif', repSetsTarget.status === 403, `HTTP ${repSetsTarget.status}`);
     void adminId;
   } finally {
-    for (const id of [contactId, adminContactId]) {
+    for (const id of [contactId, adminContactId, leadContactId]) {
       if (id) await req(adminToken, 'POST', `/contacts/${id}/archive`);
     }
     if (tempRepId) {
+      // La route DELETE ne SUPPRIME plus : elle DÉSACTIVE (décision de
+      // gouvernance — on ne perd jamais l'historique d'un démarcheur). Asserter
+      // `status === 200` revenait donc à valider une désactivation en croyant
+      // valider une suppression : c'est ainsi que 40 comptes de test se sont
+      // empilés sans qu'aucune gate ne rougisse. L'assertion porte désormais sur
+      // l'ABSENCE en base — la seule preuve qui vaille.
       const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
-      ok('rep temporaire supprimé', del.status === 200, `HTTP ${del.status}`);
+      const purge = await purgerComptesDeTest([tempRepId]);
+      if (purge.avertissement) console.warn(`  ! ${purge.avertissement}`);
+      ok('rep temporaire supprimé', purge.ok, `HTTP ${del.status} · ${purge.detail}`);
     }
   }
   void iso;

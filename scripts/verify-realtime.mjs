@@ -26,6 +26,8 @@
  * Usage :
  *   CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api node scripts/verify-realtime.mjs
  */
+import { purgerComptesDeTest } from './lib/test-users.mjs';
+
 const API = (process.env.API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 const ADMIN = { email: process.env.CRM_EMAIL || 'admin@crm.com', password: process.env.CRM_PASSWORD || 'admin123' };
 const REP = { email: process.env.CRM_REP_EMAIL || 'alice@crm.com', password: process.env.CRM_REP_PASSWORD || 'alice123' };
@@ -451,12 +453,18 @@ async function main() {
       await req(adminToken, 'POST', `/contacts/${id}/archive`);
     }
     if (tempRepId) {
+      // La purge, elle, doit porter sur le RÉSULTAT : la route a changé de
+      // nature, pas de contrat. Elle répond toujours 200 + JSON (un 200
+      // text/html du repli SPA ne prouverait rien), mais elle DÉSACTIVE au lieu
+      // de supprimer. Le contrat HTTP est donc vérifié séparément de la
+      // disparition, qui seule compte ici : mélanger les deux est exactement ce
+      // qui laissait la gate verte sur des comptes toujours présents.
       const del = await req(adminToken, 'DELETE', `/auth/users/${tempRepId}`);
-      // La purge doit RÉUSSIR : une FK sans ON DELETE faisait échouer le
-      // DELETE en silence et empilait les comptes de test. Statut ET contenu —
-      // un 200 text/html du repli SPA ne prouverait rien.
-      ok('rep temporaire supprimé', del.status === 200 && isJsonResponse(del) && del.json?.success === true,
-        `HTTP ${del.status} · ${del.contentType || 'sans content-type'} · ${(del.body || '').slice(0, 60)}`);
+      const routeOk = del.status === 200 && isJsonResponse(del) && del.json?.success === true;
+      const purge = await purgerComptesDeTest([tempRepId]);
+      if (purge.avertissement) console.warn(`  ! ${purge.avertissement}`);
+      ok('rep temporaire supprimé', routeOk && purge.ok,
+        `HTTP ${del.status} · ${del.contentType || 'sans content-type'} · ${purge.detail}`);
     }
   }
 }

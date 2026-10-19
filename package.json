@@ -25,7 +25,10 @@
     "backup:prune": "node scripts/backup-postgres.mjs prune",
     "verify:phoning": "node scripts/verify-phoning.mjs",
     "verify:visibility": "tsx --env-file=.env scripts/verify-visibility.mts",
-    "verify:quota": "tsx --env-file=.env scripts/verify-quota.mts"
+    "verify:quota": "tsx --env-file=.env scripts/verify-quota.mts",
+    "clean:test-accounts": "node scripts/clean-test-accounts.mjs",
+    "clean:test-accounts:apply": "node scripts/clean-test-accounts.mjs --apply",
+    "self-test:test-accounts": "node scripts/clean-test-accounts.mjs --self-test"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
