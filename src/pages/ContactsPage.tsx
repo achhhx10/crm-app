@@ -1,6 +1,10 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, ApiError, assignableReps, repLabel, type BulkAssignPreview, type TeamUser } from '../lib/api';
+import {
+  api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
+  scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL, SHARED_QUEUE_TERM,
+  type BulkAssignPreview, type TeamUser,
+} from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -9,6 +13,7 @@ import { Card, CardContent } from '../components/ui/card';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
+import { PortfolioEmptyNotice } from '../components/contacts/portfolio-empty-notice';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
@@ -959,8 +964,8 @@ function PreviewStat({
 
 export function ContactsPage() {
   const { toast } = useToast();
-  const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
-  const isAdmin = user.role === 'admin';
+  const user = currentUser() || {};
+  const isAdmin = isAdminUser();
   const defaultReach: 'all' | 'true' | 'false' = isAdmin ? 'all' : 'true';
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
@@ -974,6 +979,33 @@ export function ContactsPage() {
         if (value === null || value === '' || value === 'all') next.delete(key);
         else next.set(key, value);
       }
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  /**
+   * `reach` est le SEUL filtre dont la valeur « aucun filtre » (`all`) doit
+   * SURVIVRE dans l'URL.
+   *
+   * Pour un rep, la valeur par défaut est `true` (les prospects joignables) :
+   * `patch()` supprime la clé quand la valeur vaut `all`, et la clé absente
+   * retombe alors sur ce défaut. Concrètement, le bouton « Tous » du sélecteur
+   * de joignabilité ne changeait RIEN à l'écran pour un rep : la vue restait
+   * filtrée sur les joignables, et l'interface affichait « Tous » comme actif.
+   * Un filtre qui ne filtre pas est un filtre qui ment.
+   *
+   * Ici, `all` est écrit tel quel dans l'URL : l'absence de paramètre garde
+   * son sens de « valeur par défaut », et `all` devient un choix explicite.
+   */
+  const patchReach = useCallback((value: 'all' | 'true' | 'false') => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      next.set('reach', value);
+      // Changer un filtre repart de la première page et abandonne le préréglage
+      // actif : les deux sont des filtres, les garder ensemble produirait une
+      // combinaison que l'utilisateur n'a jamais demandée.
+      next.delete('preset');
+      next.delete('page');
       return next;
     }, { replace: true });
   }, [setSearchParams]);
@@ -995,7 +1027,12 @@ export function ContactsPage() {
   const dncFilterUrl = urlStr('dnc', 'exclude');
   const calledFilter = urlStr('called', 'all');
   const archivedFilter = urlStr('archived', 'exclude');
-  const assigneeFilterUrl = urlStr('assignedTo', 'all');
+  // `?assignedTo=` vit dans l'URL : un lien copié, un signet ou une session
+  // vieille peut le laisser à `unassigned` pour un rep qui n'a plus le droit de
+  // le choisir. On le neutralise ICI, avant qu'il n'atteigne la requête — sinon
+  // la table revient vide et le compteur affiche 0, sans explication possible :
+  // le sélecteur qui produirait ce filtre n'est pas rendu à l'écran.
+  const assigneeFilter = ownerFilterFor(searchParams.get('assignedTo'), isAdmin);
 
   // Any filter change resets to page 1; a page change keeps the filters.
   const setPage = useCallback((value: number) => {
@@ -1023,13 +1060,15 @@ export function ContactsPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [bulkStage, setBulkStage] = useState('');
   const dncFilter = dncFilterUrl;
-  const assigneeFilter = assigneeFilterUrl;
   const [bulkAssignee, setBulkAssignee] = useState('');
   const [team, setTeam] = useState<TeamUser[]>([]);
   const [bulkCitiesOpen, setBulkCitiesOpen] = useState(false);
   // Effectifs par ville, alimentés par les aperçus : le sélecteur de villes
   // affiche le nombre quand il est connu et refuse une ville vide.
   const [cityCounts, setCityCounts] = useState<Record<string, number>>({});
+  // Taille du portefeuille SANS AUCUN filtre, sondée uniquement quand la liste
+  // affichée est vide. `null` = pas encore sondé.
+  const [portfolioSize, setPortfolioSize] = useState<number | null>(null);
   const { widths, save: saveWidths } = useColumnWidths();
 
   // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
@@ -1051,6 +1090,44 @@ export function ContactsPage() {
   useEffect(() => {
     loadContacts();
   }, [page, stageFilter, activityFilter, minRating, hasSiteFilter, cityFilter, reachFilter, hasReviewsFilter, minReviews, languageFilter, dncFilter, calledFilter, archivedFilter, assigneeFilter, sortField, sortDir]);
+
+  // Le paramètre neutralisé plus haut est aussi retiré de la barre d'adresse :
+  // le laisser affiché laisserait croire qu'un filtre de portefeuille est actif
+  // alors que l'écran n'en propose aucun. `replace: true` (voir `patch`) évite
+  // d'empiler une entrée d'historique pour un paramètre que l'utilisateur
+  // n'a jamais posé.
+  useEffect(() => {
+    if (isAdmin || !searchParams.has('assignedTo')) return;
+    patch({ assignedTo: null });
+  }, [isAdmin, searchParams, patch]);
+
+  /**
+   * Sonde du portefeuille — UNIQUEMENT quand la liste rendue est vide.
+   *
+   * C'est ce qui permet de distinguer deux situations que l'écran confondrait
+   * sinon : « ce rep n'a encore rien reçu » et « ses filtres ne rendent rien ».
+   * La première se règle auprès de l'administrateur, la seconde en retirant un
+   * filtre — proposer la mauvaise consigne envoie le rep travailler sur le
+   * mauvais problème.
+   *
+   * Elle ne part que sur une liste vide et n'est pas relancée tant que la
+   * réponse n'a pas été consommée : un appel par épisode de vide, pas un appel
+   * par rendu.
+   */
+  useEffect(() => {
+    if (loading) return;
+    if (contacts.length > 0) {
+      if (portfolioSize !== null) setPortfolioSize(null);
+      return;
+    }
+    if (portfolioSize !== null) return;
+    let cancelled = false;
+    api.contacts.portfolioSize()
+      .then(r => { if (!cancelled) setPortfolioSize(Number(r.total) || 0); })
+      .catch(() => { if (!cancelled) setPortfolioSize(null); });
+    return () => { cancelled = true; };
+  }, [loading, contacts.length, portfolioSize]);
+
   useEffect(() => {
     api.contacts.activities().then(setActivities).catch(() => {});
   }, []);
@@ -1235,6 +1312,19 @@ export function ContactsPage() {
     if (minReviews) params.minReviews = minReviews;
     try {
       const res = await api.contacts.exportCsv(params);
+      // `exportCsv` rend la Response brute : un 4xx n'est PAS un fichier. Sans
+      // ce contrôle, un refus serveur (export > 10 000 lignes, 403, 500) était
+      // enregistré sous le nom « prospects_export_….csv » avec du JSON dedans —
+      // un fichier qui prétend être le portefeuille et ne l'est pas.
+      if (!res.ok) {
+        let message = `Export impossible (HTTP ${res.status})`;
+        try {
+          const body = await res.json();
+          message = body?.message || body?.error || message;
+        } catch { /* réponse non JSON : on garde le message générique */ }
+        toast(message, 'error');
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1242,7 +1332,10 @@ export function ContactsPage() {
       a.download = `prospects_export_${Date.now()}.csv`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch (err) { console.error(err); }
+    } catch (err) {
+      console.error(err);
+      toast('Export impossible : le serveur n’a pas répondu.', 'error');
+    }
   };
 
   const handleSaved = () => {
@@ -1300,6 +1393,46 @@ export function ContactsPage() {
     hasReviewsFilter !== 'all' || minReviews !== '',
   ].filter(Boolean).length;
 
+  // Un filtre est-il réellement en train de restreindre la liste ? La question
+  // décide entre deux messages très différents : « vous n'avez rien » (le
+  // portefeuille est vide) et « cette combinaison ne rend rien » (les filtres
+  // sont la cause). Les_compare est plus sûr qu'un simple `total === 0`, qui
+  // confond les deux.
+  const hasActiveFilter = Boolean(
+    search || activePreset
+    || stageFilter !== 'all' || activityFilter !== 'all' || hasSiteFilter !== 'all'
+    || cityFilter !== 'all' || languageFilter !== 'all' || calledFilter !== 'all'
+    || archivedFilter !== 'exclude' || dncFilter !== 'exclude'
+    || hasReviewsFilter !== 'all' || minRating !== '' || minReviews !== ''
+    || reachFilter !== defaultReach
+    || (isAdmin && assigneeFilter !== 'all'),
+  );
+
+  // Le portefeuille vide se juge sur `total`, PAS sur `visibleContacts` : un
+  // rep qui a 12 prospects mais qui en a masqué 3 n'a pas un portefeuille vide,
+  // il a une liste localement filtrée.
+  const portfolioIsEmpty = total === 0 && contacts.length === 0;
+
+  /**
+   * Deux vides, deux messages — et il faut les distinguer pour de vrai.
+   *
+   * `portfolioSize` est la taille du portefeuille SANS filtre. Quand la liste
+   * rendue est vide :
+   * - `0`  → le rep n'a effectivement rien reçu. C'est un cas de départ normal,
+   *          qui se règle auprès de l'administrateur, pas dans les filtres ;
+   * - `> 0` → il a des prospects, ce sont les filtres qui les cachent. Proposer
+   *          « retirez les filtres » a alors un sens.
+   *
+   * Si la sonde n'a pas encore répondu (ou a échoué), on retombe sur la
+   * présence d'un filtre actif : c'est une approximation, mais elle ne peut pas
+   * annoncer « vous n'avez rien » à quelqu'un qui a quelque chose.
+   */
+  const emptyBecauseFiltered = portfolioSize === null ? hasActiveFilter : portfolioSize > 0;
+
+  const resetAllFilters = useCallback(() => {
+    setSearchParams(new URLSearchParams(), { replace: true });
+  }, [setSearchParams]);
+
   if (loading && contacts.length === 0) {
     return <div className="flex items-center justify-center h-64"><div className="animate-pulse text-muted-foreground">Chargement des prospects...</div></div>;
   }
@@ -1310,7 +1443,15 @@ export function ContactsPage() {
       <div className="flex flex-wrap items-start justify-between gap-3 px-1">
         <div>
           <h1 className="text-2xl font-bold">Prospects</h1>
-          <p className="text-sm text-muted-foreground">{total} prospects</p>
+          <p className="text-sm text-muted-foreground">
+            {total.toLocaleString('fr-CH')} prospect{total > 1 ? 's' : ''}
+            {/* Le périmètre est écrit à côté du chiffre : sans lui, « 15
+                prospects » se lit comme les 15 premiers d'une liste de 28 000.
+                C'est exactement la promesse que l'écran ne peut plus tenir.
+                La formulation dépend du rôle et n'existe qu'ici, dans
+                `scopeSuffix`, pour que les deux écrans ne divergent pas. */}
+            {scopeSuffix(isAdmin)}
+          </p>
         </div>
         <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
           <Plus className="h-4 w-4 mr-1" /> Ajouter
@@ -1336,7 +1477,7 @@ export function ContactsPage() {
         <Segmented
           ariaLabel="Joignabilité"
           value={reachFilter}
-          onChange={(v) => patch({ preset: null, reach: v, page: null })}
+          onChange={patchReach}
           options={[
             { value: 'all', label: 'Tous' },
             { value: 'true', label: 'Joignables' },
@@ -1374,7 +1515,7 @@ export function ContactsPage() {
               <Select className="w-auto min-w-[10rem]" value={assigneeFilter} onChange={(e) => patch({ preset: null, assignedTo: e.target.value, page: null })}
                 aria-label="Filtrer par commercial">
                 <option value="all">Tous les commerciaux</option>
-                <option value="unassigned">Non assignés</option>
+                <option value={SHARED_QUEUE_FILTER_VALUE}>{SHARED_QUEUE_LABEL}</option>
                 {/* Un rep désactivé garde son historique : il reste filtrable, mais
                     le mot « désactivé » est écrit — pas de brut dans l'interface.
                     `repLabel()` est la source unique de cette formulation. */}
@@ -1539,7 +1680,23 @@ export function ContactsPage() {
 
       {/* Table */}
       <Card>
-        <CardContent className="p-0 overflow-x-auto">
+        <CardContent className={visibleContacts.length === 0 && !loading ? 'p-0' : 'p-0 overflow-x-auto'}>
+          {/*
+            Liste vide : on remplace la table par un état vide explicite.
+            Laisser une table à en-têtes avec « Aucun prospect trouvé » revient
+            à constater le vide sans dire quoi en faire — et le mot « trouvé »
+            se lit comme « il en existe, mais pas ceux-là », ce qui est faux
+            quand le portefeuille est réellement vide.
+          */}
+          {visibleContacts.length === 0 && !loading ? (
+            <PortfolioEmptyNotice
+              filtered={emptyBecauseFiltered}
+              isAdmin={isAdmin}
+              onResetFilters={resetAllFilters}
+              className="border-0"
+            />
+          ) : (
+          <>
           {/*
             tableLayout:fixed sizes columns from the header row. The declared
             widths total more than the panel, so the browser used to shrink every
@@ -1654,13 +1811,10 @@ export function ContactsPage() {
                   </tr>
                 );
               })}
-              {visibleContacts.length === 0 && (
-                <tr>
-                  <td colSpan={12} className="text-center py-8 text-muted-foreground">Aucun prospect trouvé</td>
-                </tr>
-              )}
             </tbody>
           </table>
+          </>
+          )}
         </CardContent>
       </Card>
 

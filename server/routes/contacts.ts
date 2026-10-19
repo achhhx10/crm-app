@@ -10,6 +10,7 @@ import { validate } from '../middleware/validate.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { audit } from '../utils/audit.js';
 import { emitEvent, stageLabel } from '../utils/events.js';
+import { canReadContact } from '../utils/ownership.js';
 
 const contactSchema = z.object({
   businessName: z.string().min(1, 'Le nom du commerce est requis'),
@@ -132,8 +133,24 @@ function isAdmin(req: AuthRequest): boolean {
   return req.user?.role === 'admin';
 }
 
-function ownershipCondition(userId: number) {
-  return or(eq(contacts.assignedTo, userId), isNull(contacts.assignedTo));
+/**
+ * Portée de lecture d'un rep sur la table `contacts`.
+ *
+ * Règle client : un rep ne voit QUE les prospects qui lui sont attribués. La
+ * file partagée (`assigned_to IS NULL`) est réservée à l'admin. L'admin, lui,
+ * n'a pas de filtre du tout (`1=1`) — c'est le seul cas où il voit les non
+ * assignés.
+ *
+ * Elle est utilisée par la liste, le pipeline et l'export : les trois doivent
+ * dire la même chose, sinon le compteur et la liste se contredisent.
+ *
+ * AVANT : `assigned_to = moi OU assigned_to IS NULL`. Le `OR IS NULL` est
+ * exactement ce que la règle client supprime.
+ */
+function ownershipCondition(req: AuthRequest) {
+  return isAdmin(req)
+    ? sql`1=1`
+    : eq(contacts.assignedTo, req.user!.userId);
 }
 
 const CONTACT_UPDATE_FIELDS = [
@@ -235,7 +252,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     const conditions = [];
 
     if (!isAdmin(req)) {
-      conditions.push(ownershipCondition(req.user!.userId));
+      conditions.push(ownershipCondition(req));
     }
 
     if (search && typeof search === 'string') {
@@ -244,11 +261,22 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     if (stage && typeof stage === 'string' && stage !== 'all') {
       conditions.push(eq(contacts.stage, stage));
     }
-    // 'me' | 'unassigned' | 'all' | a user id.
+    // 'me' | 'unassigned' | 'none' | 'all' | a user id.
+    //
+    // `me` ne veut plus dire « moi + la file partagée » : il veut dire MOI.
+    // Le filtre de portée posé trois lignes plus haut fait déjà le travail, donc
+    // `me` est ici un simple raffinement de tri, et surtout il ne peut plus
+    // élargir la liste au-delà de ce que la portée autorise.
+    //
+    // `none` est l'alias de `unassigned` : le front emploie « none » pour
+    // « retirer le propriétaire » dans les formulaires d'affectation, et un
+    // filtre qui reçoit cette valeur ne doit pas l'IGNORER silencieusement.
+    // Ignorée, elle rendait au rep son portefeuille entier et à l'admin toute
+    // la base — un filtre qui ne filtre pas est pire qu'un filtre refusé.
     if (assignedTo && typeof assignedTo === 'string' && assignedTo !== 'all') {
       if (assignedTo === 'me') {
-        conditions.push(or(eq(contacts.assignedTo, req.user!.userId), isNull(contacts.assignedTo)));
-      } else if (assignedTo === 'unassigned') {
+        conditions.push(eq(contacts.assignedTo, req.user!.userId));
+      } else if (assignedTo === 'unassigned' || assignedTo === 'none') {
         conditions.push(isNull(contacts.assignedTo));
       } else {
         const ownerId = Number(assignedTo);
@@ -459,7 +487,7 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
   try {
     const includeTerminal = req.query.includeTerminal === '1';
     const base: SQL[] = [isNull(contacts.archivedAt)];
-    if (!isAdmin(req)) base.push(ownershipCondition(req.user!.userId) as SQL);
+    if (!isAdmin(req)) base.push(ownershipCondition(req) as SQL);
     const stageList = includeTerminal
       ? VALID_STAGES
       : VALID_STAGES.filter((s) => !TERMINAL_STAGES.includes(s));
@@ -496,13 +524,13 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
 
 router.get('/export', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const { search, stage, activity, minRating, hasSite, city, reach, minReviews, hasReviews, dnc, language, ids, archived } = req.query;
+    const { search, stage, activity, minRating, hasSite, city, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo } = req.query;
 
     let query = db.select().from(contacts);
     const conditions = [];
 
     if (!isAdmin(req)) {
-      conditions.push(ownershipCondition(req.user!.userId));
+      conditions.push(ownershipCondition(req));
     }
 
     // An explicit selection is exclusive: "export these 12 rows" exports those
@@ -547,6 +575,23 @@ router.get('/export', authMiddleware, async (req: AuthRequest, res: Response) =>
       if (hasReviews === 'true') conditions.push(sql`${contacts.googleReviews} IS NOT NULL`);
     }
 
+    // Le filtre de portefeuille manquait purement et simplement ici : exporter
+    // « non assignés » renvoyait TOUTE la base à l'admin, et le portefeuille
+    // entier au rep. Un export qui ignore un filtre affiché est un export faux,
+    // et il part en pièce jointe : il circule.
+    if (!onlySelection && assignedTo && typeof assignedTo === 'string' && assignedTo !== 'all') {
+      if (assignedTo === 'me') {
+        conditions.push(eq(contacts.assignedTo, req.user!.userId));
+      } else if (assignedTo === 'unassigned' || assignedTo === 'none') {
+        conditions.push(isNull(contacts.assignedTo));
+      } else {
+        const ownerId = Number(assignedTo);
+        if (Number.isInteger(ownerId) && ownerId > 0) {
+          conditions.push(eq(contacts.assignedTo, ownerId));
+        }
+      }
+    }
+
     // Mirror the list route: a CSV export is a prospect list, so archived rows
     // stay hidden unless the caller explicitly asks for them. Without this the
     // export leaked every archived prospect the table already hides.
@@ -560,7 +605,20 @@ router.get('/export', authMiddleware, async (req: AuthRequest, res: Response) =>
       query = query.where(and(...conditions)) as typeof query;
     }
 
-    const allContacts = await query.limit(10000);
+    // 10 001 pour DÉTECTER le dépassement, pas pour le subir : un `.limit(10000)`
+    // rendait un fichier de 10 000 lignes sur 28 342 sans le dire, et ce fichier
+    // part ensuite en pièce jointe. Un export tronqué qui a l'air complet est
+    // plus dangereux qu'un export refusé : il fait décider sur des chiffres faux.
+    const allContacts = await query.limit(10001);
+
+    if (allContacts.length > 10000) {
+      res.status(422).json({
+        error: 'Export trop volumineux',
+        message: 'Plus de 10 000 prospects correspondent à ces filtres. Affinez-les (ville, étape, portefeuille) : un fichier tronqué serait trompeur.',
+        limite: 10000,
+      });
+      return;
+    }
 
     const sanitize = (v: any) => {
       const s = String(v ?? '');
@@ -605,7 +663,7 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
-    if (!isAdmin(req) && contact.assignedTo !== null && contact.assignedTo !== req.user!.userId) {
+    if (!canReadContact(req.user, contact)) {
       res.status(403).json({ error: 'Accès interdit' });
       return;
     }
@@ -616,7 +674,8 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
 });
 
 // Stage timeline of a prospect, newest first. Same access rule as the record
-// itself: reps only see contacts assigned to them.
+// itself (`canReadContact`) : un rep ne voit que SES prospects, l'admin voit
+// tout, la file partagée est réservée à l'admin.
 router.get('/:id/history', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
@@ -630,7 +689,7 @@ router.get('/:id/history', authMiddleware, async (req: AuthRequest, res: Respons
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
-    if (!isAdmin(req) && contact.assignedTo !== null && contact.assignedTo !== req.user!.userId) {
+    if (!canReadContact(req.user, contact)) {
       res.status(403).json({ error: 'Accès interdit' });
       return;
     }
@@ -733,7 +792,7 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       targetIds = numericIds;
     } else {
       const rows = await db.select({ id: contacts.id }).from(contacts)
-        .where(and(inArray(contacts.id, numericIds), ownershipCondition(req.user!.userId)));
+        .where(and(inArray(contacts.id, numericIds), ownershipCondition(req)));
       targetIds = rows.map((r) => r.id);
     }
 

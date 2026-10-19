@@ -13,6 +13,8 @@ import { parseId } from '../utils/paramId.js';
 import { audit } from '../utils/audit.js';
 import {
   canWriteContact,
+  canReadContact,
+  canReachContactForWrite,
   isAdmin,
   CONTACT_WRITE_REFUSALS,
   type ContactOwnershipRow,
@@ -264,12 +266,22 @@ async function loadQuoteContactAccess(
 
   const uid = req.user!.userId;
   if (mode === 'read') {
-    // Règle de visibilité, pas d'écriture : un rep ne voit pas les devis d'un
-    // collègue ; `assigned_to IS NULL` reste la file ouverte à tous.
-    if (!isAdmin(req.user) && contact.assignedTo !== null && contact.assignedTo !== uid) {
+    // Règle de visibilité du client, désormais centralisée : un rep ne voit que
+    // SES prospects, et la file partagée (`assigned_to IS NULL`) est réservée à
+    // l'admin. L'ancien test laissait passer la file, donc `/quotes/:id/views`
+    // restait lisible sur un prospect non assigné même après durci le reste.
+    if (!canReadContact(req.user, contact)) {
       return { ok: false, error: 403, reason: null };
     }
     return { ok: true };
+  }
+
+  // ÉCRITURE : inchangée. `canReachContactForWrite` est l'ancien test local,
+  // conservé tel quel — le durcir aurait fermé la porte de l'écriture sur la
+  // file partagée, c'est-à-dire activé `ENFORCE_SHARED_QUEUE_WRITE` sans que
+  // personne ne l'ait décidé. La décision reste celle de `canWriteContact`.
+  if (!canReachContactForWrite(req.user, contact)) {
+    return { ok: false, error: 403, reason: null };
   }
 
   const row: ContactOwnershipRow = { assignedTo: contact.assignedTo, archivedAt: contact.archivedAt };

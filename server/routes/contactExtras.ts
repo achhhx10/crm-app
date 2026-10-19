@@ -9,6 +9,8 @@ import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
 import {
   canWriteContact,
+  canReadContact,
+  canReachContactForWrite,
   isAdmin,
   CONTACT_WRITE_REFUSALS,
   type ContactWriteBlock,
@@ -18,16 +20,19 @@ import {
  * P2 — sous-ressources du rep sur un prospect : rendez-vous et notes internes,
  * plus les objectifs mensuels (posés par l'admin).
  *
- * VISIBILITÉ (inchangée) : un rep voit les prospects qui lui sont assignés ou
- * non assignés ; jamais ceux d'un collègue.
+ * VISIBILITÉ (règle client) : un rep voit UNIQUEMENT les prospects qui lui sont
+ * attribués. La file partagée (`assigned_to IS NULL`) n'est plus lisible que par
+ * l'admin. Le test vit dans `canReadContact` (`utils/ownership.ts`), pas ici —
+ * il existait en copie locale, c'est-à-dire hors du helper central.
  *
- * ÉCRITURE (corrigée) : la visibilité ne vaut pas autorisation. Un prospect
+ * ÉCRITURE (inchangée) : la visibilité ne vaut pas autorisation. Un prospect
  * ARCHIVÉ n'est plus modifiable — ni par un rep, ni par l'admin, ni par son
- * assigné : il est gelé jusqu'à restauration explicite. Un prospect NON ASSIGNÉ
- * reste lisible par tous (c'est la file de prospects à traiter) mais son
- * écriture est réservée à celui qui l'a déjà travaillé.
+ * assigné : il est gelé jusqu'à restauration explicite. Le prospect de la file
+ * partagée reste inscriptible comme avant (`ENFORCE_SHARED_QUEUE_WRITE` à
+ * `false`), même si le rep ne peut plus le voir : c'est une conséquence signalée,
+ * pas une règle réactivée par erreur.
  *
- * La règle elle-même vit dans `utils/ownership.ts` (`canWriteContact`) : elle
+ * La règle d'écriture vit dans `utils/ownership.ts` (`canWriteContact`) : elle
  * est partagée avec les autres routes qui rejouaient le même test en local
  * (`calls.ts`, `deals.ts`, `referrals.ts`, `field.ts`) et le dégradaient.
  */
@@ -112,9 +117,24 @@ async function loadContactAccess(
 
   if (!contact) return { ok: false, error: 404, reason: null };
 
-  // Lecture : la règle de visibilité historique, celle de la fiche (`/:id`).
-  // Un rep ne voit pas les prospects d'un collègue.
-  if (!isAdmin(req.user) && contact.assignedTo !== null && contact.assignedTo !== uid) {
+  // DEUX règles, et c'est délibéré :
+  //
+  // - mode 'read'  → `canReadContact` : la règle de visibilité du client. Un rep
+  //   ne voit que SES prospects ; la file partagée est réservée à l'admin. La
+  //   copie locale qui existait ici laissait passer `assigned_to IS NULL`, donc
+  //   `/contacts/:id/notes` et `/contacts/:id/meetings` continuaient de fuiter
+  //   toute la file même après avoir durci la liste des prospects.
+  //
+  // - mode 'write' → `canReachContactForWrite`, l'ancien test, À L'IDENTIQUE.
+  //   Le durcir ici reviendrait à activer `ENFORCE_SHARED_QUEUE_WRITE` par la
+  //   porte de derrière : un rep prendrait 403 sur la note d'un prospect qu'il
+  //   ne peut plus voir de toute façon, ce qui est un changement d'ÉCRITURE que
+  //   personne n'a demandé. La règle d'écriture reste celle de
+  //   `canWriteContact`, plus bas.
+  const reach = mode === 'read'
+    ? canReadContact(req.user, contact)
+    : canReachContactForWrite(req.user, contact);
+  if (!reach) {
     return { ok: false, error: 403, reason: null };
   }
 

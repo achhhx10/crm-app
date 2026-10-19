@@ -1,4 +1,4 @@
-import { sql, and, type SQL } from 'drizzle-orm';
+import { sql, and, eq, type SQL } from 'drizzle-orm';
 import { contacts } from '../db/schema.js';
 
 /**
@@ -28,16 +28,94 @@ export function isAdmin(user: ScopedUser | undefined): boolean {
  * cannot silently count rows the prospect list already hides. Deals, calls and
  * referrals deliberately keep their history and are scoped separately.
  *
- * ATTENTION : ceci est un filtre de LECTURE. Il autorise un rep à voir un
- * prospect non assigné (la file de prospects) — ce qui est voulu — mais la
- * lecture ne dit rien du droit d'ÉCRIRE dessus. Pour ça, voir
- * `canWriteContact` plus bas. Confondre les deux était le défaut.
+ * ATTENTION : ceci est un filtre de LECTURE. Il n'autorise ni n'interdit quoi que
+ * ce soit en ÉCRITURE — les deux règles sont distinctes et vivent l'une à
+ * côté de l'autre. Confondre les deux était le défaut.
+ *
+ * RÈGLE DE VISIBILITÉ (décision client, appliquée) :
+ *
+ *   admin          → voit TOUT, y compris la file partagée
+ *   rep            → voit UNIQUEMENT les prospects qui lui sont attribués
+ *
+ * Le prospect non assigné (`assigned_to IS NULL`) n'est plus une file
+ * partagée lisible par tous : c'est une file RÉSERVÉE À L'ADMIN. Le rep qui
+ * veut travailler un prospect de la file doit se le faire attribuer.
+ *
+ * Ce changement porte sur la LECTURE seule. `canWriteContact` plus bas n'est
+ * pas touché, et le drapeau `ENFORCE_SHARED_QUEUE_WRITE` reste à `false`.
  */
 export function ownedContacts(user: ScopedUser | undefined, userId: number): SQL {
   const ownership = isAdmin(user)
     ? sql`1=1`
-    : sql`(${contacts.assignedTo} = ${userId} OR ${contacts.assignedTo} IS NULL)`;
+    : eq(contacts.assignedTo, userId);
   return and(ownership, sql`${contacts.archivedAt} IS NULL`) as SQL;
+}
+
+/**
+ * La MÊME règle de lecture, pour une table jointe sous un alias et écrite en
+ * SQL brut (« Ma journée », `utils/today.ts`).
+ *
+ * Elle existe pour supprimer une copie de la règle : tant que `today.ts`
+ * réécrivait `(c.assigned_to = $1 OR c.assigned_to IS NULL)` en dur, changer
+ * `ownedContacts` seul n'aurait rien changé à l'écran « Ma journée » — le rep
+ * aurait continué à voir la file partagée sans que rien ne le signale.
+ *
+ * L'alias est validé parce qu'il est interpolé en `sql.raw` : un alias venu
+ * d'une requête ne doit pas pouvoir injecter de SQL ici.
+ */
+export function ownedContactsAliased(
+  alias: string,
+  user: ScopedUser | undefined,
+  userId: number,
+): SQL {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) {
+    throw new Error(`Alias SQL invalide : ${alias}`);
+  }
+  return isAdmin(user)
+    ? sql`TRUE`
+    : sql`${sql.raw(alias)}.assigned_to = ${userId}`;
+}
+
+/**
+ * Règle de LECTURE d'une fiche unique, hors requête (route `/contacts/:id`,
+ * `/contacts/:id/notes`, `/referrals/contact/:id`, `/quotes/:id/views`…).
+ *
+ * Existait en quatre copies locales (`contactExtras.ts`, `contacts.ts` ×2,
+ * `referrals.ts`, `field.ts`), toutes écrites « l'admin, ou le propriétaire, ou
+ * le prospect de personne ». Elles sont remplacées par cet appel : c'est
+ * exactement le mécanisme qui rend la règle invisible quand on ne corrige que
+ * le helper central.
+ *
+ * `archivedAt` n'est délibérément pas testé ici : l'archivage ferme les LISTES
+ * (`ownedContacts`), pas la LECTURE d'une fiche — la fusion de doublons archive
+ * une fiche dont l'historique doit rester auditable. Comportement inchangé.
+ */
+export function canReadContact(
+  user: ScopedUser | undefined,
+  contact: { assignedTo: number | null },
+): boolean {
+  if (isAdmin(user)) return true;
+  return contact.assignedTo === user?.userId;
+}
+
+/**
+ * Variante « avant » de `canReadContact`, qui laissait passer la file
+ * partagée.
+ *
+ * Elle ne sert PLUS à la lecture : elle est réservée au chemin d'ÉCRITURE, où
+ * le comportement doit rester rigoureusement identique à ce qu'il était. Sans
+ * elle, durcir `canReadContact` aurait fermé au passage la porte de l'écriture
+ * sur la file partagée — c'est-à-dire activé `ENFORCE_SHARED_QUEUE_WRITE` par
+ * la porte de derrière, sans que personne ne l'ait décidé. Conserver les deux
+ * variantes rend cette confusion impossible.
+ */
+export function canReachContactForWrite(
+  user: ScopedUser | undefined,
+  contact: { assignedTo: number | null },
+): boolean {
+  if (isAdmin(user)) return true;
+  if (contact.assignedTo !== null) return contact.assignedTo === user?.userId;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -51,9 +129,9 @@ export function ownedContacts(user: ScopedUser | undefined, userId: number): SQL
 //
 // Les trois états d'un prospect sont distincts, et le code les confondait :
 //
-//   non assigné  lecture : tout le monde (c'est la file)  écriture : réservé à celui qui l'a travaillé*
-//   assigné      lecture : l'assigné + admin              écriture : l'assigné + admin
-//   archivé      lecture : l'assigné + admin              écriture : personne
+//   non assigné  lecture : l'admin seul              écriture : réservé à celui qui l'a travaillé*
+//   assigné      lecture : l'assigné + admin         écriture : l'assigné + admin
+//   archivé      lecture : l'assigné + admin         écriture : personne
 //
 //   * règle implémentée mais pas encore appliquée (voir ENFORCE_SHARED_QUEUE_WRITE)
 //
@@ -73,13 +151,18 @@ export function ownedContacts(user: ScopedUser | undefined, userId: number): SQL
 //   doublons (`quality.ts`) archive le doublon en conservant ses liens : couper
 //   la lecture casserait l'audit et la traçabilité.
 //
-// - LA FILE PARTAGÉE RESTE OUVRABLE. `assigned_to IS NULL` n'est pas « le
-//   prospect de personne » : c'est la file de prospects à traiter. La lecture
-//   y reste ouverte à tous, et l'écriture y passe par une revendication
-//   implicite : l'appelant a-t-il déjà laissé une trace à SON nom (appel, note
-//   ou RDV) ? Si oui, il continue d'utiliser le prospect ; sinon, il doit
-//   d'abord le travailler. C'est ce qui ferme « n'importe quel rep peut noyer
-//   les 500 prospects de la file » sans casser le travail terrain.
+// - LA FILE PARTAGÉE N'EST PLUS LISIBLE QUE PAR L'ADMIN (décision client).
+//   `assigned_to IS NULL` n'est plus une file ouverte à tous : la lecture en est
+//   fermée aux reps (`ownedContacts` / `canReadContact` plus haut). C'est un
+//   changement de LECTURE, et rien d'autre.
+//
+//   CONSÉQUENCE À CONNAÎTRE, signalée et non corrigée ici : l'écriture, elle,
+//   est inchangée. Un rep qui connaît l'`id` d'un prospect de la file peut donc
+//   encore y écrire si `canWriteContact` l'y autorise (c'est le cas avec
+//   `ENFORCE_SHARED_QUEUE_WRITE = false`). Comme il ne peut plus le voir nulle
+//   part dans l'interface, ce chemin n'est plus atteignable par l'IHM — mais il
+//   reste atteignable par un appel d'API direct. Fermer ça serait changer la
+//   règle d'ÉCRITURE, ce qui n'était pas demandé ici.
 //
 //   ATTENTION : cette branche est implémentée ici mais PAS ENCORE APPLIQUÉE par
 //   `contactExtras.ts`, qui la garde derrière `ENFORCE_SHARED_QUEUE_WRITE`.

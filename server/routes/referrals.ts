@@ -9,6 +9,7 @@ import { parseId } from '../utils/paramId.js';
 import { emitEvent } from '../utils/events.js';
 import {
   canWriteContact,
+  canReadContact,
   CONTACT_WRITE_REFUSALS,
   type ContactWriteBlock,
 } from '../utils/ownership.js';
@@ -106,13 +107,17 @@ router.get('/contact/:contactId', authMiddleware, async (req: AuthRequest, res: 
       return;
     }
     // LECTURE, pas écriture : c'est bien la règle de visibilité — un rep ne voit
-    // pas les recommandations d'un collègue, et l'archivage ne ferme PAS la
-    // lecture (la fusion de doublons archive une fiche dont l'historique doit
-    // rester auditable). Le gel d'archive concerne les écritures, plus bas :
-    // voir `canWriteContact` dans `utils/ownership.ts`.
+    // que SES recommandations, et l'archivage ne ferme PAS la lecture (la fusion
+    // de doublons archive une fiche dont l'historique doit rester auditable).
+    //
+    // La copie locale testait `assigned_to IS NOT NULL AND ≠ moi`, ce qui
+    // laissait la file partagée ouverte à tous les reps : durcir la liste des
+    // prospects n'aurait pas empêché de lire les recommandations d'un prospect
+    // non assigné. `canReadContact` (`utils/ownership.ts`) est désormais la
+    // source unique : la file partagée n'est lisible que par l'admin.
     if (!isAdmin(req)) {
       const contact = (await db.select().from(contacts).where(eq(contacts.id, contactId)))[0];
-      if (!contact || (contact.assignedTo !== null && contact.assignedTo !== req.user!.userId)) {
+      if (!contact || !canReadContact(req.user, contact)) {
         res.status(403).json({ error: 'Accès interdit' });
         return;
       }

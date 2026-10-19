@@ -12,6 +12,9 @@ import { contacts, calls, deals } from '../db/schema.js';
  *
  * The ownership scope is interpolated with a leading AND at every call site,
  * because "WHERE ... 1=1" is a syntax error.
+ *
+ * The visibility rule itself lives in `ownershipScope` below, which mirrors
+ * `ownedContacts` (utils/ownership.ts). Do not re-derive it here.
  */
 
 /** A lead is "hot" when it is reachable, has no site, and has not been dialled. */
@@ -25,10 +28,39 @@ export function daysAgo(days: number): Date {
   return d;
 }
 
+/**
+ * Règle de visibilité des « actions du jour », MÊME règle que `ownedContacts`
+ * dans `utils/ownership.ts` — ne pas la réécrire ailleurs.
+ *
+ *   admin → voit TOUT, y compris la file partagée (`assigned_to IS NULL`)
+ *   rep   → voit UNIQUEMENT les prospects qui lui sont attribués
+ *
+ * La file partagée n'est PAS une file lisible par tous : elle est RÉSERVÉE À
+ * L'ADMIN. Un rep qui veut travailler un prospect de la file doit se le faire
+ * attribuer. C'est ce que dit `ownedContacts` depuis la vague précédente ; cette
+ * copie était restée en arrière et laissait passer `(assigned_to = $1 OR
+ * assigned_to IS NULL)`.
+ *
+ * Conséquences mesurées de ce `OR IS NULL`, qui n'était pas qu'un vice de
+ * forme : les trois requêtes ci-dessous sélectionnent `business_name`, `city` et
+ * `phone`, donc la fuite n'était pas un compte de lignes mais un carnet
+ * d'adresses. Sur `GET /api/dashboard/actions`, jeton `a.blindaeur@crm.com`
+ * (id 2) : 20 prospects de la file partagée avec nom, ville et téléphone, pour
+ * 0 prospect à lui — le `LIMIT 20` était saturé par la file partagée, qui
+ * compte ~28 000 lignes contre 15 pour ce rep.
+ *
+ * La branche admin reste `1=1` : les trois appelants interpolent ce scope avec
+ * un `AND` (ou un `WHERE`) en tête, et `AND 1=1` doit rester valide.
+ *
+ * VOLONTAIREMENT HORS PÉRIMÈTRE : `archived_at IS NULL` n'est PAS ajouté ici.
+ * L'archivage est une règle distincte de l'ownership (voir le bandeau de
+ * `utils/ownership.ts`) et ne fait pas partie de la violation corrigée. Le
+ * signaler, pas le changer dans le même geste.
+ */
 export function ownershipScope(userId: number, isAdmin: boolean) {
   return isAdmin
     ? sql`1=1`
-    : sql`(${contacts.assignedTo} = ${userId} OR ${contacts.assignedTo} IS NULL)`;
+    : sql`${contacts.assignedTo} = ${userId}`;
 }
 
 /** Callbacks that came due. Only the most recent call per contact counts, so a

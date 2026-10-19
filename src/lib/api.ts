@@ -126,6 +126,139 @@ export function repLabel(rep: RepLike): string {
   return isRepActive(rep) ? rep.name : `${rep.name} (désactivé)`;
 }
 
+/* ------------------------------------------------------------------ *
+ * Règle de visibilité : un rep ne voit QUE son portefeuille
+ * ------------------------------------------------------------------ */
+
+/**
+ * Règle de portée, en une phrase, écrite ici pour être reprise partout.
+ *
+ * Un rep ne voit que les prospects qui lui sont affectés. La file partagée
+ * (`assigned_to IS NULL`) et les portefeuilles des collègues n'appartiennent
+ * qu'à l'admin. Le serveur applique déjà cette règle ; l'interface, elle, doit
+ * surtout ne PAS promettre ce qu'elle ne rendra pas.
+ *
+ * ⚠️ CE TEXTE EST DESTINÉ À L'ADMIN. Il nomme la file partagée, donc il ne
+ * doit jamais être rendu à un rep : un rep qui lit « la file partagée est
+ * réservée à l'administrateur » cherche une porte d'entrée. Pour un rep, la
+ * règle se dit par `VISIBILITY_RULE_REP`, qui ne promet rien d'autre que son
+ * propre portefeuille.
+ */
+export const SHARED_QUEUE_RULE =
+  'Un rep ne voit que les prospects qui lui sont affectés. La file partagée et les portefeuilles des collègues sont réservés à l\'administrateur.';
+
+/**
+ * La MÊME règle, écrite pour un rep.
+ *
+ * Elle dit ce que le rep voit — et rien d'autre. Ni la file partagée, ni les
+ * portefeuilles des collègues : les nommer n'apporterait rien au rep et
+ * commencerait à lui faire chercher un accès qui n'existe pas.
+ */
+export const VISIBILITY_RULE_REP =
+  'Vous ne voyez que les prospects qui vous sont attribués.';
+
+/** Forme minimale de la session écrite par `LoginPage` dans `localStorage`. */
+export interface SessionUser {
+  id?: number;
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+/**
+ * Session courante.
+ *
+ * Un seul point de lecture pour le rôle : chaque écran tranchait le même
+ * `JSON.parse(localStorage.getItem('crm_user') || '{}').role === 'admin'` à sa
+ * façon, et deux écrans ne pouvaient pas garantir la même décision. Une
+ * entrée corrompue ne doit pas non plus faire tomber l'écran entier en plein
+ * rendu — ici, elle se lit comme « pas d'admin ».
+ */
+export function currentUser(): SessionUser | null {
+  try {
+    const raw = localStorage.getItem('crm_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed as SessionUser : null;
+  } catch {
+    return null;
+  }
+}
+
+/** true = administrateur : seul rôle qui voit la file partagée et les filtres de portefeuille. */
+export function isAdminUser(): boolean {
+  return currentUser()?.role === 'admin';
+}
+
+/**
+ * Le terme exact, écrit une seule fois.
+ *
+ * « Non assignés », « File partagée », « Sans propriétaire », « Personne » : la
+ * règle a changé, mais pas le vocabulaire. Ces quatre libellés désignent la
+ * MÊME file (`assigned_to IS NULL`). S'ils divergent d'un écran à l'autre, un
+ * lecteur ne peut plus savoir de quoi on parle — et l'administrateur, qui doit
+ * continuer à la piloter, perd sa repère.
+ */
+export const SHARED_QUEUE_TERM = 'file partagée';
+
+/** Même terme, en début de phrase / d'option de liste. */
+export const SHARED_QUEUE_LABEL = 'File partagée';
+
+/**
+ * Valeur du filtre de portefeuille qui désigne la file partagée.
+ *
+ * Le serveur accepte `unassigned` (et `none`, pour le retirer). Une seule
+ * écriture est utilisée côté interface, pour que le libellé affiché et la
+ * valeur envoyée ne puissent pas diverger.
+ */
+export const SHARED_QUEUE_FILTER_VALUE = 'unassigned';
+
+/**
+ * La portée, écrite À CÔTÉ d'un compteur.
+ *
+ * Un nombre seul ne dit pas de quoi il parle : « 15 prospects » se lit comme
+ * les quinze premiers d'une liste de 28 000 — exactement la promesse que
+ * l'écran ne peut plus tenir. La portée à côté lève le doute, et elle dépend
+ * du rôle, puisque les deux rôles ne voient pas la même chose.
+ *
+ * Le suffixe est rendu tel quel (séparateur compris) : les deux formulations
+ * ne commencent pas de la même façon (« dans votre portefeuille » vs « · tous
+ * les portefeuilles… »), et c'est le rôle qui décide laquelle s'applique.
+ */
+export function scopeSuffix(admin: boolean): string {
+  return admin
+    ? ' · tous les portefeuilles et la file partagée'
+    : ' dans votre portefeuille';
+}
+
+/**
+ * Valeurs acceptées par le filtre de portefeuille (`?assignedTo=`).
+ *
+ * `unassigned` et `none` sont les deux écritures de la file partagée, et le
+ * serveur les traite à l'identique. `me` veut dire MOI pour tout le monde
+ * depuis que la portée d'un rep ne déborde plus sur la file : une valeur qui
+ * promettait « moi et la file » ne doit pas survivre dans le contrat.
+ * Le paramètre reste donc décrit ici, au seul endroit qui connaît le contrat
+ * serveur, plutôt que dispersé dans des chaînes littérales de page.
+ */
+export type OwnerFilterValue = 'all' | 'me' | 'unassigned' | 'none' | (string & {});
+
+/**
+ * Filtre de portefeuille, une fois la règle de portée appliquée.
+ *
+ * Le contrôle est déjà rendu à l'admin seulement : le garder lisible dans
+ * l'URL d'un rep n'a aucun sens. Un lien copié, un signet ou une session
+ * vieille laisse `?assignedTo=unassigned` dans la barre d'adresse ; sans cette
+ * fonction le rep verrait une table vide et un compteur à 0, sans comprendre
+ * pourquoi — l'écran proposerait un résultat que l'interface lui-même ne sait
+ * plus expliquer.
+ *
+ * Règle : un filtre que l'écran ne propose plus ne part plus dans la requête.
+ */
+export function ownerFilterFor(raw: string | null, admin: boolean): OwnerFilterValue {
+  return admin ? (raw ?? 'all') : 'all';
+}
+
 /**
  * Aperçu (dry-run) d'une affectation en masse par ville — n'écrit rien.
  *
@@ -593,6 +726,20 @@ export const api = {
     },
     activities: () => request<string[]>('/contacts/activities'),
     cities: () => request<string[]>('/contacts/cities'),
+    /**
+     * Taille du PORTEFEUILLE de l'appelant : le nombre de prospects de son
+     * périmètre, sans aucun filtre.
+     *
+     * Sert à distinguer deux vides qu'il ne faut surtout pas confondre :
+     * « je n'ai aucun prospect » (un rep qui n'a encore rien reçu) et « mes
+     * filtres ne rendent rien » (un rep qui en a, mais que la vue courante
+     * cache). Le second se corrige en retirant un filtre ; le premier non.
+     *
+     * `limit=1` : on ne veut qu'un nombre, pas les lignes. Le serveur
+     * applique déjà la règle de portée — un rep ne reçoit que son
+     * portefeuille, l'admin reçoit tout.
+     */
+    portfolioSize: () => request<{ contacts: any[]; total: number }>('/contacts?limit=1'),
     pipeline: (includeTerminal?: boolean) =>
       request<{ buckets: Record<string, { total: number; cards: any[] }>; total: number }>(
         `/contacts/pipeline${includeTerminal ? '?includeTerminal=1' : ''}`,

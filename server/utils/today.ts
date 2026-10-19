@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { ownedContactsAliased } from './ownership.js';
 
 /**
  * « Ma journée » (cahier des charges §3 D-P0-1, P2).
@@ -26,11 +27,28 @@ const run = async (template: Parameters<typeof db.execute>[0]): Promise<any[]> =
   return res?.rows ?? [];
 };
 
-/** Portée d'un rep : ses prospects + les non assignés (comme le reste de l'API). */
+/**
+ * Portée de lecture d'un rep, déléguée à `utils/ownership.ts`.
+ *
+ * AVANT, cette fonction réécrivait la règle en dur :
+ *   `(c.assigned_to = $1 OR c.assigned_to IS NULL)`
+ * C'était une SIXIÈME copie du test de visibilité, dans le seul fichier où la
+ * duplication rendait la règle invisible : corriger `ownedContacts` ne changeait
+ * rien ici, et « Ma journée » continuait de remplir la file du rep avec les
+ * prospects de la file partagée.
+ *
+ * Elle délègue désormais à `ownedContactsAliased('c', …)`, qui applique la règle
+ * client : un rep ne voit que SES prospects, la file partagée est réservée à
+ * l'admin, l'admin voit tout.
+ *
+ * NOTE DE PÉRIMÈTRE : le cahier des charges annonçait `server/routes/today.ts`.
+ * Ce fichier n'a jamais existé — « Ma journée » vit dans `server/utils/today.ts`
+ * et n'est servie que par `GET /api/me/today` (`routes/me.ts`) et
+ * `GET /api/field/bootstrap` (`routes/field.ts`). C'est donc lui qu'il fallait
+ * corriger, sous peine de laisser les deux écrans terrain hors règle.
+ */
 function ownership(userId: number, admin: boolean) {
-  return admin
-    ? sql`TRUE`
-    : sql`(c.assigned_to = ${userId} OR c.assigned_to IS NULL)`;
+  return ownedContactsAliased('c', { role: admin ? 'admin' : 'demarcheur', userId }, userId);
 }
 
 export async function buildToday(userId: number, admin: boolean): Promise<{

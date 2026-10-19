@@ -23,7 +23,8 @@
     "restore:db": "node scripts/backup-postgres.mjs restore",
     "backup:check": "node scripts/backup-postgres.mjs check",
     "backup:prune": "node scripts/backup-postgres.mjs prune",
-    "verify:phoning": "node scripts/verify-phoning.mjs"
+    "verify:phoning": "node scripts/verify-phoning.mjs",
+    "verify:visibility": "tsx --env-file=.env scripts/verify-visibility.mts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
