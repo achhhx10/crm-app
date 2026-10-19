@@ -570,6 +570,66 @@ async function initSchema() {
     ('identifie', 0.03), ('contacte', 0.08), ('interesse', 0.20),
     ('rdv_programme', 0.35), ('proposition_envoyee', 0.55), ('signe', 1.00)
   ON CONFLICT (stage) DO NOTHING;
+
+  -- ATTRIBUTION FIGÉE — supprimer un compte ne doit jamais rendre anonymes les
+  -- notes qu'il a écrites ni les modifications qu'il a faites.
+  --
+  -- contact_notes.author_id et audit_log.actor_user_id sont en ON DELETE SET
+  -- NULL. Une suppression physique les remet à NULL : le texte de la note
+  -- survit, mais son auteur devient « — » ; le journal, lui, se rabat sur
+  -- « système ». Les deux sont des pertes d'information, et la seconde est
+  -- activement fausse (elle accuse le système d'un geste humain).
+  --
+  -- On copie donc le nom AVANT que la clé étrangère ne soit remise à NULL. Le
+  -- trigger couvre TOUTE voie de suppression (route, script, SQL manuel), pas
+  -- seulement celle qu'on vient d'écrire : c'est le point important, une garde
+  -- qui ne vit que dans une route se contourne en oubliant la route.
+  ALTER TABLE contact_notes ADD COLUMN IF NOT EXISTS author_name text;
+  ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS actor_name text;
+  ALTER TABLE calls ADD COLUMN IF NOT EXISTS user_name text;
+  ALTER TABLE meetings ADD COLUMN IF NOT EXISTS user_name text;
+  ALTER TABLE contact_stage_history ADD COLUMN IF NOT EXISTS changed_by_name text;
+
+  UPDATE contact_notes n SET author_name = u.name
+    FROM users u
+   WHERE n.author_id = u.id AND n.author_name IS NULL;
+
+  UPDATE audit_log a SET actor_name = u.name
+    FROM users u
+   WHERE a.actor_user_id = u.id AND a.actor_name IS NULL;
+
+  UPDATE calls c SET user_name = u.name
+    FROM users u
+   WHERE c.user_id = u.id AND c.user_name IS NULL;
+
+  UPDATE meetings m SET user_name = u.name
+    FROM users u
+   WHERE m.user_id = u.id AND m.user_name IS NULL;
+
+  UPDATE contact_stage_history h SET changed_by_name = u.name
+    FROM users u
+   WHERE h.changed_by = u.id AND h.changed_by_name IS NULL;
+
+  CREATE OR REPLACE FUNCTION snapshot_user_attribution() RETURNS trigger AS $fn$
+  BEGIN
+    UPDATE contact_notes SET author_name = OLD.name
+     WHERE author_id = OLD.id AND (author_name IS NULL OR author_name = '');
+    UPDATE audit_log SET actor_name = OLD.name
+     WHERE actor_user_id = OLD.id AND (actor_name IS NULL OR actor_name = '');
+    UPDATE calls SET user_name = OLD.name
+     WHERE user_id = OLD.id AND (user_name IS NULL OR user_name = '');
+    UPDATE meetings SET user_name = OLD.name
+     WHERE user_id = OLD.id AND (user_name IS NULL OR user_name = '');
+    UPDATE contact_stage_history SET changed_by_name = OLD.name
+     WHERE changed_by = OLD.id AND (changed_by_name IS NULL OR changed_by_name = '');
+    RETURN OLD;
+  END;
+  $fn$ LANGUAGE plpgsql;
+
+  DROP TRIGGER IF EXISTS users_snapshot_attribution ON users;
+  CREATE TRIGGER users_snapshot_attribution
+    BEFORE DELETE ON users
+    FOR EACH ROW EXECUTE FUNCTION snapshot_user_attribution();
   `);
 
   // Typo-tolerant search ("boulangerie" finds "Boulangerie Marten"). Placé

@@ -77,6 +77,8 @@ export const calls = pgTable('calls', {
   id: serial('id').primaryKey(),
   contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
   userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  /** Nom de l'appelant figé avant suppression du compte (voir authorName). */
+  userName: text('user_name'),
   date: timestamp('date').defaultNow(),
   duration: integer('duration'),
   result: text('result').notNull(),
@@ -118,6 +120,8 @@ export const contactStageHistory = pgTable('contact_stage_history', {
   fromStage: text('from_stage'),
   toStage: text('to_stage').notNull(),
   changedBy: integer('changed_by').references(() => users.id, { onDelete: 'set null' }),
+  /** Nom figé avant suppression du compte : l'historique d'étapes reste nominatif. */
+  changedByName: text('changed_by_name'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -178,6 +182,8 @@ export const meetings = pgTable('meetings', {
   id: serial('id').primaryKey(),
   contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
   userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  /** Nom figé avant suppression du compte : le RDV reste attribué. */
+  userName: text('user_name'),
   at: timestamp('at').notNull(),
   mode: text('mode').default('visite'),
   address: text('address'),
@@ -191,6 +197,19 @@ export const contactNotes = pgTable('contact_notes', {
   id: serial('id').primaryKey(),
   contactId: integer('contact_id').notNull().references(() => contacts.id, { onDelete: 'cascade' }),
   authorId: integer('author_id').references(() => users.id, { onDelete: 'set null' }),
+  /**
+   * NOM de l'auteur, figé au moment de la suppression du compte.
+   *
+   * `authorId` est en ON DELETE SET NULL : sans cette copie, supprimer un
+   * démarcheur rendrait ses notes anonymes — le texte resterait, mais plus
+   * personne ne saurait qui l'a écrit. C'est exactement l'invariant client :
+   * « l'admin doit avoir accès à l'historique des notes prises par le
+   * démarcheur, même quand le compte est supprimé ».
+   *
+   * Rempli par un trigger BEFORE DELETE sur `users` (voir db/index.ts), donc
+   * valable pour TOUTE voie de suppression, pas seulement la route dédiée.
+   */
+  authorName: text('author_name'),
   body: text('body').notNull(),
   tags: text('tags').array().default([]),
   createdAt: timestamp('created_at').defaultNow(),
@@ -264,6 +283,15 @@ export const auditLog = pgTable('audit_log', {
   entityId: integer('entity_id'),
   action: text('action').notNull(),
   actorUserId: integer('actor_user_id'),
+  /**
+   * NOM de l'acteur, figé au moment de la suppression du compte.
+   *
+   * Même raison que `contact_notes.author_name` : `actor_user_id` est en
+   * ON DELETE SET NULL. Sans cette copie, supprimer un démarcheur ferait dire
+   * au journal que ses modifications ont été faites par « système » — ce qui
+   * est faux, et pire qu'une absence de trace.
+   */
+  actorName: text('actor_name'),
   before: jsonb('before'),
   after: jsonb('after'),
   createdAt: timestamp('created_at').defaultNow(),

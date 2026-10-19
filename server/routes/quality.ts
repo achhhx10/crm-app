@@ -684,7 +684,10 @@ const AUDIT_COLUMNS = {
   entityId: auditLog.entityId,
   action: auditLog.action,
   actorUserId: auditLog.actorUserId,
-  actorName: users.name,
+  // Nom figé prioritaire : après suppression du compte, `actorUserId` est NULL
+  // et la jointure ne rend plus rien. Le journal doit continuer à nommer
+  // l'auteur des modifications, pas se rabattre sur « système ».
+  actorName: sql<string | null>`coalesce(${auditLog.actorName}, ${users.name})`,
   createdAt: auditLog.createdAt,
   before: auditLog.before,
   after: auditLog.after,
@@ -797,8 +800,9 @@ router.get('/admin/audit.csv', ...admin, async (req: AuthRequest, res: Response)
       r.entity,
       r.entityId,
       r.action,
-      // Acteur supprimé (ON DELETE SET NULL) ou action système : nom null,
-      // l'id reste pour la piste d'audit.
+      // Nom figé par le trigger de suppression de compte (voir db/index.ts) :
+      // c'est la seule façon de garder l'auteur d'une modification APRÈS la
+      // disparition du compte, son `actor_user_id` étant remis à NULL.
       r.actorName ?? (r.actorUserId != null ? `utilisateur #${r.actorUserId} (supprimé)` : 'système'),
       r.actorUserId,
       changedFields(r.before, r.after).join(' '),

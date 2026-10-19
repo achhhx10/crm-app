@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { db } from '../db/index.js';
-import { users } from '../db/schema.js';
-import { eq, and, ne, isNull, isNotNull } from 'drizzle-orm';
+import { users, contacts, auditLog, contactNotes } from '../db/schema.js';
+import { eq, and, ne, isNull, isNotNull, count } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
@@ -238,10 +238,30 @@ router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => 
     // de les voir, de comprendre pourquoi un rep a disparu des écrans et de les
     // réactiver. `disabledAt` est donc exposé (le front affiche déjà le reste de
     // la ligne telle quelle — champ ignoré s'il n'est pas lu).
-    const allUsers = await db.select({
-      id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
-    }).from(users);
-    res.json(allUsers);
+    // Portefeuille ACTIF, compté en une requête séparée plutôt qu'en
+    // sous-requête corrélée dans la projection.
+    //
+    // PIÈGE RENCONTRÉ : `sql`(... ${users.id} ...)`` dans une projection plate
+    // n'est PAS qualifié par drizzle — il rend `"id"`. Placé dans une
+    // sous-requête `FROM contacts c`, ce `"id"` se lie à la table la plus
+    // proche, donc à `c.id` : la condition devenait `c.assigned_to = c.id` et
+    // renvoyait 1 pour TOUS les comptes, SuperAdmin compris. Un champ qui ment
+    // est pire que pas de champ, et le SQL paraissait juste à la lecture.
+    // Un GROUP BY ne peut pas se tromper de portée.
+    const [allUsers, portefeuilles] = await Promise.all([
+      db.select({
+        id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      }).from(users),
+      db.select({ userId: contacts.assignedTo, n: count() })
+        .from(contacts)
+        .where(and(isNull(contacts.archivedAt), isNotNull(contacts.assignedTo)))
+        .groupBy(contacts.assignedTo),
+    ]);
+
+    const parUtilisateur = new Map(
+      portefeuilles.map((r) => [Number(r.userId), Number(r.n)]),
+    );
+    res.json(allUsers.map((u) => ({ ...u, prospectsActifs: parUtilisateur.get(u.id) ?? 0 })));
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
@@ -502,6 +522,155 @@ router.delete('/users/:id', authMiddleware, requireRole('admin'), async (req: Au
     await handleDisable(req, res, id);
   } catch (error) {
     console.error('Disable user (DELETE) error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * SUPPRESSION DÉFINITIVE D'UN COMPTE (purge).
+ *
+ * La désactivation reste le geste par défaut. Ceci est l'effacement, demandé
+ * explicitement, et il n'est acceptable qu'à une condition : **l'historique
+ * survit signé**. Sinon le bouton contredirait l'invariant client — « l'admin
+ * doit toujours avoir accès aux notes prises par le démarcheur et aux
+ * modifications de la fiche, même quand le compte est supprimé ».
+ *
+ * CE QUI SURVIT, ET COMMENT
+ *   • notes          → `contact_notes.author_name`
+ *   • journal        → `audit_log.actor_name`
+ *   • appels         → `calls.user_name`
+ *   • rendez-vous    → `meetings.user_name`
+ *   • étapes         → `contact_stage_history.changed_by_name`
+ *
+ * Ces colonnes sont remplies par le trigger `users_snapshot_attribution`
+ * (db/index.ts), exécuté BEFORE DELETE. Le figement vaut donc pour TOUTE voie de
+ * suppression — cette route, un script, un DELETE manuel. Une garde qui ne
+ * vivrait que dans cette route se contournerait en oubliant la route.
+ *
+ * CE QUI EST REFUSÉ
+ *   • son propre compte ;
+ *   • un compte au rôle admin — l'écran ne propose que les démarcheurs, et
+ *     supprimer un admin doit rester une opération réfléchie, pas un clic ;
+ *   • un compte qui détient encore des prospects ACTIFS (409 avec le compte
+ *     exact). Une suppression qui déplacerait 1 500 prospects en silence est
+ *     exactement l'accident qu'on cherche à rendre impossible ;
+ *   • une confirmation qui ne reprend pas le nom exact du compte.
+ *
+ * POURQUOI LE JOURNAL EST ÉCRIT DANS LA TRANSACTION
+ * Partout ailleurs `audit()` est non bloquant : perdre une trace est moins grave
+ * que perdre l'action. Ici c'est l'inverse — l'action EST la disparition, et sa
+ * trace est la seule chose qui restera. Si le journal ne peut pas être écrit, la
+ * suppression ne doit pas avoir lieu.
+ */
+router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const actorId = req.user!.userId;
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if (id === actorId) {
+      res.status(400).json({ error: 'Vous ne pouvez pas supprimer définitivement votre propre compte' });
+      return;
+    }
+
+    const corps = req.body ?? {};
+    if (corps.confirm !== true) {
+      res.status(400).json({ error: 'Confirmation requise : renvoyer "confirm": true' });
+      return;
+    }
+
+    const target = (await db.select({
+      id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    }).from(users).where(eq(users.id, id)))[0];
+
+    if (!target) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if (target.role === 'admin') {
+      res.status(400).json({
+        error: 'Un compte administrateur ne se supprime pas depuis cette action : rétrogradez-le d\'abord.',
+      });
+      return;
+    }
+    // Le nom exact, pas une case à cocher : un clic réflexe ne doit pas suffire.
+    const nomSaisi = String(corps.confirmName ?? '').trim();
+    if (nomSaisi !== target.name) {
+      res.status(400).json({
+        error: `Confirmation incorrecte : saisissez exactement « ${target.name} » pour supprimer ce compte.`,
+      });
+      return;
+    }
+
+    const outcome = await db.transaction(async (tx) => {
+      // Verrou : deux purges simultanées du même compte, ou une affectation en
+      // cours, ne doivent pas se croiser. `FOR UPDATE` tient jusqu'au commit.
+      const vivant = (await tx.select({
+        id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      }).from(users).where(eq(users.id, id)).for('update'))[0];
+      if (!vivant) return { disparu: true as const };
+
+      const actifs = (await tx.select({ n: count() }).from(contacts)
+        .where(and(eq(contacts.assignedTo, id), isNull(contacts.archivedAt))))[0];
+
+      if (Number(actifs?.n ?? 0) > 0) {
+        return { bloques: Number(actifs.n), nom: vivant.name };
+      }
+
+      // Ce qui va rester, pour le dire à l'admin plutôt que de le lui promettre.
+      const notes = (await tx.select({ n: count() }).from(contactNotes).where(eq(contactNotes.authorId, id)))[0];
+      const journal = (await tx.select({ n: count() }).from(auditLog).where(eq(auditLog.actorUserId, id)))[0];
+
+      // La trace de la suppression elle-même, dans la même transaction.
+      await tx.insert(auditLog).values({
+        entity: 'user',
+        entityId: id,
+        action: 'delete',
+        actorUserId: actorId,
+        before: {
+          id: vivant.id,
+          name: vivant.name,
+          email: vivant.email,
+          role: vivant.role,
+          disabledAt: vivant.disabledAt,
+          notesConservees: Number(notes?.n ?? 0),
+          lignesJournalConservees: Number(journal?.n ?? 0),
+        } as any,
+        after: null,
+      });
+
+      await tx.delete(users).where(eq(users.id, id));
+
+      return {
+        ok: true as const,
+        nom: vivant.name,
+        notes: Number(notes?.n ?? 0),
+        journal: Number(journal?.n ?? 0),
+      };
+    });
+
+    if ('disparu' in outcome) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if ('bloques' in outcome) {
+      res.status(409).json({
+        error: `Suppression refusée : ${outcome.bloques} prospect(s) actif(s) sont encore attribués à ${outcome.nom}. Réattribuez-les ou retirez-les d'abord.`,
+        prospectsActifs: outcome.bloques,
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      deletedId: id,
+      nom: outcome.nom,
+      preserved: { notes: outcome.notes, auditLines: outcome.journal },
+    });
+  } catch (error) {
+    console.error('Purge user error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

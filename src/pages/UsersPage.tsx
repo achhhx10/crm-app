@@ -10,7 +10,7 @@ import { RoleBadge } from '../components/ui/status-badges';
 import { Badge } from '../components/ui/badge';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { useToast } from '../components/ui/toast';
-import { Plus, Pencil, UserX, RotateCcw, CircleCheck } from 'lucide-react';
+import { Plus, Pencil, UserX, RotateCcw, CircleCheck, Trash2, AlertTriangle } from 'lucide-react';
 
 /**
  * Largeur de la colonne « État ». Volontairement fixe : avec une largeur
@@ -60,6 +60,14 @@ export function UsersPage() {
   const [users, setUsers] = useState<TeamUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [disableTarget, setDisableTarget] = useState<TeamUser | null>(null);
+  /**
+   * Suppression DÉFINITIVE. Le nom saisi est la garde : il doit correspondre
+   * exactement à celui du compte, pour qu'un clic réflexe ne suffise pas.
+   */
+  const [purgeTarget, setPurgeTarget] = useState<TeamUser | null>(null);
+  const [purgeName, setPurgeName] = useState('');
+  const [purging, setPurging] = useState(false);
+  const [purgeError, setPurgeError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState({ name: '', email: '', password: '', role: 'demarcheur' });
   const [formError, setFormError] = useState('');
@@ -186,8 +194,35 @@ export function UsersPage() {
     }
   };
 
-  /** Réactivation depuis le dialogue d'édition : la boîte bascule sur place. */
-  const handleEnableFromDialog = async () => {
+  /**
+   * Suppression DÉFINITIVE. Irréversible — d'où le nom exact à saisir.
+   *
+   * Le message de succès annonce ce qui a été CONSERVÉ : c'est la réponse à la
+   * seule question qui compte après un effacement (« est-ce que j'ai perdu
+   * l'historique ? »). Le serveur renvoie les comptes réels, on ne les invente
+   * pas ici.
+   */
+  const doPurgeUser = async () => {
+    if (!purgeTarget) return;
+    setPurging(true);
+    setPurgeError(null);
+    try {
+      const res = await api.auth.purgeUser(purgeTarget.id, purgeName.trim());
+      setPurgeTarget(null);
+      setPurgeName('');
+      await refreshUsers();
+      toast(
+        `${res.nom} supprimé définitivement — ${res.preserved.notes} note(s) et ${res.preserved.auditLines} ligne(s) de journal restent signées à son nom`,
+        'success',
+      );
+    } catch (err: any) {
+      setPurgeError(err?.message || 'Suppression impossible');
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  /** Réactivation depuis le dialogue d'édition : la boîte bascule sur place. */  const handleEnableFromDialog = async () => {
     if (!editingUser) return;
     setEnabling(true);
     setEditError('');
@@ -259,20 +294,33 @@ export function UsersPage() {
                             on n'affiche donc pas de bouton sur sa propre ligne plutôt que d'en
                             afficher un qui échouerait. */}
                         {!isSelf && (
-                          active ? (
-                            <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                              title={`Désactiver le compte de ${u.name}`}
-                              onClick={() => setDisableTarget(u)}>
-                              <UserX className="h-3 w-3 text-destructive" />
-                            </Button>
-                          ) : (
-                            <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                              disabled={actingId === u.id}
-                              title={`Réactiver le compte de ${u.name}`}
-                              onClick={() => doEnableUser(u)}>
-                              <RotateCcw className="h-3 w-3 text-success" />
-                            </Button>
-                          )
+                          <>
+                            {active ? (
+                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                title={`Désactiver le compte de ${u.name}`}
+                                onClick={() => setDisableTarget(u)}>
+                                <UserX className="h-3 w-3 text-destructive" />
+                              </Button>
+                            ) : (
+                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                disabled={actingId === u.id}
+                                title={`Réactiver le compte de ${u.name}`}
+                                onClick={() => doEnableUser(u)}>
+                                <RotateCcw className="h-3 w-3 text-success" />
+                              </Button>
+                            )}
+                            {/* Suppression DÉFINITIVE : réservée aux démarcheurs.
+                                Le serveur refuse aussi les admins et les comptes
+                                qui détiennent encore des prospects actifs — le
+                                bouton n'annonce donc jamais un refus certain. */}
+                            {u.role !== 'admin' && (
+                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                title={`Supprimer définitivement le compte de ${u.name}`}
+                                onClick={() => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); }}>
+                                <Trash2 className="h-3 w-3 text-destructive" />
+                              </Button>
+                            )}
+                          </>
                         )}
                       </div>
                     </td>
@@ -430,6 +478,69 @@ export function UsersPage() {
         onConfirm={doDisableUser}
         onClose={() => setDisableTarget(null)}
       />
+
+      {/* --- Suppression DÉFINITIVE -------------------------------------------
+          Le nom exact à recopier est la seule garde qui distingue un geste
+          réfléchi d'un clic réflexe. L'écran dit aussi ce qui SURVIT : c'est la
+          question que se pose l'administrateur au moment d'effacer, et la
+          réponse est « tout l'historique, signé ». */}
+      <Dialog open={purgeTarget !== null} onClose={() => { if (!purging) { setPurgeTarget(null); setPurgeName(''); setPurgeError(null); } }}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-destructive">
+            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+            Supprimer définitivement "{purgeTarget?.name}" ?
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            Cette action est <strong>irréversible</strong> : le compte disparaît de la base et ne peut pas être réactivé.
+          </p>
+
+          <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3">
+            <p className="font-medium">Ce qui est conservé</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+              <li>ses <strong>notes</strong>, toujours signées à son nom ;</li>
+              <li>ses <strong>modifications de fiche</strong> dans le journal, avec son nom ;</li>
+              <li>ses <strong>appels, rendez-vous et changements d'étape</strong>, toujours nominatifs.</li>
+            </ul>
+          </div>
+
+          {(purgeTarget?.prospectsActifs ?? 0) > 0 && (
+            <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+              Ce compte détient encore <strong>{purgeTarget?.prospectsActifs}</strong> prospect(s) actif(s) :
+              la suppression sera refusée. Réattribuez-les d'abord depuis « Prospects ».
+            </p>
+          )}
+
+          <div>
+            <label htmlFor="purge-name" className="text-sm font-medium">
+              Recopiez le nom exact pour confirmer
+            </label>
+            <Input
+              id="purge-name"
+              value={purgeName}
+              onChange={(e) => setPurgeName(e.target.value)}
+              placeholder={purgeTarget?.name ?? ''}
+              autoComplete="off"
+              className="mt-1"
+            />
+          </div>
+
+          {purgeError && <p className="text-sm text-destructive">{purgeError}</p>}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={purging}
+            onClick={() => { setPurgeTarget(null); setPurgeName(''); setPurgeError(null); }}>
+            Annuler
+          </Button>
+          <Button type="button" variant="destructive" disabled={purging || purgeName.trim() !== (purgeTarget?.name ?? '')}
+            onClick={doPurgeUser}>
+            {purging ? 'Suppression…' : 'Supprimer définitivement'}
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </div>
   );
 }

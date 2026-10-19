@@ -65,6 +65,13 @@ export interface TeamUser {
   role: string;
   /** ISO string, ou null si le compte est actif. */
   disabledAt: string | null;
+  /**
+   * Nombre de prospects ACTIFS détenus. Sert à annoncer un refus de suppression
+   * AVANT le clic : le serveur refuse un compte qui détient encore des
+   * prospects actifs, et découvrir ce refus après avoir tapé le nom serait une
+   * perte de temps déguisée en garde-fou.
+   */
+  prospectsActifs?: number;
 }
 
 /**
@@ -762,6 +769,22 @@ export const api = {
     /** RÉACTIVER un compte : son portefeuille historique redevient actif à l'identique. */
     enableUser: (id: number) =>
       request<AccountStateResult>(`/auth/users/${id}/enable`, { method: 'POST' }),
+    /**
+     * SUPPRIMER DÉFINITIVEMENT un compte.
+     *
+     * Irréversible. Le serveur refuse si le compte détient encore des prospects
+     * actifs, s'il est administrateur, ou si `confirmName` ne correspond pas au
+     * nom exact — le nom est demandé pour qu'un clic réflexe ne suffise pas.
+     *
+     * L'HISTORIQUE SURVIT : les notes restent signées, le journal garde le nom,
+     * les appels, rendez-vous et changements d'étape aussi. C'est la condition
+     * qui rend cette action acceptable, pas un détail d'implémentation.
+     */
+    purgeUser: (id: number, confirmName: string) =>
+      request<{ success: true; deletedId: number; nom: string; preserved: { notes: number; auditLines: number } }>(
+        `/auth/users/${id}/purge`,
+        { method: 'POST', body: JSON.stringify({ confirm: true, confirmName }) },
+      ),
     updateMe: (data: { name?: string; currentPassword?: string; newPassword?: string }) =>
       request<any>('/auth/me', { method: 'PUT', body: JSON.stringify(data) }),
   },

@@ -698,7 +698,9 @@ router.get('/:id/history', authMiddleware, async (req: AuthRequest, res: Respons
       fromStage: contactStageHistory.fromStage,
       toStage: contactStageHistory.toStage,
       changedBy: contactStageHistory.changedBy,
-      changedByName: users.name,
+      // Nom figé prioritaire : l'historique d'étapes doit rester nominatif après
+      // la suppression du compte qui a changé l'étape.
+      changedByName: sql<string | null>`coalesce(${contactStageHistory.changedByName}, ${users.name})`,
       createdAt: contactStageHistory.createdAt,
     })
       .from(contactStageHistory)

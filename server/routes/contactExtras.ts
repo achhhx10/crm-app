@@ -232,7 +232,9 @@ router.get('/contacts/:id/meetings', authMiddleware, async (req: AuthRequest, re
         notes: meetings.notes,
         status: meetings.status,
         userId: meetings.userId,
-        userName: users.name,
+        // Nom figé prioritaire : le RDV reste attribué même si le compte a été
+        // supprimé (userId passe alors à NULL via ON DELETE SET NULL).
+        userName: sql<string | null>`coalesce(${meetings.userName}, ${users.name})`,
       })
       .from(meetings)
       .leftJoin(users, eq(meetings.userId, users.id))
@@ -261,7 +263,10 @@ router.get('/contacts/:id/notes', authMiddleware, async (req: AuthRequest, res: 
         tags: contactNotes.tags,
         createdAt: contactNotes.createdAt,
         authorId: contactNotes.authorId,
-        authorName: users.name,
+        // Le NOM figé prend le pas sur la jointure : après suppression du
+        // compte, `authorId` est NULL et la jointure ne rend plus rien. Sans ce
+        // coalesce, la note survivrait avec « — » à la place de son auteur.
+        authorName: sql<string | null>`coalesce(${contactNotes.authorName}, ${users.name})`,
       })
       .from(contactNotes)
       .leftJoin(users, eq(contactNotes.authorId, users.id))
