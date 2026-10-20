@@ -10,7 +10,17 @@ import { validate } from '../middleware/validate.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { audit } from '../utils/audit.js';
 import { emitEvent, stageLabel } from '../utils/events.js';
-import { canReadContact } from '../utils/ownership.js';
+import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGENT_ROLES } from '../utils/ownership.js';
+import {
+  canAgentAccessContact,
+  projectContact,
+  projectContacts,
+} from '../middleware/fieldPolicy.js';
+
+// Tuple readonly pour `z.enum` (qui exige des littéraux), tableau mutable pour
+// les usages runtime (`includes`, `filter`, `inArray`) qui attendent `string[]`.
+const STAGE_VALUES = ['identifie', 'contacte', 'interesse', 'rdv_programme', 'proposition_envoyee', 'signe', 'perdu'] as const;
+const VALID_STAGES: string[] = [...STAGE_VALUES];
 
 const contactSchema = z.object({
   businessName: z.string().min(1, 'Le nom du commerce est requis'),
@@ -25,15 +35,15 @@ const contactSchema = z.object({
   siteUrl: z.string().url().optional().or(z.literal('')).nullable(),
   siteStatus: z.string().optional(),
   source: z.string().optional(),
-  stage: z.string().optional(),
+  // Même vocabulaire que la contrainte CHECK contacts_stage_check (0004) :
+  // une étape inconnue est refusée en 400 ici, au lieu d'un 500 SQL.
+  stage: z.enum(STAGE_VALUES).optional(),
   objection: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
   dnc: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
   dncReason: z.string().optional().nullable(),
   assignedTo: z.number().int().optional()
 }).partial();
-
-const VALID_STAGES = ['identifie', 'contacte', 'interesse', 'rdv_programme', 'proposition_envoyee', 'signe', 'perdu'];
 
 /** Escape LIKE wildcards so a search for "100%" does not match everything. */
 function escapeLike(term: string): string {
@@ -95,7 +105,7 @@ function searchCondition(search: string) {
  * No row cap: an incorrect count is worse than a slightly larger transfer, and
  * the IN list is index-backed on idx_calls_contact.
  */
-async function loadCallInfo(ids: number[], userId: number | null): Promise<Record<number, { lastCallAt: any; lastCallResult: string; callCount: number }>> {
+async function loadCallInfo(ids: number[], userId: number | null): Promise<Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }>> {
   if (ids.length === 0) return {};
 
   const conditions = [inArray(calls.contactId, ids)];
@@ -106,14 +116,15 @@ async function loadCallInfo(ids: number[], userId: number | null): Promise<Recor
       contactId: calls.contactId,
       date: calls.date,
       result: calls.result,
+      nextStepAt: calls.nextStepAt,
     })
     .from(calls)
     .where(and(...conditions))
     // Oldest contact first, most recent call first: the first row seen for a
     // contact is its latest call, and the rest only increment the counter.
-    .orderBy(asc(calls.contactId), desc(calls.date));
+    .orderBy(asc(calls.contactId), desc(calls.date), desc(calls.id));
 
-  const out: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number }> = {};
+  const out: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }> = {};
   for (const row of rows) {
     const key = row.contactId;
     if (key === null) continue;
@@ -121,7 +132,12 @@ async function loadCallInfo(ids: number[], userId: number | null): Promise<Recor
     if (existing) {
       existing.callCount += 1;
     } else {
-      out[key] = { lastCallAt: row.date, lastCallResult: row.result, callCount: 1 };
+      out[key] = {
+        lastCallAt: row.date,
+        lastCallResult: row.result,
+        callCount: 1,
+        nextStepAt: row.nextStepAt ?? null,
+      };
     }
   }
   return out;
@@ -131,6 +147,27 @@ const router = Router();
 
 function isAdmin(req: AuthRequest): boolean {
   return req.user?.role === 'admin';
+}
+
+/**
+ * Message lisible pour une violation d'unicité PostgreSQL (SQLSTATE 23505).
+ *
+ * Depuis la migration 0004, deux prospects ACTIFS ne peuvent plus partager un
+ * téléphone (chiffres) ni un e-mail (trim + minuscules). Sans cette traduction,
+ * la route répondait « Erreur serveur » (500) : l'admin ne pouvait pas savoir
+ * qu'il fallait fusionner le doublon au lieu de réessayer.
+ */
+function uniqueViolationMessage(error: unknown): string | null {
+  const err = error as { code?: string; constraint?: string } | null;
+  if (!err || err.code !== '23505') return null;
+  const constraint = String(err.constraint ?? '');
+  if (constraint.includes('phone')) {
+    return 'Un prospect actif porte déjà ce numéro de téléphone (comparaison sur les chiffres). Fusionnez les doublons ou archivez l’ancien.';
+  }
+  if (constraint.includes('email')) {
+    return 'Un prospect actif porte déjà cet e-mail (comparaison insensible à la casse). Fusionnez les doublons ou archivez l’ancien.';
+  }
+  return 'Un prospect actif entre en conflit avec cette valeur unique (téléphone ou e-mail).';
 }
 
 /**
@@ -409,7 +446,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     // Enrichment must never be able to fail the primary read. An unguarded query
     // here is what turned a cosmetic column into a full outage of the prospect
     // list, so a failure degrades to "no history shown" instead of a 500.
-    let callInfo: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number }> = {};
+    let callInfo: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }> = {};
     try {
       callInfo = await loadCallInfo(
         allContacts.map((c: any) => c.id),
@@ -425,7 +462,17 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
       callCount: callInfo[c.id]?.callCount ?? 0,
     }));
 
-    res.json({ contacts: withCalls, total, page, limit });
+    // P1.5 — l'agent ne reçoit que les champs utiles à l'appel. `nextStepAt`
+    // vient de SON dernier appel (loadCallInfo est déjà filtré sur son
+    // userId), jamais de celui d'un pair. L'admin garde son payload complet.
+    const payload = isAdmin(req)
+      ? withCalls
+      : projectContacts(
+          withCalls.map((c: any) => ({ ...c, nextStepAt: callInfo[c.id]?.nextStepAt ?? null })),
+          req.user,
+        );
+
+    res.json({ contacts: payload, total, page, limit });
   } catch (error) {
     console.error('Get contacts error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -672,12 +719,38 @@ router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
-    if (!canReadContact(req.user, contact)) {
-      res.status(403).json({ error: 'Accès interdit' });
+
+    if (isAdmin(req)) {
+      // Admin : payload inchangé.
+      res.json(contact);
       return;
     }
-    res.json(contact);
+
+    // P1.5 — un agent n'accède qu'à un prospect qui lui est assigné ou qu'il
+    // a activement claimé. Réponse 404 (et non 403) pour ne pas confirmer
+    // l'existence d'une fiche appartenant à un pair.
+    const allowed = await canAgentAccessContact(id, req.user!.userId);
+    if (!allowed) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+
+    // `lastCallAt` / `nextStepAt` sont ceux de SES appels : l'activité d'un
+    // pair n'est pas une donnée de la fiche agent.
+    const lastCall = (await db
+      .select({ date: calls.date, nextStepAt: calls.nextStepAt })
+      .from(calls)
+      .where(and(eq(calls.contactId, id), eq(calls.userId, req.user!.userId)))
+      .orderBy(desc(calls.date), desc(calls.id))
+      .limit(1))[0];
+
+    res.json(projectContact({
+      ...contact,
+      lastCallAt: lastCall?.date ?? null,
+      nextStepAt: lastCall?.nextStepAt ?? null,
+    }, req.user));
   } catch (error) {
+    console.error('Get contact error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
@@ -777,6 +850,11 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
     res.json(contact);
   } catch (error) {
     console.error('Create contact error:', error);
+    const duplicate = uniqueViolationMessage(error);
+    if (duplicate) {
+      res.status(409).json({ error: duplicate });
+      return;
+    }
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
@@ -1508,11 +1586,31 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
       // ce qu'un désassign contesté doit démontrer.
       const previousOwners = await db.select().from(contacts).where(inArray(contacts.id, numericIds));
 
-      await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
-        .where(inArray(contacts.id, numericIds));
+      const touched = await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
+        .where(inArray(contacts.id, numericIds))
+        .returning({ id: contacts.id });
+      const touchedIds = new Set(touched.map((r) => r.id));
       // Une ligne par prospect dont l'assignation a RÉELLEMENT changé : un
-      // désassign de N prospects doit produire N lignes d'audit.
-      const moved = previousOwners.filter((r) => r.assignedTo !== ownerId);
+      // désassign de N prospects doit produire N lignes d'audit ET N lignes
+      // d'historique d'ownership.
+      const moved = previousOwners.filter((r) => touchedIds.has(r.id) && r.assignedTo !== ownerId);
+
+      // F0.3 — historique + propagation aux deals. `moveDealsToContactOwner`
+      // est un no-op sur `ownerId = null` (retour à la file partagée) : on ne
+      // veut pas effacer l'attribution du chiffre d'affaires. Les appels ne
+      // sont jamais réécrits (cf. commentaire du PUT /:id).
+      await recordContactAssignments(
+        db,
+        moved.map((r) => ({
+          contactId: r.id,
+          fromUserId: r.assignedTo ?? null,
+          toUserId: ownerId,
+          reason: 'bulk_assign' as const,
+        })),
+        req.user!.userId,
+      );
+      await moveDealsToContactOwner(db, moved.map((r) => r.id), ownerId);
+
       await auditEachContact(moved.map((r) => ({
         entityId: r.id,
         action: ownerId === null ? 'unassign' : 'assign',
@@ -1673,6 +1771,22 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
         // ligne du tout (cf. le modèle de PUT /bulk-archive).
         const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
         change += moves.length;
+
+        // F0.3 — même règle que l'affectation par ids : historique par prospect
+        // + deals qui suivent le nouveau propriétaire. Aucun appel n'est
+        // réécrit : l'auteur de l'appel reste le vrai appelant.
+        await recordContactAssignments(
+          db,
+          moves.map((r: any) => ({
+            contactId: r.id,
+            fromUserId: r.assignedTo ?? null,
+            toUserId: ownerId,
+            reason: 'bulk_assign' as const,
+          })),
+          req.user!.userId,
+        );
+        await moveDealsToContactOwner(db, moves.map((r: any) => r.id), ownerId);
+
         await auditEachContact(moves.map((r: any) => ({
           entityId: r.id,
           action: ownerId === null ? 'unassign' : 'assign',
@@ -1756,8 +1870,13 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
  *  • elle ne touche PAS les portefeuilles tenus par un compte au rôle `admin`.
  *    Le SuperAdmin détient à lui seul une part importante du portefeuille
  *    assigné ; le vider au passage viderait un portefeuille de travail que
- *    personne n'a demandé à vider. La périmètre est donc `role = 'demarcheur'`,
- *    et l'aperçu écrit ce qui reste dehors.
+ *    personne n'a demandé à vider. Le périmètre est donc « rôle agent », et
+ *    l'aperçu écrit ce qui reste dehors.
+ *
+ *    F0.3 — « agent » accepte AUSSI l'alias historique `demarcheur` via
+ *    `AGENT_ROLES`. Un filtre `role = 'demarcheur'` seul se viderait
+ *    silencieusement après la migration des rôles (leçon F0.2) : l'admin
+ *    verrait « 0 prospect » alors que les portefeuilles sont pleins.
  *
  * Elle est RÉVERSIBLE, et la réversibilité ne repose sur rien de nouveau :
  * chaque ligne désattribuée produit une ligne d'`audit_log` portant `before`
@@ -1770,7 +1889,7 @@ async function compterPortefeuillesDemarcheurs(): Promise<{
   idsDemarcheurs: number[];
 }> {
   const idsDemarcheurs = (
-    await db.select({ id: users.id }).from(users).where(eq(users.role, 'demarcheur'))
+    await db.select({ id: users.id }).from(users).where(inArray(users.role, [...AGENT_ROLES]))
   ).map((r) => r.id);
 
   const lignes = await db
@@ -1782,7 +1901,7 @@ async function compterPortefeuillesDemarcheurs(): Promise<{
     })
     .from(users)
     .innerJoin(contacts, and(eq(contacts.assignedTo, users.id), isNull(contacts.archivedAt)))
-    .where(eq(users.role, 'demarcheur'))
+    .where(inArray(users.role, [...AGENT_ROLES]))
     .groupBy(users.id, users.name, users.disabledAt);
 
   const parRep = lignes
@@ -1895,6 +2014,18 @@ router.put('/portfolio-reset', authMiddleware, requireRole('admin'), affectation
       ecrit += touches.length;
 
       const moves = lot.filter((r: any) => touchesIds.has(r.id));
+      // F0.3 — la remise à zéro est un mouvement d'ownership : chaque prospect
+      // rendu à la file partagée laisse une ligne d'historique (to = NULL).
+      await recordContactAssignments(
+        db,
+        moves.map((r: any) => ({
+          contactId: r.id,
+          fromUserId: r.assignedTo ?? null,
+          toUserId: null,
+          reason: 'portfolio_reset' as const,
+        })),
+        req.user!.userId,
+      );
       await auditEachContact(moves.map((r: any) => ({
         entityId: r.id,
         action: 'unassign',
@@ -2020,6 +2151,26 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       updatedAt: new Date(),
     }).where(eq(contacts.id, id)).returning();
 
+    // F0.3 — LE CONTACT EST LA SOURCE DE VÉRITÉ DE L'OWNERSHIP.
+    //
+    // Deux effets, dans cet ordre : (1) une ligne d'historique nominative et
+    // horodatée, écrite seulement si le propriétaire a réellement changé ;
+    // (2) les deals liés suivent le nouveau propriétaire. On ne touche JAMAIS
+    // à calls.user_id : l'auteur d'un appel reste le commercial qui l'a passé,
+    // même si le prospect a changé de main depuis (historique, litige, paie).
+    //
+    // `assignedTo` n'est autorisé qu'à l'admin par `pickAllowedFields` plus
+    // haut ; un agent ne peut donc pas déclencher cette branche.
+    if ('assignedTo' in allowed && (existing.assignedTo ?? null) !== (contact.assignedTo ?? null)) {
+      await recordContactAssignments(db, [{
+        contactId: id,
+        fromUserId: existing.assignedTo ?? null,
+        toUserId: contact.assignedTo ?? null,
+        reason: 'single_update',
+      }], req.user?.userId ?? null);
+      await moveDealsToContactOwner(db, [id], contact.assignedTo ?? null);
+    }
+
     // Trace d'audit : `existing` a été lu AVANT l'écriture, c'est donc le
     // véritable avant. Un PUT sans aucun champ autorisé ne modifie rien (au
     // mieux un updatedAt) et ne produit donc pas de ligne.
@@ -2073,6 +2224,11 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     res.json(contact);
   } catch (error) {
     console.error('Update contact error:', error);
+    const duplicate = uniqueViolationMessage(error);
+    if (duplicate) {
+      res.status(409).json({ error: duplicate });
+      return;
+    }
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

@@ -13,6 +13,22 @@ import {
   CONTACT_WRITE_REFUSALS,
   type ContactWriteBlock,
 } from '../utils/ownership.js';
+import {
+  CallError,
+  cancelSession,
+  connectSession,
+  endSession,
+  getSession,
+  listSessions,
+  startSession,
+} from '../services/calls.js';
+import { projectContact } from '../middleware/fieldPolicy.js';
+import { CALL_DISPOSITIONS } from '../db/schema.js';
+
+// `decroche` reste accepté sur l'historique mobile (0004) mais n'est pas une
+// disposition de fin de session P1.2. Fermer l'enum ici évite qu'une valeur
+// libre n'atteigne le CHECK PostgreSQL et ne ressorte en 500.
+const CALL_RESULT_VALUES = [...CALL_DISPOSITIONS, 'decroche'] as const;
 
 const callSchema = z.object({
   // clientRef : UUID généré sur le terrain. Hors-ligne, le même envoi peut être
@@ -20,7 +36,7 @@ const callSchema = z.object({
   clientRef: z.string().max(64).optional().nullable(),
   contactId: z.number().int().positive(),
   duration: z.number().int().positive().optional().nullable(),
-  result: z.string().min(1, 'Le résultat est requis'),
+  result: z.enum(CALL_RESULT_VALUES),
   objection: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
   nextStep: z.string().optional().nullable(),
@@ -34,6 +50,231 @@ function isAdmin(req: AuthRequest): boolean {
   return req.user?.role === 'admin';
 }
 
+/**
+ * P1.5 — lit `?userId=` sur une route de lecture d'appels.
+ *
+ * - absent : pas de filtre explicite (l'agent reste scopé par son propre
+ *   userId plus bas, l'admin voit tout) ;
+ * - présent et valide : l'admin peut cibler un agent, un agent ne peut cibler
+ *   que lui-même (403 sinon) ;
+ * - illisible : 400.
+ *
+ * Retourne `null` quand une réponse a déjà été envoyée.
+ */
+function parseUserFilter(req: AuthRequest, res: Response): number | undefined | null {
+  const raw = req.query.userId;
+  if (raw === undefined || raw === '') return undefined;
+
+  const id = parseId(raw);
+  if (id === null) {
+    res.status(400).json({ error: 'userId invalide' });
+    return null;
+  }
+  if (!isAdmin(req) && id !== req.user!.userId) {
+    res.status(403).json({ error: 'Accès interdit' });
+    return null;
+  }
+  return id;
+}
+
+// ---------------------------------------------------------------------------
+// SESSIONS D'APPEL (P1.2)
+// ---------------------------------------------------------------------------
+//
+// Le poste d'appel enchaîne start → connect → end (ou cancel). Les routes ne
+// décident d'aucune transition : `services/calls.ts` est le seul juge, et la
+// base porte les invariants (taxonomie fermée, une session active par
+// prospect, idempotence client_ref). Ici on ne fait que traduire HTTP.
+
+const sessionActor = (req: AuthRequest) => ({
+  userId: req.user!.userId,
+  role: req.user!.role,
+});
+
+/**
+ * P1.5 — projection du contact renvoyé par `POST /sessions/start`.
+ *
+ * `startSession` rend le contact tel que le service l'a lu : `{id,
+ * businessName}` sur le chemin de rejeu, et la ligne de contrôle (`assignedTo`,
+ * `archivedAt`, `dnc`) sur le chemin nominal. Un agent n'a pas à recevoir
+ * `archivedAt`, et la réponse ne doit pas dépendre des colonnes que le service
+ * a chargées par hasard. On relit donc la fiche et on applique la MÊME liste
+ * blanche que `/contacts`, `/queue/mine`, `/queue/next` et `/queue/:id/claim`.
+ *
+ * L'admin garde exactement la forme historique : la projection ne le concerne
+ * pas, et il dispose déjà de la fiche complète sur `/api/contacts`.
+ */
+async function sessionContactFor(
+  req: AuthRequest,
+  contact: { id: number; businessName: string | null },
+): Promise<unknown> {
+  if (isAdmin(req)) return contact;
+  const [row] = await db.select().from(contacts).where(eq(contacts.id, contact.id)).limit(1);
+  return projectContact((row ?? contact) as unknown as Record<string, unknown>, req.user);
+}
+
+function sendCallError(res: Response, error: unknown): void {
+  if (error instanceof CallError) {
+    res.status(error.status).json({ error: error.message, code: error.code });
+    return;
+  }
+  console.error('[calls] erreur session inattendue:', error);
+  res.status(500).json({ error: 'Erreur serveur' });
+}
+
+/** Enveloppe async : une rejection devient une réponse, jamais un crash. */
+function handleSession(fn: (req: AuthRequest, res: Response) => Promise<void>) {
+  return (req: AuthRequest, res: Response): void => {
+    void fn(req, res).catch((error) => sendCallError(res, error));
+  };
+}
+
+function parseNextStepAt(value: string | null | undefined): Date | null {
+  if (value === undefined || value === null || value === '') return null;
+  // Même convention que POST /api/calls : une date nue est une journée entière,
+  // pas minuit UTC (sinon « dû aujourd'hui » ne couvre que les premières
+  // secondes de la journée suisse).
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T09:00:00`)
+    : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new CallError(400, 'invalid_date', 'nextStepAt invalide');
+  }
+  return date;
+}
+
+const startSessionSchema = z
+  .object({
+    contactId: z.number().int().positive().optional().nullable(),
+    queueItemId: z.number().int().positive().optional().nullable(),
+    campaignId: z.number().int().positive().optional().nullable(),
+    clientRef: z.string().max(64).optional().nullable(),
+  })
+  .refine((value) => Boolean(value.contactId ?? value.queueItemId), {
+    message: 'contactId ou queueItemId requis',
+  });
+
+const endSessionSchema = z.object({
+  // Enum fermé : la couche HTTP refuse déjà toute valeur hors taxonomie ; le
+  // service revalide pour les appels directs (mobile, scripts, tests).
+  disposition: z.enum(CALL_DISPOSITIONS),
+  objection: z.string().max(4_000).optional().nullable(),
+  notes: z.string().max(20_000).optional().nullable(),
+  nextStep: z.string().max(500).optional().nullable(),
+  nextStepAt: z
+    .string()
+    .datetime({ offset: true })
+    .optional()
+    .nullable()
+    .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
+    .optional()
+    .nullable(),
+});
+
+router.post(
+  '/sessions/start',
+  authMiddleware,
+  validate(startSessionSchema),
+  handleSession(async (req, res) => {
+    const body = req.body as z.infer<typeof startSessionSchema>;
+    const result = await startSession(sessionActor(req), {
+      contactId: body.contactId ?? null,
+      queueItemId: body.queueItemId ?? null,
+      campaignId: body.campaignId ?? null,
+      clientRef: body.clientRef ?? null,
+    });
+    res.status(result.replayed ? 200 : 201).json({
+      session: result.session,
+      // P1.5 — jamais la ligne brute : le contact de la session suit la
+      // projection agent (téléphone et nom utiles à l'appel uniquement).
+      contact: await sessionContactFor(req, result.contact),
+      replayed: result.replayed,
+    });
+  }),
+);
+
+router.post(
+  '/sessions/:id/connect',
+  authMiddleware,
+  handleSession(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) throw new CallError(404, 'session_not_found', 'Session introuvable');
+    const result = await connectSession(sessionActor(req), id);
+    res.json({ session: result.session, replayed: result.replayed });
+  }),
+);
+
+router.post(
+  '/sessions/:id/end',
+  authMiddleware,
+  validate(endSessionSchema),
+  handleSession(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) throw new CallError(404, 'session_not_found', 'Session introuvable');
+    const body = req.body as z.infer<typeof endSessionSchema>;
+    const result = await endSession(sessionActor(req), id, {
+      disposition: body.disposition,
+      objection: body.objection ?? null,
+      notes: body.notes ?? null,
+      nextStep: body.nextStep ?? null,
+      nextStepAt: parseNextStepAt(body.nextStepAt),
+      admin: isAdmin(req),
+    });
+    res.json(result);
+  }),
+);
+
+router.post(
+  '/sessions/:id/cancel',
+  authMiddleware,
+  handleSession(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) throw new CallError(404, 'session_not_found', 'Session introuvable');
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : null;
+    const result = await cancelSession(sessionActor(req), id, { reason });
+    res.json({ session: result.session, replayed: result.replayed });
+  }),
+);
+
+router.get(
+  '/sessions',
+  authMiddleware,
+  handleSession(async (req, res) => {
+    const contactId = req.query.contactId === undefined ? null : parseId(req.query.contactId);
+    if (req.query.contactId !== undefined && contactId === null) {
+      throw new CallError(400, 'invalid_contact', 'contactId invalide');
+    }
+    // P1.5 — même règle que GET /api/calls : un agent ne peut pas demander
+    // les sessions d'un pair (403), l'admin peut filtrer sur un agent.
+    const userId = parseUserFilter(req, res);
+    if (userId === null) return;
+    const sessions = await listSessions(sessionActor(req), {
+      contactId,
+      userId,
+      limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
+      offset: req.query.offset === undefined ? undefined : Number(req.query.offset),
+    });
+    // P1.5 — `listSessions` ne joint AUCUN objet contact : la session ne porte
+    // que `contactId`, il n'y a donc rien à projeter ici. Le seul contact
+    // embarqué dans une réponse de session est celui de `/sessions/start`,
+    // projeté juste au-dessus.
+    res.json({ sessions });
+  }),
+);
+
+router.get(
+  '/sessions/:id',
+  authMiddleware,
+  handleSession(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) throw new CallError(404, 'session_not_found', 'Session introuvable');
+    res.json({ session: await getSession(sessionActor(req), id) });
+  }),
+);
+
+// `CALL_SESSION_STATES` (service) reste la référence d'affichage côté clients ;
+// aucune décision de route ne s'appuie sur une copie locale de la liste.
+
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const { contactId, followUp } = req.query;
@@ -41,9 +282,17 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 50));
     const offset = (page - 1) * limit;
 
+    // P1.5 — `?userId=` : l'admin peut consulter un agent, un agent ne peut
+    // consulter que lui-même. Sans paramètre, un agent reste scopé à son
+    // userId et l'admin voit l'ensemble.
+    const requestedUserId = parseUserFilter(req, res);
+    if (requestedUserId === null) return;
+
     const conditions = [];
 
-    if (!isAdmin(req)) {
+    if (requestedUserId !== undefined) {
+      conditions.push(eq(calls.userId, requestedUserId));
+    } else if (!isAdmin(req)) {
       conditions.push(eq(calls.userId, req.user!.userId));
     }
 
@@ -143,10 +392,11 @@ router.get('/stats', authMiddleware, async (req: AuthRequest, res: Response) => 
     const callsToday = (await db.select({ value: count() }).from(calls)
       .where(and(userFilter, sql`${calls.date} >= ${startOfDay}`)))[0]?.value ?? 0;
 
-    // 'refus' and 'a_rappeler' are mobile-only results; counting them as
-    // answered inflated the connection rate depending on the device used.
+    // 'refus', 'a_rappeler' and 'numero_invalide' are not a conversation :
+    // counting them as answered inflated the connection rate depending on the
+    // device used (web vs mobile) or on a bad phone number.
     const answeredCalls = (await db.select({ value: count() }).from(calls)
-      .where(and(userFilter, inRange, sql`${calls.result} NOT IN ('pas_decroche','messagerie','refus','a_rappeler')`)))[0]?.value ?? 0;
+      .where(and(userFilter, inRange, sql`${calls.result} NOT IN ('pas_decroche','messagerie','refus','a_rappeler','numero_invalide')`)))[0]?.value ?? 0;
 
     const rdvObtained = (await db.select({ value: count() }).from(calls)
       .where(and(userFilter, inRange, eq(calls.result, 'rdv_obtenu'))))[0]?.value ?? 0;

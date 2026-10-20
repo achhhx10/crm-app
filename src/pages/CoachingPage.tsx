@@ -1,0 +1,880 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  GraduationCap,
+  MessageSquareQuote,
+  Pencil,
+  PhoneCall,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Star,
+} from 'lucide-react';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Select } from '../components/ui/select';
+import { Skeleton } from '../components/ui/skeleton';
+import { useAuth } from '../lib/auth';
+import {
+  api,
+  type CoachingCall,
+  type CoachingReview,
+  type CoachingSummary,
+  type TeamUser,
+} from '../lib/api';
+import { CALL_RESULTS, cn, formatDate, formatDuration } from '../lib/utils';
+
+/**
+ * COACHING 1.0 — une seule page, deux lectures selon le rôle.
+ *
+ *   ADMIN : compteurs d'équipe, filtres période/agent, onglets « Appels
+ *           récents » et « Revues », éditeur de revue (note 1–5, points forts,
+ *           axes d'amélioration, tags) avec brouillon et publication.
+ *   AGENT : uniquement SES revues PUBLIÉES. Aucun appel d'un pair, aucun
+ *           brouillon, aucun contrôle d'écriture n'est rendu (et le serveur
+ *           refuse de toute façon : l'UI n'est jamais la barrière de sécurité).
+ *
+ * Les helpers purs exportés en bas de fichier (`scoreLabel`, `parseTags`,
+ * `summaryTiles`…) sont testés unitairement en Node, sans DOM.
+ */
+
+export const SCORE_LABELS: Record<number, string> = {
+  1: 'À revoir',
+  2: 'Insuffisant',
+  3: 'Correct',
+  4: 'Solide',
+  5: 'Excellent',
+};
+
+/** Libellé lisible d'une note, ou « Non noté » si absente. */
+export function scoreLabel(score: number | null | undefined): string {
+  if (score === null || score === undefined || !Number.isFinite(Number(score))) return 'Non noté';
+  return `${score} — ${SCORE_LABELS[Number(score)] ?? 'Note inconnue'}`;
+}
+
+/** Note moyenne formatée en français, jamais « NaN ». */
+export function formatScoreAverage(value: number | null | undefined): string {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return n.toFixed(1).replace('.', ',');
+}
+
+/**
+ * Découpe la saisie « tag1, tag2 » en tableau propre.
+ *
+ * Les doublons sont supprimés (comparaison insensible à la casse), les tags
+ * vides ignorés et la liste plafonnée à 10 entrées de 40 caractères : les mêmes
+ * bornes que le serveur, pour que l'écran n'envoie jamais un payload refusé.
+ */
+export function parseTags(raw: string): string[] {
+  const seen = new Set<string>();
+  const tags: string[] = [];
+  for (const part of String(raw ?? '').split(',')) {
+    const tag = part.trim().slice(0, 40);
+    if (!tag) continue;
+    const key = tag.toLocaleLowerCase('fr');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tags.push(tag);
+    if (tags.length >= 10) break;
+  }
+  return tags;
+}
+
+/** Tuiles de synthèse rendues en haut de page, indépendamment du DOM. */
+export function summaryTiles(summary: CoachingSummary | null): Array<{ label: string; value: string }> {
+  if (!summary) return [];
+  if (summary.role === 'admin') {
+    return [
+      { label: 'Appels revus', value: String(summary.reviewedCalls) },
+      { label: 'Note moyenne', value: formatScoreAverage(summary.averageScore) },
+      { label: 'Brouillons', value: String(summary.drafts) },
+      { label: 'Revues publiées', value: String(summary.published) },
+    ];
+  }
+  return [
+    { label: 'Revues publiées', value: String(summary.publishedCount) },
+    { label: 'Note moyenne', value: formatScoreAverage(summary.averageScore) },
+    { label: 'Dernière note', value: summary.latestScore === null ? '—' : `${summary.latestScore}/5` },
+  ];
+}
+
+/** Bornes ISO locales d'une fenêtre glissante de `days` jours (aujourd'hui inclus). */
+export function coachingRange(days: number, now = new Date()): { from: string; to: string } {
+  const parsed = Number(days);
+  const safeDays = Number.isFinite(parsed) ? Math.max(1, Math.min(366, Math.trunc(parsed))) : 30;
+  const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (safeDays - 1));
+  const to = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const iso = (date: Date) =>
+    `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return { from: iso(from), to: iso(to) };
+}
+
+const PERIOD_OPTIONS = [
+  { value: '7', label: '7 derniers jours' },
+  { value: '30', label: '30 derniers jours' },
+  { value: '90', label: '90 derniers jours' },
+  { value: '180', label: '6 derniers mois' },
+];
+
+const SCORE_TONE: Record<number, 'destructive' | 'warning' | 'info' | 'success' | 'default'> = {
+  1: 'destructive',
+  2: 'warning',
+  3: 'info',
+  4: 'success',
+  5: 'default',
+};
+
+function ScoreBadge({ score }: { score: number }) {
+  return (
+    <Badge variant={SCORE_TONE[score] ?? 'secondary'} className="whitespace-nowrap">
+      {score}/5 · {SCORE_LABELS[score] ?? 'Note'}
+    </Badge>
+  );
+}
+
+function StatusBadge({ status }: { status: 'draft' | 'published' }) {
+  return status === 'published' ? (
+    <Badge variant="success" className="gap-1">
+      <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Publiée
+    </Badge>
+  ) : (
+    <Badge variant="outline" className="gap-1">
+      <Clock className="h-3 w-3" aria-hidden="true" /> Brouillon
+    </Badge>
+  );
+}
+
+function SummaryCards({ summary }: { summary: CoachingSummary | null }) {
+  const tiles = summaryTiles(summary);
+  if (tiles.length === 0) {
+    return (
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <Skeleton key={index} className="h-24 w-full rounded-lg" />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {tiles.map((tile) => (
+        <Card key={tile.label}>
+          <CardContent className="p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{tile.label}</p>
+            <p className="mt-1 text-2xl font-bold tabular-nums">{tile.value}</p>
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+interface EditorState {
+  call: CoachingCall;
+  review: CoachingReview | null;
+  loadingReview: boolean;
+}
+
+export function CoachingPage() {
+  const { isAdmin, role } = useAuth();
+
+  const [periodDays, setPeriodDays] = useState('30');
+  const [agentFilter, setAgentFilter] = useState('');
+  const [agents, setAgents] = useState<TeamUser[]>([]);
+  const [tab, setTab] = useState<'calls' | 'reviews'>('calls');
+
+  const [summary, setSummary] = useState<CoachingSummary | null>(null);
+  const [calls, setCalls] = useState<CoachingCall[]>([]);
+  const [reviews, setReviews] = useState<CoachingReview[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [publishingId, setPublishingId] = useState<number | null>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const range = useMemo(() => coachingRange(Number(periodDays)), [periodDays]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      if (isAdmin) {
+        const [nextSummary, nextCalls, nextReviews] = await Promise.all([
+          api.coaching.summary(range),
+          api.coaching.calls({
+            ...range,
+            agentId: agentFilter ? Number(agentFilter) : undefined,
+            limit: 100,
+          }),
+          api.coaching.reviews({
+            ...range,
+            agentId: agentFilter ? Number(agentFilter) : undefined,
+          }),
+        ]);
+        setSummary(nextSummary);
+        setCalls(nextCalls.calls ?? []);
+        setReviews(nextReviews.reviews ?? []);
+      } else {
+        // Agent : le serveur renvoie déjà uniquement SES revues publiées. On
+        // n'appelle ni /calls ni une route d'écriture.
+        const [nextSummary, nextReviews] = await Promise.all([
+          api.coaching.summary(range),
+          api.coaching.reviews(range),
+        ]);
+        setSummary(nextSummary);
+        setReviews(nextReviews.reviews ?? []);
+        setCalls([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Chargement du coaching impossible.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin, range, agentFilter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const loadAgents = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const users = await api.auth.users();
+      setAgents(users.filter((user) => !user.disabledAt));
+    } catch {
+      // Le filtre agent est un confort : la page reste utilisable sans lui.
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    void loadAgents();
+  }, [loadAgents]);
+
+  const openEditor = useCallback(async (call: CoachingCall) => {
+    const reviewRef = call.review;
+    setEditor({ call, review: null, loadingReview: Boolean(reviewRef) });
+    if (!reviewRef) return;
+    try {
+      const full = await api.coaching.review(reviewRef.id);
+      setEditor({ call, review: full, loadingReview: false });
+    } catch (err) {
+      setEditor({ call, review: null, loadingReview: false });
+      setError(err instanceof Error ? err.message : 'Revue illisible.');
+    }
+  }, []);
+
+  const openEditorFromReview = useCallback((review: CoachingReview) => {
+    const call: CoachingCall = {
+      id: review.call.id,
+      contactId: review.call.contactId,
+      contactName: review.call.contactName,
+      agentId: review.agentId,
+      agentName: review.agentName,
+      result: review.call.result,
+      duration: review.call.duration,
+      notes: review.call.notes,
+      date: review.call.date,
+      campaignName: review.call.campaignName,
+      review: { id: review.id, score: review.score, status: review.status },
+    };
+    setEditor({ call, review, loadingReview: false });
+  }, []);
+
+  const saveReview = useCallback(
+    async (input: {
+      score: number;
+      strengths: string;
+      improvements: string;
+      tagsRaw: string;
+      publish: boolean;
+    }) => {
+      if (!editor) return;
+      setSaving(true);
+      setError(null);
+      try {
+        const payload = {
+          score: input.score,
+          strengths: input.strengths.trim() ? input.strengths.trim() : null,
+          improvements: input.improvements.trim() ? input.improvements.trim() : null,
+          tags: parseTags(input.tagsRaw),
+          publish: input.publish,
+        };
+        if (editor.review) {
+          await api.coaching.updateReview(editor.review.id, payload);
+        } else {
+          await api.coaching.createReview({ callId: editor.call.id, ...payload });
+        }
+        setEditor(null);
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Enregistrement impossible.');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [editor, load],
+  );
+
+  const publishDraft = useCallback(
+    async (review: CoachingReview) => {
+      setPublishingId(review.id);
+      setError(null);
+      try {
+        await api.coaching.updateReview(review.id, { publish: true });
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Publication impossible.');
+      } finally {
+        setPublishingId(null);
+      }
+    },
+    [load],
+  );
+
+  const isAgentView = role === 'agent' || !isAdmin;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="px-1">
+          <h1 className="flex items-center gap-2 text-2xl font-bold">
+            <GraduationCap className="h-6 w-6 text-primary" aria-hidden="true" />
+            Coaching
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {isAdmin
+              ? 'Revoyez les appels récents, notez-les et publiez un feedback actionnable.'
+              : 'Vos feedbacks publiés par votre responsable, pour progresser sur chaque appel.'}
+          </p>
+        </div>
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2 px-1">
+            <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-period">
+              Période
+            </label>
+            <Select
+              id="coaching-period"
+              className="h-9 w-auto min-w-[10rem]"
+              value={periodDays}
+              onChange={(event) => setPeriodDays(event.target.value)}
+            >
+              {PERIOD_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </Select>
+            <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-agent">
+              Agent
+            </label>
+            <Select
+              id="coaching-agent"
+              className="h-9 w-auto min-w-[10rem]"
+              value={agentFilter}
+              onChange={(event) => setAgentFilter(event.target.value)}
+            >
+              <option value="">Tous les agents</option>
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id}>{agent.name}</option>
+              ))}
+            </Select>
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
+              Actualiser
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+
+      <SummaryCards summary={summary} />
+
+      {isAgentView ? (
+        <AgentReviews
+          reviews={reviews}
+          loading={loading}
+          onRefresh={() => void load()}
+        />
+      ) : (
+        <>
+          <div role="tablist" aria-label="Sections de coaching" className="flex flex-wrap gap-2">
+            <Button
+              role="tab"
+              aria-selected={tab === 'calls'}
+              variant={tab === 'calls' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setTab('calls')}
+            >
+              <PhoneCall className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Appels récents
+              <span className="ml-2 rounded-full bg-background/20 px-1.5 text-xs tabular-nums">{calls.length}</span>
+            </Button>
+            <Button
+              role="tab"
+              aria-selected={tab === 'reviews'}
+              variant={tab === 'reviews' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setTab('reviews')}
+            >
+              <MessageSquareQuote className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Revues
+              <span className="ml-2 rounded-full bg-background/20 px-1.5 text-xs tabular-nums">{reviews.length}</span>
+            </Button>
+          </div>
+
+          {tab === 'calls' ? (
+            <RecentCallsTab calls={calls} loading={loading} onEdit={openEditor} />
+          ) : (
+            <ReviewsTab
+              reviews={reviews}
+              loading={loading}
+              publishingId={publishingId}
+              onEdit={openEditorFromReview}
+              onPublish={publishDraft}
+            />
+          )}
+        </>
+      )}
+
+      <ReviewEditorDialog
+        editor={editor}
+        saving={saving}
+        onClose={() => setEditor(null)}
+        onSave={saveReview}
+      />
+    </div>
+  );
+}
+
+export function AgentReviews({
+  reviews,
+  loading,
+  onRefresh,
+}: {
+  reviews: CoachingReview[];
+  loading: boolean;
+  onRefresh: () => void;
+}) {
+  if (loading) {
+    return (
+      <div className="space-y-3">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <Skeleton key={index} className="h-32 w-full rounded-lg" />
+        ))}
+      </div>
+    );
+  }
+
+  if (reviews.length === 0) {
+    return (
+      <Card>
+        <CardContent className="flex flex-col items-center gap-3 py-14 text-center">
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <Sparkles className="h-6 w-6" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="font-semibold">Aucun feedback publié pour le moment</p>
+            <p className="mt-1 max-w-md text-sm text-muted-foreground">
+              Vos appels continuent d&apos;être suivis. Dès qu&apos;un responsable publie une revue,
+              elle apparaîtra ici avec sa note, ses points forts et ses axes de progression.
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={onRefresh}>
+            <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" /> Actualiser
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {reviews.map((review) => (
+        <Card key={review.id}>
+          <CardHeader className="pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <ScoreBadge score={review.score} />
+                <Badge variant="secondary">{review.call.contactName ?? 'Prospect'}</Badge>
+                <span className="text-xs text-muted-foreground">
+                  Appel du {formatDate(review.call.date)}
+                </span>
+              </div>
+              <span className="text-xs text-muted-foreground">
+                Publié le {formatDate(review.publishedAt)}
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-3 pt-1">
+            {review.strengths && (
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">Points forts</p>
+                <p className="mt-0.5 whitespace-pre-line text-sm">{review.strengths}</p>
+              </div>
+            )}
+            {review.improvements && (
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-primary">Axes d&apos;amélioration</p>
+                <p className="mt-0.5 whitespace-pre-line text-sm">{review.improvements}</p>
+              </div>
+            )}
+            {review.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {review.tags.map((tag) => (
+                  <Badge key={tag} variant="outline">{tag}</Badge>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+export function RecentCallsTab({
+  calls,
+  loading,
+  onEdit,
+}: {
+  calls: CoachingCall[];
+  loading: boolean;
+  onEdit: (call: CoachingCall) => void;
+}) {
+  if (loading) {
+    return (
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          {Array.from({ length: 5 }).map((_, index) => (
+            <Skeleton key={index} className="h-10 w-full" />
+          ))}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (calls.length === 0) {
+    return (
+      <Card>
+        <CardContent className="py-12 text-center text-sm text-muted-foreground">
+          Aucun appel sur cette période. Élargissez la période ou choisissez un autre agent.
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardContent className="overflow-x-auto p-0">
+        <table className="w-full min-w-[46rem] text-sm">
+          <caption className="sr-only">Appels récents à revoir</caption>
+          <thead className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Date</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Contact</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Agent</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Résultat</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Durée</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Revue</th>
+              <th scope="col" className="px-4 py-2.5 text-right font-semibold">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {calls.map((call) => (
+              <tr key={call.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(call.date)}</td>
+                <td className="px-4 py-3 font-medium">{call.contactName ?? 'Prospect supprimé'}</td>
+                <td className="px-4 py-3 text-muted-foreground">{call.agentName ?? '—'}</td>
+                <td className="px-4 py-3">
+                  <Badge variant="secondary">{CALL_RESULTS[call.result] ?? call.result}</Badge>
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDuration(call.duration)}</td>
+                <td className="px-4 py-3">
+                  {call.review ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ScoreBadge score={call.review.score} />
+                      <StatusBadge status={call.review.status} />
+                    </div>
+                  ) : (
+                    <Badge variant="outline">À revoir</Badge>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-right">
+                  <Button variant="outline" size="sm" onClick={() => onEdit(call)}>
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    {call.review ? 'Modifier la revue' : 'Créer la revue'}
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function ReviewsTab({
+  reviews,
+  loading,
+  publishingId,
+  onEdit,
+  onPublish,
+}: {
+  reviews: CoachingReview[];
+  loading: boolean;
+  publishingId: number | null;
+  onEdit: (review: CoachingReview) => void;
+  onPublish: (review: CoachingReview) => void;
+}) {
+  if (loading) {
+    return (
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <Skeleton key={index} className="h-12 w-full" />
+          ))}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (reviews.length === 0) {
+    return (
+      <Card>
+        <CardContent className="py-12 text-center text-sm text-muted-foreground">
+          Aucune revue sur cette période. Créez-en une depuis l&apos;onglet « Appels récents ».
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardContent className="overflow-x-auto p-0">
+        <table className="w-full min-w-[52rem] text-sm">
+          <caption className="sr-only">Revues de coaching</caption>
+          <thead className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <tr>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Note</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Agent</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Contact</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Appel</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Statut</th>
+              <th scope="col" className="px-4 py-2.5 font-semibold">Publiée le</th>
+              <th scope="col" className="px-4 py-2.5 text-right font-semibold">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reviews.map((review) => (
+              <tr key={review.id} className="border-b last:border-0 hover:bg-muted/30">
+                <td className="px-4 py-3"><ScoreBadge score={review.score} /></td>
+                <td className="px-4 py-3 font-medium">{review.agentName ?? '—'}</td>
+                <td className="px-4 py-3">{review.call.contactName ?? 'Prospect supprimé'}</td>
+                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(review.call.date)}</td>
+                <td className="px-4 py-3"><StatusBadge status={review.status} /></td>
+                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
+                  {review.publishedAt ? formatDate(review.publishedAt) : '—'}
+                </td>
+                <td className="px-4 py-3">
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button variant="outline" size="sm" onClick={() => onEdit(review)}>
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Modifier
+                    </Button>
+                    {review.status === 'draft' && (
+                      <Button
+                        size="sm"
+                        onClick={() => onPublish(review)}
+                        disabled={publishingId === review.id}
+                      >
+                        <Send className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        {publishingId === review.id ? 'Publication…' : 'Publier'}
+                      </Button>
+                    )}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ReviewEditorDialog({
+  editor,
+  saving,
+  onClose,
+  onSave,
+}: {
+  editor: EditorState | null;
+  saving: boolean;
+  onClose: () => void;
+  onSave: (input: {
+    score: number;
+    strengths: string;
+    improvements: string;
+    tagsRaw: string;
+    publish: boolean;
+  }) => Promise<void>;
+}) {
+  const [score, setScore] = useState(3);
+  const [strengths, setStrengths] = useState('');
+  const [improvements, setImprovements] = useState('');
+  const [tagsRaw, setTagsRaw] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const callId = editor?.call.id ?? null;
+  const reviewId = editor?.review?.id ?? null;
+
+  useEffect(() => {
+    if (!editor) return;
+    setScore(editor.review?.score ?? 3);
+    setStrengths(editor.review?.strengths ?? '');
+    setImprovements(editor.review?.improvements ?? '');
+    setTagsRaw((editor.review?.tags ?? []).join(', '));
+    setFormError(null);
+  }, [editor, callId, reviewId]);
+
+  const submit = async (publish: boolean) => {
+    if (score < 1 || score > 5) {
+      setFormError('Choisissez une note entre 1 et 5.');
+      return;
+    }
+    if (!publish && !strengths.trim() && !improvements.trim()) {
+      setFormError('Renseignez au moins un point fort ou un axe d’amélioration avant d’enregistrer.');
+      return;
+    }
+    setFormError(null);
+    await onSave({ score, strengths, improvements, tagsRaw, publish });
+  };
+
+  return (
+    <Dialog open={Boolean(editor)} onClose={onClose} className="max-w-xl">
+      <DialogHeader>
+        <DialogTitle>
+          {editor?.review ? 'Modifier la revue' : 'Créer une revue de coaching'}
+        </DialogTitle>
+        {editor && (
+          <p className="text-sm text-muted-foreground">
+            {editor.call.contactName ?? 'Prospect'} · appel du {formatDate(editor.call.date)}
+            {editor.call.agentName ? ` · ${editor.call.agentName}` : ''}
+          </p>
+        )}
+      </DialogHeader>
+
+      {editor?.loadingReview ? (
+        <div className="mt-4 space-y-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      ) : (
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit(false);
+          }}
+        >
+          <fieldset>
+            <legend className="text-sm font-medium">Note de l&apos;appel</legend>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-5" role="radiogroup" aria-label="Note de 1 à 5">
+              {[1, 2, 3, 4, 5].map((value) => (
+                <label
+                  key={value}
+                  className={cn(
+                    'flex cursor-pointer flex-col items-center gap-1 rounded-lg border p-2 text-center text-xs transition-colors',
+                    score === value
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-input hover:bg-muted/50',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="coaching-score"
+                    value={value}
+                    checked={score === value}
+                    onChange={() => setScore(value)}
+                    className="sr-only"
+                  />
+                  <span className="text-base font-bold">{value}</span>
+                  <span>{SCORE_LABELS[value]}</span>
+                </label>
+              ))}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
+              Note sélectionnée : {scoreLabel(score)}
+            </p>
+          </fieldset>
+
+          <div>
+            <label htmlFor="coaching-strengths" className="text-sm font-medium">Points forts</label>
+            <textarea
+              id="coaching-strengths"
+              value={strengths}
+              onChange={(event) => setStrengths(event.target.value)}
+              rows={3}
+              maxLength={2000}
+              placeholder="Ce qui a bien fonctionné pendant l’appel…"
+              className="mt-1 flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="coaching-improvements" className="text-sm font-medium">Axes d&apos;amélioration</label>
+            <textarea
+              id="coaching-improvements"
+              value={improvements}
+              onChange={(event) => setImprovements(event.target.value)}
+              rows={3}
+              maxLength={2000}
+              placeholder="Une action concrète à travailler sur le prochain appel…"
+              className="mt-1 flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="coaching-tags" className="text-sm font-medium">Tags</label>
+            <input
+              id="coaching-tags"
+              type="text"
+              value={tagsRaw}
+              onChange={(event) => setTagsRaw(event.target.value)}
+              placeholder="écoute, découverte, closing (séparés par des virgules)"
+              className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            />
+            <p className="mt-1 text-xs text-muted-foreground">10 tags maximum, 40 caractères par tag.</p>
+          </div>
+
+          {formError && (
+            <p role="alert" className="text-sm text-destructive">{formError}</p>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
+              Annuler
+            </Button>
+            <Button type="submit" variant="secondary" disabled={saving}>
+              Enregistrer le brouillon
+            </Button>
+            <Button type="button" onClick={() => void submit(true)} disabled={saving}>
+              <Star className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              {saving ? 'Enregistrement…' : 'Publier'}
+            </Button>
+          </DialogFooter>
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+export default CoachingPage;

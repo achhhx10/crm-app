@@ -1,20 +1,30 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge, MapPinned } from 'lucide-react';
+import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge, MapPinned, Megaphone, MessageSquare, FileText, GraduationCap, Activity } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { api } from '../../lib/api';
+import { useAuth } from '../../lib/auth';
+import { roleLabel } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
+import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
+import { chatBadgeLabel } from '../chat/mentions';
 
 const mainNavItems = [
   { to: '/today', icon: ListChecks, label: 'Ma journée' },
   { to: '/', icon: LayoutDashboard, label: 'Tableau de bord', end: true },
   { to: '/pipeline', icon: GitBranch, label: 'Pipeline' },
   { to: '/contacts', icon: Users, label: 'Prospects' },
-  { to: '/phoning', icon: PhoneCall, label: 'Phoning' },
+  { to: '/phoning', icon: PhoneCall, label: 'Mon poste' },
   { to: '/terrain', icon: MapPinned, label: 'Terrain' },
   // Badge shows how many scheduled callbacks are due, so a follow-up written
   // on the calling screen is not silently forgotten until the next morning.
   { to: '/followups', icon: BellRing, label: 'À relancer' },
+  // Le chat est un canal de coordination interne : badge = messages non lus,
+  // alimenté par le même total serveur que l'écran /chat.
+  { to: '/chat', icon: MessageSquare, label: 'Chat' },
+  // Coaching : l'agent consulte ses feedbacks publiés, l'admin les rédige.
+  // Le rôle ne change pas l'entrée de menu, seulement le contenu de la page.
+  { to: '/coaching', icon: GraduationCap, label: 'Coaching' },
   { to: '/deals', icon: DollarSign, label: 'Deals' },
   { to: '/calls', icon: Phone, label: 'Appels' },
   { to: '/referrals', icon: Gift, label: 'Recommandations' },
@@ -23,6 +33,13 @@ const mainNavItems = [
 const adminNavItems = [
   { to: '/admin/live', icon: Radio, label: 'Poste de commande' },
   { to: '/admin/pilotage', icon: Gauge, label: 'Pilotage' },
+  // Cockpit d'exploitation : sondes, DB, bus, workers, file, imports, SSE.
+  // Réservé aux admins (route `admin: true` + garde serveur requireAdmin).
+  { to: '/admin/health', icon: Activity, label: 'Santé' },
+  { to: '/admin/campaigns', icon: Megaphone, label: 'Campagnes' },
+  // Bibliothèque d'argumentaires : contenu commercial partagé par tous les
+  // postes d'appel, donc un écran d'administration à part entière.
+  { to: '/admin/scripts', icon: FileText, label: 'Scripts' },
   { to: '/import', icon: Upload, label: 'Import' },
   { to: '/users', icon: Shield, label: 'Utilisateurs' },
 ];
@@ -40,10 +57,12 @@ interface SidebarProps {
 
 export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarProps) {
   const navigate = useNavigate();
-  const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
-  const isAdmin = user.role === 'admin';
+  // Le rôle vient du contexte d'authentification (déjà normalisé en
+  // admin/agent), plus jamais d'une lecture directe de `crm_user`.
+  const { user, role, isAdmin, logout } = useAuth();
 
   const [dueCount, setDueCount] = useState(0);
+  const [chatUnread, setChatUnread] = useState(0);
 
   const loadDueCount = useCallback(() => {
     api.calls.dueCount()
@@ -51,20 +70,36 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       .catch(() => setDueCount(0));
   }, []);
 
+  const loadChatUnread = useCallback(() => {
+    api.chat.unread()
+      .then(res => setChatUnread(res?.total ?? 0))
+      .catch(() => setChatUnread(0));
+  }, []);
+
   useEffect(() => {
     loadDueCount();
+    loadChatUnread();
     const timer = setInterval(loadDueCount, 60_000);
-    // Re-check when the tab regains focus: logging a call changes the count.
-    window.addEventListener('focus', loadDueCount);
+    // Repli sans SSE : le chat pousse `CHAT_UNREAD_EVENT` à chaque message, et
+    // ce polling couvre le cas où l'onglet est resté ouvert sans flux. Le
+    // badge ne peut donc pas rester bloqué sur un compteur périmé.
+    const chatTimer = setInterval(loadChatUnread, 30_000);
+    const onFocus = () => {
+      loadDueCount();
+      loadChatUnread();
+    };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener(CHAT_UNREAD_EVENT, loadChatUnread);
     return () => {
       clearInterval(timer);
-      window.removeEventListener('focus', loadDueCount);
+      clearInterval(chatTimer);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener(CHAT_UNREAD_EVENT, loadChatUnread);
     };
-  }, [loadDueCount]);
+  }, [loadDueCount, loadChatUnread]);
 
   const handleLogout = () => {
-    localStorage.removeItem('crm_token');
-    localStorage.removeItem('crm_user');
+    logout();
     navigate('/login');
   };
 
@@ -73,7 +108,13 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   };
 
   const renderLink = (item: { to: string; icon: React.ComponentType<{ className?: string }>; label: string; end?: boolean }) => {
-    const badge = item.to === '/followups' && dueCount > 0 ? dueCount : null;
+    const rawBadge =
+      item.to === '/followups' ? dueCount : item.to === '/chat' ? chatUnread : 0;
+    const badge = rawBadge > 0 ? rawBadge : null;
+    const badgeAria =
+      item.to === '/chat'
+        ? `${rawBadge} message${rawBadge > 1 ? 's' : ''} non lu${rawBadge > 1 ? 's' : ''}`
+        : `${rawBadge} relance${rawBadge > 1 ? 's' : ''} à faire`;
     return (
     <NavLink
       key={item.to}
@@ -107,17 +148,17 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
           {badge !== null && (
             collapsed ? (
               // Rail mode: a glowing dot instead of the counter; the exact count
-              // stays available because the visited page lists every callback.
+              // stays available because the visited page lists every item.
               <span
                 className="absolute right-2.5 top-2 hidden h-2.5 w-2.5 rounded-full bg-destructive text-destructive neon lg:block"
-                aria-label={`${badge} relance(s) à faire`}
+                aria-label={badgeAria}
               />
             ) : (
               <span
                 className="ml-auto rounded-full bg-destructive px-2 py-0.5 text-xs font-semibold text-destructive-foreground tabular-nums"
-                aria-label={`${badge} relance(s) à faire`}
+                aria-label={badgeAria}
               >
-                {badge > 99 ? '99+' : badge}
+                {chatBadgeLabel(badge)}
               </span>
             )
           )}
@@ -164,12 +205,12 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
               title={collapsed ? 'Mon compte' : undefined}
             >
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/15 text-sm font-semibold text-primary">
-                {user.name?.charAt(0) || '?'}
+                {user?.name?.charAt(0) || '?'}
               </div>
               <div className={cn('min-w-0 flex-1', collapsed && 'lg:hidden')}>
-                <p className="truncate text-sm font-medium leading-tight">{user.name || 'Utilisateur'}</p>
+                <p className="truncate text-sm font-medium leading-tight">{user?.name || 'Utilisateur'}</p>
                 <p className="truncate text-[11px] uppercase tracking-wide text-muted-foreground">
-                  {isAdmin ? 'Admin' : 'Démarcheur'}
+                  {roleLabel(role)}
                 </p>
               </div>
               <Settings className={cn('h-4 w-4 shrink-0 text-muted-foreground', collapsed && 'lg:hidden')} />

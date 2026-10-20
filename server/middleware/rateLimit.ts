@@ -112,6 +112,36 @@ export const loginLimiter = createLimiter({
   keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}:${String((req.body as any)?.email || '').toLowerCase()}`,
 });
 
+/**
+ * Renouvellement de session (POST /api/auth/refresh) : 60 / 15 min, clé
+ * IP + utilisateur.
+ *
+ * Le front appelle ce point quand le jeton approche de l'expiration, et la
+ * fenêtre « Rester connecté » peut le rejouer. 60 laisse largement la marge
+ * d'un poste qui garde plusieurs onglets, tout en fermant la boucle qui
+ * fabriquerait des jetons en continu avec une session volée. La clé inclut
+ * l'utilisateur : le quota d'un collègue derrière la même IP ne ferme pas le
+ * vôtre.
+ */
+export const refreshLimiter = createLimiter({
+  limit: 60,
+  message: 'Trop de renouvellements de session, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
+ * Réinitialisation admin d'un mot de passe : 10 / 15 min, clé IP + admin.
+ *
+ * Opération sensible (elle révoque toutes les sessions du compte cible) :
+ * le quota borne une boucle de clics ou une session admin rejouée, sans gêner
+ * un support qui traite plusieurs comptes à la suite.
+ */
+export const passwordResetLimiter = createLimiter({
+  limit: 10,
+  message: 'Trop de réinitialisations de mot de passe, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
 // ---------------------------------------------------------------------------
 // 2. Limites ciblées — chaque route fragile a SON budget
 // ---------------------------------------------------------------------------

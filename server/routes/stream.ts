@@ -5,6 +5,7 @@ import { activityEvents, users } from '../db/schema.js';
 import { onActivityEvent, onNotification, visibleToUser } from '../utils/events.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { verifyStreamToken } from '../utils/jwt.js';
+import { decrementSseConnection, incrementSseConnection } from '../utils/sseMetrics.js';
 
 /**
  * Flux temps réel (cahier des charges §7, §8).
@@ -79,6 +80,22 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     });
+
+    // Compteur d'exploitation : incrémenté SEULEMENT une fois les en-têtes SSE
+    // acceptés (une réponse 401/500 ne compte pas comme connexion ouverte).
+    // Le booléen local garantit un unique décrément même si `close` puis
+    // `error` se déclenchent tous les deux ; le module plancher à zéro couvre
+    // le cas résiduel d'un double appel. Aucun changement du protocole SSE.
+    incrementSseConnection();
+    let sseMetricsReleased = false;
+    const releaseSseMetrics = () => {
+      if (sseMetricsReleased) return;
+      sseMetricsReleased = true;
+      decrementSseConnection();
+    };
+    req.once('close', releaseSseMetrics);
+    req.once('error', releaseSseMetrics);
+
     res.write('retry: 3000\n\n');
 
     const isAdmin = decoded.role === 'admin';

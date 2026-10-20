@@ -15,11 +15,15 @@ import {
   type ContactWriteBlock,
 } from '../utils/ownership.js';
 
+// Même vocabulaire que la contrainte CHECK deals_status_check (0004) : un
+// statut inconnu est refusé en 400 par la validation, pas en 500 par PostgreSQL.
+const DEAL_STATUSES = ['en_cours', 'signe', 'perdu'] as const;
+
 const dealSchema = z.object({
   contactId: z.number().int().positive(),
   amount: z.number().positive().optional().nullable(),
   siteType: z.string().optional(),
-  status: z.string().optional()
+  status: z.enum(DEAL_STATUSES).optional()
 });
 
 const dealUpdateSchema = dealSchema.partial();

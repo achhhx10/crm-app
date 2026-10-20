@@ -24,6 +24,15 @@ interface RuleCandidate {
   userId?: number | null;
 }
 
+/**
+ * Rôles « agent » côté base (F0.2).
+ *
+ * `agent` est la valeur canonique, `demarcheur` l'alias historique encore
+ * présent dans les bases restaurées. Une règle qui ne vise qu'un seul des deux
+ * cesse de voir une partie de l'équipe — silencieusement.
+ */
+const AGENT_ROLES = ['agent', 'demarcheur'] as const;
+
 const today = () => new Date().toISOString().slice(0, 10);
 
 const run = async (template: Parameters<typeof db.execute>[0]): Promise<any[]> => {
@@ -236,7 +245,10 @@ const RULES: Record<string, RuleDef> = {
       const rows = await run(sql`
         SELECT u.id, u.name
         FROM users u
-        WHERE u.role = 'demarcheur'
+        WHERE u.role IN (${sql.join(
+          AGENT_ROLES.map((role) => sql`${role}`),
+          sql`, `,
+        )})
           AND NOT EXISTS (SELECT 1 FROM calls c WHERE c.user_id = u.id AND c.date > now() - (${hours} * interval '1 hour'))
           AND NOT EXISTS (SELECT 1 FROM activity_events e WHERE e.actor_user_id = u.id AND e.created_at > now() - (${hours} * interval '1 hour'))
         LIMIT 20`);

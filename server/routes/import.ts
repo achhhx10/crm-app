@@ -1,15 +1,48 @@
-import { Router, Response } from 'express';
+import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { db } from '../db/index.js';
-import { contacts } from '../db/schema.js';
-import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import multer from 'multer';
-import * as XLSX from 'xlsx';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { db } from '../db/index.js';
+import { contacts } from '../db/schema.js';
+import { authMiddleware, requireRole, type AuthRequest } from '../middleware/auth.js';
+import { createLimiter } from '../middleware/rateLimit.js';
 import { emitEvent } from '../utils/events.js';
+import { audit } from '../utils/audit.js';
+import { normalizeEmail, normalizePhone } from '../utils/ownership.js';
+import { parseId } from '../utils/paramId.js';
+import {
+  MAX_IMPORT_ROWS,
+  buildImportErrorsCsv,
+  cancelImportJob,
+  createImportJob,
+  getImportJob,
+  insertMappedContact,
+  listImportJobs,
+  mapExcelRow,
+  parseImportFile,
+  toImportJobDto,
+} from '../services/importJobs.js';
 
+/**
+ * IMPORT DE PROSPECTS — API
+ *
+ * DEUX CHEMINS, UN MÊME MOTEUR DE MAPPAGE :
+ *   - historique `POST /api/import/excel` : synchrone, conservé tel quel pour
+ *     la compatibilité des scripts et du mobile. Il bloquait la requête pour
+ *     jusqu'à 20 000 lignes ; l'UI ne l'utilise plus ;
+ *   - asynchrone `POST /api/import/jobs` : répond 202, le worker traite par
+ *     lots, l'admin suit la progression, annule et télécharge les erreurs.
+ *
+ * Le mapping de ligne, les normalisations téléphone/e-mail et la règle
+ * `onConflictDoNothing` vivent dans `services/importJobs.ts` : les deux
+ * chemins ne peuvent pas diverger sur la déduplication.
+ *
+ * SÉCURITÉ : toutes les routes de jobs sont admin. `file_path` n'est JAMAIS
+ * renvoyé (DTO explicite). Le rapport CSV ne contient que les erreurs bornées
+ * du job ; son téléchargement est audité sans PII.
+ */
 const router = Router();
 
 const uploadDir = process.env.UPLOAD_DIR || path.join(os.tmpdir(), 'crm-uploads');
@@ -29,10 +62,79 @@ const upload = multer({
   },
 });
 
-function safeString(val: any): string {
-  if (val === undefined || val === null) return '';
-  return String(val).trim();
+/**
+ * Création de job : 30 / 15 min / IP.
+ *
+ * L'import historique n'avait que le limiteur global (300/15 min). Un job
+ * déclenche un travail de fond durable : on borne donc sa création plus
+ * strictement, sans toucher aux quotas globaux ni aux routes existantes.
+ */
+const importJobsCreateLimiter = createLimiter({
+  limit: 30,
+  message: "Trop de créations d'imports, veuillez réessayer dans 15 minutes",
+});
+
+/** Enveloppe async : une rejection devient une 500, jamais un process tué. */
+function handle(fn: (req: AuthRequest, res: Response) => Promise<void>) {
+  return (req: AuthRequest, res: Response): void => {
+    void fn(req, res).catch((error) => {
+      console.error('[import] erreur inattendue:', error instanceof Error ? error.message : error);
+      if (!res.headersSent) res.status(500).json({ error: "Erreur lors de l'import" });
+    });
+  };
 }
+
+/**
+ * Upload d'un job : les erreurs multer (extension refusée, fichier > 10 Mo)
+ * doivent être un 400 JSON, pas la page d'erreur HTML d'Express. Le limiteur
+ * et l'authentification passent AVANT : un agent ne peut pas sonder le filtre.
+ */
+function uploadJobFile(req: AuthRequest, res: Response, next: (error?: unknown) => void): void {
+  upload.single('file')(req, res, (error: any) => {
+    if (!error) {
+      next();
+      return;
+    }
+    const message = error?.code === 'LIMIT_FILE_SIZE'
+      ? 'Fichier trop volumineux (max 10 Mo)'
+      : error?.message || 'Fichier invalide';
+    res.status(400).json({ error: message });
+  });
+}
+
+function deleteQuietly(filePath: string | undefined): void {
+  if (!filePath) return;
+  fs.unlink(filePath, () => {});
+}
+
+/** Mapping fourni par l'admin : objet plat de chaînes, borné. */
+function parseMapping(raw: unknown): Record<string, string> | null {
+  if (raw === undefined || raw === null || raw === '') return {};
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const entries = Object.entries(parsed as Record<string, unknown>);
+  if (entries.length > 30) return null;
+  const mapping: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    // Les clés sont des en-têtes de colonnes libres (accents, espaces) :
+    // on borne la longueur et on refuse les caractères de contrôle, sans
+    // imposer un alphabet ASCII qui rejetterait « Téléphone ».
+    if (typeof value !== 'string' || key.length === 0 || key.length > 80) return null;
+    mapping[key] = value.slice(0, 120);
+  }
+  return mapping;
+}
+
+// ---------------------------------------------------------------------------
+// Historique : import synchrone (compatibilité API)
+// ---------------------------------------------------------------------------
 
 router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'), async (req: AuthRequest, res: Response) => {
   const filePath = (req as any).file?.path;
@@ -42,30 +144,23 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
       return;
     }
 
-    const workbook = XLSX.readFile(filePath!);
-    const sheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[sheetName];
-    const data = XLSX.utils.sheet_to_json(sheet);
+    const data = parseImportFile(filePath!);
 
     if (data.length === 0) {
       res.status(400).json({ error: 'Le fichier est vide' });
       return;
     }
 
-    if (data.length > 20000) {
+    if (data.length > MAX_IMPORT_ROWS) {
       res.status(400).json({ error: 'Fichier trop volumineux (max 20 000 lignes)' });
       return;
     }
 
     const { mapping } = req.body;
-    let fieldMapping: Record<string, string> = {};
-    if (mapping) {
-      try {
-        fieldMapping = JSON.parse(mapping);
-      } catch {
-        res.status(400).json({ error: 'Mapping invalide' });
-        return;
-      }
+    const fieldMapping = parseMapping(mapping);
+    if (fieldMapping === null) {
+      res.status(400).json({ error: 'Mapping invalide' });
+      return;
     }
 
     let imported = 0;
@@ -73,33 +168,23 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
     const assignee = req.user!.userId;
 
     await db.transaction(async (tx) => {
-      for (const row of data as any[]) {
+      for (const row of data as Record<string, unknown>[]) {
         try {
-          const businessName = safeString(row[fieldMapping.businessName || 'business_name'] || row[fieldMapping.businessName || 'Nom du commerce'] || row['business_name'] || row['Nom du commerce']);
-
-          if (!businessName) {
+          const mapped = mapExcelRow(row, fieldMapping);
+          if (!mapped.businessName) {
             skipped++;
             continue;
           }
-
-          await tx.insert(contacts).values({
-            businessName,
-            contactName: safeString(row[fieldMapping.contactName || 'contact_name'] || row[fieldMapping.contactName || 'Nom du contact'] || row['contact_name'] || row['Nom du contact']) || null,
-            phone: safeString(row[fieldMapping.phone || 'phone'] || row[fieldMapping.phone || 'Téléphone'] || row['phone'] || row['Téléphone']) || null,
-            email: safeString(row[fieldMapping.email || 'email'] || row['email']) || null,
-            activity: safeString(row[fieldMapping.activity || 'activity'] || row[fieldMapping.activity || 'Métier'] || row['activity'] || row['Métier']) || null,
-            city: safeString(row[fieldMapping.city || 'city'] || row[fieldMapping.city || 'Ville'] || row['city'] || row['Ville']) || null,
-            googleRating: row[fieldMapping.googleRating || 'google_rating'] ? Number(row[fieldMapping.googleRating || 'google_rating']) : null,
-            googleReviews: row[fieldMapping.googleReviews || 'google_reviews'] ? Number(row[fieldMapping.googleReviews || 'google_reviews']) : null,
-            hasSite: safeString(row[fieldMapping.hasSite || 'has_site'] || row['has_site']) || 'pas_de_site',
-            siteUrl: safeString(row[fieldMapping.siteUrl || 'site_url'] || row['site_url']) || null,
-            siteStatus: safeString(row[fieldMapping.siteStatus || 'site_status'] || row['site_status']) || 'pas_de_site',
-            source: 'import_excel',
-            stage: 'identifie',
-            assignedTo: assignee,
-          });
+          // Un conflit (téléphone/e-mail normalisé déjà présent, place_id
+          // dupliqué) est un doublon IGNORÉ, pas une erreur : on le compte
+          // comme tel au lieu de faire échouer tout le lot.
+          const inserted = await insertMappedContact(tx, mapped, assignee);
+          if (!inserted) {
+            skipped++;
+            continue;
+          }
           imported++;
-        } catch (e) {
+        } catch {
           skipped++;
         }
       }
@@ -116,13 +201,162 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
     console.error('Import error:', error);
     res.status(500).json({ error: 'Erreur lors de l\'import' });
   } finally {
-    if (filePath) {
-      fs.unlink(filePath, () => {});
-    }
+    deleteQuietly(filePath);
   }
 });
 
-// Batch JSON import (admin only) - for scripted imports of pre-cleaned data.
+// ---------------------------------------------------------------------------
+// Asynchrone : création, suivi, annulation, rapport d'erreurs
+// ---------------------------------------------------------------------------
+
+router.post(
+  '/jobs',
+  authMiddleware,
+  requireRole('admin'),
+  importJobsCreateLimiter,
+  uploadJobFile,
+  handle(async (req, res) => {
+    const file = (req as any).file as Express.Multer.File | undefined;
+    let keepFile = false;
+
+    try {
+      if (!file) {
+        res.status(400).json({ error: 'Aucun fichier fourni' });
+        return;
+      }
+
+      const mapping = parseMapping((req.body as any)?.mapping);
+      if (mapping === null) {
+        res.status(400).json({ error: 'Mapping invalide' });
+        return;
+      }
+
+      let rows: Record<string, unknown>[];
+      try {
+        rows = parseImportFile(file.path);
+      } catch {
+        res.status(400).json({ error: 'Impossible de lire le fichier (xlsx, xls ou csv attendu)' });
+        return;
+      }
+
+      if (rows.length === 0) {
+        res.status(400).json({ error: 'Le fichier est vide' });
+        return;
+      }
+      if (rows.length > MAX_IMPORT_ROWS) {
+        res.status(400).json({ error: 'Fichier trop volumineux (max 20 000 lignes)' });
+        return;
+      }
+
+      const filename = path.basename(file.originalname || 'import').slice(0, 255);
+      const job = await createImportJob({
+        userId: req.user!.userId,
+        filename,
+        // Le fichier est CONSERVÉ : le worker doit pouvoir reprendre après un
+        // redémarrage. Il est supprimé à la fin par le worker/maintenance.
+        filePath: file.path,
+        mapping,
+        totalRows: rows.length,
+      });
+      keepFile = true;
+
+      res.status(202).json({ job: toImportJobDto(job) });
+    } finally {
+      if (!keepFile) deleteQuietly(file?.path);
+    }
+  }),
+);
+
+router.get(
+  '/jobs',
+  authMiddleware,
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const limit = Math.min(100, Math.max(1, Number((req.query as any)?.limit ?? 20) || 20));
+    const jobs = await listImportJobs(limit);
+    res.json({ jobs: jobs.map((job) => toImportJobDto(job)) });
+  }),
+);
+
+router.get(
+  '/jobs/:id',
+  authMiddleware,
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+    const job = await getImportJob(id);
+    if (!job) {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+    res.json({ job: toImportJobDto(job, { includeErrors: true }) });
+  }),
+);
+
+router.post(
+  '/jobs/:id/cancel',
+  authMiddleware,
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+
+    const result = await cancelImportJob(id);
+    if (result.outcome === 'not_found') {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+    if (result.outcome === 'conflict') {
+      res.status(409).json({ error: 'Cet import est déjà terminé', job: toImportJobDto(result.job) });
+      return;
+    }
+    res.json({ job: toImportJobDto(result.job) });
+  }),
+);
+
+router.get(
+  '/jobs/:id/errors.csv',
+  authMiddleware,
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+    const job = await getImportJob(id);
+    if (!job) {
+      res.status(404).json({ error: 'Import introuvable' });
+      return;
+    }
+
+    const errors = Array.isArray(job.errors) ? job.errors : [];
+    // Audit SANS PII : uniquement les compteurs du job.
+    await audit({
+      entity: 'import_job',
+      entityId: job.id,
+      action: 'export_errors',
+      actorUserId: req.user!.userId,
+      after: { errorCount: job.errorCount, exported: errors.length, truncated: job.errorsTruncated },
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="import-${job.id}-erreurs.csv"`);
+    res.setHeader('X-Import-Errors-Truncated', job.errorsTruncated ? 'true' : 'false');
+    res.status(200).send(buildImportErrorsCsv(errors));
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Batch JSON (admin only) — inchangé, pour les imports scriptés pré-nettoyés.
+// ---------------------------------------------------------------------------
 // Accepts up to 500 contacts per request; each request counts once for rate limiting.
 const batchContactSchema = z.object({
   businessName: z.string().min(1).max(200),
@@ -166,11 +400,13 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
         }
         const c = parsed.data;
         try {
-          await tx.insert(contacts).values({
+          const inserted = await tx.insert(contacts).values({
             businessName: c.businessName.trim(),
             contactName: c.contactName?.trim() || null,
-            phone: c.phone?.trim() || null,
-            email: c.email?.trim() || null,
+            // F0.3 : normalisation identique à l'import Excel, pour que
+            // l'index unique sur les chiffres / lower(trim(email)) morde.
+            phone: normalizePhone(c.phone),
+            email: normalizeEmail(c.email),
             activity: c.activity?.trim() || null,
             city: c.city?.trim() || null,
             googleRating: c.googleRating ?? null,
@@ -186,7 +422,11 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
             detailUrl: c.detailUrl?.trim() || null,
             notes: c.notes?.trim() || null,
             assignedTo: assignee,
-          });
+          }).onConflictDoNothing().returning({ id: contacts.id });
+          if (inserted.length === 0) {
+            skipped++;
+            continue;
+          }
           imported++;
         } catch {
           skipped++;

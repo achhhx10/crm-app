@@ -1,0 +1,73 @@
+import { NextFunction, Response } from 'express';
+import { authMiddleware, type AuthRequest } from './auth.js';
+
+/**
+ * PROTECTION GLOBALE DE /api — F0.2
+ *
+ * Objectif : une route AJOUTÉE DEMAIN est protégée par défaut. L'ancien modèle
+ * reposait sur le fait que chaque routeur pense à poser `authMiddleware` ;
+ * oublier cet appel rendait la route publique, en silence, sans qu'aucun test
+ * ne le voie. Ici le refus est le comportement par défaut et l'exception doit
+ * être écrite explicitement dans PUBLIC_API_PATHS.
+ *
+ * EXCEPTIONS (liste fermée, justifiée) :
+ *   - GET  /api/health        : sonde de plateforme, ne lit aucune donnée ;
+ *   - GET  /api/health/live   : liveness — uniquement `process` (uptime/version) ;
+ *   - GET  /api/health/ready  : readiness — `SELECT 1` et états internes, aucune
+ *                               donnée métier (voir routes/health.ts) ;
+ *   - POST /api/auth/login    : c'est l'entrée du système d'authentification ;
+ *   - GET  /api/q/:token      : devis public, le jeton EST le secret (lien
+ *                              envoyé au client final) ;
+ *   - GET  /api/stream        : SSE authentifié par un jeton court dédié
+ *                              (`?t=`, purpose=stream), pas par un Bearer —
+ *                              EventSource ne sait pas envoyer d'en-tête.
+ *
+ * `/api/auth/refresh` n'est PAS public : il exige déjà un Bearer valide.
+ * `/api/dev/*` n'est pas public non plus (double contrôle jeton + admin).
+ */
+const PUBLIC_EXACT_PATHS = new Set([
+  '/api/health',
+  // Les deux sondes exposent des compteurs d'exploitation, jamais de données.
+  // Elles sont montées AVANT `globalApiAuth` dans server/index.ts ; cette liste
+  // reste la seconde barrière si l'ordre de montage évolue un jour.
+  '/api/health/live',
+  '/api/health/ready',
+  '/api/auth/login',
+  '/api/stream',
+]);
+
+/** Le jeton de devis est un secret d'URL : un seul segment, pas de sous-chemin. */
+const PUBLIC_QUOTE_PATH = /^\/api\/q\/[^/]+\/?$/;
+
+/** Chemin sans query string ni slash final (sauf racine). */
+export function normalizeApiPath(originalUrl: string): string {
+  const withoutQuery = originalUrl.split('?')[0] ?? '';
+  if (withoutQuery.length > 1 && withoutQuery.endsWith('/')) {
+    return withoutQuery.replace(/\/+$/, '');
+  }
+  return withoutQuery;
+}
+
+export function isPublicApiPath(originalUrl: string): boolean {
+  const path = normalizeApiPath(originalUrl);
+  return PUBLIC_EXACT_PATHS.has(path) || PUBLIC_QUOTE_PATH.test(path);
+}
+
+/**
+ * Middleware à monter avec `app.use('/api', globalApiAuth)` AVANT tous les
+ * routeurs. `originalUrl` est utilisé (et non `req.path`) pour ne pas dépendre
+ * du point de montage.
+ */
+export function globalApiAuth(req: AuthRequest, res: Response, next: NextFunction): void {
+  // Les pré-vols CORS sont répondus par `cors()` en amont ; ce garde-fou évite
+  // qu'un ordre de montage différent transforme un OPTIONS en 401.
+  if (req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+  if (isPublicApiPath(req.originalUrl || req.url || '')) {
+    next();
+    return;
+  }
+  authMiddleware(req, res, next);
+}

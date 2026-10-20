@@ -2,6 +2,7 @@ import React from 'react';
 import { Badge, BadgeVariant } from './badge';
 import { cn } from '../../lib/utils';
 import { CALL_RESULTS, STAGES } from '../../lib/utils';
+import { normalizeRole, roleLabel } from '../../lib/permissions';
 import { Shield, User, Ban } from 'lucide-react';
 
 const CALL_RESULT_VARIANTS: Record<string, BadgeVariant> = {
@@ -87,16 +88,20 @@ export function DncBadge({
 }
 
 export function RoleBadge({ role, className = '' }: { role: string | null | undefined; className?: string }) {
-  return role === 'admin' ? (
+  // `roleLabel` normalise déjà l'alias historique `demarcheur` : un compte
+  // hérité s'affiche « Agent », jamais avec l'ancien libellé.
+  const label = roleLabel(role);
+
+  return normalizeRole(role) === 'admin' ? (
     <Badge className={className}>
       <span className='flex items-center gap-1'>
-        <Shield className='h-3 w-3' /> Admin
+        <Shield className='h-3 w-3' /> {label}
       </span>
     </Badge>
   ) : (
     <Badge variant='secondary' className={className}>
       <span className='flex items-center gap-1'>
-        <User className='h-3 w-3' /> Démarcheur
+        <User className='h-3 w-3' /> {label}
       </span>
     </Badge>
   );

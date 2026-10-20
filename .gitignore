@@ -13,3 +13,4 @@ backups/
 .demo-seed.json
 .shots/
 shot.mjs
+.hive/

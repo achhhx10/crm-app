@@ -21,23 +21,72 @@ import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
 import qualityRoutes from './routes/quality.js';
 import fieldRoutes from './routes/field.js';
+import queueRoutes from './routes/queue.js';
+import chatRoutes from './routes/chat.js';
+import conversionRoutes from './routes/conversion.js';
+import coachingRoutes from './routes/coaching.js';
+import complianceRoutes from './routes/compliance.js';
+import healthRoutes from './routes/health.js';
+import observabilityRoutes from './routes/observability.js';
+import { startQueueWorker, stopQueueWorker } from './workers/index.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
 import { initEventBus, stopEventBus } from './utils/events.js';
 import { globalLimiter, loginLimiter } from './middleware/rateLimit.js';
+import { globalApiAuth } from './middleware/globalAuth.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const app = express();
 const PORT = process.env.PORT || 3001;
 
-// Trust the platform reverse proxy (Railway) so req.ip / rate limits are correct.
-app.set('trust proxy', 1);
+/**
+ * Construit l'application Express.
+ *
+ * Exportée (F0.2) pour que les tests d'accès montent l'application RÉELLE avec
+ * une base PGlite, sans ouvrir de port. `start()` reste séparé et n'est pas
+ * exécuté sous NODE_ENV=test.
+ */
+export function createApp(): express.Express {
+  const app = express();
 
-// Security headers
-app.use(helmet({
-  contentSecurityPolicy: false,
-  crossOriginEmbedderPolicy: false,
-}));
+  // Origines autorisées (CORS et CSP). Calculées avant Helmet : la CSP doit
+  // connaître les mêmes origines que le CORS, sinon un front séparé reçoit une
+  // politique qui bloque ses propres appels.
+  const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(s => s.trim());
+
+  // Trust the platform reverse proxy (Railway) so req.ip / rate limits are correct.
+  app.set('trust proxy', 1);
+
+  // Security headers — F0.2 : la CSP était explicitement désactivée. Elle est
+  // maintenant active. `dist/` est servi par cette même app : la politique vaut
+  // donc aussi pour l'interface, pas seulement pour les réponses JSON.
+  //   - script-src 'self' : aucun script inline/eval (build Vite = fichiers) ;
+  //   - style-src 'unsafe-inline' : React pose des styles inline (barres de
+  //     progression, thèmes) et Tailwind en produit ; sans cette autorisation
+  //     l'UI casse silencieusement ;
+  //   - connect-src : l'origine de l'API (same-origin) + les origines CORS
+  //     autorisées pour les déploiements front séparés (Vercel → Railway) ;
+  //   - upgrade-insecure-requests est désactivé : il transformerait les appels
+  //     http://localhost en https:// en développement local, sans TLS.
+  const cspConnect = ["'self'", ...allowedOrigins];
+  app.use(helmet({
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        fontSrc: ["'self'", 'data:'],
+        connectSrc: cspConnect,
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"],
+        upgradeInsecureRequests: null,
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+  }));
 
 // Logging
 //
@@ -101,7 +150,6 @@ app.use(morgan(
 // exposedHeaders ne dit rien de ce qu'une origine a le droit de demander : un
 // en-tête exposé rend simplement visible au JavaScript un en-tête déjà envoyé.
 // Rien n'est élargi ici, aucune protection n'est retirée.
-const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(s => s.trim());
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || allowedOrigins.includes(origin)) {
@@ -116,29 +164,39 @@ app.use(cors({
   // exports (opt-out, audit, prospects) — il retombe alors sur un nom forgé
   // localement. Ces exports sont des preuves de conformité RGPD : le nom de
   // fichier doit venir du serveur.
-  exposedHeaders: ['Content-Disposition'],
+  // X-Import-Errors-Truncated : l'UI d'import (P4.1) signale que le rapport
+  // d'erreurs CSV a été coupé à 100 lignes, sans relire tout le job.
+  exposedHeaders: ['Content-Disposition', 'X-Import-Errors-Truncated'],
 }));
 
 // Rate limiting — quotas, clés et messages sont définis dans
-// middleware/rateLimit.ts (UN seul endroit à ajuster). Migration sans changement :
+// middleware/rateLimit.ts (UN seul endroit à ajuster) :
 //   - globalLimiter : 300 / 15 min / IP, sur toutes les routes ;
 //   - loginLimiter  : 20 / 15 min, clé IP + email en minuscules.
-// L'ORDRE D'APPLICATION est inchangé et VOLONTAIRE, il est_NE PAS_ de le
-// bouger : les deux limiteurs passent avant `express.json()`, donc après
-// `app.set('trust proxy', 1)` — sans lui `req.ip` vaut l'adresse du proxy et
-// toutes les clés s'effondrent sur une seule IP. Et `loginLimiter` doit voir
-// le CORPS de la requête : sa clé contient l'email, il est donc monté avant
-// le parseur JSON (après, `req.body` serait vide et la clé se réduirait à l'IP,
-// verrouillant tout un bureau sur 20 tentatives).
+// ORDRE : `globalLimiter` passe avant le parseur JSON (aucune clé de corps),
+// puis `express.json()` alimente `loginLimiter` — sa clé contient l'email, donc
+// le limiteur DOIT être monté APRÈS le parseur. L'ancien ordre montait le
+// limiteur avant le parseur : `req.body` était vide et la clé se réduisait à
+// l'IP, verrouillant tout un bureau après 20 tentatives. F0.2 corrige cet
+// ordre sans changer les quotas.
 app.use(globalLimiter);
+app.use(express.json({ limit: '1mb' }));
 app.use('/api/auth/login', loginLimiter);
 
-app.use(express.json({ limit: '1mb' }));
+// Health check (routes publiques par construction).
+// `/api/health` garde son contrat historique ; `/api/health/live` et
+// `/api/health/ready` ajoutent liveness/readiness sans donnée métier.
+// Monté AVANT `globalApiAuth` : les sondes de plateforme ne peuvent pas
+// dépendre d'un jeton, et une base en échec ne doit pas transformer la
+// liveness en 401.
+app.use('/api', healthRoutes);
 
-// Health check (before auth middleware)
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', uptime: Math.floor(process.uptime()), version: '1.1.1' });
-});
+// F0.2 — protection GLOBALE de /api, AVANT tous les routeurs.
+// Comportement par défaut : refus 401 sans jeton. Les seules exceptions sont
+// listées et justifiées dans middleware/globalAuth.ts (health, login, devis
+// public /api/q/:token, SSE /api/stream). Une route ajoutée demain est donc
+// protégée sans qu'on ait à y penser — l'oubli devient impossible.
+app.use('/api', globalApiAuth);
 
 // API routes
 app.use('/api/auth', authRoutes);
@@ -158,6 +216,10 @@ app.use('/api/import', importRoutes);
 app.use('/api', streamRoutes);
 // Poste de commandement admin (équipe live, alertes).
 app.use('/api', adminRoutes);
+// Cockpit d'observabilité admin (santé DB/bus/workers/file/imports/SSE).
+// La route porte elle-même `authMiddleware + requireAdmin` : le montage après
+// `globalApiAuth` est une seconde barrière, pas la seule.
+app.use('/api', observabilityRoutes);
 // Espace du rep : « Ma journée », présence, rendez-vous, objectif.
 app.use('/api/me', meRoutes);
 // Boucle de communication : demandes, briefs, notifications, digest.
@@ -169,6 +231,23 @@ app.use('/api', fieldRoutes);
 // Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
 // chemins /api/contacts/:id/... cohérents avec le reste.
 app.use('/api', contactExtrasRoutes);
+// File de travail serveur (P1.1) : campagnes, claims atomiques, quotas.
+// Les agents tirent leurs fiches via /api/queue/next ; un admin gère les
+// campagnes sous /api/queue/campaigns. Aucun état de file côté client.
+app.use('/api/queue', queueRoutes);
+// Chat interne (P2.1) : canaux, messages, mentions, curseurs de lecture.
+app.use('/api/chat', chatRoutes);
+// Conversion par campagne (P3.1) : admin uniquement. Les objectifs personnels
+// restent sur /api/me/target — aucune donnée financière globale côté agent.
+app.use('/api/admin/conversion', conversionRoutes);
+// Coaching 1.0 (P3.3) : revues d'appels. `/calls` et les écritures sont
+// admin ; un agent ne reçoit que SES revues publiées (filtre appliqué dans le
+// service, pas dans le routeur).
+app.use('/api/coaching', coachingRoutes);
+// Conformité par prospect (RGPD) : export JSON et anonymisation irréversible.
+// Admin uniquement, posé par le routeur lui-même. `optouts.csv` reste dans
+// qualityRoutes (`/api/admin/compliance/optouts.csv`), non revendiqué ici.
+app.use('/api/admin/compliance', complianceRoutes);
 
 // JSON 404 for unknown API routes — DOIT rester ici, c'est-à-dire APRÈS le
 // montage de TOUS les routeurs ci-dessus et AVANT le repli SPA `app.get('*')`.
@@ -231,6 +310,16 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
   res.status(500).json({ error: 'Erreur serveur interne' });
 });
 
+  return app;
+}
+
+/**
+ * Application partagée : le serveur la démarre, les tests d'intégration
+ * l'importent directement (avec une base PGlite mockée) sans ouvrir de port.
+ */
+export const app = createApp();
+export default app;
+
 // Process guards: exit so the platform restarts from a clean state.
 process.on('uncaughtException', (err) => {
   console.error('Uncaught Exception:', err);
@@ -270,8 +359,20 @@ async function start() {
   }, 60_000);
   worker.unref?.();
 
+  // Worker de file (P1.1) : expires les claims toutes les 60 s pour qu'une
+  // fiche abandonnée (téléphone fermé, agent parti) redevienne disponible.
+  // Encapsulé dans le module worker : un échec de balayage est loggé et ne
+  // peut pas tomber l'API.
+  startQueueWorker({
+    logger: (message, detail) => {
+      if (detail === undefined) console.log(message);
+      else console.error(message, detail);
+    },
+  });
+
   const shutdown = async () => {
     console.log('Shutting down...');
+    stopQueueWorker();
     server.close(async () => {
       // Le bus événementiel s'arrête AVANT `pool.end()` : son client LISTEN est
       // une connexion pg DÉDIÉE (hors pool applicatif), donc `pool.end()` ne la
@@ -310,7 +411,11 @@ async function start() {
   })();
 }
 
-start().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+// NODE_ENV=test : Vitest importe l'application pour l'exercer avec PGlite.
+// Aucun port n'est ouvert et aucun worker de fond ne démarre.
+if (process.env.NODE_ENV !== 'test') {
+  start().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

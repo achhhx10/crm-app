@@ -1,11 +1,13 @@
 import { Router, Response } from 'express';
+import crypto from 'node:crypto';
 import { db } from '../db/index.js';
-import { users, contacts, auditLog, contactNotes } from '../db/schema.js';
-import { eq, and, ne, isNull, isNotNull, count } from 'drizzle-orm';
+import { users, contacts, auditLog, contactNotes, teams, teamMembers } from '../db/schema.js';
+import { eq, and, ne, isNull, isNotNull, count, sql } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
-import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
-import { streamTokenLimiter } from '../middleware/rateLimit.js';
+import { authMiddleware, requireRole, requireAdmin, AuthRequest } from '../middleware/auth.js';
+import { normalizeRole } from '../middleware/policy.js';
+import { streamTokenLimiter, refreshLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import { audit } from '../utils/audit.js';
 
@@ -122,8 +124,9 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
-    const validRoles = ['admin', 'demarcheur'];
-    const userRole = validRoles.includes(role) ? role : 'demarcheur';
+    // F0.2 — rôles canoniques admin/agent. `demarcheur` reste accepté en entrée
+    // pour le front actuel (F0.4 le renommera), mais il est stocké `agent`.
+    const userRole = role === 'admin' ? 'admin' : 'agent';
 
     const hashedPassword = await hashPassword(password);
     const [user] = await db.insert(users).values({
@@ -171,15 +174,20 @@ router.post('/login', async (req, res) => {
       return;
     }
 
+    const role = normalizeRole(user.role);
     const token = generateToken({
       userId: user.id,
       email: user.email,
-      role: user.role || 'demarcheur',
-    });
+      role,
+      ver: user.tokenVersion,
+    } as any);
 
     res.json({
       token,
-      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      // `role` est canonique (admin/agent). Les clients historiques qui
+      // comparaient à 'demarcheur' ne le faisaient pas pour les décisions
+      // d'accès (le front ne teste que 'admin') ; F0.4 aligne les libellés.
+      user: { id: user.id, name: user.name, email: user.email, role, teamId: user.teamId ?? null },
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -226,7 +234,13 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Utilisateur non trouvé' });
       return;
     }
-    res.json({ id: user.id, name: user.name, email: user.email, role: user.role });
+    res.json({
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: normalizeRole(user.role),
+      teamId: user.teamId ?? null,
+    });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
@@ -250,7 +264,8 @@ router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => 
     // Un GROUP BY ne peut pas se tromper de portée.
     const [allUsers, portefeuilles] = await Promise.all([
       db.select({
-        id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+        id: users.id, name: users.name, email: users.email, role: users.role,
+        teamId: users.teamId, disabledAt: users.disabledAt,
       }).from(users),
       db.select({ userId: contacts.assignedTo, n: count() })
         .from(contacts)
@@ -261,7 +276,11 @@ router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => 
     const parUtilisateur = new Map(
       portefeuilles.map((r) => [Number(r.userId), Number(r.n)]),
     );
-    res.json(allUsers.map((u) => ({ ...u, prospectsActifs: parUtilisateur.get(u.id) ?? 0 })));
+    res.json(allUsers.map((u) => ({
+      ...u,
+      role: normalizeRole(u.role),
+      prospectsActifs: parUtilisateur.get(u.id) ?? 0,
+    })));
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
@@ -283,6 +302,7 @@ router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
 
     const { name, currentPassword, newPassword } = req.body ?? {};
     const patch: Partial<typeof users.$inferInsert> = {};
+    let passwordChanged = false;
 
     if (name !== undefined) {
       const trimmed = String(name).trim();
@@ -303,6 +323,12 @@ router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
         return;
       }
       patch.password = await hashPassword(newPassword);
+      // F0.2 — toutes les sessions du compte sont révoquées, y compris celle
+      // qui vient de faire la demande. Un jeton neuf, émis plus bas avec la
+      // nouvelle version, garde le poste courant connecté : l'utilisateur ne
+      // se retrouve pas dehors après avoir changé son propre mot de passe.
+      patch.tokenVersion = sql`${users.tokenVersion} + 1` as any;
+      passwordChanged = true;
     }
 
     if (Object.keys(patch).length === 0) {
@@ -311,8 +337,27 @@ router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
     }
 
     const [updated] = await db.update(users).set(patch).where(eq(users.id, me.id))
-      .returning({ id: users.id, name: users.name, email: users.email, role: users.role });
-    res.json(updated);
+      .returning({
+        id: users.id, name: users.name, email: users.email, role: users.role,
+        teamId: users.teamId, tokenVersion: users.tokenVersion,
+      });
+
+    const payload: Record<string, unknown> = {
+      id: updated.id,
+      name: updated.name,
+      email: updated.email,
+      role: normalizeRole(updated.role),
+      teamId: updated.teamId ?? null,
+    };
+    if (passwordChanged) {
+      payload.token = generateToken({
+        userId: updated.id,
+        email: updated.email,
+        role: normalizeRole(updated.role),
+        ver: updated.tokenVersion,
+      } as any);
+    }
+    res.json(payload);
   } catch (error) {
     console.error('Update me error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -381,7 +426,14 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
       return { lastAdmin: true as const, rows: [] };
     }
     const rows = await tx.update(users)
-      .set({ disabledAt: new Date(), disabledBy: actorId })
+      .set({
+        disabledAt: new Date(),
+        disabledBy: actorId,
+        // F0.2 — révocation durable : sans ce compteur, réactiver le compte
+        // rendrait valides les jetons émis avant la coupure (`disabled_at <=
+        // iat`). L'incrément les invalide même après réactivation.
+        tokenVersion: sql`${users.tokenVersion} + 1` as any,
+      })
       // Le `isNull` ferme la course entre deux désactivations concurrentes du
       // MÊME utilisateur : la seconde ne réécrit pas l'horloge de révocation.
       .where(and(eq(users.id, id), isNull(users.disabledAt)))
@@ -693,7 +745,7 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
-    const { name, email, role, password } = req.body ?? {};
+    const { name, email, role, password, teamId } = req.body ?? {};
     const patch: Partial<typeof users.$inferInsert> = {};
     // Retrograder un admin pose les mêmes contraintes qu'en désactiver un : on
     // le signale ici, on l'applique sous verrou dans la transaction finale.
@@ -723,13 +775,34 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       patch.email = normalized;
     }
 
+    if (teamId !== undefined) {
+      if (teamId === null) {
+        patch.teamId = null;
+      } else {
+        const wanted = Number(teamId);
+        if (!Number.isInteger(wanted) || wanted <= 0) {
+          res.status(400).json({ error: 'Équipe invalide' });
+          return;
+        }
+        const team = (await db.select({ id: teams.id }).from(teams).where(eq(teams.id, wanted)))[0];
+        if (!team) {
+          res.status(400).json({ error: 'Équipe inconnue' });
+          return;
+        }
+        patch.teamId = wanted;
+      }
+    }
+
     if (role !== undefined) {
-      if (!['admin', 'demarcheur'].includes(role)) {
+      // F0.2 — canonique admin/agent ; « demarcheur » reste un alias d'entrée
+      // pour le front actuel, il n'est jamais réécrit en base.
+      const normalizedRole = role === 'admin' ? 'admin' : role === 'agent' || role === 'demarcheur' ? 'agent' : null;
+      if (!normalizedRole) {
         res.status(400).json({ error: 'Rôle invalide' });
         return;
       }
       // Locking yourself out of your own role would leave nobody able to manage users.
-      if (id === req.user!.userId && role !== target.role) {
+      if (id === req.user!.userId && normalizedRole !== target.role) {
         res.status(400).json({ error: 'Vous ne pouvez pas modifier votre propre rôle' });
         return;
       }
@@ -737,14 +810,14 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       // dire « administrateur en service » : un admin désactivé ne peut plus se
       // connecter ni rien piloter, et le décompte doit donc porter sur les
       // admins ACTIFS (cf. lockActiveAdminCount).
-      if (target.role === 'admin' && role !== 'admin') {
+      if (target.role === 'admin' && normalizedRole !== 'admin') {
         // Le verrou « dernier administrateur » se pose plus bas, DANS la
         // transaction qui applique la rétrogradation, pour partager exactement
         // le même garde-fou que la désactivation (et le même verrou de lignes).
         // Le message d'erreur est émis si aucune ligne n'est écrite.
         lastAdminGuard = true;
       }
-      patch.role = role;
+      patch.role = normalizedRole;
     }
 
     if (password !== undefined && password !== '') {
@@ -768,7 +841,9 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
     const rows = await db.transaction(async (tx) => {
       if (lastAdminGuard && (await lockActiveAdminCount(tx)) <= 1) return [];
       return tx.update(users).set(patch).where(eq(users.id, id))
-        .returning({ id: users.id, name: users.name, email: users.email, role: users.role });
+        .returning({
+          id: users.id, name: users.name, email: users.email, role: users.role, teamId: users.teamId,
+        });
     });
     const [updated] = rows;
 
@@ -784,7 +859,326 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
   }
 });
 
-router.post('/refresh', authMiddleware, async (req: AuthRequest, res: Response) => {
+// ---------------------------------------------------------------------------
+// F0.2 — ÉQUIPES (admin uniquement)
+//
+// Le modèle est volontairement minimal : une équipe a un nom, des membres et un
+// rôle DANS l'équipe (`admin`/`agent`). `users.team_id` reste l'appartenance
+// principale, utilisée par la couche de politiques ; `team_members` garde la
+// liste complète. Toutes ces routes sont admin-only : un agent ne peut ni
+// créer, ni renommer, ni supprimer une équipe, ni s'y ajouter lui-même.
+// ---------------------------------------------------------------------------
+
+router.get('/teams', authMiddleware, requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const [allTeams, members] = await Promise.all([
+      db.select({ id: teams.id, name: teams.name, createdAt: teams.createdAt, updatedAt: teams.updatedAt })
+        .from(teams).orderBy(teams.id),
+      db.select({
+        teamId: teamMembers.teamId,
+        userId: teamMembers.userId,
+        roleInTeam: teamMembers.roleInTeam,
+        name: users.name,
+        email: users.email,
+      })
+        .from(teamMembers)
+        .leftJoin(users, eq(users.id, teamMembers.userId)),
+    ]);
+
+    res.json(allTeams.map((team) => ({
+      ...team,
+      members: members.filter((member) => member.teamId === team.id),
+    })));
+  } catch (error) {
+    console.error('List teams error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/teams', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const name = String((req.body ?? {}).name ?? '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Le nom de l’équipe est requis' });
+      return;
+    }
+    const [team] = await db.insert(teams).values({ name }).returning();
+    await audit({
+      entity: 'teams', entityId: team.id, action: 'create',
+      actorUserId: req.user!.userId, after: team,
+    });
+    res.status(201).json(team);
+  } catch (error: any) {
+    if (error?.code === '23505') {
+      res.status(400).json({ error: 'Une équipe porte déjà ce nom' });
+      return;
+    }
+    console.error('Create team error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.put('/teams/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    const name = String((req.body ?? {}).name ?? '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Le nom de l’équipe est requis' });
+      return;
+    }
+    const [team] = await db.update(teams)
+      .set({ name, updatedAt: new Date() })
+      .where(eq(teams.id, id))
+      .returning();
+    if (!team) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    await audit({
+      entity: 'teams', entityId: id, action: 'update',
+      actorUserId: req.user!.userId, after: team,
+    });
+    res.json(team);
+  } catch (error: any) {
+    if (error?.code === '23505') {
+      res.status(400).json({ error: 'Une équipe porte déjà ce nom' });
+      return;
+    }
+    console.error('Update team error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/teams/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    const [removed] = await db.delete(teams).where(eq(teams.id, id)).returning();
+    if (!removed) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    await audit({
+      entity: 'teams', entityId: id, action: 'delete',
+      actorUserId: req.user!.userId, before: removed,
+    });
+    res.json({ success: true, deletedId: id });
+  } catch (error) {
+    console.error('Delete team error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/teams/:id/members', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const teamId = parseId(req.params.id);
+    if (teamId === null) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    const [team] = await db.select({ id: teams.id }).from(teams).where(eq(teams.id, teamId));
+    if (!team) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+
+    const userId = Number((req.body ?? {}).userId);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      res.status(400).json({ error: 'Utilisateur invalide' });
+      return;
+    }
+    const [user] = await db.select({ id: users.id, teamId: users.teamId }).from(users).where(eq(users.id, userId));
+    if (!user) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    const requestedRole = String((req.body ?? {}).roleInTeam ?? 'agent');
+    if (!['admin', 'agent'].includes(requestedRole)) {
+      res.status(400).json({ error: 'Rôle d’équipe invalide' });
+      return;
+    }
+
+    const [member] = await db.insert(teamMembers)
+      .values({ teamId, userId, roleInTeam: requestedRole })
+      .onConflictDoUpdate({
+        target: [teamMembers.teamId, teamMembers.userId],
+        set: { roleInTeam: requestedRole },
+      })
+      .returning();
+
+    // Première équipe = équipe principale ; on ne réécrit pas une appartenance
+    // principale déjà choisie (un utilisateur peut être membre de plusieurs
+    // équipes, `users.team_id` ne désigne que la principale).
+    if (user.teamId === null || user.teamId === undefined) {
+      await db.update(users).set({ teamId }).where(eq(users.id, userId));
+    }
+
+    await audit({
+      entity: 'team_members', entityId: teamId, action: 'add_member',
+      actorUserId: req.user!.userId, after: { teamId, userId, roleInTeam: requestedRole },
+    });
+
+    res.status(201).json(member);
+  } catch (error) {
+    console.error('Add team member error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/teams/:id/members/:userId', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const teamId = parseId(req.params.id);
+    const userId = parseId(req.params.userId);
+    if (teamId === null || userId === null) {
+      res.status(404).json({ error: 'Membre non trouvé' });
+      return;
+    }
+
+    const [removed] = await db.delete(teamMembers)
+      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+      .returning();
+    if (!removed) {
+      res.status(404).json({ error: 'Membre non trouvé' });
+      return;
+    }
+
+    // Si c'était l'équipe principale, la personne redevient non affectée.
+    await db.update(users)
+      .set({ teamId: null })
+      .where(and(eq(users.id, userId), eq(users.teamId, teamId)));
+
+    await audit({
+      entity: 'team_members', entityId: teamId, action: 'remove_member',
+      actorUserId: req.user!.userId, before: { teamId, userId },
+    });
+
+    res.json({ success: true, teamId, userId });
+  } catch (error) {
+    console.error('Remove team member error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * F0.2 — RÉINITIALISATION ADMIN D'UN MOT DE PASSE.
+ *
+ * Deux modes :
+ *   - `{ password }` fourni : l'admin choisit le mot de passe (≥ 8 caractères) ;
+ *   - corps vide : le serveur génère un mot de passe temporaire aléatoire et le
+ *     renvoie UNE SEULE FOIS. Il n'est jamais journalisé ni stocké en clair.
+ *
+ * Dans les deux cas `token_version` est incrémenté : toutes les sessions du
+ * compte tombent immédiatement. C'est le pendant « mot de passe oublié » de la
+ * désactivation — sans lui, un mot de passe changé côté admin laisserait
+ * l'ancien titulaire connecté jusqu'à 7 jours.
+ */
+router.post('/users/:id/reset-password', authMiddleware, requireAdmin, passwordResetLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    const target = (await db.select({
+      id: users.id, name: users.name, email: users.email, disabledAt: users.disabledAt,
+    }).from(users).where(eq(users.id, id)))[0];
+    if (!target) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    const provided = (req.body ?? {}).password;
+    let temporaryPassword: string | undefined;
+    if (provided !== undefined && provided !== '') {
+      if (typeof provided !== 'string' || provided.length < 8) {
+        res.status(400).json({ error: 'Le mot de passe doit contenir au moins 8 caractères' });
+        return;
+      }
+    } else {
+      // 12 octets → 16 caractères base64url, sans caractère ambigu à recopier.
+      temporaryPassword = crypto.randomBytes(12).toString('base64url');
+    }
+
+    const password = provided ?? temporaryPassword!;
+    await db.update(users)
+      .set({
+        password: await hashPassword(password),
+        tokenVersion: sql`${users.tokenVersion} + 1` as any,
+      })
+      .where(eq(users.id, id));
+
+    await audit({
+      entity: 'users',
+      entityId: id,
+      action: 'reset_password',
+      actorUserId: req.user!.userId,
+      before: { id: target.id, email: target.email },
+      after: { id: target.id, email: target.email, sessionsRevoked: true },
+    });
+
+    res.json({
+      success: true,
+      userId: id,
+      email: target.email,
+      ...(temporaryPassword ? { temporaryPassword } : {}),
+    });
+  } catch (error) {
+    console.error('Reset password error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * F0.2 — RÉVOCATION EXPLICITE DES SESSIONS.
+ *
+ * Incrémente `token_version` sans toucher au mot de passe : le titulaire peut
+ * se reconnecter avec le même secret, mais tous les jetons déjà émis (poste
+ * perdu, téléphone volé, session partagée) cessent immédiatement de valoir.
+ */
+router.post('/users/:id/revoke-sessions', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    const target = (await db.select({ id: users.id, email: users.email }).from(users)
+      .where(eq(users.id, id)))[0];
+    if (!target) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    await db.update(users)
+      .set({ tokenVersion: sql`${users.tokenVersion} + 1` as any })
+      .where(eq(users.id, id));
+
+    await audit({
+      entity: 'users',
+      entityId: id,
+      action: 'revoke_sessions',
+      actorUserId: req.user!.userId,
+      after: { id: target.id, email: target.email, sessionsRevoked: true },
+    });
+
+    res.json({ success: true, userId: id, sessionsRevoked: true });
+  } catch (error) {
+    console.error('Revoke sessions error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/refresh', authMiddleware, refreshLimiter, async (req: AuthRequest, res: Response) => {
   try {
     // Re-check the user still exists (a deleted user must not be able to refresh).
     //
@@ -795,7 +1189,8 @@ router.post('/refresh', authMiddleware, async (req: AuthRequest, res: Response) 
     // aussi cette route (src/components/SessionWarning.tsx) ; les deux
     // tombent sur ce 401 et purgent la session.
     const user = (await db.select({
-      id: users.id, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      id: users.id, email: users.email, role: users.role,
+      disabledAt: users.disabledAt, tokenVersion: users.tokenVersion,
     }).from(users).where(eq(users.id, req.user!.userId)))[0];
     if (!user) {
       res.status(401).json({ error: 'Utilisateur non trouvé' });
@@ -805,12 +1200,14 @@ router.post('/refresh', authMiddleware, async (req: AuthRequest, res: Response) 
       res.status(401).json({ error: ACCOUNT_DISABLED_ERROR });
       return;
     }
+    const role = normalizeRole(user.role);
     const newToken = generateToken({
       userId: user.id,
       email: user.email,
-      role: user.role || 'demarcheur',
-    });
-    res.json({ token: newToken, user: { id: user.id, email: user.email, role: user.role } });
+      role,
+      ver: user.tokenVersion,
+    } as any);
+    res.json({ token: newToken, user: { id: user.id, email: user.email, role } });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }

@@ -1,0 +1,409 @@
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as schema from '../../server/db/schema/index.js';
+import { runMigrations } from '../../server/db/migrations/runner.js';
+import { hashPassword } from '../../server/utils/password.js';
+
+/**
+ * P1.3 — parcours serveur du POSTE D'APPEL AGENT.
+ *
+ * Le harnais E2E du projet exerce l'application Express réelle contre PGlite
+ * (pas de navigateur). Ce fichier fige donc exactement la suite d'appels que
+ * l'écran `src/pages/phoning/AgentWorkspacePage.tsx` déclenche :
+ *
+ *   queue/next (claim atomique) → sessions/start → connect → end
+ *   → queue suivante + KPI personnels.
+ *
+ * Il couvre aussi les états que l'interface doit savoir rendre : 204 (file
+ * vide), 401 (non authentifié), 403 (admin hors file agent) et projection
+ * agent sans champ interdit.
+ */
+const state = vi.hoisted(() => ({ db: undefined as any }));
+
+vi.mock('../../server/db/index.js', () => {
+  const lazyDb: any = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        const real = state.db;
+        if (!real) throw new Error('test database not initialised');
+        const value = (real as any)[prop];
+        return typeof value === 'function' ? value.bind(real) : value;
+      },
+    },
+  );
+  return {
+    db: lazyDb,
+    dbReady: Promise.resolve(),
+    pool: { end: vi.fn(), on: vi.fn(), query: vi.fn(), connect: vi.fn() },
+    default: lazyDb,
+  };
+});
+
+const PASSWORD = 'agent-workspace-password';
+
+let app: any;
+let pg: PGlite;
+let db: any;
+
+let adminToken = '';
+let agentToken = '';
+let secondAgentToken = '';
+
+let campaignId = 0;
+let contactA = 0;
+let contactB = 0;
+let contactDnc = 0;
+
+let claimedA: any = null;
+let claimedB: any = null;
+let sessionA: any = null;
+let callAId = 0;
+
+const auth = (req: request.Test, token = agentToken) => req.set('Authorization', `Bearer ${token}`);
+
+async function insertUser(name: string, email: string, role: string): Promise<number> {
+  const [row] = await db
+    .insert(schema.users)
+    .values({ name, email, password: await hashPassword(PASSWORD), role })
+    .returning();
+  return row.id as number;
+}
+
+async function insertContact(businessName: string, overrides: Record<string, unknown> = {}): Promise<number> {
+  const [row] = await db
+    .insert(schema.contacts)
+    .values({
+      businessName,
+      city: 'Lausanne',
+      activity: 'menuiserie',
+      source: 'google_maps',
+      googleRating: 4.5,
+      googleReviews: 30,
+      stage: 'identifie',
+      ...overrides,
+    })
+    .returning();
+  return row.id as number;
+}
+
+async function login(email: string): Promise<string> {
+  const res = await request(app).post('/api/auth/login').send({ email, password: PASSWORD });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.token;
+}
+
+beforeAll(async () => {
+  pg = new PGlite();
+  await pg.waitReady;
+  await runMigrations(
+    {
+      query: (sql: string, params?: readonly unknown[]) =>
+        pg.query(sql, params === undefined ? undefined : [...params]) as never,
+      exec: (sql: string) => pg.exec(sql),
+    },
+    { lock: false },
+  );
+
+  db = drizzle(pg, { schema });
+  state.db = db;
+
+  await insertUser('Admin Poste', 'admin-workspace@test.ch', 'admin');
+  await insertUser('Agent Poste', 'agent-workspace@test.ch', 'agent');
+  await insertUser('Agent Deux Poste', 'agent2-workspace@test.ch', 'agent');
+
+  contactA = await insertContact('Menuiserie Poste Alpha', {
+    phone: '+41210000001',
+    notes: 'Demande un rappel en fin de journée.',
+  });
+  contactB = await insertContact('Plomberie Poste Beta', {
+    phone: '+41210000002',
+    city: 'Genève',
+    activity: 'plomberie',
+  });
+  contactDnc = await insertContact('Menuiserie Opt-out', { dnc: 1 });
+
+  const mod: any = await import('../../server/index.js');
+  app = mod.default ?? mod.app;
+
+  adminToken = await login('admin-workspace@test.ch');
+  agentToken = await login('agent-workspace@test.ch');
+  secondAgentToken = await login('agent2-workspace@test.ch');
+});
+
+afterAll(async () => {
+  await pg?.close();
+});
+
+describe('P1.3 poste agent — file et claim', () => {
+  it('refuse une requête non authentifiée (401)', async () => {
+    const res = await request(app).get('/api/queue/next');
+    expect(res.status).toBe(401);
+  });
+
+  it('réserve la file agent aux comptes commerciaux (403 admin)', async () => {
+    const res = await auth(request(app).get('/api/queue/next'), adminToken);
+    expect(res.status).toBe(403);
+  });
+
+  it('prépare une campagne et en file deux prospects éligibles', async () => {
+    const created = await auth(request(app).post('/api/queue/campaigns'), adminToken).send({
+      name: 'Campagne poste agent',
+      priority: 5,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    campaignId = created.body.campaign.id;
+
+    const activated = await auth(
+      request(app).patch(`/api/queue/campaigns/${campaignId}`),
+      adminToken,
+    ).send({ status: 'active' });
+    expect(activated.status).toBe(200);
+
+    const enqueued = await auth(
+      request(app).post(`/api/queue/campaigns/${campaignId}/contacts`),
+      adminToken,
+    ).send({ contactIds: [contactA, contactB, contactDnc] });
+    expect(enqueued.status, JSON.stringify(enqueued.body)).toBe(201);
+
+    // Le prospect DNC est écarté par le service, même s'il est demandé par id.
+    expect(enqueued.body.added).toBe(2);
+  });
+
+  it('tire et claim une fiche, avec la projection agent', async () => {
+    const res = await auth(request(app).get('/api/queue/next'));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.item).toMatchObject({ campaignId, status: 'claimed' });
+    expect(res.body.contact).toBeTruthy();
+    expect(res.body.campaign.id).toBe(campaignId);
+    expect(res.body.claim).toMatchObject({ queueItemId: res.body.item.id, releasedAt: null });
+
+    claimedA = res.body;
+
+    // Le poste n'a besoin que de ces champs. La projection stricte est
+    // vérifiée plus bas sur `/queue/mine` et `/contacts/:id` (P1.5).
+    expect(res.body.contact).toHaveProperty('phone');
+    expect(res.body.contact).toHaveProperty('dnc');
+    expect(res.body.contact).toHaveProperty('stage');
+    expect(res.body.contact).toHaveProperty('notes');
+  });
+
+  it('liste le travail en cours de l’agent', async () => {
+    const res = await auth(request(app).get('/api/queue/mine'));
+    expect(res.status).toBe(200);
+    expect(res.body.claims).toHaveLength(1);
+    expect(res.body.claims[0].item.id).toBe(claimedA.item.id);
+    expect(res.body.claims[0].contact.id).toBe(claimedA.contact.id);
+    expect(res.body.claims[0].contact).not.toHaveProperty('source');
+  });
+
+  it('le second agent prend l’autre fiche, puis la file rend 204', async () => {
+    const second = await auth(request(app).get('/api/queue/next'), secondAgentToken);
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    claimedB = second.body;
+    expect(claimedB.item.id).not.toBe(claimedA.item.id);
+
+    const empty = await auth(request(app).get('/api/queue/next'));
+    expect(empty.status).toBe(204);
+    expect(empty.text).toBe('');
+  });
+
+  it('l’admin peut libérer la fiche du second agent, qui redevient tirable', async () => {
+    const released = await auth(
+      request(app).post(`/api/queue/${claimedB.item.id}/release`),
+      adminToken,
+    );
+    expect(released.status, JSON.stringify(released.body)).toBe(200);
+    expect(released.body.ok).toBe(true);
+
+    const again = await auth(request(app).get('/api/queue/next'));
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.item.id).toBe(claimedB.item.id);
+    claimedB = again.body;
+  });
+});
+
+describe('P1.3 poste agent — session d’appel et compte rendu', () => {
+  it('démarre la session en dialing, de façon idempotente par clientRef', async () => {
+    const clientRef = 'cockpit-e2e-session-a';
+
+    const started = await auth(request(app).post('/api/calls/sessions/start')).send({
+      queueItemId: claimedA.item.id,
+      contactId: claimedA.contact.id,
+      campaignId,
+      clientRef,
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(started.body.session).toMatchObject({
+      state: 'dialing',
+      contactId: claimedA.contact.id,
+      queueItemId: claimedA.item.id,
+      campaignId,
+      clientRef,
+      durationSeconds: null,
+    });
+    expect(started.body.contact).toMatchObject({ id: claimedA.contact.id });
+    sessionA = started.body.session;
+
+    const replay = await auth(request(app).post('/api/calls/sessions/start')).send({
+      queueItemId: claimedA.item.id,
+      clientRef,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body.replayed).toBe(true);
+    expect(replay.body.session.id).toBe(sessionA.id);
+
+    // Sans clientRef, une deuxième session active sur le même prospect est
+    // refusée : le poste ne peut pas double-dialer.
+    const duplicate = await auth(request(app).post('/api/calls/sessions/start')).send({
+      queueItemId: claimedA.item.id,
+    });
+    expect(duplicate.status).toBe(409);
+  });
+
+  it('passe en in_call au décrochage', async () => {
+    const res = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/connect`));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.session.state).toBe('in_call');
+    expect(res.body.session.connectedAt).toBeTruthy();
+    sessionA = res.body.session;
+  });
+
+  it('refuse un compte rendu incomplet sans faire perdre la session', async () => {
+    const noStep = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
+      disposition: 'interesse',
+    });
+    expect(noStep.status).toBe(400);
+    expect(noStep.body.code).toBe('next_step_required');
+
+    const noDate = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
+      disposition: 'a_rappeler',
+      nextStep: 'Rappeler le prospect',
+    });
+    expect(noDate.status).toBe(400);
+    expect(noDate.body.code).toBe('next_step_at_required');
+
+    const stillActive = await auth(request(app).get(`/api/calls/sessions/${sessionA.id}`));
+    expect(stillActive.body.session.state).toBe('in_call');
+  });
+
+  it('enregistre un a_rappeler valide : durée serveur, appel et complétion de file', async () => {
+    const res = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
+      disposition: 'a_rappeler',
+      notes: 'Rappel demandé par le gérant.',
+      nextStep: 'Rappeler le prospect',
+      nextStepAt: '2030-01-15',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.session.state).toBe('ended');
+    expect(res.body.session.disposition).toBe('a_rappeler');
+    expect(typeof res.body.session.durationSeconds).toBe('number');
+    // Le client n'a jamais envoyé de durée : le serveur l'a calculée.
+    expect(res.body.call.duration).toBe(res.body.session.durationSeconds);
+    expect(res.body.call.result).toBe('a_rappeler');
+    expect(res.body.queueCompleted).toBe(true);
+    expect(res.body.replayed).toBe(false);
+    callAId = res.body.call.id;
+
+    const replay = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
+      disposition: 'a_rappeler',
+      nextStep: 'Rappeler le prospect',
+      nextStepAt: '2030-01-15',
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.body.replayed).toBe(true);
+    expect(replay.body.call.id).toBe(callAId);
+  });
+
+  it('termine une seconde session avec interesse + suite, sans date', async () => {
+    const started = await auth(request(app).post('/api/calls/sessions/start')).send({
+      queueItemId: claimedB.item.id,
+      clientRef: 'cockpit-e2e-session-b',
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+
+    await auth(request(app).post(`/api/calls/sessions/${started.body.session.id}/connect`));
+
+    const ended = await auth(
+      request(app).post(`/api/calls/sessions/${started.body.session.id}/end`),
+    ).send({
+      disposition: 'interesse',
+      nextStep: 'Envoyer une proposition commerciale',
+    });
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    expect(ended.body.session.durationSeconds).toBeGreaterThanOrEqual(0);
+    expect(ended.body.queueCompleted).toBe(true);
+  });
+
+  it('ne propose plus aucune fiche après completion (204)', async () => {
+    const res = await auth(request(app).get('/api/queue/next'));
+    expect(res.status).toBe(204);
+  });
+});
+
+describe('P1.3 poste agent — KPI et confidentialité', () => {
+  it('renvoie les KPI personnels attendus pour la période', async () => {
+    const today = await auth(request(app).get('/api/me/kpis?period=today'));
+    expect(today.status, JSON.stringify(today.body)).toBe(200);
+    expect(today.body).toMatchObject({
+      period: 'today',
+      calls: 2,
+      connected: 2,
+      conversations: 2,
+      rdv: 0,
+      deals: 0,
+    });
+    expect(today.body.conversionRate).toBe(0);
+    expect(today.body.avgDurationSeconds).toBeGreaterThanOrEqual(0);
+    expect(typeof today.body.dueFollowUps).toBe('number');
+
+    const week = await auth(request(app).get('/api/me/kpis?period=week'));
+    expect(week.status).toBe(200);
+    expect(week.body.period).toBe('week');
+    expect(week.body.calls).toBe(2);
+
+    const invalid = await auth(request(app).get('/api/me/kpis?period=trimestre'));
+    expect(invalid.status).toBe(400);
+  });
+
+  it('sert aussi les trois périodes en un appel (en-tête du poste)', async () => {
+    const res = await auth(request(app).get('/api/me/summary'));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.kpis.today.period).toBe('today');
+    expect(res.body.kpis.week.period).toBe('week');
+    expect(res.body.kpis.month.period).toBe('month');
+    expect(res.body.kpis.today.calls).toBe(2);
+  });
+
+  it('projette la fiche contact sans les champs réservés à l’admin', async () => {
+    const res = await auth(request(app).get(`/api/contacts/${claimedA.contact.id}`));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      id: claimedA.contact.id,
+      businessName: claimedA.contact.businessName,
+    });
+    expect(res.body).toHaveProperty('phone');
+    expect(res.body).toHaveProperty('dnc');
+    expect(res.body).not.toHaveProperty('source');
+    expect(res.body).not.toHaveProperty('placeId');
+    expect(res.body).not.toHaveProperty('dealValue');
+    expect(res.body).not.toHaveProperty('createdBy');
+  });
+
+  it('renvoie 404 (pas 403) pour la fiche d’un pair', async () => {
+    const res = await auth(
+      request(app).get(`/api/contacts/${claimedA.contact.id}`),
+      secondAgentToken,
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it('refuse à un agent de lire les KPI d’un pair', async () => {
+    const me = await auth(request(app).get('/api/auth/me'));
+    const otherId = me.body.id === 1 ? 2 : 1;
+    const res = await auth(request(app).get(`/api/me/kpis?period=today&userId=${otherId}`));
+    expect(res.status).toBe(403);
+  });
+});

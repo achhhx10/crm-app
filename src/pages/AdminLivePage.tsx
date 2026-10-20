@@ -1,16 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertTriangle, BellRing, CheckCircle2, RefreshCw, Radio, Users, TrendingUp, CalendarClock,
-  MessageCircleQuestion, Megaphone,
+  Activity, AlertTriangle, BellRing, CheckCircle2, RefreshCw, Radio, Users, TrendingUp,
+  MessageCircleQuestion, Megaphone, ChevronDown, ChevronRight,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
 import { Input } from '../components/ui/input';
+import { TeamLiveTable, TeamLiveTotals } from '../components/supervision/TeamLiveTable';
+import { BriefReceiptList } from '../components/collab/BriefBanner';
 import { useLiveEvents } from '../hooks/useLiveEvents';
-import { api, type AlertRow } from '../lib/api';
+import { api, isRepActive, type AlertRow, type BriefReceipts, type BriefRow, type Team, type TeamUser } from '../lib/api';
+import { useAuth } from '../lib/auth';
 
 /**
  * Poste de commandement (cahier des charges §4 A-P0-1, P1).
@@ -31,7 +34,7 @@ const KIND_FILTERS: Array<{ value: string; label: string }> = [
 const timeFmt = new Intl.DateTimeFormat('fr-CH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
 export function AdminLivePage() {
-  const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
+  const { isAdmin } = useAuth();
   const navigate = useNavigate();
   const [members, setMembers] = useState<Awaited<ReturnType<typeof api.teamsLive>>['members']>([]);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
@@ -44,6 +47,16 @@ export function AdminLivePage() {
   const [replyText, setReplyText] = useState('');
   const [briefTitle, setBriefTitle] = useState('');
   const [briefBody, setBriefBody] = useState('');
+  const [briefMode, setBriefMode] = useState<'all' | 'teams' | 'users'>('all');
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [agents, setAgents] = useState<TeamUser[]>([]);
+  const [selectedTeamIds, setSelectedTeamIds] = useState<number[]>([]);
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [briefError, setBriefError] = useState<string | null>(null);
+  const [briefs, setBriefs] = useState<BriefRow[]>([]);
+  const [expandedBrief, setExpandedBrief] = useState<number | null>(null);
+  const [receiptsByBrief, setReceiptsByBrief] = useState<Record<number, BriefReceipts>>({});
+  const [loadingReceipts, setLoadingReceipts] = useState<number | null>(null);
   const [digestHtml, setDigestHtml] = useState<string | null>(null);
   const { events, connected } = useLiveEvents(200);
 
@@ -95,14 +108,80 @@ export function AdminLivePage() {
     }
   };
 
+  const loadBriefs = useCallback(async () => {
+    try {
+      const res = await api.briefs();
+      setBriefs(res.briefs || []);
+    } catch {
+      /* on garde la dernière liste */
+    }
+  }, []);
+
+  const loadBriefReferenceData = useCallback(async () => {
+    try {
+      const [teamRows, userRows] = await Promise.all([api.auth.teams(), api.auth.users()]);
+      setTeams(Array.isArray(teamRows) ? teamRows : []);
+      // Un admin ne reçoit jamais de brief et un compte désactivé est exclu
+      // côté serveur : on ne les propose pas non plus comme cibles.
+      setAgents((userRows || []).filter((user: TeamUser) => user.role !== 'admin' && isRepActive(user)));
+    } catch {
+      /* le sélecteur restera vide ; « toute l'équipe » reste utilisable */
+    }
+  }, []);
+
+  const toggleTeam = (id: number) => {
+    setSelectedTeamIds((prev) => (prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]));
+  };
+
+  const toggleAgent = (id: number) => {
+    setSelectedUserIds((prev) => (prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]));
+  };
+
+  const targetCount = briefMode === 'teams'
+    ? selectedTeamIds.length
+    : briefMode === 'users'
+      ? selectedUserIds.length
+      : agents.length;
+
   const publishBrief = async () => {
     if (!briefTitle.trim()) return;
+    if (briefMode !== 'all' && targetCount === 0) {
+      setBriefError(briefMode === 'teams' ? 'Sélectionnez au moins une équipe.' : 'Sélectionnez au moins un agent.');
+      return;
+    }
+    setBriefError(null);
     try {
-      await api.publishBrief({ title: briefTitle.trim(), body: briefBody.trim() || null });
+      await api.publishBrief({
+        title: briefTitle.trim(),
+        body: briefBody.trim() || null,
+        // Un seul mode à la fois ; le serveur combine malgré tout userIds et
+        // teamIds en union (contrat Briefs 2.0).
+        ...(briefMode === 'teams' ? { teamIds: selectedTeamIds } : {}),
+        ...(briefMode === 'users' ? { userIds: selectedUserIds } : {}),
+      });
       setBriefTitle('');
       setBriefBody('');
+      await loadBriefs();
+    } catch (error: any) {
+      setBriefError(error?.message || 'Publication impossible.');
+    }
+  };
+
+  const toggleReceipts = async (briefId: number) => {
+    if (expandedBrief === briefId) {
+      setExpandedBrief(null);
+      return;
+    }
+    setExpandedBrief(briefId);
+    if (receiptsByBrief[briefId]) return;
+    setLoadingReceipts(briefId);
+    try {
+      const receipts = await api.briefReceipts(briefId);
+      setReceiptsByBrief((prev) => ({ ...prev, [briefId]: receipts }));
     } catch {
-      /* idem */
+      /* le détail reste indisponible, la ligne de résumé suffit */
+    } finally {
+      setLoadingReceipts(null);
     }
   };
 
@@ -131,21 +210,54 @@ export function AdminLivePage() {
     void loadTeam();
     void loadAlerts();
     void loadRequests();
+    void loadBriefs();
+    void loadBriefReferenceData();
     const t = setInterval(() => {
       void loadTeam();
       void loadAlerts();
       void loadRequests();
+      void loadBriefs();
     }, 60_000);
     return () => clearInterval(t);
-  }, [loadTeam, loadAlerts, loadRequests]);
+  }, [loadTeam, loadAlerts, loadRequests, loadBriefs, loadBriefReferenceData]);
 
+  /**
+   * Rafraîchissement instantané mais groupé.
+   *
+   * Un événement métier (début/fin d'appel, claim libéré, alerte, contrat
+   * signé) invalide l'instantané d'équipe. On attend 500 ms : un agent qui
+   * enchaîne claim → appel → fin ne déclenche qu'un seul GET, pas trois.
+   * Le polling de 60 s reste le filet de sécurité si le SSE se coupe.
+   */
+  const lastNotableEventRef = useRef(0);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    const notable = events.some((e) => e.kind === 'deal.signed' || e.kind === 'alert.triggered');
-    if (notable) {
-      void loadAlerts();
+    const NOTABLE_KINDS = new Set([
+      'call.started',
+      'call.completed',
+      'queue.claimed',
+      'queue.completed',
+      'queue.released',
+      'alert.triggered',
+      'deal.signed',
+      // Briefs 2.0 : la liste des reçus se rafraîchit dès la publication.
+      'brief.published',
+    ]);
+    const notable = events.filter((e) => NOTABLE_KINDS.has(e.kind) && e.id > lastNotableEventRef.current);
+    if (notable.length === 0) return;
+    lastNotableEventRef.current = Math.max(...notable.map((e) => e.id));
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      refreshTimerRef.current = null;
       void loadTeam();
-    }
-  }, [events, loadAlerts, loadTeam]);
+      void loadAlerts();
+      void loadBriefs();
+    }, 500);
+  }, [events, loadAlerts, loadTeam, loadBriefs]);
+
+  useEffect(() => () => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+  }, []);
 
   const ack = async (id: number) => {
     try {
@@ -168,12 +280,12 @@ export function AdminLivePage() {
     calls: acc.calls + m.callsToday,
     rdv: acc.rdv + m.rdvToday,
     revenue: acc.revenue + m.revenue,
-    overdue: acc.overdue + m.overdue,
+    overdue: acc.overdue + m.dueFollowUps,
   }), { calls: 0, rdv: 0, revenue: 0, overdue: 0 }), [members]);
 
   // Garde de rôle APRÈS tous les hooks : les hooks ne doivent jamais être
   // conditionnels (crash React si le rôle change en cours de session).
-  if (user.role !== 'admin') {
+  if (!isAdmin) {
     return (
       <div className="flex h-64 items-center justify-center">
         <p className="text-muted-foreground">Accès réservé aux administrateurs.</p>
@@ -358,8 +470,141 @@ export function AdminLivePage() {
                 onChange={(e) => setBriefBody(e.target.value)}
                 aria-label="Corps du brief"
               />
-              <Button size="sm" onClick={() => void publishBrief()} disabled={!briefTitle.trim()}>Publier à l&apos;équipe</Button>
+
+              {/* Ciblage Briefs 2.0 : toute l'équipe, des équipes, ou des agents. */}
+              <div className="space-y-1.5">
+                <label htmlFor="brief-target-mode" className="text-xs font-medium text-muted-foreground">
+                  Destinataires
+                </label>
+                <Select
+                  id="brief-target-mode"
+                  className="w-full"
+                  value={briefMode}
+                  onChange={(e) => {
+                    setBriefMode(e.target.value as 'all' | 'teams' | 'users');
+                    setBriefError(null);
+                  }}
+                >
+                  <option value="all">Toute l&apos;équipe</option>
+                  <option value="teams">Équipes</option>
+                  <option value="agents">Agents</option>
+                </Select>
+
+                {briefMode === 'teams' && (
+                  <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                    <legend className="sr-only">Équipes destinataires</legend>
+                    {teams.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Aucune équipe disponible.</p>
+                    ) : teams.map((team) => (
+                      <label key={team.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input accent-primary"
+                          checked={selectedTeamIds.includes(team.id)}
+                          onChange={() => toggleTeam(team.id)}
+                          aria-label={`Cibler l'équipe ${team.name}`}
+                        />
+                        <span className="min-w-0 truncate">{team.name}</span>
+                        {team.members && (
+                          <span className="ml-auto text-xs text-muted-foreground">{team.members.length}</span>
+                        )}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+
+                {briefMode === 'users' && (
+                  <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                    <legend className="sr-only">Agents destinataires</legend>
+                    {agents.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Aucun agent actif.</p>
+                    ) : agents.map((agent) => (
+                      <label key={agent.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-input accent-primary"
+                          checked={selectedUserIds.includes(agent.id)}
+                          onChange={() => toggleAgent(agent.id)}
+                          aria-label={`Cibler ${agent.name}`}
+                        />
+                        <span className="min-w-0 truncate">{agent.name}</span>
+                        {agent.teamId != null && (
+                          <span className="ml-auto text-xs text-muted-foreground">
+                            {teams.find((team) => team.id === agent.teamId)?.name ?? ''}
+                          </span>
+                        )}
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+
+                <p data-testid="brief-target-summary" className="text-xs text-muted-foreground">
+                  {briefMode === 'all'
+                    ? `${agents.length} agent${agents.length > 1 ? 's' : ''} actif${agents.length > 1 ? 's' : ''} — toute l'équipe`
+                    : briefMode === 'teams'
+                      ? `${selectedTeamIds.length} équipe${selectedTeamIds.length > 1 ? 's' : ''} sélectionnée${selectedTeamIds.length > 1 ? 's' : ''}`
+                      : `${selectedUserIds.length} agent${selectedUserIds.length > 1 ? 's' : ''} sélectionné${selectedUserIds.length > 1 ? 's' : ''}`}
+                </p>
+              </div>
+
+              {briefError && (
+                <p role="alert" className="text-xs text-destructive">{briefError}</p>
+              )}
+              <Button
+                size="sm"
+                onClick={() => void publishBrief()}
+                disabled={!briefTitle.trim() || (briefMode !== 'all' && targetCount === 0)}
+              >
+                Publier le brief
+              </Button>
             </div>
+
+            {/* Briefs 2.0 — accusés de lecture des derniers briefs. */}
+            <div className="space-y-2 border-t border-border pt-3">
+              <p className="text-xs font-medium text-muted-foreground">Derniers briefs — accusés de lecture</p>
+              {briefs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Aucun brief publié.</p>
+              ) : (
+                <ul className="max-h-64 divide-y overflow-y-auto">
+                  {briefs.slice(0, 8).map((brief) => {
+                    const open = expandedBrief === brief.id;
+                    return (
+                      <li key={brief.id} className="py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium">{brief.title}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {brief.ackedBy}/{brief.targetCount} ont lu
+                              {brief.targetCount > brief.ackedBy ? ` · ${brief.targetCount - brief.ackedBy} en attente` : ''}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-expanded={open}
+                            onClick={() => void toggleReceipts(brief.id)}
+                          >
+                            {open ? (
+                              <ChevronDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            Détails
+                          </Button>
+                        </div>
+                        {open && (
+                          <BriefReceiptList
+                            receipts={receiptsByBrief[brief.id] ?? null}
+                            loading={loadingReceipts === brief.id}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
             <div className="space-y-2 border-t border-border pt-3">
               <Button size="sm" variant="outline" onClick={() => void previewDigest()}>Aperçu du digest du jour</Button>
               <Button size="sm" variant="ghost" onClick={() => void api.digestSend().then(() => alert('Digest mis en file d’envoi.'))}>Envoyer le digest</Button>
@@ -386,66 +631,10 @@ export function AdminLivePage() {
             {generatedAt ? `Instantané de ${timeFmt.format(new Date(generatedAt))}` : 'Chargement…'}
             {totals.overdue > 0 && ` · ${totals.overdue} relances échues en cours`}
           </CardDescription>
+          <TeamLiveTotals members={members} />
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="px-6 py-2 font-medium">Commercial</th>
-                  <th className="px-3 py-2 font-medium">Statut</th>
-                  <th className="px-3 py-2 text-right font-medium">Appels</th>
-                  <th className="px-3 py-2 text-right font-medium">RDV</th>
-                  <th className="px-3 py-2 text-right font-medium">Devis</th>
-                  <th className="px-3 py-2 text-right font-medium">Signés (mois)</th>
-                  <th className="px-3 py-2 text-right font-medium">CA mois</th>
-                  <th className="px-6 py-2 text-right font-medium">Retards</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {members.map((m) => (
-                  <tr key={m.userId}>
-                    <td className="px-6 py-2.5">
-                      <span className="font-medium">{m.name}</span>
-                      <span className="block text-xs text-muted-foreground">
-                        {m.lastActivityAt
-                          ? `dernière action ${timeFmt.format(new Date(m.lastActivityAt))}`
-                          : 'aucune activité enregistrée'}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <Badge variant={m.status === 'actif' ? 'default' : m.status === 'inactif' ? 'secondary' : 'outline'}>
-                        {m.status === 'actif' ? 'En poste' : m.status === 'inactif' ? 'Inactif' : 'Hors ligne'}
-                      </Badge>
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{m.callsToday}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{m.rdvToday}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{m.dealsOpen}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{m.dealsSigned}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">
-                      {m.revenue.toLocaleString('fr-CH')} CHF
-                    </td>
-                    <td className="px-6 py-2.5 text-right tabular-nums">
-                      {m.overdue > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-destructive">
-                          <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" /> {m.overdue}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {members.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="px-6 py-6 text-center text-muted-foreground">
-                      Aucun commercial avec le rôle « demarcheur ». Créez-les dans Utilisateurs.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <TeamLiveTable members={members} />
         </CardContent>
       </Card>
 

@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { SessionWarning } from '../SessionWarning';
+import { BriefBanner } from '../collab/BriefBanner';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -33,6 +34,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           collapsed={collapsed}
         />
+        {/* Briefs 2.0 — bannière globale, alimentée par le flux partagé. */}
+        <BriefBanner />
         <main className="p-6">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div

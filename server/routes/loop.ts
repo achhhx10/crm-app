@@ -1,9 +1,9 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
-import { and, asc, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
-  activityEvents, adminRequests, briefAcks, briefs, calls, contacts, emailOutbox,
+  activityEvents, adminRequests, calls, contacts, emailOutbox,
   notifications, repTargets, users,
 } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
@@ -12,6 +12,16 @@ import { validate } from '../middleware/validate.js';
 import { emitEvent, notify } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
 import { buildDigestHtml, queueDigest } from '../utils/digest.js';
+import {
+  acknowledgeBrief,
+  BriefForbiddenError,
+  BriefNotFoundError,
+  BriefTargetError,
+  briefReceipts,
+  listBriefsForUser,
+  publishBrief,
+  unreadBriefCount,
+} from '../services/briefs.js';
 
 /**
  * Boucle de communication (cahier des charges §5, P3) :
@@ -182,34 +192,35 @@ router.post('/requests/:id/close', authMiddleware, requireRole('admin'), async (
 const briefSchema = z.object({
   title: z.string().min(1, 'Titre requis').max(120),
   body: z.string().max(2000).optional().nullable(),
-  userIds: z.array(z.number().int().positive()).optional().nullable(), // vide/absent = toute l'équipe
+  /**
+   * Ciblage (Briefs 2.0) :
+   *  - `userIds` : destinataires nominatifs ;
+   *  - `teamIds` : tous les membres ACTIFS des équipes ;
+   *  - les deux sont combinés (union, dédoublonnée) ;
+   *  - aucun des deux (ou tableaux vides) → tous les agents actifs.
+   * Les admins et comptes désactivés sont toujours exclus côté service.
+   */
+  userIds: z.array(z.number().int().positive()).optional().nullable(),
+  teamIds: z.array(z.number().int().positive()).optional().nullable(),
 });
 
 router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const { title, body, userIds } = req.body as { title: string; body?: string | null; userIds?: number[] | null };
-    const targets = Array.isArray(userIds) && userIds.length > 0
-      ? userIds
-      : (await db.select({ id: users.id }).from(users).where(eq(users.role, 'demarcheur'))).map((u) => u.id);
+    const { title, body, userIds, teamIds } = req.body as {
+      title: string;
+      body?: string | null;
+      userIds?: number[] | null;
+      teamIds?: number[] | null;
+    };
 
-    const [brief] = await db.insert(briefs).values({
+    const { brief, targets } = await publishBrief({
       title,
       body: body || null,
-      targetUserIds: targets,
+      userIds,
+      teamIds,
       createdBy: req.user!.userId,
-    }).returning();
+    });
 
-    for (const userId of targets) {
-      await notify({
-        userId,
-        kind: 'brief.published',
-        severity: 'info',
-        title: `Brief : ${title}`,
-        body: body || null,
-        link: '/today',
-        dedupeKey: `brief:${brief.id}:${userId}`,
-      });
-    }
     await emitEvent({
       req,
       kind: 'brief.published',
@@ -218,40 +229,59 @@ router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchem
     });
     res.status(201).json(brief);
   } catch (error) {
+    if (error instanceof BriefTargetError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
     console.error('Brief create error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/** Compteur du badge « briefs à lire » (agents). */
+router.get('/briefs/unread', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const count = await unreadBriefCount(req.user!.userId);
+    res.json({ count });
+  } catch (error) {
+    console.error('Briefs unread error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
 
 router.get('/briefs', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const rows = await db
-      .select({
-        id: briefs.id,
-        title: briefs.title,
-        body: briefs.body,
-        targetUserIds: briefs.targetUserIds,
-        createdAt: briefs.createdAt,
-        createdByName: users.name,
-      })
-      .from(briefs)
-      .leftJoin(users, eq(briefs.createdBy, users.id))
-      .orderBy(desc(briefs.createdAt))
-      .limit(30);
-    // Un rep ne voit que les briefs qui le ciblent (ou « toute l'équipe »).
-    const mine = rows.filter(
-      (b) => req.user!.role === 'admin' || !b.targetUserIds || b.targetUserIds.includes(req.user!.userId),
-    );
-    const acks = await db.select().from(briefAcks);
-    res.json({
-      briefs: mine.map((b) => ({
-        ...b,
-        acked: acks.some((a) => a.briefId === b.id && a.userId === req.user!.userId),
-        ackedBy: acks.filter((a) => a.briefId === b.id).length,
-      })),
+    // `pending=1` : uniquement les briefs non acquittés (bannière globale,
+    // carte « Ma journée »). La forme de réponse reste `{ briefs: [...] }`.
+    const pendingOnly = req.query.pending === '1' || req.query.pending === 'true';
+    const briefs = await listBriefsForUser({
+      userId: req.user!.userId,
+      role: req.user!.role,
+      pendingOnly,
     });
+    res.json({ briefs });
   } catch (error) {
     console.error('Briefs list error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/** Accusés de lecture d'un brief — admin uniquement. */
+router.get('/briefs/:id/receipts', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Brief introuvable' });
+      return;
+    }
+    const receipts = await briefReceipts(id);
+    res.json(receipts);
+  } catch (error) {
+    if (error instanceof BriefNotFoundError) {
+      res.status(404).json({ error: error.message });
+      return;
+    }
+    console.error('Brief receipts error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
@@ -263,25 +293,17 @@ router.post('/briefs/:id/ack', authMiddleware, async (req: AuthRequest, res: Res
       res.status(404).json({ error: 'Brief introuvable' });
       return;
     }
-    const brief = (await db.select().from(briefs).where(eq(briefs.id, id)))[0];
-    if (!brief) {
-      res.status(404).json({ error: 'Brief introuvable' });
-      return;
-    }
-    if (brief.targetUserIds && brief.targetUserIds.length > 0 && !brief.targetUserIds.includes(req.user!.userId)) {
-      res.status(403).json({ error: 'Brief non destiné à cet utilisateur' });
-      return;
-    }
-    await db.insert(briefAcks).values({ briefId: id, userId: req.user!.userId }).onConflictDoNothing();
-    await db.update(notifications)
-      .set({ readAt: new Date(), actedAt: new Date() })
-      .where(and(
-        eq(notifications.userId, req.user!.userId),
-        eq(notifications.kind, 'brief.published'),
-        sql`${notifications.link} = '/today'`,
-      ));
-    res.json({ briefId: id, acked: true });
+    const result = await acknowledgeBrief(id, req.user!.userId);
+    res.json(result);
   } catch (error) {
+    if (error instanceof BriefNotFoundError) {
+      res.status(404).json({ error: error.message });
+      return;
+    }
+    if (error instanceof BriefForbiddenError) {
+      res.status(403).json({ error: error.message });
+      return;
+    }
     console.error('Brief ack error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }

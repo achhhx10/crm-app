@@ -186,7 +186,11 @@ function BriefsCard() {
   const [briefs, setBriefs] = useState<Awaited<ReturnType<typeof api.briefs>>['briefs']>([]);
   const [reload, setReload] = useState(0);
 
-  useEffect(() => { api.briefs().then((r) => setBriefs(r.briefs || [])).catch(() => setBriefs([])); }, [reload]);
+  // Briefs 2.0 — la carte ne charge que les non-acquittés : c'est le pendant
+  // « page Ma journée » de la bannière globale, qui elle vit dans Layout.
+  useEffect(() => {
+    api.briefs(true).then((r) => setBriefs(r.briefs || [])).catch(() => setBriefs([]));
+  }, [reload]);
 
   const pending = briefs.filter((b) => !b.acked);
   if (pending.length === 0) return null;

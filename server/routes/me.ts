@@ -2,12 +2,13 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { meetings, repPresence, repTargets, contacts, calls, deals } from '../db/schema.js';
+import { meetings, repPresence, repTargets, contacts, calls, deals, users } from '../db/schema.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { buildToday } from '../utils/today.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
+import { getPersonalKpiSummary, getPersonalKpis, isKpiPeriod, KPI_PERIODS } from '../services/kpis.js';
 
 /**
  * « Ma journée » (cahier des charges §3, P2) — espace du rep :
@@ -15,6 +16,106 @@ import { parseId } from '../utils/paramId.js';
  */
 const router = Router();
 router.use(authMiddleware);
+
+/**
+ * Résout l'utilisateur cible d'un endpoint `/api/me/*`.
+ *
+ * Le périmètre est le « moi » : un agent ne peut pas demander les chiffres
+ * d'un pair (403), et un admin n'obtient pas non plus ceux d'un autre agent
+ * ici — ses agrégats globaux vivent dans les routes admin. `?userId=` n'est
+ * accepté que s'il désigne la personne authentifiée ; il existe pour les
+ * clients qui passent explicitement leur propre identifiant, pas comme un
+ * sélecteur de portefeuille.
+ *
+ * Retourne `null` quand une réponse a déjà été envoyée (400/403).
+ */
+function resolveSelfUserId(req: AuthRequest, res: Response): number | null {
+  const selfId = req.user!.userId;
+  const raw = req.query.userId;
+  if (raw === undefined || raw === '') return selfId;
+
+  const requested = parseId(raw);
+  if (requested === null) {
+    res.status(400).json({ error: 'userId invalide' });
+    return null;
+  }
+  if (requested !== selfId) {
+    res.status(403).json({ error: 'Accès interdit' });
+    return null;
+  }
+  return selfId;
+}
+
+/**
+ * GET /api/me/kpis?period=today|week|month
+ *
+ * KPI PERSONNELS uniquement. Aucune donnée d'un pair, aucun classement,
+ * aucun revenu global. Le contrat est figé pour le poste agent P1.3 :
+ * `{ period, calls, connected, conversations, rdv, deals, conversionRate,
+ *    dueFollowUps, avgDurationSeconds }`.
+ */
+router.get('/kpis', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = resolveSelfUserId(req, res);
+    if (userId === null) return;
+
+    const rawPeriod = req.query.period === undefined ? 'today' : String(req.query.period);
+    if (!isKpiPeriod(rawPeriod)) {
+      res.status(400).json({ error: `period invalide (${KPI_PERIODS.join('|')})` });
+      return;
+    }
+
+    res.json(await getPersonalKpis(userId, rawPeriod));
+  } catch (error) {
+    console.error('Personal KPI error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * GET /api/me/summary — en-tête du poste agent.
+ *
+ * Résumé strictement personnel : identité, présence et les trois périodes de
+ * KPI. Il évite au client trois appels au démarrage sans jamais élargir le
+ * périmètre (admin compris, il ne voit que SES chiffres ici).
+ */
+router.get('/summary', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = resolveSelfUserId(req, res);
+    if (userId === null) return;
+
+    const [userRows, presenceRows, kpis] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+          teamId: users.teamId,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1),
+      db.select().from(repPresence).where(eq(repPresence.userId, userId)).limit(1),
+      getPersonalKpiSummary(userId),
+    ]);
+
+    const user = userRows[0];
+    if (!user) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    res.json({
+      user,
+      presence: presenceRows[0] ?? { status: 'off', note: null, since: null, updatedAt: null },
+      kpis,
+    });
+  } catch (error) {
+    console.error('Personal summary error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
 
 const PRESENCE_VALUES = ['online', 'pause', 'off'] as const;
 

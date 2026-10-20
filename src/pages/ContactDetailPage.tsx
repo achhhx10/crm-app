@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { api, type TeamUser } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Select } from '../components/ui/select';
 import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { useToast } from '../components/ui/toast';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
-import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban, MessageCircleQuestion } from 'lucide-react';
+import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban, MessageCircleQuestion, ShieldCheck, ShieldOff, Download } from 'lucide-react';
 import { formatDate, formatDateTime, formatDuration, formatCurrency, OBJECTIONS } from '../lib/utils';
 import { StageBadge, CallResultBadge, ReferralStatusBadge, DealStatusBadge } from '../components/ui/status-badges';
 import { CallFormDialog } from '../components/ui/call-form-dialog';
@@ -37,8 +38,144 @@ const SITE_TYPES: Record<string, string> = {
   sur_mesure: 'Sur Mesure',
 };
 
+/* ------------------------------------------------------------------ *
+ * Conformité — contrats purs, testables sans DOM
+ * ------------------------------------------------------------------ */
+
+/** Destination après une anonymisation réussie (le prospect n'existe plus). */
+export const COMPLIANCE_REDIRECT_PATH = '/contacts';
+
+/**
+ * La confirmation est EXACTEMENT le mot `ANONYMISER`, aux espaces de bord près.
+ * Volontairement pas insensible à la casse : une action irréversible mérite une
+ * saisie délibérée, pas un `anonymiser` recopié machinalement.
+ */
+export function isAnonymizationConfirmed(value: string): boolean {
+  return String(value ?? '').trim() === 'ANONYMISER';
+}
+
+/** Un prospect déjà anonymisé, ou absent, ne peut plus être anonymisé. */
+export function canAnonymize(
+  contact: Pick<Contact, 'anonymizedAt'> | null | undefined,
+): boolean {
+  return Boolean(contact) && !contact!.anonymizedAt;
+}
+
+/** Le bouton destructif reste désactivé tant que motif + confirmation manquent. */
+export function isAnonymizeFormValid(reason: string, confirmation: string): boolean {
+  const trimmed = String(reason ?? '').trim();
+  return trimmed.length >= 5 && trimmed.length <= 300 && isAnonymizationConfirmed(confirmation);
+}
+
+/** Message + destination, calculés une seule fois et réutilisés par l'écran. */
+export function anonymizeSuccessPlan(contactId: number): { message: string; redirectTo: string } {
+  return {
+    message: `Prospect #${contactId} anonymisé. Les appels et deals sont conservés ; coordonnées et notes sont effacés.`,
+    redirectTo: COMPLIANCE_REDIRECT_PATH,
+  };
+}
+
+export interface ComplianceCardProps {
+  /** Seul un admin voit la carte ; un agent ne reçoit AUCUN contrôle. */
+  isAdmin: boolean;
+  contact: Pick<Contact, 'id' | 'businessName' | 'anonymizedAt'> | null;
+  onExport?: () => void;
+  onOpenAnonymize?: () => void;
+  exportLoading?: boolean;
+  exportError?: string | null;
+  successMessage?: string | null;
+}
+
+/**
+ * Carte « Conformité » du dossier prospect.
+ *
+ * Composant de présentation pur : il ne lit ni `localStorage` ni l'API, ce qui
+ * permet de le rendre en SSR dans les tests E2E et de figer exactement ce que
+ * voit un admin, un agent, ou un dossier déjà anonymisé.
+ */
+export function ComplianceCard({
+  isAdmin,
+  contact,
+  onExport,
+  onOpenAnonymize,
+  exportLoading = false,
+  exportError = null,
+  successMessage = null,
+}: ComplianceCardProps) {
+  if (!isAdmin || !contact) return null;
+
+  const anonymized = !canAnonymize(contact);
+
+  return (
+    <Card data-testid="compliance-card">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5" />
+          Conformité
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3 text-sm">
+        {anonymized ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">Anonymisé</Badge>
+            <span className="text-muted-foreground">
+              {contact.anonymizedAt ? `le ${formatDateTime(contact.anonymizedAt)}` : 'prospect anonymisé'}
+            </span>
+            <span className="text-muted-foreground">
+              Coordonnées et notes effacées ; historique agrégé conservé.
+            </span>
+          </div>
+        ) : (
+          <>
+            <p className="text-muted-foreground">
+              Exportez le dossier complet (RGPD) ou anonymisez définitivement ce prospect.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onExport}
+                disabled={exportLoading}
+                aria-label="Exporter le prospect en JSON"
+              >
+                <Download className="h-3.5 w-3.5 mr-1" />
+                {exportLoading ? 'Export en cours…' : 'Exporter en JSON'}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                onClick={onOpenAnonymize}
+                aria-label="Anonymiser ce prospect"
+              >
+                <ShieldOff className="h-3.5 w-3.5 mr-1" />
+                Anonymiser ce prospect
+              </Button>
+            </div>
+          </>
+        )}
+
+        {exportError && (
+          <p role="alert" className="rounded-md bg-destructive/10 p-2 text-destructive">
+            {exportError}
+          </p>
+        )}
+        {successMessage && (
+          <p role="status" className="rounded-md bg-success/15 p-2 text-success">
+            {successMessage}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+
 export function ContactDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { toast } = useToast();
   const currentUser = JSON.parse(localStorage.getItem('crm_user') || '{}');
   const isAdmin = currentUser?.role === 'admin';
   const [contact, setContact] = useState<Contact | null>(null);
@@ -66,6 +203,15 @@ export function ContactDetailPage() {
   const [requestMessage, setRequestMessage] = useState('');
   const [requestSent, setRequestSent] = useState(false);
   const [dncReason, setDncReason] = useState('refus_appel');
+  // --- Conformité (admin) -------------------------------------------------
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [complianceMessage, setComplianceMessage] = useState<string | null>(null);
+  const [showAnonymize, setShowAnonymize] = useState(false);
+  const [anonymizeReason, setAnonymizeReason] = useState('');
+  const [anonymizeConfirm, setAnonymizeConfirm] = useState('');
+  const [anonymizeError, setAnonymizeError] = useState<string | null>(null);
+  const [anonymizing, setAnonymizing] = useState(false);
   const [stageHistory, setStageHistory] = useState<Array<{
     id: number;
     fromStage: string | null;
@@ -176,6 +322,45 @@ export function ContactDetailPage() {
       setShowDnc(false);
       await reloadContact();
     } catch { /* idem */ }
+  };
+
+  const exportContactJson = async () => {
+    if (!contact) return;
+    setExporting(true);
+    setExportError(null);
+    setComplianceMessage(null);
+    try {
+      const { filename } = await api.compliance.exportContact(contact.id);
+      setComplianceMessage(`Export JSON téléchargé : ${filename}`);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "L'export a échoué.");
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const submitAnonymization = async () => {
+    if (!contact || !isAnonymizeFormValid(anonymizeReason, anonymizeConfirm) || anonymizing) return;
+    setAnonymizing(true);
+    setAnonymizeError(null);
+    try {
+      await api.compliance.anonymizeContact(contact.id, {
+        confirm: true,
+        reason: anonymizeReason.trim(),
+      });
+      const plan = anonymizeSuccessPlan(contact.id);
+      setComplianceMessage(plan.message);
+      setShowAnonymize(false);
+      // Le toast global survit à la navigation : l'admin voit la confirmation
+      // sur la liste des prospects, pas seulement pendant les 900 ms passées
+      // sur une fiche désormais vide de coordonnées.
+      toast(plan.message, 'success');
+      navigate(plan.redirectTo);
+    } catch (error) {
+      setAnonymizeError(error instanceof Error ? error.message : "L'anonymisation a échoué.");
+    } finally {
+      setAnonymizing(false);
+    }
   };
 
   const reloadHistory = async () => {
@@ -370,6 +555,22 @@ export function ContactDetailPage() {
         </Card>
       )}
 
+      {/* Conformité (admin) — export JSON et anonymisation irréversible */}
+      <ComplianceCard
+        isAdmin={isAdmin}
+        contact={contact}
+        onExport={() => void exportContactJson()}
+        onOpenAnonymize={() => {
+          setAnonymizeError(null);
+          setAnonymizeReason('');
+          setAnonymizeConfirm('');
+          setShowAnonymize(true);
+        }}
+        exportLoading={exporting}
+        exportError={exportError}
+        successMessage={complianceMessage}
+      />
+
       {/* Stage History */}
       <Card>
         <CardHeader>
@@ -535,6 +736,82 @@ export function ContactDetailPage() {
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={() => setShowDnc(false)}>Annuler</Button>
               <Button variant="destructive" onClick={() => void applyDnc()}>Confirmer l&apos;opt-out</Button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {/* Dialogue anonymisation — irréversible, confirmation textuelle */}
+      {showAnonymize && (
+        <Dialog
+          open={showAnonymize}
+          onClose={() => { if (!anonymizing) setShowAnonymize(false); }}
+          className="max-w-lg"
+        >
+          <DialogHeader>
+            <DialogTitle>Anonymiser définitivement ce prospect</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Cette action est <strong>irréversible</strong>. Les coordonnées (nom du contact,
+              téléphone, e-mail, adresse, site) et toutes les notes libres seront supprimées.
+              Les appels et les deals sont conservés de façon agrégée pour l&apos;historique.
+              Le prospect passe en opposition au démarchage (DNC) et sera archivé.
+            </p>
+
+            <div className="space-y-1">
+              <label htmlFor="anonymize-reason" className="text-sm font-medium">
+                Motif (obligatoire, 5 caractères minimum)
+              </label>
+              <textarea
+                id="anonymize-reason"
+                className="min-h-[70px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                value={anonymizeReason}
+                onChange={(event) => setAnonymizeReason(event.target.value)}
+                maxLength={300}
+                aria-label="Motif de l'anonymisation"
+              />
+              <p className="text-xs text-muted-foreground">{anonymizeReason.trim().length}/300</p>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="anonymize-confirm" className="text-sm font-medium">
+                Tapez <code>ANONYMISER</code> pour confirmer
+              </label>
+              <input
+                id="anonymize-confirm"
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                value={anonymizeConfirm}
+                onChange={(event) => setAnonymizeConfirm(event.target.value)}
+                autoComplete="off"
+                aria-label="Confirmation de l'anonymisation"
+              />
+            </div>
+
+            {anonymizeError && (
+              <p role="alert" className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">
+                {anonymizeError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setShowAnonymize(false)}
+                disabled={anonymizing}
+              >
+                Annuler
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={() => void submitAnonymization()}
+                disabled={!isAnonymizeFormValid(anonymizeReason, anonymizeConfirm) || anonymizing}
+                aria-label="Confirmer l'anonymisation"
+              >
+                {anonymizing ? 'Anonymisation…' : "Confirmer l'anonymisation"}
+              </Button>
             </div>
           </div>
         </Dialog>

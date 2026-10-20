@@ -28,11 +28,16 @@ export type EventKind =
   | 'contact.stage_changed'
   | 'contact.blocked'
   | 'call.logged'
+  | 'call.started'
+  | 'call.completed'
+  | 'call.retry_scheduled'
+  | 'call.sla_breached'
   | 'deal.created'
   | 'deal.updated'
   | 'deal.signed'
   | 'referral.created'
   | 'import.completed'
+  | 'import.failed'
   | 'request.opened'
   | 'request.answered'
   | 'brief.published'
@@ -42,7 +47,13 @@ export type EventKind =
   | 'meeting.update'
   | 'meeting.updated'
   | 'note.added'
-  | 'target.set';
+  | 'target.set'
+  | 'queue.claimed'
+  | 'queue.released'
+  | 'queue.completed'
+  // Chat interne (P2.1). Événement de rafraîchissement : les messages sont
+  // relus depuis l'API, la charge utile ne sert qu'au routage et au badge.
+  | 'chat.message';
 
 export interface ActivityEvent {
   id: number;
@@ -136,6 +147,11 @@ export const CALL_RESULT_LABELS: Record<string, string> = {
   pas_interesse: 'Pas intéressé',
   interesse: 'Intéressé',
   rdv_obtenu: 'RDV obtenu',
+  // P1.2 — taxonomie fermée : les trois valeurs mobiles manquaient au
+  // dictionnaire serveur, si bien qu'un événement « refus » s'affichait « refus ».
+  refus: 'Refus',
+  a_rappeler: 'À rappeler',
+  numero_invalide: 'Numéro invalide',
 };
 
 const stageLabel = (s: string | null | undefined) => STAGE_LABELS[String(s ?? '')] ?? String(s ?? '—');
@@ -165,18 +181,37 @@ export interface EmitEventOptions {
   payload?: Record<string, unknown>;
   /** Idempotence des jobs re-joués : même clé ⇒ aucune seconde ligne. */
   dedupeKey?: string;
+  /**
+   * Acteur explicite. Les services (chat, file, appels) n'ont pas de `req`
+   * Express ; sans ce champ leur événement aurait un auteur nul et perdrait
+   * son nom dans le fil d'activité. `req` reste prioritaire pour compatibilité.
+   */
+  actor?: { userId: number; role?: string | null } | null;
+  /**
+   * Destinataires explicites — prioritaire sur le calcul par prospects.
+   *
+   * `undefined` = comportement historique (déduit des `contactIds`) ;
+   * `null` = événement public ; `[]` = réservé aux admins. Le chat s'en sert
+   * pour viser exactement les membres du canal (plus les admins), sans jamais
+   * élargir la visibilité par un tableau vide accidentel.
+   */
+  visibleUserIds?: number[] | null;
 }
 
 export async function emitEvent(opts: EmitEventOptions): Promise<void> {
   try {
-    const actor = opts.req?.user ?? null;
+    const actor = opts.actor ?? opts.req?.user ?? null;
     const contactIds = (opts.contactIds ?? []).filter(
       (c): c is number => typeof c === 'number' && Number.isInteger(c) && c > 0,
     );
 
     // Visibilité destinataires = acteur ∪ commerciaux assignés aux prospects.
     let visibleUserIds: number[] | null = null; // public par défaut
-    if (contactIds.length > 0) {
+    if (opts.visibleUserIds !== undefined) {
+      // Liste fournie par le domaine appelant : on la respecte telle quelle
+      // (y compris `[]`, qui réserve l'événement aux admins).
+      visibleUserIds = opts.visibleUserIds;
+    } else if (contactIds.length > 0) {
       const rows = await db
         .select({ assignedTo: contacts.assignedTo })
         .from(contacts)

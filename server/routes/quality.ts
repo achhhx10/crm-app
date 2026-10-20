@@ -21,6 +21,13 @@ import { parseId } from '../utils/paramId.js';
 const router = Router();
 const admin = [authMiddleware, requireRole('admin')] as const;
 
+/**
+ * Rôles « agent » côté base (F0.2) : `agent` est canonique, `demarcheur` reste
+ * présent dans les bases historiques. La console des objectifs doit lister LES
+ * DEUX, sinon les rep historiques disparaissent du tableau.
+ */
+const AGENT_ROLES = ['agent', 'demarcheur'] as const;
+
 const run = async (template: Parameters<typeof db.execute>[0]): Promise<any[]> => {
   const res = (await db.execute(template)) as unknown as { rows?: any[] };
   return res?.rows ?? [];
@@ -578,7 +585,7 @@ router.get('/admin/targets/board', ...admin, async (_req: AuthRequest, res: Resp
              (SELECT count(*)::int FROM deals d WHERE d.assigned_to = c.assigned_to AND d.status = 'signe' AND d.signed_at >= date_trunc('month', now())) AS deals_done,
              (SELECT COALESCE(sum(d.amount), 0) FROM deals d WHERE d.assigned_to = c.assigned_to AND d.status = 'signe' AND d.signed_at >= date_trunc('month', now())) AS revenue_done
       FROM (SELECT DISTINCT assigned_to FROM deals WHERE assigned_to IS NOT NULL) c`);
-    const reps = await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.role, 'demarcheur'));
+    const reps = await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.role, [...AGENT_ROLES]));
     res.json({
       periodStart,
       rows: reps.map((rep) => {

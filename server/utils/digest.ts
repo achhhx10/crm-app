@@ -1,4 +1,4 @@
-import { count, desc, eq, gte, sql } from 'drizzle-orm';
+import { count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { notify } from './events.js';
 import { activityEvents, alerts, emailOutbox, users } from '../db/schema.js';
@@ -14,6 +14,13 @@ import { activityEvents, alerts, emailOutbox, users } from '../db/schema.js';
  */
 
 const dayStart = () => sql`date_trunc('day', now())`;
+
+/**
+ * Rôles « agent » côté base (F0.2) : le digest compte les commerciaux, donc il
+ * doit voir `agent` (canonique) ET `demarcheur` (lignes historiques). Filtrer
+ * sur l'ancien libellé seul ramènerait « 0 commercial » après la migration.
+ */
+const AGENT_ROLES = ['agent', 'demarcheur'] as const;
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 
@@ -41,7 +48,7 @@ async function gather(): Promise<DigestData> {
         (SELECT COALESCE(sum(amount), 0) FROM deals WHERE status = 'signe' AND signed_at >= ${dayStart()}) AS revenue`),
     db.select({ value: count() }).from(alerts).where(eq(alerts.status, 'open')),
     db.execute(sql`SELECT count(*)::int AS n FROM admin_requests WHERE status = 'open'`),
-    db.select({ value: count() }).from(users).where(eq(users.role, 'demarcheur')),
+    db.select({ value: count() }).from(users).where(inArray(users.role, [...AGENT_ROLES])),
     db.select({
       summary: activityEvents.summary,
       actorName: activityEvents.actorName,

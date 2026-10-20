@@ -1,13 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { ipKeyGenerator } from 'express-rate-limit';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { alerts, alertRules, users } from '../db/schema.js';
+import { alerts, alertRules } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import { evaluateAlerts } from '../utils/alerts.js';
 import { STAGE_LABELS } from '../utils/events.js';
+import { AGENT_ROLES, getTeamLive } from '../services/supervision.js';
 
 /**
  * Poste de commandement (cahier des charges §4 A-P0-1 / §8, P1).
@@ -79,81 +80,28 @@ const ETAPES_CLOSES: readonly string[] = ['signe', 'perdu'];
 const FENETRES = { j7: sql`now() - interval '7 days'`, j30: sql`now() - interval '30 days'` };
 
 /** Tableau d'équipe : activité du jour, deals, CA du mois, retards. */
-router.get('/teams/live', ...admin, async (_req: AuthRequest, res: Response) => {
+/**
+ * Tableau d'équipe en direct : activité du jour, deals, CA du mois, retards,
+ * présence déclarée, appel et prise en charge en cours.
+ *
+ * Le calcul vit dans `services/supervision.ts` : la route ne fait que
+ * sérialiser, et reste strictement réservée aux admins (un agent reçoit 403
+ * AVANT toute lecture — aucun nom, téléphone ou montant ne fuit).
+ */
+const teamLiveHandler = async (_req: AuthRequest, res: Response) => {
   try {
-    // Bornes calculées par la base (timezone du serveur API) : compteurs du jour
-    // et du mois cohérents avec les lignes réellement écrites.
-    const dayStart = sql`date_trunc('day', now())`;
-    const monthStart = sql`date_trunc('month', now())`;
-
-    const members = await db
-      .select({ id: users.id, name: users.name, email: users.email })
-      .from(users)
-      .where(eq(users.role, 'demarcheur'))
-      .orderBy(users.name);
-
-    const [callsAgg, dealsAgg, lastActivity, overdueAgg] = await Promise.all([
-      db.execute(sql`
-        SELECT user_id,
-               count(*) FILTER (WHERE date >= ${dayStart})::int AS calls_today,
-               count(*) FILTER (WHERE date >= ${dayStart} AND result = 'rdv_obtenu')::int AS rdv_today
-        FROM calls WHERE date >= ${dayStart} GROUP BY user_id`),
-      db.execute(sql`
-        SELECT assigned_to,
-               count(*) FILTER (WHERE status = 'en_cours')::int AS deals_open,
-               COALESCE(sum(amount) FILTER (WHERE status = 'en_cours'), 0) AS open_amount,
-               count(*) FILTER (WHERE status = 'signe' AND signed_at >= ${monthStart})::int AS deals_signed,
-               COALESCE(sum(amount) FILTER (WHERE status = 'signe' AND signed_at >= ${monthStart}), 0) AS revenue
-        FROM deals GROUP BY assigned_to`),
-      db.execute(sql`
-        SELECT actor_user_id, max(created_at) AS last_at
-        FROM activity_events GROUP BY actor_user_id`),
-      db.execute(sql`
-        WITH last_call AS (
-          SELECT DISTINCT ON (contact_id) contact_id, next_step_at
-          FROM calls WHERE next_step_at IS NOT NULL
-          ORDER BY contact_id, date DESC
-        )
-        SELECT c.assigned_to, count(*)::int AS n
-        FROM last_call l
-        JOIN contacts c ON c.id = l.contact_id
-        WHERE l.next_step_at < now() AND c.archived_at IS NULL
-        GROUP BY c.assigned_to`)
-    ]);
-
-    const rows = (r: unknown) => (r as { rows?: any[] })?.rows ?? [];
-    const callsBy = new Map(rows(callsAgg).map((r: any) => [r.user_id, r]));
-    const dealsBy = new Map(rows(dealsAgg).map((r: any) => [r.assigned_to, r]));
-    const lastBy = new Map(rows(lastActivity).map((r: any) => [r.actor_user_id, r.last_at]));
-    const overdueBy = new Map(rows(overdueAgg).map((r: any) => [r.assigned_to, r.n]));
-
-    const now = Date.now();
-    const payload = members.map((m) => {
-      const lastAt = lastBy.get(m.id) ? new Date(lastBy.get(m.id)).getTime() : 0;
-      const minutes = lastAt ? Math.round((now - lastAt) / 60_000) : Infinity;
-      return {
-        userId: m.id,
-        name: m.name,
-        email: m.email,
-        // Statut dérivé de l'activité réelle (rep_presence arrive en P2).
-        status: minutes <= 30 ? 'actif' : minutes <= 24 * 60 ? 'inactif' : 'hors ligne',
-        lastActivityAt: lastAt ? new Date(lastAt).toISOString() : null,
-        callsToday: Number(callsBy.get(m.id)?.calls_today ?? 0),
-        rdvToday: Number(callsBy.get(m.id)?.rdv_today ?? 0),
-        dealsOpen: Number(dealsBy.get(m.id)?.deals_open ?? 0),
-        openAmount: Number(dealsBy.get(m.id)?.open_amount ?? 0),
-        dealsSigned: Number(dealsBy.get(m.id)?.deals_signed ?? 0),
-        revenue: Number(dealsBy.get(m.id)?.revenue ?? 0),
-        overdue: Number(overdueBy.get(m.id) ?? 0),
-      };
-    });
-    payload.sort((a, b) => b.callsToday - a.callsToday || a.name.localeCompare(b.name));
-    res.json({ members: payload, generatedAt: new Date().toISOString() });
+    res.json(await getTeamLive());
   } catch (error) {
     console.error('Teams live error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
-});
+};
+
+// `/teams/live` est le chemin historique consommé par `api.teamsLive` et les
+// tests de régression. `/admin/teams/live` est l'alias documenté dans le
+// cahier des charges P2 : même handler, même garde admin, zéro divergence.
+router.get('/teams/live', ...admin, teamLiveHandler);
+router.get('/admin/teams/live', ...admin, teamLiveHandler);
 
 /**
  * Console des reps — le tableau de bord par commercial (cahier des charges §4,
@@ -268,7 +216,10 @@ router.get('/admin/reps/overview', ...admin, repsOverviewLimiter, async (_req: A
         LEFT JOIN rep_targets t
                ON t.user_id = u.id
               AND t.period_start = date_trunc('month', now())::date
-        WHERE u.role IN ('demarcheur', 'admin')
+        WHERE u.role IN (${sql.join(
+          [...AGENT_ROLES, 'admin'].map((role) => sql`${role}`),
+          sql`, `,
+        )})
         ORDER BY u.name`),
 
       // R2 — répartition par étape. UN SEUL balayage pour tous les reps : c'est

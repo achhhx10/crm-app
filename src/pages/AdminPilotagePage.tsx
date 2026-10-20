@@ -8,7 +8,7 @@ import { Badge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/ui/toast';
-import { api } from '../lib/api';
+import { api, type AdminCampaignConversion, type AdminConversionReport } from '../lib/api';
 import { STAGES } from '../lib/utils';
 
 /**
@@ -16,12 +16,13 @@ import { STAGES } from '../lib/utils';
  * Onglets : Qualité (doublons + fusion) · Objectifs · Prévisionnel · Conformité.
  */
 
-type Tab = 'qualite' | 'objectifs' | 'previsionnel' | 'conformite';
+type Tab = 'qualite' | 'objectifs' | 'previsionnel' | 'conversion' | 'conformite';
 
 const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'qualite', label: 'Qualité des données', icon: Database },
   { id: 'objectifs', label: 'Objectifs', icon: Target },
   { id: 'previsionnel', label: 'Prévisionnel', icon: TrendingUp },
+  { id: 'conversion', label: 'Conversion', icon: TrendingUp },
   { id: 'conformite', label: 'Conformité', icon: Shield },
 ];
 
@@ -65,6 +66,7 @@ export function AdminPilotagePage() {
       {tab === 'qualite' && <QualityTab />}
       {tab === 'objectifs' && <TargetsTab />}
       {tab === 'previsionnel' && <ForecastTab />}
+      {tab === 'conversion' && <ConversionTab />}
       {tab === 'conformite' && <ComplianceTab />}
     </div>
   );
@@ -366,6 +368,257 @@ function ForecastTab() {
       </Card>
     </div>
   );
+}
+
+/* ------------------------------------------------------------------ *
+ * Conversion par campagne (P3.1)
+ * ------------------------------------------------------------------ */
+
+export type ConversionPreset = 'month' | '30d' | 'quarter';
+
+export const CONVERSION_PRESETS: Array<{ id: ConversionPreset; label: string }> = [
+  { id: 'month', label: 'Mois courant' },
+  { id: '30d', label: '30 derniers jours' },
+  { id: 'quarter', label: 'Trimestre' },
+];
+
+function isoDate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Bornes envoyées à l'API pour chaque preset. Calculées en dates LOCALES
+ * (`yyyy-mm-dd`) : le serveur interprète un jour, jamais un instant UTC, donc
+ * « mois courant » ne commence pas le 30 du mois précédent en Suisse.
+ */
+export function conversionRange(preset: ConversionPreset, now = new Date()): { from: string; to: string } {
+  if (preset === '30d') {
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    return { from: isoDate(from), to: isoDate(now) };
+  }
+  if (preset === 'quarter') {
+    const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
+    return {
+      from: isoDate(new Date(now.getFullYear(), quarterStartMonth, 1)),
+      to: isoDate(now),
+    };
+  }
+  return {
+    from: isoDate(new Date(now.getFullYear(), now.getMonth(), 1)),
+    to: isoDate(now),
+  };
+}
+
+const RATE_FORMAT = new Intl.NumberFormat('fr-CH', {
+  style: 'percent',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 1,
+});
+
+export function formatConversionRate(rate: number): string {
+  return RATE_FORMAT.format(Number.isFinite(rate) ? Math.min(1, Math.max(0, rate)) : 0);
+}
+
+export function formatChf(amount: number): string {
+  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} CHF`;
+}
+
+/**
+ * Meilleure campagne et goulot — uniquement parmi les campagnes qui ont reçu
+ * des appels. Une campagne sans appel n'a pas « 0 % de conversion » : elle n'a
+ * simplement pas encore de mesure, et la désigner goulot serait faux.
+ */
+export function conversionHighlights(campaigns: AdminCampaignConversion[]): {
+  best: AdminCampaignConversion | null;
+  bottleneck: AdminCampaignConversion | null;
+} {
+  const measured = campaigns.filter((campaign) => campaign.calls > 0);
+  if (measured.length === 0) return { best: null, bottleneck: null };
+  const best = measured.reduce((a, b) => (b.conversion > a.conversion ? b : a));
+  const bottleneck = measured.reduce((a, b) => (b.callToRdv < a.callToRdv ? b : a));
+  return { best, bottleneck };
+}
+
+function periodCaption(period: { from: string; to: string }): string {
+  // Le serveur renvoie des dates calendaires `YYYY-MM-DD`. On les formate sans
+  // `new Date` : une date seule y serait interprétée en UTC et pourrait
+  // reculer d'un jour à l'ouest de Greenwich.
+  const day = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+    return match ? `${match[3]}.${match[2]}.${match[1]}` : value;
+  };
+  return `${day(period.from)} → ${day(period.to)}`;
+}
+
+export function ConversionReportView({
+  report,
+  preset,
+  onPresetChange,
+}: {
+  report: AdminConversionReport;
+  preset: ConversionPreset;
+  onPresetChange: (preset: ConversionPreset) => void;
+}) {
+  const { totals, campaigns } = report;
+  const highlights = conversionHighlights(campaigns);
+
+  return (
+    <div className="space-y-4" data-testid="conversion-tab">
+      <div className="flex flex-wrap items-center gap-2">
+        {CONVERSION_PRESETS.map((option) => (
+          <Button
+            key={option.id}
+            type="button"
+            size="sm"
+            variant={preset === option.id ? 'default' : 'outline'}
+            aria-pressed={preset === option.id}
+            onClick={() => onPresetChange(option.id)}
+          >
+            {option.label}
+          </Button>
+        ))}
+        <span className="text-xs text-muted-foreground">{periodCaption(report.period)}</span>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+        <SummaryCard label="Leads" value={totals.leads.toLocaleString('fr-CH')} />
+        <SummaryCard label="Appels" value={totals.calls.toLocaleString('fr-CH')} />
+        <SummaryCard label="RDV" value={totals.rdv.toLocaleString('fr-CH')} />
+        <SummaryCard label="Contrats" value={totals.deals.toLocaleString('fr-CH')} />
+        <SummaryCard label="CA signé" value={formatChf(totals.revenue)} />
+        <SummaryCard label="Appel → RDV" value={formatConversionRate(totals.callToRdv)} />
+        <SummaryCard label="RDV → contrat" value={formatConversionRate(totals.rdvToDeal)} />
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-lg border border-border p-3">
+          <p className="text-xs text-muted-foreground">Meilleure conversion (contrats / appels)</p>
+          {highlights.best ? (
+            <p className="mt-1 text-sm font-medium">
+              {highlights.best.name}
+              <span className="ml-2 text-success">{formatConversionRate(highlights.best.conversion)}</span>
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">Aucune campagne avec appels sur la période.</p>
+          )}
+        </div>
+        <div className="rounded-lg border border-border p-3">
+          <p className="text-xs text-muted-foreground">Goulot (appel → RDV le plus faible)</p>
+          {highlights.bottleneck ? (
+            <p className="mt-1 text-sm font-medium">
+              {highlights.bottleneck.name}
+              <span className="ml-2 text-destructive">{formatConversionRate(highlights.bottleneck.callToRdv)}</span>
+            </p>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">Aucune campagne avec appels sur la période.</p>
+          )}
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+            Performance par campagne
+          </CardTitle>
+          <CardDescription>
+            Leads = fiches de la campagne · Décrochés = appels hors non-réponse, messagerie et numéro invalide.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2 font-medium">Campagne</th>
+                  <th className="px-2 py-2 text-right font-medium">Leads</th>
+                  <th className="px-2 py-2 text-right font-medium">Appels</th>
+                  <th className="px-2 py-2 text-right font-medium">Décrochés</th>
+                  <th className="px-2 py-2 text-right font-medium">RDV</th>
+                  <th className="px-2 py-2 text-right font-medium">Contrats</th>
+                  <th className="px-2 py-2 text-right font-medium">CA</th>
+                  <th className="px-2 py-2 text-right font-medium">Durée moy.</th>
+                  <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
+                  <th className="px-2 py-2 text-right font-medium">RDV→deal</th>
+                  <th className="px-4 py-2 text-right font-medium">Conversion</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {campaigns.map((campaign) => (
+                  <tr key={campaign.id}>
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium">{campaign.name}</span>
+                        <Badge variant="outline">{campaign.status}</Badge>
+                      </div>
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.leads}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.calls}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.connected}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.rdv}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.deals}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{formatChf(campaign.revenue)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">
+                      {campaign.avgDurationSeconds > 0 ? `${Math.round(campaign.avgDurationSeconds / 60)} min` : '—'}
+                    </td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{formatConversionRate(campaign.callToRdv)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{formatConversionRate(campaign.rdvToDeal)}</td>
+                    <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatConversionRate(campaign.conversion)}</td>
+                  </tr>
+                ))}
+                {campaigns.length === 0 && (
+                  <tr>
+                    <td colSpan={11} className="px-4 py-6 text-center text-muted-foreground">
+                      Aucune campagne pour l&apos;instant.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function SummaryCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+function ConversionTab() {
+  const [preset, setPreset] = useState<ConversionPreset>('month');
+  const [report, setReport] = useState<AdminConversionReport | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setReport(await api.adminConversionCampaigns(conversionRange(preset)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur inconnue');
+    } finally {
+      setLoading(false);
+    }
+  }, [preset]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (loading && !report) return <p className="text-sm text-muted-foreground">Calcul de la conversion…</p>;
+  if (error && !report) return <p role="alert" className="text-sm text-destructive">{error}</p>;
+  if (!report) return null;
+
+  return <ConversionReportView report={report} preset={preset} onPresetChange={setPreset} />;
 }
 
 function ComplianceTab() {

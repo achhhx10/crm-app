@@ -1,19 +1,62 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useMemo, useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
-import { api } from '../lib/api';
+import { ApiError } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Card } from '../components/ui/card';
 import { Loader2 } from 'lucide-react';
 
+/** Destination mémorisée par PrivateRoute / AdminRoute avant la redirection. */
+interface LocationState {
+  from?: { pathname?: string; search?: string; hash?: string };
+}
+
+/**
+ * Traduit une erreur de connexion en message utile.
+ *
+ * Le serveur répond 401 pour un mauvais mot de passe, 403 pour un compte
+ * désactivé et 429 au-delà du quota. Ces trois cas ne se corrigent pas de la
+ * même façon : les confondre en « erreur de connexion » ne laisse aucune piste.
+ * Le 401 est reformulé côté client car le serveur ne distingue volontairement
+ * pas email inconnu et mot de passe faux (anti-oracle).
+ */
+function loginErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    switch (err.status) {
+      case 401:
+        return 'Email ou mot de passe incorrect.';
+      case 403:
+        return err.message || 'Ce compte est désactivé. Contactez votre administrateur.';
+      case 429:
+        return 'Trop de tentatives de connexion. Réessayez dans quelques minutes.';
+      case 400:
+        return err.message || 'Email et mot de passe sont requis.';
+      default:
+        return err.message || 'La connexion a échoué. Réessayez.';
+    }
+  }
+  if (err instanceof TypeError) {
+    return 'Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.';
+  }
+  return err instanceof Error ? err.message : 'Erreur de connexion';
+}
+
 export function LoginPage() {
-  const navigate = useNavigate();
+  const { login, status } = useAuth();
+  const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const reduce = useReducedMotion();
+
+  /** Retour à la page demandée (jamais une URL externe). */
+  const redirectTo = useMemo(() => {
+    const from = (location.state as LocationState | null)?.from;
+    if (!from?.pathname) return '/';
+    return `${from.pathname}${from.search ?? ''}${from.hash ?? ''}`;
+  }, [location.state]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,16 +64,28 @@ export function LoginPage() {
     setLoading(true);
 
     try {
-      const result = await api.auth.login(email, password);
-      localStorage.setItem('crm_token', result.token);
-      localStorage.setItem('crm_user', JSON.stringify(result.user));
-      navigate('/');
-    } catch (err: any) {
-      setError(err.message || 'Erreur de connexion');
+      // `login()` écrit le jeton et l'utilisateur (rôle canonique + teamId)
+      // puis met à jour le contexte : le retour ci-dessous est instantané.
+      await login(email.trim(), password);
+    } catch (err) {
+      setError(loginErrorMessage(err));
     } finally {
       setLoading(false);
     }
   };
+
+  if (status === 'loading') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="animate-pulse text-sm text-muted-foreground">Vérification de la session…</div>
+      </div>
+    );
+  }
+
+  // Déjà connecté (session restaurée ou connexion qui vient d'aboutir).
+  if (status === 'authenticated') {
+    return <Navigate to={redirectTo} replace />;
+  }
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-muted/30 px-4">
@@ -78,10 +133,11 @@ export function LoginPage() {
                   id="email"
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }}
                   placeholder="votre@email.com"
                   required
                   autoComplete="email"
+                  aria-invalid={error ? true : undefined}
                   className="mt-1"
                 />
               </div>
@@ -91,10 +147,11 @@ export function LoginPage() {
                   id="password"
                   type="password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); if (error) setError(''); }}
                   placeholder="••••••••"
                   required
                   autoComplete="current-password"
+                  aria-invalid={error ? true : undefined}
                   className="mt-1"
                 />
               </div>
@@ -103,6 +160,8 @@ export function LoginPage() {
                 <motion.p
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
+                  role="alert"
+                  aria-live="polite"
                   className="text-sm text-destructive"
                 >
                   {error}

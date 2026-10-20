@@ -44,9 +44,10 @@ router.get('/field/bootstrap', authMiddleware, async (req: AuthRequest, res: Res
       db.select({
         id: scripts.id, language: scripts.language, kind: scripts.kind,
         title: scripts.title, body: scripts.body, position: scripts.position,
+        stage: scripts.stage, objection: scripts.objection,
       })
         .from(scripts)
-        .where(eq(scripts.active, 1))
+        .where(eq(scripts.active, true))
         .orderBy(asc(scripts.language), asc(scripts.position))
         .limit(80),
       db.select({
@@ -76,20 +77,61 @@ router.get('/field/bootstrap', authMiddleware, async (req: AuthRequest, res: Res
 
 // ---------- Argumentaires par langue ----------
 
+/**
+ * `?includeInactive=1` n'est honoré QUE pour un administrateur. Un agent qui
+ * ajoute le paramètre continue de ne recevoir que les scripts actifs : c'est
+ * une règle de sécurité, pas un confort d'affichage. Les deux écritures `1` et
+ * `true` sont acceptées parce qu'un lien collé peut porter l'une ou l'autre.
+ */
+function wantsInactive(value: unknown): boolean {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return raw === 1 || raw === '1' || raw === true || raw === 'true';
+}
+
+/** `''`, `'all'` et `'toutes'` veulent dire « pas de filtre » côté interface. */
+function optionalFilter(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === 'all' || trimmed === 'toutes') return null;
+  return trimmed;
+}
+
 // Quota ciblé lecture (120 / 15 min, clé IP + utilisateur) : la liste est
 // filtrée et plafonnée à 200 lignes, mais c'est la route la plus sollicitée de
 // la page terrain. 120 reste très au-dessus de l'usage humain et rend un
 // pompage de l'argumentaire (contenu commercial reproductible) sans effet.
 router.get('/scripts', authMiddleware, scriptsReadLimiter, async (req: AuthRequest, res: Response) => {
   try {
-    const language = req.query.language ? String(req.query.language) : null;
-    const kind = req.query.kind ? String(req.query.kind) : null;
-    const conditions = [eq(scripts.active, 1)];
+    const language = optionalFilter(req.query.language);
+    const kind = optionalFilter(req.query.kind);
+    const stage = optionalFilter(req.query.stage);
+    const objection = optionalFilter(req.query.objection);
+
+    // Les agents ne voient JAMAIS l'inactif, même avec includeInactive=1.
+    const includeInactive = wantsInactive(req.query.includeInactive) && isAdmin(req.user);
+    const conditions = [];
+    if (!includeInactive) conditions.push(eq(scripts.active, true));
     if (language) conditions.push(eq(scripts.language, language));
     if (kind) conditions.push(eq(scripts.kind, kind));
-    const rows = await db.select().from(scripts)
-      .where(and(...conditions))
-      .orderBy(asc(scripts.language), asc(scripts.position))
+    if (stage) conditions.push(eq(scripts.stage, stage));
+    if (objection) conditions.push(eq(scripts.objection, objection));
+
+    const rows = await db.select({
+      id: scripts.id,
+      language: scripts.language,
+      kind: scripts.kind,
+      title: scripts.title,
+      body: scripts.body,
+      position: scripts.position,
+      active: scripts.active,
+      stage: scripts.stage,
+      objection: scripts.objection,
+      updatedBy: scripts.updatedBy,
+      updatedAt: scripts.updatedAt,
+      createdAt: scripts.createdAt,
+    }).from(scripts)
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(asc(scripts.language), asc(scripts.position), asc(scripts.id))
       .limit(200);
     res.json({ scripts: rows });
   } catch (error) {
@@ -97,6 +139,13 @@ router.get('/scripts', authMiddleware, scriptsReadLimiter, async (req: AuthReque
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
+
+/** Chaîne de contexte : vide ou blanche vaut NULL, comme la base. */
+function nullableContext(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 const scriptSchema = z.object({
   language: z.string().min(2).max(5),
@@ -107,6 +156,10 @@ const scriptSchema = z.object({
   title: z.string().min(1, 'Titre requis').max(160),
   body: z.string().min(1, 'Texte requis').max(4000),
   position: z.number().int().min(0).max(999).default(0),
+  /** Stade du prospect visé, ou null/absent pour « tous les stades ». */
+  stage: z.string().trim().max(40, 'Stade trop long (40 caractères max)').nullish(),
+  /** Objection canonique traitée, ou null/absent. */
+  objection: z.string().trim().max(80, 'Objection trop longue (80 caractères max)').nullish(),
 });
 
 // Quota ciblé écriture (30 / 15 min, clé IP + admin) : un argumentaire est une
@@ -118,8 +171,21 @@ router.post('/scripts', authMiddleware, requireRole('admin'), scriptsCreateLimit
     const b = req.body as z.infer<typeof scriptSchema>;
     const [row] = await db.insert(scripts).values({
       language: b.language, kind: b.kind, title: b.title, body: b.body,
-      position: b.position, updatedBy: req.user!.userId,
+      position: b.position,
+      // `active` était déclaré dans le schéma mais jamais persisté : une
+      // création « inactive » revenait active au rechargement.
+      active: b.active === false ? false : true,
+      stage: nullableContext(b.stage),
+      objection: nullableContext(b.objection),
+      updatedBy: req.user!.userId,
     }).returning();
+    await audit({
+      entity: 'script',
+      entityId: row.id,
+      action: 'created',
+      actorUserId: req.user!.userId,
+      after: { language: row.language, kind: row.kind, title: row.title, stage: row.stage, objection: row.objection, active: row.active },
+    });
     await emitEvent({ req, kind: 'contact.updated', summary: `Argumentaire « ${b.title} » ajouté`, payload: { scriptId: row.id } });
     res.status(201).json(row);
   } catch (error) {
@@ -147,13 +213,22 @@ router.put('/scripts/:id', authMiddleware, requireRole('admin'), scriptsUpdateLi
     for (const k of ['language', 'kind', 'title', 'body', 'position'] as const) {
       if (k in req.body) allowed[k] = req.body[k];
     }
-    if ('active' in req.body) allowed.active = req.body.active ? 1 : 0;
+    if ('stage' in req.body) allowed.stage = nullableContext(req.body.stage);
+    if ('objection' in req.body) allowed.objection = nullableContext(req.body.objection);
+    if ('active' in req.body) allowed.active = Boolean(req.body.active);
     const [row] = await db.update(scripts).set({ ...allowed, updatedBy: req.user!.userId, updatedAt: new Date() })
       .where(eq(scripts.id, id)).returning();
     if (!row) {
       res.status(404).json({ error: 'Argumentaire introuvable' });
       return;
     }
+    await audit({
+      entity: 'script',
+      entityId: row.id,
+      action: 'updated',
+      actorUserId: req.user!.userId,
+      after: { language: row.language, kind: row.kind, title: row.title, stage: row.stage, objection: row.objection, active: row.active },
+    });
     res.json(row);
   } catch (error) {
     if ((error as any)?.code === '23505') {
@@ -161,6 +236,38 @@ router.put('/scripts/:id', authMiddleware, requireRole('admin'), scriptsUpdateLi
       return;
     }
     console.error('Script update error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * Suppression d'un argumentaire — ADMIN uniquement, comme la création et la
+ * modification. La ligne est lue avant le DELETE pour que le journal d'audit
+ * conserve ce qui a disparu (l'audit n'est jamais bloquant).
+ */
+router.delete('/scripts/:id', authMiddleware, requireRole('admin'), scriptsUpdateLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Argumentaire introuvable' });
+      return;
+    }
+    const [before] = await db.select().from(scripts).where(eq(scripts.id, id));
+    if (!before) {
+      res.status(404).json({ error: 'Argumentaire introuvable' });
+      return;
+    }
+    await db.delete(scripts).where(eq(scripts.id, id));
+    await audit({
+      entity: 'script',
+      entityId: id,
+      action: 'deleted',
+      actorUserId: req.user!.userId,
+      before: { language: before.language, kind: before.kind, title: before.title, stage: before.stage, objection: before.objection, active: before.active },
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Script delete error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

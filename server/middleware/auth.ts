@@ -4,6 +4,7 @@ import { verifyToken } from '../utils/jwt.js';
 import type { JwtPayload } from '../utils/jwt.js';
 import { db, dbReady } from '../db/index.js';
 import { users } from '../db/schema.js';
+import { normalizeRole } from './policy.js';
 
 // ---------------------------------------------------------------------------
 // FILET GLOBAL DE RÉVOCATION — « j'ai désactivé ce compte, il sort maintenant »
@@ -64,13 +65,25 @@ const ACCOUNT_DISABLED_ERROR = 'Compte désactivé. Contactez votre administrate
 const USER_NOT_FOUND_ERROR = 'Utilisateur non trouvé';
 
 /**
- * Claims réellement lus par ce middleware. `JwtPayload` (utils/jwt.ts, hors
- * périmètre de ce fichier) ne déclare que les trois champs applicatifs ; `iat`
- * est ajouté par jsonwebtoken à la signature et n'est donc pas typé. On le relit
- * par ce type local plutôt que d'ouvrir `utils/jwt.ts`, ce qui n'appartient pas
- * à cette vague.
+ * F0.2 — révocation explicite. `users.token_version` est incrémenté par la
+ * désactivation, la réinitialisation d'un mot de passe, le changement de mot
+ * de passe et la révocation de sessions. Un jeton dont le claim `ver` est
+ * antérieur ne vaut plus rien, même si le compte a été réactivé entre-temps.
  */
-type SessionClaims = JwtPayload & { iat?: unknown };
+const SESSION_REVOKED_ERROR = 'Session révoquée. Reconnectez-vous.';
+
+/**
+ * Claims réellement lus par ce middleware. `JwtPayload` (utils/jwt.ts) déclare
+ * les champs applicatifs ; `iat` et `ver` sont ajoutés à la signature et ne
+ * sont pas garantis sur les anciens jetons. On les relit par ce type local.
+ */
+type SessionClaims = JwtPayload & { iat?: unknown; ver?: unknown };
+
+/** Ce que la revalidation renvoie : refus éventuel + équipe courante. */
+interface SessionRevalidation {
+  refusal: string | null;
+  teamId: number | null;
+}
 
 /**
  * Décide si une session dont la SIGNATURE vient d'être vérifiée doit encore
@@ -97,7 +110,7 @@ type SessionClaims = JwtPayload & { iat?: unknown };
  * (10) n'est pas modifié : ce contrôle n'occupe la connexion que le temps d'un
  * aller-retour et la rend aussitôt.
  */
-async function revocationRefusal(userId: number, iat: unknown): Promise<string | null> {
+async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Promise<SessionRevalidation> {
   try {
     // `disabled_at` est posé par le DDL de démarrage de db/index.ts. Sur une base
     // neuve, une requête arrivant PENDANT le bootstrap lirait un schéma sans la
@@ -114,33 +127,47 @@ async function revocationRefusal(userId: number, iat: unknown): Promise<string |
     // refus que le prédicat écrase en un seul « zéro ligne » : un compte disparu
     // ne doit pas se faire répondre « compte désactivé ».
     const account = (await db
-      .select({ disabledAt: users.disabledAt })
+      .select({
+        disabledAt: users.disabledAt,
+        tokenVersion: users.tokenVersion,
+        teamId: users.teamId,
+      })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1))[0];
 
-    if (!account) return USER_NOT_FOUND_ERROR;
+    if (!account) return { refusal: USER_NOT_FOUND_ERROR, teamId: null };
 
     // Actif, ou réactivé depuis : rien à révoquer. C'est aussi le cas le plus
     // fréquent (toute requête d'un compte en service), et le seul qui ne fasse
     // qu'une comparaison en mémoire au-dessus de ce qui précède.
-    if (!account.disabledAt) return null;
+    if (account.disabledAt) {
+      const revokedAtMs = account.disabledAt.getTime();
+      // `iat` est en secondes ; absent ou illisible il rendrait la comparaison
+      // impossible. Aucun jeton émis par ce serveur n'est dans ce cas
+      // (jsonwebtoken pose `iat` sauf option `noTimestamp`, absente de
+      // utils/jwt.ts) : on ferme donc au doute, exactement comme le ferait
+      // `to_timestamp(NULL)`, qui rend le prédicat NULL et ne renvoie aucune ligne.
+      const issuedAtMs = typeof iat === 'number' && Number.isFinite(iat) ? iat * 1000 : null;
 
-    const revokedAtMs = account.disabledAt.getTime();
-    // `iat` est en secondes ; absent ou illisible il rendrait la comparaison
-    // impossible. Aucun jeton émis par ce serveur n'est dans ce cas
-    // (jsonwebtoken pose `iat` sauf option `noTimestamp`, absente de
-    // utils/jwt.ts) : on ferme donc au doute, exactement comme le ferait
-    // `to_timestamp(NULL)`, qui rend le prédicat NULL et ne renvoie aucune ligne.
-    const issuedAtMs = typeof iat === 'number' && Number.isFinite(iat) ? iat * 1000 : null;
+      // Coupure STRICTEMENT postérieure à l'émission → jeton révoqué.
+      if (issuedAtMs === null || revokedAtMs > issuedAtMs) {
+        return { refusal: ACCOUNT_DISABLED_ERROR, teamId: null };
+      }
+      // Coupure antérieure à l'émission : le jeton est postérieur, la
+      // désactivation ne le vise pas. La version de session ci-dessous reste,
+      // elle, souveraine (une réactivation incrémente le compteur).
+    }
 
-    // Coupure STRICTEMENT postérieure à l'émission → jeton révoqué.
-    if (issuedAtMs === null || revokedAtMs > issuedAtMs) return ACCOUNT_DISABLED_ERROR;
+    // Les jetons émis avant F0.2 n'ont pas de claim `ver` : ils valent la
+    // version 0, exactement la valeur par défaut de la colonne. Un jeton émis
+    // avant une révocation est donc refusé dès que le compteur a bougé.
+    const tokenVersion = typeof ver === 'number' && Number.isFinite(ver) ? ver : 0;
+    if (tokenVersion !== account.tokenVersion) {
+      return { refusal: SESSION_REVOKED_ERROR, teamId: null };
+    }
 
-    // Coupure antérieure à l'émission : le jeton est postérieur, il reste
-    // valable. Sans ce cas, une réactivation ne rétablirait jamais les droits
-    // avant l'expiration des jetons en circulation.
-    return null;
+    return { refusal: null, teamId: account.teamId ?? null };
   } catch (err) {
     // PANNE TECHNIQUE → on laisse passer, et on le crie.
     // Arbitrage explicite : fermer sur une erreur de base (réseau coupé, timeout,
@@ -152,7 +179,7 @@ async function revocationRefusal(userId: number, iat: unknown): Promise<string |
     // barrière, il en est la première. Le refus par désactivation, lui, reste
     // systématique dès que la base répond.
     console.error('[auth] revalidation de désactivation impossible, requête laissée passer :', err);
-    return null;
+    return { refusal: null, teamId: null };
   }
 }
 
@@ -161,10 +188,22 @@ export interface AuthRequest extends Request {
     userId: number;
     email: string;
     role: string;
+    /** Équipe principale (F0.2), chargée en base — jamais dans le JWT. */
+    teamId?: number | null;
   };
 }
 
 export function authMiddleware(req: AuthRequest, res: Response, next: NextFunction): void {
+  // F0.2 — le middleware global (`middleware/globalAuth.ts`) s'exécute avant
+  // les routeurs ; les `authMiddleware` déjà posés route par route ne doivent
+  // pas refaire la vérification ni la lecture de révocation. Idempotent, donc
+  // une route publique qui demanderait explicitement une session continue de
+  // fonctionner.
+  if (req.user) {
+    next();
+    return;
+  }
+
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -182,8 +221,6 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
     return;
   }
 
-  req.user = claims;
-
   // EXPRESS 4 IGNORE LES PROMESES RENVOYÉES PAR UN MIDDLEWARE. Une fonction
   // `async` dont le rejet n'est pas récupéré tuerait le process sur un
   // unhandledRejection, et un `next()` appelé dans un `finally` répondrait
@@ -191,12 +228,19 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
   // la revalidation comme une suite explicite dont TOUTES les issues sont
   // traitées : refus, passage, ou incident technique. Aucune ne laisse la
   // requête sans réponse.
-  void revocationRefusal(claims.userId, claims.iat).then(
-    (refusal) => {
-      if (refusal) {
-        res.status(401).json({ error: refusal });
+  void revocationRefusal(claims.userId, claims.iat, claims.ver).then(
+    (result) => {
+      if (result.refusal) {
+        res.status(401).json({ error: result.refusal });
         return;
       }
+      // Rôle normalisé : un jeton historique `demarcheur` devient `agent` pour
+      // toute la couche de politiques, sans invalider la session.
+      req.user = {
+        ...claims,
+        role: normalizeRole(claims.role),
+        teamId: result.teamId,
+      };
       next();
     },
     // Inatteignable en pratique : revocationRefusal ne rejette jamais (son corps
@@ -204,17 +248,15 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
     // passer plutôt que de figer la requête ou tuer le process.
     (err) => {
       console.error('[auth] revalidation de désactivation en erreur, requête laissée passer :', err);
+      req.user = { ...claims, role: normalizeRole(claims.role), teamId: null };
       next();
     },
   );
 }
 
-export function requireRole(...roles: string[]) {
-  return (req: AuthRequest, res: Response, next: NextFunction): void => {
-    if (!req.user || !roles.includes(req.user.role)) {
-      res.status(403).json({ error: 'Accès interdit' });
-      return;
-    }
-    next();
-  };
-}
+/**
+ * Compatibilité d'import : les routeurs existants importent `requireRole`
+ * depuis ce module. L'implémentation vit désormais dans `policy.ts` (une seule
+ * règle, un seul endroit), mais le point d'entrée historique reste valable.
+ */
+export { requireAdmin, requireRole } from './policy.js';
