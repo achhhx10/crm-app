@@ -1,9 +1,19 @@
 node_modules/
 dist/
-data/*.db
-data/*.db-wal
-data/*.db-shm
-data/leads/*.csv
+# Données locales, imports et exports : ne jamais versionner
+data/
+*.csv
+*.xlsx
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.bak
+*.pem
+*.key
+*.p12
+*.pfx
 backups/
 .env
 .env.*
