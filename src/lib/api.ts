@@ -35,6 +35,184 @@ function storage(): Storage | null {
   }
 }
 
+/**
+ * Stockage ÉPHÉMÈRE (sessionStorage) : destination de retour et motif du refus
+ * de session. Il ne doit pas survivre à la fermeture de l'onglet — une
+ * destination mémorisée il y a trois jours n'a plus de sens — et il ne doit
+ * donc jamais être écrit dans `localStorage`, qui est partagé par tous les
+ * onglets et persiste.
+ */
+function ephemeralStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? (window.sessionStorage ?? null) : null;
+  } catch {
+    // Safari en navigation privée peut lever à la simple lecture.
+    return null;
+  }
+}
+
+function ephemeralGet(key: string): string | null {
+  try {
+    return ephemeralStorage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function ephemeralRemove(key: string): void {
+  try {
+    ephemeralStorage()?.removeItem(key);
+  } catch {
+    /* stockage indisponible : rien à purger */
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 401 — destination de retour et motif du refus
+ * ------------------------------------------------------------------ */
+
+/**
+ * Route demandée avant l'expiration de la session (`/contacts?stage=rdv`).
+ *
+ * Elle est écrite AVANT la purge et relue par `LoginPage`, qui y retourne après
+ * connexion. Sans elle, un 401 sur un lien profond renvoyait l'utilisateur sur
+ * l'accueil : la page qu'il était en train de lire était perdue.
+ */
+export const RETURN_TO_KEY = 'crm_return_to';
+
+/**
+ * Motif du dernier refus de session (`expired`, `account_missing`,
+ * `account_disabled`, `session_revoked`).
+ *
+ * Il permet à l'écran de connexion de dire POURQUOI la session s'est arrêtée au
+ * lieu du « Session expirée » générique qui masquait un compte désactivé.
+ */
+export const SESSION_NOTICE_KEY = 'crm_session_notice';
+
+/** Raisons pour lesquelles une session peut être refusée par le serveur. */
+export type SessionEndReason = 'expired' | 'account_missing' | 'account_disabled' | 'session_revoked';
+
+/** Message affichable pour chaque motif — écrit une seule fois. */
+export function sessionEndMessage(reason: SessionEndReason): string {
+  switch (reason) {
+    case 'account_missing':
+      return "Votre session n'est plus valide : ce compte n'existe plus. Contactez votre administrateur.";
+    case 'account_disabled':
+      return 'Votre compte a été désactivé. Contactez votre administrateur.';
+    case 'session_revoked':
+      return 'Votre session a été révoquée. Reconnectez-vous.';
+    default:
+      return 'Votre session a expiré. Reconnectez-vous pour continuer.';
+  }
+}
+
+/**
+ * Classe un refus 401 à partir du message/`code` renvoyé par le serveur.
+ *
+ * Les trois refus explicites du serveur sont connus :
+ *   • `Compte désactivé. Contactez votre administrateur.` (routes/auth + middleware) ;
+ *   • `Session révoquée. Reconnectez-vous.` (token_version incrémenté) ;
+ *   • `Utilisateur non trouvé` (compte purgé).
+ * Tout le reste (`Token invalide`, `Token manquant`, jeton expiré) est une
+ * simple fin de session. La détection est tolérante à la casse et accepte
+ * aussi un `code` machine, pour ne pas dépendre d'une traduction.
+ *
+ * ATTENTION : ce classement ne s'applique QU'À un refus de JETON (session déjà
+ * délivrée). `POST /auth/login` garde son 401 indifférencié : un formulaire qui
+ * répondrait « ce compte n'existe pas » serait un oracle d'existence avant
+ * authentification.
+ */
+export function classifySessionRefusal(raw: unknown): SessionEndReason {
+  // Accepte le message brut ET un corps `{ error }` / `{ code }` : les deux
+  // formes circulent dans `api.ts` (réponse HTTP, refresh, XHR).
+  const candidate =
+    raw && typeof raw === 'object'
+      ? ((raw as Record<string, unknown>).code ?? (raw as Record<string, unknown>).error)
+      : raw;
+  const lower = typeof candidate === 'string' ? candidate.toLowerCase() : '';
+  if (lower.includes('disabled') || lower.includes('désactiv') || lower.includes('desactiv')) {
+    return 'account_disabled';
+  }
+  if (lower.includes('revoked') || lower.includes('révoqu') || lower.includes('revoqu')) {
+    return 'session_revoked';
+  }
+  if (
+    lower.includes('not found') ||
+    lower.includes('missing') ||
+    lower.includes('non trouvé') ||
+    lower.includes('non trouve')
+  ) {
+    return 'account_missing';
+  }
+  return 'expired';
+}
+
+/** Motif enregistré lors du dernier refus, ou null. */
+export function sessionEndNotice(): SessionEndReason | null {
+  const raw = ephemeralGet(SESSION_NOTICE_KEY);
+  return raw === 'expired' || raw === 'account_missing' || raw === 'account_disabled' || raw === 'session_revoked'
+    ? raw
+    : null;
+}
+
+/** Lit le motif SANS l'effacer (l'écran peut être re-rendu). */
+export function peekSessionNotice(): { reason: SessionEndReason; message: string } | null {
+  const reason = sessionEndNotice();
+  return reason ? { reason, message: sessionEndMessage(reason) } : null;
+}
+
+/** Lit puis efface le motif — à appeler quand l'écran de connexion l'a affiché. */
+export function consumeSessionNotice(): { reason: SessionEndReason; message: string } | null {
+  const notice = peekSessionNotice();
+  ephemeralRemove(SESSION_NOTICE_KEY);
+  return notice;
+}
+
+/** Destination de retour mémorisée, sans la consommer. */
+export function peekReturnTo(): string | null {
+  const value = ephemeralGet(RETURN_TO_KEY);
+  // Garde-fous : une valeur vide, une redirection vers /login boucleraient, et
+  // `//hote` est une URL protocol-relative — jamais une route interne.
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/login')) return null;
+  return value;
+}
+
+/** Lit puis efface la destination de retour. */
+export function consumeReturnTo(): string | null {
+  const value = peekReturnTo();
+  ephemeralRemove(RETURN_TO_KEY);
+  return value;
+}
+
+/**
+ * Mémorise la route courante (chemin + query + hash) avant une redirection
+ * imposée par un 401. On ignore `/login` : y revenir après connexion n'aurait
+ * aucun sens et créerait une boucle.
+ */
+function rememberReturnTo(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const location = window.location;
+    if (!location || typeof location.pathname !== 'string') return;
+    const target = `${location.pathname}${location.search ?? ''}${location.hash ?? ''}`;
+    if (target.startsWith('/login')) return;
+    ephemeralStorage()?.setItem(RETURN_TO_KEY, target);
+  } catch {
+    /* stockage indisponible : on se contentera de l'accueil du rôle */
+  }
+}
+
+function rememberSessionNotice(reason: SessionEndReason): void {
+  try {
+    // Un « expiré » générique ne doit pas écraser un motif précis déjà mémorisé
+    // (le 401 du refresh arrive avant celui de la requête qui l'a déclenché).
+    if (reason === 'expired' && sessionEndNotice()) return;
+    ephemeralStorage()?.setItem(SESSION_NOTICE_KEY, reason);
+  } catch {
+    /* stockage indisponible : message générique */
+  }
+}
+
 function getToken(): string | null {
   return storage()?.getItem(SESSION_TOKEN_KEY) ?? null;
 }
@@ -101,6 +279,191 @@ function parseRetryAfter(raw: string | null): number | null {
   const date = Date.parse(raw);
   if (Number.isNaN(date)) return null;
   return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
+/* ------------------------------------------------------------------ *
+ * Délai d'attente réseau — un serveur muet n'est pas une panne métier
+ * ------------------------------------------------------------------ */
+
+/**
+ * Délai maximal d'une requête HTTP.
+ *
+ * Sans borne, un serveur qui accepte la connexion mais ne répond jamais laisse
+ * l'écran en chargement INDÉFINIMENT (et, pour un polling, empile les requêtes
+ * en attente). 15 s est plus long que le pire appel métier mesuré (~1 s) et
+ * assez court pour qu'un poste ne reste pas bloqué.
+ *
+ * Objet mutable et non constante : les tests doivent pouvoir raccourcir le
+ * délai sans attendre quinze secondes.
+ */
+export const REQUEST_TIMEOUT = { ms: 15_000 };
+
+/**
+ * Échec par DÉLAI DÉPASSÉ.
+ *
+ * Volontairement distinct d'une annulation (`AbortError`) : une annulation est
+ * une décision de l'appelant (changement de page, requête remplacée) et ne doit
+ * RIEN afficher ; un délai dépassé est un incident réseau qui doit être dit.
+ * Étendre `Error` garde les consommateurs existants (`err.message`) intacts, et
+ * `code` permet une détection sans `instanceof` (utile aux bundles multiples).
+ */
+export class ApiTimeoutError extends Error {
+  readonly code = 'timeout' as const;
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number = REQUEST_TIMEOUT.ms) {
+    super(`Le serveur ne répond pas (délai de ${Math.round(timeoutMs / 1000)} s dépassé).`);
+    this.name = 'ApiTimeoutError';
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Serveur injoignable (DNS, WiFi coupé, proxy absent).
+ *
+ * Étend `TypeError` parce que c'est ce que `fetch` rejette dans ce cas : les
+ * écrans qui testaient déjà `err instanceof TypeError` continuent de
+ * fonctionner, mais le message n'est plus le « Failed to fetch » anglais du
+ * navigateur — il est en français et actionnable.
+ */
+export class ApiNetworkError extends TypeError {
+  readonly code = 'network' as const;
+
+  constructor(message = 'Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.') {
+    super(message);
+    this.name = 'ApiNetworkError';
+  }
+}
+
+export function isTimeoutError(error: unknown): error is ApiTimeoutError {
+  return error instanceof ApiTimeoutError || (!!error && (error as { code?: string }).code === 'timeout');
+}
+
+export function isNetworkError(error: unknown): error is ApiNetworkError {
+  return error instanceof ApiNetworkError || (!!error && (error as { code?: string }).code === 'network');
+}
+
+/** Vrai pour une annulation demandée par l'appelant (jamais un délai dépassé). */
+export function isAbortError(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as { name?: string }).name === 'AbortError';
+}
+
+/**
+ * Message affichable pour n'importe quelle erreur d'appel.
+ *
+ * Un seul endroit décide du vocabulaire : « Failed to fetch », « NetworkError »
+ * ou « The operation was aborted » ne doivent jamais atteindre l'écran.
+ */
+export function userFacingErrorMessage(error: unknown, fallback = 'Une erreur est survenue. Réessayez.'): string {
+  if (isTimeoutError(error)) {
+    return 'Le serveur met trop de temps à répondre. Vérifiez votre connexion puis réessayez.';
+  }
+  if (isNetworkError(error)) {
+    return 'Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.';
+  }
+  if (error instanceof ApiError) {
+    if (error.status === 429) {
+      return error.retryAfter
+        ? `Trop de requêtes — réessai dans ${retryAfterLabel(error.retryAfter)}.`
+        : 'Trop de requêtes. Réessayez dans quelques instants.';
+    }
+    return error.message || fallback;
+  }
+  if (error instanceof Error) {
+    // Filet : un message anglais de navigateur ne doit pas fuiter.
+    if (/failed to fetch|networkerror|load failed/i.test(error.message)) {
+      return 'Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.';
+    }
+    return error.message || fallback;
+  }
+  return fallback;
+}
+
+/** « 8 s » / « 2 min » — jamais « 0 minute » pour huit secondes. */
+export function retryAfterLabel(seconds: number): string {
+  const value = Math.max(0, Math.ceil(seconds));
+  if (value < 60) return `${value} s`;
+  return `${Math.ceil(value / 60)} min`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 429 — fenêtre globale de quota, partagée par TOUS les pollings
+ * ------------------------------------------------------------------ */
+
+/**
+ * Événement émis à l'ouverture d'une fenêtre de quota (détail : `{ until,
+ * retryAfterSeconds }`). Le bandeau de `Layout` l'écoute pour afficher le
+ * compte à rebours sans interroger le serveur.
+ */
+export const RATE_LIMITED_EVENT = 'crm:rate-limited';
+
+/** Fenêtre par défaut quand le serveur n'envoie pas `Retry-After`. */
+export const DEFAULT_RATE_LIMIT_SECONDS = 30;
+
+/**
+ * Plafond de sécurité : un `Retry-After` aberrant (date lointaine) ne doit pas
+ * geler l'interface pour une heure.
+ */
+export const MAX_RATE_LIMIT_SECONDS = 600;
+
+export interface RateLimitState {
+  /** Horodatage (ms epoch) de fin de fenêtre. */
+  until: number;
+  /** Durée annoncée par le serveur, en secondes. */
+  retryAfterSeconds: number;
+}
+
+let rateLimitedUntilMs = 0;
+let rateLimitedSeconds = 0;
+
+/**
+ * Ouvre (ou prolonge) la fenêtre de quota.
+ *
+ * Le 429 est GLOBAL : les pollings (cloche, briefs, chat, flux, supervision,
+ * santé, « ma journée ») partagent la même adresse IP, donc continuer à tirer
+ * ne fait qu'entretenir le refus. La fenêtre les met tous en pause en même
+ * temps, sans boucle de retry.
+ */
+export function openRateLimitWindow(retryAfterSeconds: number): RateLimitState {
+  const seconds = Math.min(
+    MAX_RATE_LIMIT_SECONDS,
+    Math.max(1, Math.ceil(Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : DEFAULT_RATE_LIMIT_SECONDS)),
+  );
+  const until = Date.now() + seconds * 1000;
+  // Une fenêtre plus courte ne doit pas raccourcir une fenêtre déjà ouverte.
+  if (until > rateLimitedUntilMs) {
+    rateLimitedUntilMs = until;
+    rateLimitedSeconds = seconds;
+  }
+
+  const state: RateLimitState = { until: rateLimitedUntilMs, retryAfterSeconds: rateLimitedSeconds };
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(RATE_LIMITED_EVENT, { detail: state }));
+  }
+  return state;
+}
+
+/** Secondes restantes dans la fenêtre de quota (0 si aucune). */
+export function rateLimitRemainingSeconds(now: number = Date.now()): number {
+  if (rateLimitedUntilMs <= now) return 0;
+  return Math.ceil((rateLimitedUntilMs - now) / 1000);
+}
+
+/** État courant de la fenêtre, ou null si le quota est disponible. */
+export function rateLimitState(now: number = Date.now()): RateLimitState | null {
+  const remaining = rateLimitRemainingSeconds(now);
+  return remaining > 0 ? { until: rateLimitedUntilMs, retryAfterSeconds: remaining } : null;
+}
+
+/** Vrai tant que la fenêtre de quota est active : les pollings doivent s'abstenir. */
+export function isRateLimited(now: number = Date.now()): boolean {
+  return rateLimitRemainingSeconds(now) > 0;
+}
+
+/** Ferme la fenêtre immédiatement (tests, ou réessai manuel confirmé). */
+export function clearRateLimitWindow(): void {
+  rateLimitedUntilMs = 0;
+  rateLimitedSeconds = 0;
 }
 
 /* ------------------------------------------------------------------ *
@@ -745,6 +1108,11 @@ export function currentUser(): SessionUser | null {
 export function saveSession(token: string, user: SessionUser): void {
   setSessionToken(token);
   storage()?.setItem(SESSION_USER_KEY, JSON.stringify(asSessionUser(user)));
+  // Connexion RÉUSSIE : la destination mémorisée et le motif du dernier refus
+  // ont rempli leur rôle. Les laisser ferait réapparaître « session expirée »
+  // au prochain écran de connexion d'une session pourtant neuve.
+  ephemeralRemove(RETURN_TO_KEY);
+  ephemeralRemove(SESSION_NOTICE_KEY);
 }
 
 /** Met à jour l'utilisateur stocké (après /me, une édition de profil…). */
@@ -767,21 +1135,38 @@ export function purgeSession(): void {
   }
 }
 
-function redirectToLogin(): void {
-  if (typeof window === 'undefined') return;
-  // Déjà sur /login : recharger effacerait le message d'erreur en cours.
-  if (window.location.pathname !== '/login') {
-    window.location.assign('/login');
-  }
+/**
+ * 401 : mémoriser, purger, laisser le ROUTEUR sortir.
+ *
+ * L'ancienne version faisait `window.location.assign('/login')` : rechargement
+ * complet (état React, brouillons et destination perdus), puis rebond
+ * `/login → /` parce que le contexte d'authentification gardait encore
+ * l'utilisateur en mémoire. Ici :
+ *   1. la route courante (query comprise) est mémorisée dans `crm_return_to` ;
+ *   2. le motif du refus est mémorisé (`compte désactivé`, `session révoquée`,
+ *      `compte disparu`), pour que l'écran de connexion dise la vérité ;
+ *   3. `purgeSession()` émet `crm:session-cleared` : `AuthProvider` repasse en
+ *      anonyme et `PrivateRoute` redirige via `<Navigate>`, sans rechargement.
+ *
+ * Appelé pour toutes les routes protégées, jamais pour `POST /auth/login`
+ * (`redirectOn401: false`) : un mauvais mot de passe doit rester sur place.
+ */
+function handleUnauthorized(reason: SessionEndReason = 'expired'): void {
+  rememberReturnTo();
+  rememberSessionNotice(reason);
+  purgeSession();
 }
 
-/**
- * 401 : purger PUIS sortir. Appelé pour toutes les routes protégées, jamais
- * pour `POST /auth/login` (un mauvais mot de passe doit rester sur place).
- */
-function handleUnauthorized(): void {
-  purgeSession();
-  redirectToLogin();
+/** Message/`code` d'un corps d'erreur, pour classer un refus de session. */
+function refusalText(data: unknown): unknown {
+  if (!data || typeof data !== 'object') return undefined;
+  const record = data as Record<string, unknown>;
+  return record.code ?? record.error;
+}
+
+/** Corps JSON exploitable, jamais `null` (les écrans lisent `payload.error`). */
+function asPayload(data: unknown): Record<string, unknown> | null {
+  return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
 }
 
 /** true = administrateur : seul rôle qui voit la file partagée et les filtres de portefeuille. */
@@ -1045,11 +1430,16 @@ export async function refreshAccessToken(): Promise<string | null> {
   const token = getToken();
   if (!token) return null;
 
+  // Un 429 pendant le refresh ne doit pas empiler les tentatives : la fenêtre
+  // de quota est déjà ouverte, on s'abstient jusqu'à sa fin.
+  if (isRateLimited()) return null;
+
   refreshPromise = (async () => {
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT.ms),
       });
       if (res.ok) {
         const data = await res.json().catch(() => null);
@@ -1059,10 +1449,22 @@ export async function refreshAccessToken(): Promise<string | null> {
         }
         return null;
       }
-      if (res.status === 401 || res.status === 403) handleUnauthorized();
+      if (res.status === 429) {
+        openRateLimitWindow(parseRetryAfter(res.headers.get('Retry-After')) ?? DEFAULT_RATE_LIMIT_SECONDS);
+        return null;
+      }
+      if (res.status === 401 || res.status === 403) {
+        // Le corps dit POURQUOI : compte désactivé, session révoquée, compte
+        // disparu. On le classe pour que l'écran de connexion l'affiche.
+        const data = await res.json().catch(() => null);
+        handleUnauthorized(
+          res.status === 403 ? 'account_disabled' : classifySessionRefusal(refusalText(data)),
+        );
+      }
       return null;
     } catch {
-      // Réseau indisponible : le jeton reste valable jusqu'à sa vraie expiration.
+      // Réseau indisponible ou délai dépassé : le jeton reste valable jusqu'à
+      // sa vraie expiration, l'application reste utilisable hors ligne.
       return null;
     } finally {
       refreshPromise = null;
@@ -1102,6 +1504,32 @@ interface RequestConfig {
   onResponseHeaders?: (headers: Headers) => void;
 }
 
+/**
+ * Combine le signal de l'appelant et le délai serveur.
+ *
+ * `AbortSignal.any` n'existe pas partout (Safari ancien) : le repli manuel
+ * garde exactement la même sémantique — le premier signal qui s'abandonne
+ * abandonne la requête.
+ */
+function combineSignals(timeoutSignal: AbortSignal, callerSignal?: AbortSignal | null): AbortSignal {
+  if (!callerSignal) return timeoutSignal;
+  const anySignal = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof anySignal === 'function') {
+    return anySignal.call(AbortSignal, [callerSignal, timeoutSignal]);
+  }
+  const controller = new AbortController();
+  const forward = (source: AbortSignal) => {
+    if (source.aborted) {
+      controller.abort(source.reason);
+      return;
+    }
+    source.addEventListener('abort', () => controller.abort(source.reason), { once: true });
+  };
+  forward(callerSignal);
+  forward(timeoutSignal);
+  return controller.signal;
+}
+
 async function request<T>(path: string, options: RequestInit, config: RequestConfig & { allowEmpty: true }): Promise<T | null>;
 async function request<T>(path: string, options?: RequestInit, config?: RequestConfig): Promise<T>;
 async function request<T>(
@@ -1109,6 +1537,21 @@ async function request<T>(
   options: RequestInit = {},
   config: RequestConfig = {},
 ): Promise<T | null> {
+  // FENÊTRE DE QUOTA : ne pas tirer tant qu'elle court. C'est ici que TOUS les
+  // pollings (cloche, briefs, chat, flux, supervision, santé, ma journée)
+  // s'arrêtent d'un coup — y compris ceux qu'on ne peut pas modifier un par un.
+  // Échouer localement, sans réseau, est la seule façon de ne pas entretenir
+  // le 429 : un retry immédiat le prolongerait indéfiniment.
+  const limitedFor = rateLimitRemainingSeconds();
+  if (limitedFor > 0) {
+    throw new ApiError(
+      429,
+      `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`,
+      { error: 'rate_limited', retryAfter: limitedFor },
+      limitedFor,
+    );
+  }
+
   await refreshTokenIfNeeded();
   const token = getToken();
   const headers: Record<string, string> = {
@@ -1120,19 +1563,30 @@ async function request<T>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  // Délai propre à CETTE requête : un appelant peut déjà fournir son signal
+  // (annulation volontaire) ; les deux sont alors combinés et restent
+  // distinguables après coup (`timeoutSignal.aborted`).
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT.ms);
+  const signal = combineSignals(timeoutSignal, options.signal ?? null);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers,
+      signal,
+    });
+  } catch (error) {
+    // Annulation de l'appelant : on ne maquille PAS en panne réseau, l'écran
+    // n'a rien à dire (changement de page, requête remplacée).
+    if (timeoutSignal.aborted) throw new ApiTimeoutError(REQUEST_TIMEOUT.ms);
+    if (isAbortError(error)) throw error;
+    throw new ApiNetworkError();
+  }
 
   // Les en-têtes doivent être lus AVANT la branche 204 ci-dessous : c'est le
   // seul endroit où le motif de la file (`X-Queue-Reason`) est encore visible.
   config.onResponseHeaders?.(res.headers);
-
-  if (res.status === 401 && config.redirectOn401 !== false) {
-    handleUnauthorized();
-    throw new ApiError(401, 'Session expirée, veuillez vous reconnecter.');
-  }
 
   // 204 n'a pas de corps JSON : `res.json()` échouerait silencieusement et le
   // consommateur croirait à un objet vide. Un `null` explicite est la seule
@@ -1142,12 +1596,35 @@ async function request<T>(
     return {} as T;
   }
 
+  // Le corps est lu AVANT le branchement 401 : c'est lui qui porte le motif du
+  // refus (« compte désactivé », « session révoquée »…).
   const data = await res.json().catch(() => ({}));
+
+  if (res.status === 401 && config.redirectOn401 !== false) {
+    const reason = classifySessionRefusal(refusalText(data));
+    handleUnauthorized(reason);
+    throw new ApiError(401, sessionEndMessage(reason), asPayload(data), null);
+  }
+
+  if (res.status === 429) {
+    // Le serveur dit QUAND réessayer : on ouvre la fenêtre globale à partir de
+    // cet en-tête (ou d'un défaut court s'il manque). Aucun retry automatique
+    // n'est programmé ici : ce serait le meilleur moyen de rester bloqué.
+    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
+    const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
+    throw new ApiError(
+      429,
+      `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
+      asPayload(data),
+      state.retryAfterSeconds,
+    );
+  }
+
   if (!res.ok) {
     throw new ApiError(
       res.status,
       (data as any).error || (res.status === 403 ? 'Accès refusé' : 'Erreur serveur'),
-      data && typeof data === 'object' ? (data as Record<string, unknown>) : null,
+      asPayload(data),
       parseRetryAfter(res.headers.get('Retry-After')),
     );
   }
@@ -1180,15 +1657,40 @@ function filenameFromDisposition(header: string | null): string | null {
  * window.open() n'envoie ni en-tête Authorization ni VITE_API_URL : d'où le fetch + blob.
  */
 async function downloadProtected(path: string, fallbackName: string): Promise<{ filename: string; size: number }> {
+  const limitedFor = rateLimitRemainingSeconds();
+  if (limitedFor > 0) {
+    throw new ApiError(429, `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`, null, limitedFor);
+  }
+
   await refreshTokenIfNeeded();
   const token = getToken();
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT.ms),
+    });
+  } catch (error) {
+    if (isAbortError(error)) throw new ApiTimeoutError(REQUEST_TIMEOUT.ms);
+    throw new ApiNetworkError();
+  }
+
+  if (res.status === 429) {
+    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
+    const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
+    throw new ApiError(
+      429,
+      `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
+      null,
+      state.retryAfterSeconds,
+    );
+  }
 
   if (res.status === 401) {
-    handleUnauthorized();
-    throw new Error('Session expirée, veuillez vous reconnecter.');
+    const body = await res.json().catch(() => null);
+    const reason = classifySessionRefusal(refusalText(body));
+    handleUnauthorized(reason);
+    throw new ApiError(401, sessionEndMessage(reason), asPayload(body), null);
   }
   if (!res.ok) {
     const data = (await res.json().catch(() => null)) as { error?: string } | null;
@@ -3722,6 +4224,17 @@ export interface ManagerCallView {
 
 export const api = {
   /**
+   * FENÊTRE DE QUOTA (429) — les pollings doivent s'abstenir.
+   *
+   * `request()` refuse déjà toute requête pendant la fenêtre ; ces deux
+   * accesseurs permettent à un timer de ne même pas se réveiller, et au
+   * bandeau de `Layout` d'afficher le compte à rebours.
+   */
+  isRateLimited: (now: number = Date.now()) => isRateLimited(now),
+  rateLimitRemainingSeconds: (now: number = Date.now()) => rateLimitRemainingSeconds(now),
+  rateLimitState: (now: number = Date.now()) => rateLimitState(now),
+
+  /**
    * Contrat de métriques unique (E0.2). Point d'entrée à utiliser dès qu'un
    * écran affiche « le nombre de prospects » : Prospects, Pipeline et le
    * dashboard lisent la même population, jamais une soustraction côté client.
@@ -5276,15 +5789,39 @@ export const api = {
      * nom de fichier ainsi que l'indicateur de troncature du serveur.
      */
     jobErrorsCsv: async (id: number): Promise<ImportErrorsCsv> => {
+      const limitedFor = rateLimitRemainingSeconds();
+      if (limitedFor > 0) {
+        throw new ApiError(429, `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`, null, limitedFor);
+      }
+
       await refreshTokenIfNeeded();
       const token = getToken();
-      const res = await fetch(`${API_BASE}/import/jobs/${id}/errors.csv`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      let res: Response;
+      try {
+        res = await fetch(`${API_BASE}/import/jobs/${id}/errors.csv`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT.ms),
+        });
+      } catch (error) {
+        if (isAbortError(error)) throw new ApiTimeoutError(REQUEST_TIMEOUT.ms);
+        throw new ApiNetworkError();
+      }
+
+      if (res.status === 429) {
+        const state = openRateLimitWindow(parseRetryAfter(res.headers.get('Retry-After')) ?? DEFAULT_RATE_LIMIT_SECONDS);
+        throw new ApiError(
+          429,
+          `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
+          null,
+          state.retryAfterSeconds,
+        );
+      }
 
       if (res.status === 401) {
-        handleUnauthorized();
-        throw new Error('Session expirée, veuillez vous reconnecter.');
+        const body = await res.json().catch(() => null);
+        const reason = classifySessionRefusal(body);
+        handleUnauthorized(reason);
+        throw new ApiError(401, sessionEndMessage(reason), asPayload(body), null);
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: string } | null;

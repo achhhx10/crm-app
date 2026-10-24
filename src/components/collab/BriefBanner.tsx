@@ -122,6 +122,9 @@ export function BriefBanner() {
     // le ciblent) : sans cette garde, il verrait la bannière de chaque brief
     // qu'il publie. La bannière est un canal agent.
     if (isAdmin) return;
+    // Quota serveur (429) : on garde la bannière courante et on attend la fin
+    // de la fenêtre plutôt que d'entretenir le refus.
+    if (api.isRateLimited()) return;
     try {
       const res = await api.briefs(true);
       setBriefs(res.briefs || []);

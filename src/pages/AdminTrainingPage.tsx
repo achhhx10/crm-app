@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -344,6 +344,7 @@ export function TrainingAgentsTable({
   onGrant,
   onGrantPartial,
   onRevoke,
+  renderExpandedFooter,
 }: {
   rows: TrainingAdminAgentRow[];
   expandedUserId: number | null;
@@ -351,6 +352,14 @@ export function TrainingAgentsTable({
   onGrant: (row: TrainingAdminAgentRow) => void;
   onGrantPartial: (row: TrainingAdminAgentRow) => void;
   onRevoke: (row: TrainingAdminAgentRow) => void;
+  /**
+   * Contenu additionnel rendu DANS la ligne dépliée, sous les boutons.
+   *
+   * Les formulaires d'octroi et de révocation doivent apparaître à côté de
+   * l'agent concerné, jamais sous le tableau : sinon l'admin remplit un
+   * formulaire sans savoir de quelle ligne il parle.
+   */
+  renderExpandedFooter?: (row: TrainingAdminAgentRow) => React.ReactNode;
 }) {
   if (rows.length === 0) {
     return <p className="text-sm text-muted-foreground">Aucun agent à afficher.</p>;
@@ -485,8 +494,14 @@ export function TrainingAgentsTable({
                           <Button
                             variant="outline"
                             size="sm"
+                            data-testid={`certify-${row.userId}`}
                             onClick={() => onGrant(row)}
-                            disabled={row.fullyCertified}
+                            disabled={row.fullyCertified || row.missing.length > 0}
+                            title={
+                              row.missing.length > 0
+                                ? `Certification impossible : ${row.missing.length} étape${row.missing.length > 1 ? 's' : ''} manque${row.missing.length > 1 ? 'nt' : ''} encore.`
+                                : undefined
+                            }
                           >
                             <UserCheck className="h-4 w-4" aria-hidden="true" />
                             Certifier (parcours validé)
@@ -508,7 +523,16 @@ export function TrainingAgentsTable({
                             <ShieldOff className="h-4 w-4" aria-hidden="true" />
                             Révoquer
                           </Button>
+                          {row.missing.length > 0 && (
+                            <p className="self-center text-xs text-muted-foreground">
+                              La certification constate un parcours validé : complétez d&apos;abord
+                              les étapes manquantes.
+                            </p>
+                          )}
                         </div>
+                        {renderExpandedFooter && (
+                          <div className="lg:col-span-2">{renderExpandedFooter(row)}</div>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -726,7 +750,9 @@ export function GrantCertificationForm({
  *
  * Publier un jeu de rôle peut déclencher l'auto-délivrance d'une
  * certification `assessment` — mais UNIQUEMENT si le parcours complet est
- * validé : la règle est côté serveur, jamais ici.
+ * validé : la règle est côté serveur, jamais ici. Comme l'admin ne peut pas
+ * savoir à l'avance si ce clic va CERTIFIER l'agent, la publication demande
+ * une confirmation nominative (voir `RoleplayPublishConfirmation`).
  */
 export function RoleplayReviewQueue({
   roleplays,
@@ -765,6 +791,62 @@ export function RoleplayReviewQueue({
   );
 }
 
+/**
+ * CONFIRMATION DE PUBLICATION — parce que publier peut CERTIFIER.
+ *
+ * Le serveur délivre la N1 automatiquement quand la publication d'un jeu de
+ * rôle complète le parcours. Ce n'est pas une formalité : un clic « Publier »
+ * peut donc changer le statut de l'agent. On nomme explicitement la personne
+ * concernée et on demande une seconde validation.
+ */
+export function RoleplayPublishConfirmation({
+  roleplay,
+  busy,
+  disabled = false,
+  onCancel,
+  onConfirm,
+}: {
+  roleplay: TrainingRoleplay;
+  busy: boolean;
+  /** Bloque la confirmation si la note n'est plus valide. */
+  disabled?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const agentName = roleplay.agent?.name ?? 'cet agent';
+  return (
+    <div
+      role="alert"
+      data-testid={`roleplay-publish-confirm-${roleplay.id}`}
+      className="mt-3 rounded-lg border border-warning/50 bg-warning/10 p-3"
+    >
+      <p className="flex items-start gap-2 text-sm font-medium">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+        Confirmer la publication de ce jeu de rôle ?
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Si le parcours de {agentName} est déjà complet, cette publication délivre automatiquement
+        la certification N1 à {agentName}. Un clic « Publier » peut donc certifier l&apos;agent
+        sans autre validation.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          onClick={onConfirm}
+          disabled={busy || disabled}
+        >
+          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+          Confirmer et publier
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
+          Annuler
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** Une carte de relecture : la situation, le déroulé, la note, le retour. */
 export function RoleplayReviewCard({
   roleplay,
@@ -782,9 +864,18 @@ export function RoleplayReviewCard({
 }) {
   const [score, setScore] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [confirmingPublish, setConfirmingPublish] = useState(false);
   const parsedScore = Number(score);
   const scoreValid = score.trim() !== '' && Number.isFinite(parsedScore) && parsedScore >= 0 && parsedScore <= 100;
   const feedbackTrimmed = feedback.trim();
+
+  const confirmPublish = () => {
+    if (!scoreValid) {
+      setConfirmingPublish(false);
+      return;
+    }
+    onPublish(roleplay, { score: parsedScore, feedback: feedbackTrimmed });
+  };
 
   return (
     <div className="rounded-lg border border-border p-4" data-testid={`roleplay-${roleplay.id}`}>
@@ -845,29 +936,40 @@ export function RoleplayReviewCard({
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button
-          size="sm"
-          onClick={() => onPublish(roleplay, { score: parsedScore, feedback: feedbackTrimmed })}
-          disabled={!scoreValid || busy}
-        >
-          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-          Publier
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => onSendBack(roleplay, { feedback: feedbackTrimmed })}
-          disabled={feedbackTrimmed.length === 0 || busy}
-        >
-          Renvoyer à l&apos;agent
-        </Button>
-        {!scoreValid && (
-          <p className="self-center text-xs text-muted-foreground">
-            Une note entre 0 et 100 est nécessaire pour publier.
-          </p>
-        )}
-      </div>
+      {confirmingPublish ? (
+        <RoleplayPublishConfirmation
+          roleplay={roleplay}
+          busy={busy}
+          disabled={!scoreValid}
+          onCancel={() => setConfirmingPublish(false)}
+          onConfirm={confirmPublish}
+        />
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            data-testid={`publish-roleplay-${roleplay.id}`}
+            onClick={() => setConfirmingPublish(true)}
+            disabled={!scoreValid || busy}
+          >
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+            Publier
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onSendBack(roleplay, { feedback: feedbackTrimmed })}
+            disabled={feedbackTrimmed.length === 0 || busy}
+          >
+            Renvoyer à l&apos;agent
+          </Button>
+          {!scoreValid && (
+            <p className="self-center text-xs text-muted-foreground">
+              Une note entre 0 et 100 est nécessaire pour publier.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1064,7 +1166,10 @@ function LegacyN1Console() {
         await api.adminTraining.reviewRoleplay(roleplay.id, {
           action: 'send_back',
           feedback: input.feedback,
-          status: 'submitted',
+          // `draft` : le jeu de rôle SORT de la file (`submitted`). Le serveur
+          // refuse tout autre statut, précisément pour que ce bouton renvoie
+          // réellement quelque chose à l'agent.
+          status: 'draft',
         });
         toast('Jeu de rôle renvoyé à l’agent', 'success');
         await load();
@@ -1076,15 +1181,6 @@ function LegacyN1Console() {
       }
     },
     [load, toast],
-  );
-
-  const revokeTarget = useMemo(
-    () => overview?.agents.find((row) => row.userId === revokeUserId) ?? null,
-    [overview, revokeUserId],
-  );
-  const grantTarget = useMemo(
-    () => overview?.agents.find((row) => row.userId === grantUserId) ?? null,
-    [overview, grantUserId],
   );
 
   if (!isAdmin) {
@@ -1171,24 +1267,31 @@ function LegacyN1Console() {
                   setGrantUserId(null);
                   setRefusal(null);
                 }}
+                renderExpandedFooter={(row) => {
+                  if (grantUserId === row.userId) {
+                    return (
+                      <GrantCertificationForm
+                        agentName={row.name}
+                        initialCapabilities={row.capabilities}
+                        busy={busyAgentId === row.userId}
+                        onCancel={() => setGrantUserId(null)}
+                        onConfirm={(input) => void grantWithCapabilities(row, input)}
+                      />
+                    );
+                  }
+                  if (revokeUserId === row.userId) {
+                    return (
+                      <RevokeCertificationForm
+                        agentName={row.name}
+                        busy={busyAgentId === row.userId}
+                        onCancel={() => setRevokeUserId(null)}
+                        onConfirm={(reason) => void revoke(row, reason)}
+                      />
+                    );
+                  }
+                  return null;
+                }}
               />
-              {grantTarget && (
-                <GrantCertificationForm
-                  agentName={grantTarget.name}
-                  initialCapabilities={grantTarget.capabilities}
-                  busy={busyAgentId === grantTarget.userId}
-                  onCancel={() => setGrantUserId(null)}
-                  onConfirm={(input) => void grantWithCapabilities(grantTarget, input)}
-                />
-              )}
-              {revokeTarget && (
-                <RevokeCertificationForm
-                  agentName={revokeTarget.name}
-                  busy={busyAgentId === revokeTarget.userId}
-                  onCancel={() => setRevokeUserId(null)}
-                  onConfirm={(reason) => void revoke(revokeTarget, reason)}
-                />
-              )}
             </CardContent>
           </Card>
 
@@ -1214,7 +1317,8 @@ function LegacyN1Console() {
                 Jeux de rôle à relire
               </CardTitle>
               <CardDescription>
-                Publier (avec une note et un retour) ou renvoyer. Chaque relecture est auditée.
+                Publier peut délivrer la certification N1 : une confirmation nominative est demandée.
+                Renvoyer remet le jeu de rôle en brouillon et le retire de la file. Chaque relecture est auditée.
               </CardDescription>
             </CardHeader>
             <CardContent>

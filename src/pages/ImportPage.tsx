@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   api,
+  ApiError,
   type ImportJob,
   type ImportJobStatus,
 } from '../lib/api';
@@ -313,7 +314,99 @@ export function ImportHistory({
   );
 }
 
-const POLL_INTERVAL_MS = 1_000;
+/**
+ * Modèle CSV téléchargé par l'écran — SOURCE UNIQUE.
+ *
+ * Ces en-têtes sont EXACTEMENT ceux que `mapExcelRow` reconnaît (voir
+ * `IMPORT_FIELD_ALIASES` dans `server/services/importJobs.ts`). Le fichier
+ * modèle a longtemps été généré avec « Nom entreprise », « Activité » et
+ * « Site web » alors que le parseur ne connaissait que `business_name`,
+ * `Métier` et `site_url` : le modèle téléchargé s'importait à 100 % en
+ * « ignoré ». Le test `tests/import/importTemplate.test.ts` verrouille le
+ * contrat en important le modèle tel quel, sans mapping.
+ */
+export const IMPORT_TEMPLATE_HEADERS = [
+  'Nom entreprise',
+  'Nom du contact',
+  'Téléphone',
+  'Email',
+  'Activité',
+  'Ville',
+  'Site web',
+] as const;
+
+export const IMPORT_TEMPLATE_ROWS: readonly (readonly string[])[] = [
+  [
+    'Boulangerie Dupont',
+    'Marie Dupont',
+    '+41 79 123 45 67',
+    'contact@exemple.ch',
+    'boulangerie',
+    'Delémont',
+    '',
+  ],
+  [
+    'Garage Zenetti',
+    '',
+    '+41 79 555 12 34',
+    '',
+    'garage',
+    'La Chaux-de-Fonds',
+    'https://garage-zenetti.ch',
+  ],
+];
+
+/** Corps du modèle, sans BOM (l'appelant l'ajoute pour Excel). */
+export function buildImportTemplateCsv(): string {
+  return [IMPORT_TEMPLATE_HEADERS.join(','), ...IMPORT_TEMPLATE_ROWS.map((row) => row.join(','))]
+    .join('\r\n');
+}
+
+/**
+ * Intervalle de base du suivi d'un import.
+ *
+ * 5 s, pas 1 s : la fenêtre du limiteur global est de 300 requêtes / 15 min
+ * par IP. Un polling à 1 s en consommait 900 à lui seul et fabriquait un 429
+ * au bout de ~5 minutes, y compris pour les autres écrans de l'utilisateur.
+ */
+export const IMPORT_POLL_INTERVAL_MS = 5_000;
+/** Plafond du backoff exponentiel sur erreur réseau/serveur. */
+export const IMPORT_POLL_MAX_BACKOFF_MS = 60_000;
+/**
+ * Plafond absolu d'un rendez-vous demandé par `Retry-After`. Il couvre la
+ * fenêtre entière du limiteur (15 min) : si le serveur demande d'attendre
+ * 8 minutes, on attend 8 minutes — sonder plus tôt rejouerait le 429.
+ */
+export const IMPORT_POLL_MAX_INTERVAL_MS = 15 * 60_000;
+/** Au-delà, le suivi se met en pause au lieu de marteler l'API. */
+export const IMPORT_POLL_MAX_CONSECUTIVE_ERRORS = 6;
+
+/**
+ * Délai avant le prochain sondage.
+ *
+ * Succès → 5 s. Erreur → doublement exponentiel plafonné à 60 s, et respect de
+ * `Retry-After` quand le serveur en fournit un (429) : on attend AU MOINS ce
+ * qu'il demande, dans la limite de la fenêtre du limiteur. C'est ce qui rend
+ * impossible la reconstruction de la boucle qui produisait le 429.
+ */
+export function importPollDelay(
+  consecutiveErrors: number,
+  retryAfterSeconds: number | null = null,
+): number {
+  if (consecutiveErrors <= 0) return IMPORT_POLL_INTERVAL_MS;
+  const exponent = Math.min(consecutiveErrors, 4);
+  const backoff = Math.min(
+    IMPORT_POLL_MAX_BACKOFF_MS,
+    IMPORT_POLL_INTERVAL_MS * 2 ** exponent,
+  );
+  if (retryAfterSeconds !== null && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    return Math.min(
+      IMPORT_POLL_MAX_INTERVAL_MS,
+      Math.max(backoff, retryAfterSeconds * 1000),
+    );
+  }
+  return backoff;
+}
 
 export function ImportPage() {
   const [file, setFile] = useState<File | null>(null);
@@ -326,6 +419,12 @@ export function ImportPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  /** Suivi d'import en pause après trop d'échecs consécutifs. */
+  const [pollPaused, setPollPaused] = useState(false);
+  /** Dernière erreur de suivi (distincte des erreurs d'upload/historique). */
+  const [pollError, setPollError] = useState<string | null>(null);
+  /** Incrémenté par « Reprendre le suivi » pour relancer l'effet de polling. */
+  const [pollNonce, setPollNonce] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const loadJobs = useCallback(async () => {
@@ -343,39 +442,66 @@ export function ImportPage() {
     void loadJobs();
   }, [loadJobs]);
 
-  // Polling du job actif : 1 s tant qu'il est queued/running, puis arrêt net.
-  // La dépendance sur `status` provoque un nouveau cycle uniquement quand le
-  // statut change (les mises à jour de compteurs le laissent identique).
+  // Polling du job actif : 5 s tant qu'il est queued/running, backoff sur
+  // erreur, et ARRÊT NET dès que le job est terminal. La dépendance sur
+  // `status` ne relance un cycle que lorsque le statut change (les compteurs
+  // intermédiaires le laissent identique).
   useEffect(() => {
     if (!activeJob || !isActiveImportStatus(activeJob.status)) return;
     const jobId = activeJob.id;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let consecutiveErrors = 0;
+
+    const schedule = (delay: number) => {
+      if (stopped) return;
+      timer = setTimeout(tick, delay);
+    };
 
     const tick = async () => {
       try {
         const { job } = await api.import.job(jobId);
         if (stopped) return;
+        consecutiveErrors = 0;
+        setPollPaused(false);
+        setPollError(null);
         setActiveJob(job);
         setJobs((previous) => previous.map((item) => (item.id === job.id ? job : item)));
         if (isActiveImportStatus(job.status)) {
-          timer = setTimeout(tick, POLL_INTERVAL_MS);
+          schedule(IMPORT_POLL_INTERVAL_MS);
         } else {
+          // Fin du job : plus aucun sondage. L'historique est rafraîchi une fois.
           void loadJobs();
         }
       } catch (err: any) {
         if (stopped) return;
-        setError(err?.message || 'Impossible de suivre l’import');
-        timer = setTimeout(tick, POLL_INTERVAL_MS);
+        consecutiveErrors += 1;
+        const retryAfter = err instanceof ApiError ? err.retryAfter : null;
+        setPollError(err?.message || 'Impossible de suivre l’import');
+
+        if (consecutiveErrors >= IMPORT_POLL_MAX_CONSECUTIVE_ERRORS) {
+          // Assez d'échecs : on arrête. Un polling qui s'auto-relance
+          // indéfiniment est exactement ce qui entretenait le 429.
+          setPollPaused(true);
+          return;
+        }
+        schedule(importPollDelay(consecutiveErrors, retryAfter));
       }
     };
 
-    timer = setTimeout(tick, POLL_INTERVAL_MS);
+    schedule(IMPORT_POLL_INTERVAL_MS);
     return () => {
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [activeJob?.id, activeJob?.status, loadJobs]);
+  }, [activeJob?.id, activeJob?.status, pollNonce, loadJobs]);
+
+  const resumePolling = () => {
+    setError(null);
+    setPollError(null);
+    setPollPaused(false);
+    setPollNonce((value) => value + 1);
+  };
 
   const acceptFile = (selected: File | null | undefined) => {
     if (!selected) return;
@@ -412,6 +538,8 @@ export function ImportPage() {
       formData.append('file', file);
       const { job } = await api.import.createJob(formData, setUploadPercent);
       setActiveJob(job);
+      setPollPaused(false);
+      setPollError(null);
       setJobs((previous) => [job, ...previous.filter((item) => item.id !== job.id)]);
       setFile(null);
       if (inputRef.current) inputRef.current.value = '';
@@ -430,6 +558,8 @@ export function ImportPage() {
     try {
       const { job: updated } = await api.import.cancelJob(job.id);
       setActiveJob((current) => (current?.id === updated.id ? updated : current));
+      setPollPaused(false);
+      setPollError(null);
       setJobs((previous) => previous.map((item) => (item.id === updated.id ? updated : item)));
       setNotice('Import annulé.');
       void loadJobs();
@@ -460,12 +590,11 @@ export function ImportPage() {
   };
 
   const downloadTemplate = () => {
-    const csv = [
-      'Nom entreprise,Nom du contact,Téléphone,Email,Activité,Ville,Site web',
-      'Boulangerie Dupont,Marie Dupont,+41 79 123 45 67,contact@exemple.ch,boulangerie,Delémont,',
-      'Garage Zenetti,,+41 79 555 12 34,,garage,La Chaux-de-Fonds,https://garage-zenetti.ch',
-    ].join('\n');
-    const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' });
+    // Le modèle est construit depuis `IMPORT_TEMPLATE_HEADERS`, la même liste
+    // que le test d'import vérifie contre les alias du parseur.
+    const blob = new Blob([`\ufeff${buildImportTemplateCsv()}`], {
+      type: 'text/csv;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -576,6 +705,29 @@ export function ImportPage() {
               onDownloadErrors={handleDownloadErrors}
               busyAction={busyAction}
             />
+          )}
+
+          {pollError && !pollPaused && (
+            <p role="alert" className="text-sm text-destructive">
+              Suivi momentanément indisponible : {pollError}
+            </p>
+          )}
+
+          {pollPaused && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/50 bg-warning/5 p-3 text-sm text-warning"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                Suivi du job interrompu après plusieurs échecs
+                {pollError ? ` (${pollError})` : ''}. L’import continue en
+                arrière-plan ; reprenez le suivi quand la connexion revient.
+              </span>
+              <Button size="sm" variant="outline" onClick={resumePolling}>
+                Reprendre le suivi
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, type Team, type TeamUser } from '../lib/api';
+import { api, userFacingErrorMessage, type Team, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
 import { formatDate, formatDateTime } from '../lib/utils';
@@ -11,6 +11,7 @@ import { Card, CardContent } from '../components/ui/card';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ErrorState } from '../components/ui/error-state';
 import { useToast } from '../components/ui/toast';
 import { CandidateTestsPanel } from '../components/admin/CandidateTestsPanel';
 import {
@@ -42,6 +43,47 @@ import {
  * vraiment en layout auto).
  */
 const ETAT_COL = 'w-[13rem]';
+
+/**
+ * V1 — L'ERREUR N'EST PAS « 0 COMPTE ».
+ *
+ * Avant, `loadPage` avalait l'échec (`console.error`) et l'écran affichait
+ * « 0 compte(s) » avec un tableau vide. Un admin pouvait croire que son
+ * organisation n'avait plus aucun compte alors que l'API était simplement
+ * injoignable.
+ */
+export type UsersViewState = 'loading' | 'error' | 'empty' | 'table';
+
+export function usersViewState(
+  loading: boolean,
+  count: number,
+  error: string | null,
+): UsersViewState {
+  if (loading) return 'loading';
+  if (error && count === 0) return 'error';
+  return count === 0 ? 'empty' : 'table';
+}
+
+export function usersLoadErrorMessage(error: unknown): string {
+  return userFacingErrorMessage(error, 'Impossible de charger les comptes. Réessayez.');
+}
+
+/** État d'échec plein page — jamais de compteur ni de tableau vide. */
+export function UsersLoadFailure({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <ErrorState
+      title="Impossible de charger les comptes"
+      description={message}
+      onRetry={onRetry}
+    />
+  );
+}
 
 /**
  * Badge d'état du compte.
@@ -112,6 +154,83 @@ function CanonicalRoleBadge({ role }: { role: string | null | undefined }) {
   );
 }
 
+/**
+ * AVERTISSEMENT DE PÉRIMÈTRE MANAGER — BLOQUANT.
+ *
+ * Un manager sans département ne « voit rien » : il voit TOUS les agents de son
+ * pays (cf. server/services/manager.ts). C'est exactement l'inverse de ce qu'un
+ * admin croit accorder en cochant « Manager », donc on ne le laisse pas passer
+ * en silence. Le bouton de soumission est désactivé tant qu'aucun département
+ * n'est choisi, et le serveur refuse la requête même si l'UI est contournée.
+ */
+export function ManagerScopeNotice({
+  role,
+  departmentId,
+  country,
+  action = 'création',
+}: {
+  role: string;
+  departmentId: string;
+  country: string;
+  action?: 'création' | 'enregistrement';
+}) {
+  if (normalizeRole(role) !== 'manager' || departmentId) return null;
+  return (
+    <div
+      role="alert"
+      data-testid="manager-scope-warning"
+      className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm"
+    >
+      <p className="flex items-center gap-2 font-medium">
+        <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        Périmètre manager incomplet — {action} bloquée
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        Sans département, ce manager verrait <strong>TOUS les départements de {country || 'son pays'}</strong>,
+        pas seulement son équipe. Choisissez un département pour définir son périmètre réel.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Conséquences de la suppression d'un département, nommées explicitement.
+ * Exporté pour être figé par un test de rendu : le nom du département et les
+ * deux conséquences (irréversibilité, refus si encore utilisé) doivent rester
+ * visibles avant le clic.
+ */
+export function departmentDeleteDescription(name: string): string {
+  return (
+    `Le département "${name}" sera supprimé définitivement et ne pourra plus être choisi pour aucun compte.\n\n` +
+    "• Le serveur refuse la suppression tant qu'un compte (agent ou manager) y est rattaché : réaffectez-le d'abord.\n" +
+    "• Il ne pourra plus servir de périmètre de manager : un manager devra être rattaché à un autre département.\n\n" +
+    "Cette action est irréversible et sera tracée dans le journal d'audit."
+  );
+}
+
+/** Confirmation de suppression d'un département — jamais un clic direct. */
+export function DepartmentDeleteDialog({
+  department,
+  onConfirm,
+  onClose,
+}: {
+  department: { id: number; name: string } | null;
+  onConfirm: () => Promise<unknown> | unknown;
+  onClose: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      open={department !== null}
+      title={`Supprimer le département "${department?.name ?? ''}" ?`}
+      description={departmentDeleteDescription(department?.name ?? '')}
+      confirmLabel="Supprimer le département"
+      destructive
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />
+  );
+}
+
 type FormState = {
   name: string;
   email: string;
@@ -150,6 +269,8 @@ export function UsersPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [departments, setDepartments] = useState<Array<{ id: number; name: string }>>([]);
   const [loading, setLoading] = useState(true);
+  /** Échec du chargement initial ou d'un rafraîchissement (liste conservée). */
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const [disableTarget, setDisableTarget] = useState<TeamUser | null>(null);
   /**
@@ -190,6 +311,8 @@ export function UsersPage() {
   const [departmentName, setDepartmentName] = useState('');
   const [departmentError, setDepartmentError] = useState<string | null>(null);
   const [departmentBusy, setDepartmentBusy] = useState(false);
+  /** Suppression destructive : passe TOUJOURS par une confirmation nommée. */
+  const [departmentToDelete, setDepartmentToDelete] = useState<{ id: number; name: string } | null>(null);
   const [newTeamName, setNewTeamName] = useState('');
   const [teamBusy, setTeamBusy] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
@@ -218,10 +341,13 @@ export function UsersPage() {
 
   const loadPage = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       await Promise.all([fetchUsers(), fetchTeams(), fetchDepartments()]);
     } catch (err) {
-      console.error(err);
+      // Une panne doit être DITE. Le render ci-dessous choisit entre l'état
+      // plein page (aucune donnée) et le bandeau persistant (liste déjà lue).
+      setLoadError(usersLoadErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -272,13 +398,20 @@ export function UsersPage() {
     }
   };
 
-  const deleteDepartment = async (id: number) => {
+  /**
+   * Suppression d'un département — TOUJOURS confirmée par
+   * `DepartmentDeleteDialog`. On relance l'erreur après le toast pour que la
+   * boîte de confirmation reste ouverte (ConfirmDialog ne se ferme que sur
+   * succès) et que l'admin puisse corriger sans avoir perdu son contexte.
+   */
+  const deleteDepartment = async (id: number, name: string) => {
     try {
       await api.auth.deleteDepartment(id);
       await fetchDepartments();
-      toast('Département supprimé.', 'success');
+      toast(`Département « ${name} » supprimé`, 'success');
     } catch (err: any) {
-      setDepartmentError(err?.message || 'Suppression impossible');
+      toast(err?.message || 'Suppression impossible', 'error');
+      throw err;
     }
   };
 
@@ -295,6 +428,14 @@ export function UsersPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    // Backstop client : le serveur refuse aussi (400), mais autant ne pas
+    // envoyer une requête dont on connaît déjà le verdict.
+    if (form.role === 'manager' && !form.departmentId) {
+      setFormError(
+        'Un manager doit avoir un département : sans lui, son périmètre serait tout le pays.',
+      );
+      return;
+    }
     try {
       await api.auth.createUser({
         name: form.name,
@@ -321,6 +462,20 @@ export function UsersPage() {
     setEditError('');
   };
 
+  /**
+   * Vrai quand CETTE édition ferait basculer le compte en manager « tout le
+   * pays » : promotion en manager sans département, ou retrait du département
+   * d'un manager qui en avait un. Une fiche de manager historique déjà sans
+   * département reste modifiable (nom, mot de passe) sans élargir son accès.
+   */
+  const editWouldWidenManagerScope = editingUser !== null
+    && editForm.role === 'manager'
+    && !editForm.departmentId
+    && (
+      normalizeRole(editingUser.role) !== 'manager'
+      || (editingUser.departmentId ?? null) !== null
+    );
+
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
@@ -344,6 +499,12 @@ export function UsersPage() {
       canClose: editForm.canClose,
     };
     if (editForm.password) payload.password = editForm.password;
+    if (editWouldWidenManagerScope) {
+      setEditError(
+        'Un manager doit avoir un département : sans lui, son périmètre serait tout le pays.',
+      );
+      return;
+    }
     try {
       await api.auth.updateUser(editingUser.id, payload);
       setEditingUser(null);
@@ -544,8 +705,26 @@ export function UsersPage() {
     return <div className="flex items-center justify-center h-64"><div className="animate-pulse text-muted-foreground">Chargement...</div></div>;
   }
 
+  // Aucune donnée lisible : l'erreur remplace la page, pas un « 0 compte(s) ».
+  if (usersViewState(loading, users.length, loadError) === 'error') {
+    return (
+      <UsersLoadFailure
+        message={loadError!}
+        onRetry={() => void loadPage()}
+      />
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {loadError && (
+        <ErrorState
+          variant="inline"
+          title="Mise à jour des comptes impossible — liste conservée"
+          description={loadError}
+          onRetry={() => void loadPage()}
+        />
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">
           {users.length} compte(s)
@@ -702,7 +881,8 @@ export function UsersPage() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => void deleteDepartment(department.id)}
+                  title={`Supprimer le département ${department.name}`}
+                  onClick={() => setDepartmentToDelete({ id: department.id, name: department.name })}
                   disabled={departmentBusy}
                 >
                   <Trash2 className="h-3.5 w-3.5 text-destructive" />
@@ -729,6 +909,14 @@ export function UsersPage() {
           </DialogFooter>
         </div>
       </Dialog>
+
+      <DepartmentDeleteDialog
+        department={departmentToDelete}
+        onConfirm={() => departmentToDelete
+          ? deleteDepartment(departmentToDelete.id, departmentToDelete.name)
+          : undefined}
+        onClose={() => setDepartmentToDelete(null)}
+      />
 
       {/* --- Tests candidats (D16/D17) ------------------------------------- */}
       <CandidateTestsPanel users={users} onChanged={refreshUsers} />
@@ -774,9 +962,40 @@ export function UsersPage() {
               ))}
             </Select>
           </div>
+          {/* Parité avec l'édition : département et pays sont les deux axes du
+              périmètre (manager, filtres, certifications). Les omettre à la
+              création obligeait à rouvrir la fiche juste après. */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="text-sm font-medium">Département</label>
+              <Select
+                value={form.departmentId}
+                onChange={e => setForm({ ...form, departmentId: e.target.value })}
+                className="mt-1"
+              >
+                <option value="">Aucun département</option>
+                {departments.map((department) => (
+                  <option key={department.id} value={department.id}>{department.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Pays</label>
+              <Select
+                value={form.country}
+                onChange={e => setForm({ ...form, country: e.target.value })}
+                className="mt-1"
+              >
+                <option value="CH">Suisse</option>
+                <option value="FR">France</option>
+                <option value="DE">Allemagne</option>
+              </Select>
+            </div>
+          </div>
+          <ManagerScopeNotice role={form.role} departmentId={form.departmentId} country={form.country} />
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => { setShowForm(false); setFormError(''); }}>Annuler</Button>
-            <Button type="submit">Créer</Button>
+            <Button type="submit" disabled={form.role === 'manager' && !form.departmentId}>Créer</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -913,6 +1132,14 @@ export function UsersPage() {
               </Select>
             </div>
           </div>
+          {editWouldWidenManagerScope && (
+            <ManagerScopeNotice
+              role={editForm.role}
+              departmentId={editForm.departmentId}
+              country={editForm.country}
+              action="enregistrement"
+            />
+          )}
           <label className="flex items-start gap-2 rounded-md border border-border p-3 text-sm">
             <input
               type="checkbox"
@@ -930,7 +1157,7 @@ export function UsersPage() {
           </label>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditingUser(null)}>Annuler</Button>
-            <Button type="submit">Enregistrer</Button>
+            <Button type="submit" disabled={editWouldWidenManagerScope}>Enregistrer</Button>
           </DialogFooter>
         </form>
       </Dialog>

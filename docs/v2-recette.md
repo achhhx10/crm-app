@@ -175,8 +175,8 @@ utilisée.
 
 | Vérification | Commande | Résultat |
 | --- | --- | --- |
-| Tests unitaires et d'intégration | `npm test` | **72 fichiers, 885 tests** — OK (V2.3 + Formation V2 incluse) |
-| Parcours E2E serveur | `npm run test:e2e` | **14 fichiers, 125 tests** — OK |
+| Tests unitaires et d'intégration | `npm test` | **87 fichiers, 1015 tests** — OK (V2.3 + Formation V2 + vérifications V1) |
+| Parcours E2E serveur | `npm run test:e2e` | **15 fichiers, 132 tests** — OK |
 | Migrations PGlite | `npm run test:db` | **2 fichiers, 22 tests** — 0013 → 0029 appliquées sur base vide ; second passage idempotent ; 0015/0016, 0019 à 0021, puis 0023 à 0029 présentes dans l'ordre attendu |
 | Typecheck | `npm run typecheck` | OK |
 | Build front | `npm run build` | OK |
@@ -213,6 +213,27 @@ tests navigateur.
 | 19 | Console Formation V2 | `/admin/formation` (onglet Formation V2) | admin | Ouvrir les 3 programmes, la file de revue, la matrice des marchés, lancer une publication sans `confirm` puis avec `confirm` | 3 programmes `draft` ; 81 revues `pending` ; 3 couples marché `needs_review` ; 400 `confirm_required` puis 409 `publication_blocked` ; aucune révocation. |
 | 20 | Académie agent V2 | `/training` | agent | Ouvrir le catalogue | Le pack brouillon n'apparaît pas ; le parcours legacy reste disponible ; aucun corrigé dans la réponse. |
 
+## 5 bis. Vérifications V1 — « Rendre vrai »
+
+La clôture V1 (24 octobre 2026, checkpoint `e23d3b7`) a rejoué les neuf
+critères de sortie de l'épic « Rendre vrai ». Aucun ajout de fonctionnalité :
+ces vérifications portent sur l'honnêteté des états d'interface, la fidélité de
+l'import/export et le transport réseau.
+
+| # | Vérification | Preuve | Résultat |
+| --- | --- | --- | --- |
+| 1 | Une panne ne devient jamais un zéro ou un vide (Dashboard, Prospects, Fiche prospect, Users, Supervision, Conformité) | `tests/regression/admin-error-states.test.ts`, `tests/compliance/admin-compliance-error.test.ts`, `tests/contacts/contact-detail.error.test.ts`, `tests/contacts/contacts.export.test.ts`, `tests/auth/users-page.test.ts` | OK |
+| 2 | Le modèle CSV téléchargé depuis `/import` s'importe tel quel, 0 ligne ignorée | `tests/import/importTemplate.test.ts` + `tests/import/importJobs.test.ts` (PGlite) | OK |
+| 3 | L'export Prospects correspond à la vue (`dueToday`, `called`, `excludeCalled`) | `tests/contacts/contacts.export.test.ts` | OK |
+| 4 | Un 429 affiche un délai et suspend le polling | `tests/unit/api-transport.test.ts`, `tests/unit/transport-ui.test.ts` | OK |
+| 5 | Une URL inconnue affiche la 404 (serveur et interface), pas le cockpit | `tests/e2e/not-found.spec.ts`, `tests/unit/transport-ui.test.ts` | OK |
+| 6 | Un 401 conserve la route demandée, le motif et ne recharge pas la page | `tests/unit/api-transport.test.ts` | OK |
+| 7 | Thème clair ≥ 4,5:1 sur les cinq paires corrigées (et focus 3:1) | `tests/ui/design-socle.test.ts` | OK |
+| 8 | Manager sans département refusé, ou avertissement bloquant | `tests/manager/manager.routes.test.ts`, `tests/auth/users-page.test.ts` | OK |
+| 9 | `Dialog` nommé, toasts annoncés (`aria-live`), zoom mobile autorisé | `tests/ui/design-socle.test.ts` | OK |
+
+Détail, correctifs et risques résiduels : `docs/v1-rendre-vrai.md`.
+
 ## 6. Limites connues et actions restantes
 
 ### Limites de la recette
@@ -226,7 +247,16 @@ tests navigateur.
   révocation ou une nouvelle certification est détectée à l'appel suivant ; une
   expiration par date ou un changement de catalogue peut attendre ce TTL.
 - Le masquage d'un prospect ne modifie ni les métriques, ni le pipeline, ni
-  l'export : c'est volontaire et verrouillé par test.
+  l'export : c'est volontaire et verrouillé par test. L'export CSV peut donc
+  encore contenir un prospect masqué par l'utilisateur.
+- **V1 — Safari 16+** : le transport repose sur `AbortSignal.timeout()` sans
+  polyfill. Les navigateurs plus anciens affichent une erreur réseau mais
+  perdent la protection de délai (voir `docs/v1-rendre-vrai.md`).
+- **V1 — managers historiques** : les comptes déjà créés sans département
+  conservent un périmètre « tout le pays » ; l'API l'expose (`scopeMode:
+  'country'`, `scopeWarning`) mais un backfill manuel reste nécessaire.
+- **V1 — confirmation de publication** : le dialogue nominatif de publication
+  d'un jeu de rôle est couvert par rendu statique, pas par un clic navigateur.
 - L'admin ne peut pas lire le contenu d'un message direct ; il n'existe pas de
   modération de contenu dans cette version.
 - Un brief expiré reste visible dans l'historique ; il n'est pas supprimé.

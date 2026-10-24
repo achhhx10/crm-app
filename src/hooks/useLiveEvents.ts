@@ -51,6 +51,13 @@ export function useLiveEvents(keep = 30) {
     const startPolling = () => {
       if (poll || stopped) return;
       poll = setInterval(() => {
+        // Quota serveur (429) : le repli ne tire pas non plus. Sans ce garde,
+        // le polling continuerait toutes les 15 s pendant la fenêtre et
+        // entretiendrait le 429 (chaque appel serait refusé).
+        if (api.isRateLimited()) {
+          setConnected(false);
+          return;
+        }
         api
           .activity({ after: cursor, limit: 50 })
           .then((res) => {
@@ -63,6 +70,17 @@ export function useLiveEvents(keep = 30) {
 
     const open = async () => {
       if (stopped) return;
+      // Pas de jeton de flux pendant la pause : le POST serait refusé et
+      // relancerait un cycle de reconnexion inutile. On reprend le flux à la
+      // fin de la fenêtre (une seule tentative, pas de boucle).
+      if (api.isRateLimited()) {
+        setConnected(false);
+        startPolling();
+        renewal = setTimeout(() => {
+          void open();
+        }, Math.max(5_000, api.rateLimitRemainingSeconds() * 1_000 + 1_000));
+        return;
+      }
       try {
         const { token, expiresIn } = await api.streamToken();
         if (stopped) return;
@@ -95,6 +113,13 @@ export function useLiveEvents(keep = 30) {
       } catch {
         setConnected(false);
         startPolling();
+        // Jeton de flux refusé par le quota : on retentera UNE fois à la fin
+        // de la fenêtre, jamais en boucle immédiate.
+        if (!stopped && api.isRateLimited()) {
+          renewal = setTimeout(() => {
+            void open();
+          }, Math.max(5_000, api.rateLimitRemainingSeconds() * 1_000 + 1_000));
+        }
       }
     };
 

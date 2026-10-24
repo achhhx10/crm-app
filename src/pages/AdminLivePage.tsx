@@ -9,6 +9,8 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
 import { Input } from '../components/ui/input';
+import { ErrorState } from '../components/ui/error-state';
+import { useToast } from '../components/ui/toast';
 import { TeamLiveTable, TeamLiveTotals } from '../components/supervision/TeamLiveTable';
 import { BriefReceiptList } from '../components/collab/BriefBanner';
 import { BriefCardView } from '../components/collab/BriefCard';
@@ -20,7 +22,7 @@ import {
 } from '../../server/services/briefCards';
 import { useLiveEvents } from '../hooks/useLiveEvents';
 import {
-  api, isRepActive,
+  api, isRepActive, userFacingErrorMessage,
   type AlertRow, type BriefPriority, type BriefReceipts, type BriefRow, type Team, type TeamUser,
 } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -69,12 +71,113 @@ const EMPTY_BRIEF_SECTIONS: Record<BriefSectionKey, string> = {
   expected: '',
 };
 
+export interface SupervisionHeaderProps {
+  memberCount: number;
+  calls: number;
+  rdv: number;
+  revenue: number;
+  /** Une lecture de `/admin/teams/live` a-t-elle déjà réussi ? */
+  teamLoaded: boolean;
+  teamError: string | null;
+  /** Flux temps réel connecté (SSE). */
+  connected: boolean;
+  generatedAt: string | null;
+  busy: boolean;
+  onEvaluate: () => void;
+}
+
+/**
+ * En-tête PUR de la Supervision.
+ *
+ * Deux sophismes sont interdits ici :
+ *   - afficher « 0 commercial · 0 appel » quand la lecture a ÉCHOUÉ (ce n'est
+ *     pas une équipe vide, c'est une panne) ;
+ *   - garder le badge vert « Direct » alors que les données ne se chargent
+ *     plus. Le badge passe « Hors ligne » dès qu'une lecture échoue, et
+ *     « Polling » quand seul le SSE est tombé.
+ */
+export function SupervisionHeader({
+  memberCount,
+  calls,
+  rdv,
+  revenue,
+  teamLoaded,
+  teamError,
+  connected,
+  generatedAt,
+  busy,
+  onEvaluate,
+}: SupervisionHeaderProps) {
+  const hasSnapshot = teamLoaded || memberCount > 0;
+  const status = teamError
+    ? { label: 'Hors ligne', variant: 'destructive' as const }
+    : connected
+      ? { label: 'Direct', variant: 'default' as const }
+      : { label: 'Polling', variant: 'secondary' as const };
+  const snapshotTime = generatedAt ? timeFmt.format(new Date(generatedAt)) : '';
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+      <div>
+        <h1 className="text-2xl font-bold">Supervision</h1>
+        {teamError && !hasSnapshot ? (
+          <p role="status" className="text-sm text-destructive">
+            Supervision indisponible — compteurs masqués tant que l’équipe n’a pas été lue.
+          </p>
+        ) : !hasSnapshot ? (
+          <p className="text-sm text-muted-foreground">Chargement de l’équipe…</p>
+        ) : hasSnapshot && memberCount === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Aucun commercial dans l’équipe.
+            {teamError ? ' Mise à jour impossible — instantané conservé.' : ''}
+          </p>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {memberCount} commercial{memberCount > 1 ? 's' : ''} · {calls} appel{calls > 1 ? 's' : ''} aujourd&apos;hui ·{' '}
+            {rdv} RDV · {revenue.toLocaleString('fr-CH')} EUR signés ce mois
+            {snapshotTime ? ` · instantané de ${snapshotTime}` : ''}
+            {teamError ? ' · mise à jour en échec, chiffres conservés' : ''}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-2">
+        <Badge variant={status.variant}>
+          <Radio className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+          {status.label}
+        </Badge>
+        <Button variant="outline" onClick={onEvaluate} disabled={busy}>
+          <RefreshCw className={`mr-2 h-4 w-4 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+          {busy ? 'Vérification…' : 'Vérifier maintenant'}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function AdminLivePage() {
   const { isAdmin } = useAuth();
+  const { toast } = useToast();
   const navigate = useNavigate();
   const [members, setMembers] = useState<Awaited<ReturnType<typeof api.teamsLive>>['members']>([]);
   const [alerts, setAlerts] = useState<AlertRow[]>([]);
   const [generatedAt, setGeneratedAt] = useState<string | null>(null);
+  /**
+   * Erreurs de LECTURE, par source. On distingue « pas encore de données »
+   * (loaded=false, array vide) de « panne » (error non nul) : la copie de
+   * l'écran ne doit jamais dire « aucun » à la place de « indisponible ».
+   */
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [teamLoaded, setTeamLoaded] = useState(false);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [alertsLoaded, setAlertsLoaded] = useState(false);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [requestsLoaded, setRequestsLoaded] = useState(false);
+  const [briefsError, setBriefsError] = useState<string | null>(null);
+  const [briefsLoaded, setBriefsLoaded] = useState(false);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+  const [receiptsError, setReceiptsError] = useState<Record<number, string>>({});
+  const [digestError, setDigestError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [kind, setKind] = useState('all');
   const [actor, setActor] = useState('all');
   const [busy, setBusy] = useState(false);
@@ -105,8 +208,11 @@ export function AdminLivePage() {
       const res = await api.teamsLive();
       setMembers(res.members || []);
       setGeneratedAt(res.generatedAt);
-    } catch {
-      /* on garde le dernier instantané */
+      setTeamError(null);
+      setTeamLoaded(true);
+    } catch (err) {
+      // L'instantané précédent reste affiché ; l'erreur coupe le badge Direct.
+      setTeamError(userFacingErrorMessage(err, 'Impossible de charger l’équipe en direct.'));
     }
   }, []);
 
@@ -114,8 +220,10 @@ export function AdminLivePage() {
     try {
       const res = await api.adminAlerts('open');
       setAlerts(res.alerts || []);
-    } catch {
-      /* idem */
+      setAlertsError(null);
+      setAlertsLoaded(true);
+    } catch (err) {
+      setAlertsError(userFacingErrorMessage(err, 'Impossible de charger les alertes.'));
     }
   }, []);
 
@@ -123,28 +231,38 @@ export function AdminLivePage() {
     try {
       const res = await api.requests('open');
       setRequests(res.requests || []);
-    } catch {
-      /* idem */
+      setRequestsError(null);
+      setRequestsLoaded(true);
+    } catch (err) {
+      setRequestsError(userFacingErrorMessage(err, 'Impossible de charger les demandes.'));
     }
   }, []);
 
   const sendReply = async (id: number) => {
+    setActionError(null);
     try {
       await api.answerRequest(id, replyText);
       setReplyFor(null);
       setReplyText('');
       await loadRequests();
-    } catch {
-      /* on retentera */
+      toast('Réponse envoyée au commercial.', 'success');
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Réponse impossible.');
+      setActionError(message);
+      toast(`Réponse non envoyée : ${message}`, 'error');
     }
   };
 
   const closeRequest = async (id: number) => {
+    setActionError(null);
     try {
       await api.closeRequest(id);
       await loadRequests();
-    } catch {
-      /* idem */
+      toast('Demande clôturée.', 'success');
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Clôture impossible.');
+      setActionError(message);
+      toast(`Demande non clôturée : ${message}`, 'error');
     }
   };
 
@@ -152,8 +270,10 @@ export function AdminLivePage() {
     try {
       const res = await api.briefs();
       setBriefs(res.briefs || []);
-    } catch {
-      /* on garde la dernière liste */
+      setBriefsError(null);
+      setBriefsLoaded(true);
+    } catch (err) {
+      setBriefsError(userFacingErrorMessage(err, 'Impossible de charger les briefs.'));
     }
   }, []);
 
@@ -164,10 +284,24 @@ export function AdminLivePage() {
       // Un admin ne reçoit jamais de brief et un compte désactivé est exclu
       // côté serveur : on ne les propose pas non plus comme cibles.
       setAgents((userRows || []).filter((user: TeamUser) => user.role !== 'admin' && isRepActive(user)));
-    } catch {
-      /* le sélecteur restera vide ; « toute l'équipe » reste utilisable */
+      setReferenceError(null);
+    } catch (err) {
+      // « Toute l'équipe » reste utilisable, mais l'écran ne prétend pas que
+      // zéro agent est actif : le sélecteur signale l'échec.
+      setReferenceError(userFacingErrorMessage(err, 'Impossible de charger les équipes et agents.'));
     }
   }, []);
+
+  const reloadAll = useCallback(() => {
+    setActionError(null);
+    void Promise.all([
+      loadTeam(),
+      loadAlerts(),
+      loadRequests(),
+      loadBriefs(),
+      loadBriefReferenceData(),
+    ]);
+  }, [loadTeam, loadAlerts, loadRequests, loadBriefs, loadBriefReferenceData]);
 
   const toggleTeam = (id: number) => {
     setSelectedTeamIds((prev) => (prev.includes(id) ? prev.filter((value) => value !== id) : [...prev, id]));
@@ -254,9 +388,32 @@ export function AdminLivePage() {
       setBriefExpiresAt('');
       await loadBriefs();
     } catch (error: any) {
-      setBriefError(error?.message || 'Publication impossible.');
+      const message = userFacingErrorMessage(error, 'Publication impossible.');
+      setBriefError(message);
+      toast(`Brief non publié : ${message}`, 'error');
     }
   };
+
+  const loadReceipts = useCallback(async (briefId: number) => {
+    setLoadingReceipts(briefId);
+    setReceiptsError((prev) => {
+      if (!(briefId in prev)) return prev;
+      const next = { ...prev };
+      delete next[briefId];
+      return next;
+    });
+    try {
+      const receipts = await api.briefReceipts(briefId);
+      setReceiptsByBrief((prev) => ({ ...prev, [briefId]: receipts }));
+    } catch (err) {
+      setReceiptsError((prev) => ({
+        ...prev,
+        [briefId]: userFacingErrorMessage(err, 'Accusés de lecture indisponibles.'),
+      }));
+    } finally {
+      setLoadingReceipts(null);
+    }
+  }, []);
 
   const toggleReceipts = async (briefId: number) => {
     if (expandedBrief === briefId) {
@@ -265,35 +422,47 @@ export function AdminLivePage() {
     }
     setExpandedBrief(briefId);
     if (receiptsByBrief[briefId]) return;
-    setLoadingReceipts(briefId);
-    try {
-      const receipts = await api.briefReceipts(briefId);
-      setReceiptsByBrief((prev) => ({ ...prev, [briefId]: receipts }));
-    } catch {
-      /* le détail reste indisponible, la ligne de résumé suffit */
-    } finally {
-      setLoadingReceipts(null);
-    }
+    await loadReceipts(briefId);
   };
 
   const previewDigest = async () => {
+    setDigestError(null);
     try {
       const res = await api.digestPreview();
       setDigestHtml(res.html);
-    } catch {
-      /* idem */
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Aperçu du digest indisponible.');
+      setDigestError(message);
+      toast(`Aperçu du digest indisponible : ${message}`, 'error');
+    }
+  };
+
+  const sendDigest = async () => {
+    setDigestError(null);
+    try {
+      await api.digestSend();
+      toast('Digest mis en file d’envoi.', 'success');
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Envoi du digest impossible.');
+      setDigestError(message);
+      toast(`Digest non envoyé : ${message}`, 'error');
     }
   };
 
   const evaluate = useCallback(async () => {
     setBusy(true);
+    setActionError(null);
     try {
       await api.evaluateAlerts();
       await Promise.all([loadAlerts(), loadTeam()]);
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Vérification des alertes impossible.');
+      setActionError(message);
+      toast(`Vérification impossible : ${message}`, 'error');
     } finally {
       setBusy(false);
     }
-  }, [loadAlerts, loadTeam]);
+  }, [loadAlerts, loadTeam, toast]);
 
   // Rafraîchissement automatique : le flux met à jour le fil ; l'équipe et
   // les alertes suivent un rythme plus lent (60 s) + à chaque événement notable.
@@ -351,11 +520,14 @@ export function AdminLivePage() {
   }, []);
 
   const ack = async (id: number) => {
+    setActionError(null);
     try {
       await api.ackAlert(id);
       setAlerts((prev) => prev.filter((a) => a.id !== id));
-    } catch {
-      /* on retentera au prochain rafraîchissement */
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Acquittement impossible.');
+      setActionError(message);
+      toast(`Alerte non acquittée : ${message}`, 'error');
     }
   };
 
@@ -384,27 +556,51 @@ export function AdminLivePage() {
     );
   }
 
+  const readErrors = [
+    teamError,
+    alertsError,
+    requestsError,
+    briefsError,
+    referenceError,
+    digestError,
+  ].filter((value): value is string => Boolean(value));
+  const uniqueReadErrors = [...new Set(readErrors)];
+  const bannerMessages = actionError
+    ? [...uniqueReadErrors, actionError]
+    : uniqueReadErrors;
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-        <div>
-          <h1 className="text-2xl font-bold">Supervision</h1>
-          <p className="text-sm text-muted-foreground">
-            {members.length} commercial{members.length > 1 ? 's' : ''} · {totals.calls} appel{totals.calls > 1 ? 's' : ''} aujourd'hui ·{' '}
-            {totals.rdv} RDV · {totals.revenue.toLocaleString('fr-CH')} EUR signés ce mois
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge variant={connected ? 'default' : 'secondary'}>
-            <Radio className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-            {connected ? 'Direct' : 'Polling'}
-          </Badge>
-          <Button variant="outline" onClick={() => void evaluate()} disabled={busy}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
-            {busy ? 'Vérification…' : 'Vérifier maintenant'}
-          </Button>
-        </div>
-      </div>
+      <SupervisionHeader
+        memberCount={members.length}
+        calls={totals.calls}
+        rdv={totals.rdv}
+        revenue={totals.revenue}
+        teamLoaded={teamLoaded}
+        teamError={teamError}
+        connected={connected}
+        generatedAt={generatedAt}
+        busy={busy}
+        onEvaluate={() => void evaluate()}
+      />
+
+      {bannerMessages.length > 0 && (
+        <ErrorState
+          variant="inline"
+          title={
+            uniqueReadErrors.length > 0
+              ? 'Certaines données de supervision n’ont pas pu être chargées'
+              : 'Dernière action non appliquée'
+          }
+          description={
+            <span>
+              {bannerMessages.join(' ')}
+              {' '}Les dernières données valides restent affichées quand elles existent.
+            </span>
+          }
+          onRetry={reloadAll}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Zone (a) — fil d'activité live */}
@@ -459,7 +655,14 @@ export function AdminLivePage() {
             <CardDescription>Acquitter, traiter ou ouvrir la fiche.</CardDescription>
           </CardHeader>
           <CardContent>
-            {alerts.length === 0 ? (
+            {alertsError && !alertsLoaded ? (
+              <ErrorState
+                variant="inline"
+                title="Alertes indisponibles"
+                description={alertsError}
+                onRetry={() => void loadAlerts()}
+              />
+            ) : alerts.length === 0 ? (
               <p className="text-sm text-muted-foreground">Aucune alerte ouverte. Le poste est calme.</p>
             ) : (
               <ul className="max-h-[420px] divide-y overflow-y-auto">
@@ -503,7 +706,14 @@ export function AdminLivePage() {
             <CardDescription>Répondre notifie le rep dans la seconde.</CardDescription>
           </CardHeader>
           <CardContent>
-            {requests.length === 0 ? (
+            {requestsError && !requestsLoaded ? (
+              <ErrorState
+                variant="inline"
+                title="Demandes indisponibles"
+                description={requestsError}
+                onRetry={() => void loadRequests()}
+              />
+            ) : requests.length === 0 ? (
               <p className="text-sm text-muted-foreground">Aucune demande en attente.</p>
             ) : (
               <ul className="max-h-[420px] divide-y overflow-y-auto">
@@ -646,7 +856,9 @@ export function AdminLivePage() {
                 {briefMode === 'teams' && (
                   <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
                     <legend className="sr-only">Équipes destinataires</legend>
-                    {teams.length === 0 ? (
+                    {referenceError ? (
+                      <p className="text-xs text-destructive">Liste des équipes indisponible.</p>
+                    ) : teams.length === 0 ? (
                       <p className="text-xs text-muted-foreground">Aucune équipe disponible.</p>
                     ) : teams.map((team) => (
                       <label key={team.id} className="flex cursor-pointer items-center gap-2 text-sm">
@@ -669,7 +881,9 @@ export function AdminLivePage() {
                 {briefMode === 'users' && (
                   <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
                     <legend className="sr-only">Agents destinataires</legend>
-                    {agents.length === 0 ? (
+                    {referenceError ? (
+                      <p className="text-xs text-destructive">Liste des agents indisponible.</p>
+                    ) : agents.length === 0 ? (
                       <p className="text-xs text-muted-foreground">Aucun agent actif.</p>
                     ) : agents.map((agent) => (
                       <label key={agent.id} className="flex cursor-pointer items-center gap-2 text-sm">
@@ -691,13 +905,22 @@ export function AdminLivePage() {
                   </fieldset>
                 )}
 
-                <p data-testid="brief-target-summary" className="text-xs text-muted-foreground">
-                  {briefMode === 'all'
-                    ? `${agents.length} agent${agents.length > 1 ? 's' : ''} actif${agents.length > 1 ? 's' : ''} — toute l'équipe`
-                    : briefMode === 'teams'
-                      ? `${selectedTeamIds.length} équipe${selectedTeamIds.length > 1 ? 's' : ''} sélectionnée${selectedTeamIds.length > 1 ? 's' : ''}`
-                      : `${selectedUserIds.length} agent${selectedUserIds.length > 1 ? 's' : ''} sélectionné${selectedUserIds.length > 1 ? 's' : ''}`}
-                </p>
+                {referenceError ? (
+                  <ErrorState
+                    variant="inline"
+                    title="Destinataires indisponibles"
+                    description={referenceError}
+                    onRetry={() => void loadBriefReferenceData()}
+                  />
+                ) : (
+                  <p data-testid="brief-target-summary" className="text-xs text-muted-foreground">
+                    {briefMode === 'all'
+                      ? `${agents.length} agent${agents.length > 1 ? 's' : ''} actif${agents.length > 1 ? 's' : ''} — toute l'équipe`
+                      : briefMode === 'teams'
+                        ? `${selectedTeamIds.length} équipe${selectedTeamIds.length > 1 ? 's' : ''} sélectionnée${selectedTeamIds.length > 1 ? 's' : ''}`
+                        : `${selectedUserIds.length} agent${selectedUserIds.length > 1 ? 's' : ''} sélectionné${selectedUserIds.length > 1 ? 's' : ''}`}
+                  </p>
+                )}
               </div>
 
               {briefError && (
@@ -723,7 +946,14 @@ export function AdminLivePage() {
             {/* Briefs 2.0 — accusés de lecture des derniers briefs. */}
             <div className="space-y-2 border-t border-border pt-3">
               <p className="text-xs font-medium text-muted-foreground">Derniers briefs — accusés de lecture</p>
-              {briefs.length === 0 ? (
+              {briefsError && !briefsLoaded ? (
+                <ErrorState
+                  variant="inline"
+                  title="Briefs indisponibles"
+                  description={briefsError}
+                  onRetry={() => void loadBriefs()}
+                />
+              ) : briefs.length === 0 ? (
                 <p className="text-sm text-muted-foreground">Aucun brief publié.</p>
               ) : (
                 <ul className="max-h-64 divide-y overflow-y-auto">
@@ -759,10 +989,21 @@ export function AdminLivePage() {
                           </Button>
                         </div>
                         {open && (
-                          <BriefReceiptList
-                            receipts={receiptsByBrief[brief.id] ?? null}
-                            loading={loadingReceipts === brief.id}
-                          />
+                          receiptsError[brief.id] ? (
+                            <div className="mt-2">
+                              <ErrorState
+                                variant="inline"
+                                title="Accusés de lecture indisponibles"
+                                description={receiptsError[brief.id]}
+                                onRetry={() => void loadReceipts(brief.id)}
+                              />
+                            </div>
+                          ) : (
+                            <BriefReceiptList
+                              receipts={receiptsByBrief[brief.id] ?? null}
+                              loading={loadingReceipts === brief.id}
+                            />
+                          )
                         )}
                       </li>
                     );
@@ -773,7 +1014,15 @@ export function AdminLivePage() {
 
             <div className="space-y-2 border-t border-border pt-3">
               <Button size="sm" variant="outline" onClick={() => void previewDigest()}>Aperçu du digest du jour</Button>
-              <Button size="sm" variant="ghost" onClick={() => void api.digestSend().then(() => alert('Digest mis en file d’envoi.'))}>Envoyer le digest</Button>
+              <Button size="sm" variant="ghost" onClick={() => void sendDigest()}>Envoyer le digest</Button>
+              {digestError && (
+                <ErrorState
+                  variant="inline"
+                  title="Digest indisponible"
+                  description={digestError}
+                  onRetry={() => void previewDigest()}
+                />
+              )}
               {digestHtml && (
                 <iframe
                   title="Aperçu du digest"
@@ -794,28 +1043,49 @@ export function AdminLivePage() {
             Équipe en direct
           </CardTitle>
           <CardDescription>
-            {generatedAt ? `Instantané de ${timeFmt.format(new Date(generatedAt))}` : 'Chargement…'}
+            {generatedAt
+              ? `Instantané de ${timeFmt.format(new Date(generatedAt))}`
+              : teamError
+                ? 'Instantané indisponible — aucune valeur inventée.'
+                : 'Chargement…'}
             {totals.overdue > 0 && ` · ${totals.overdue} relances échues en cours`}
+            {teamError && generatedAt ? ' · mise à jour en échec, instantané conservé' : ''}
           </CardDescription>
-          <TeamLiveTotals members={members} />
+          {(teamLoaded || members.length > 0) && <TeamLiveTotals members={members} />}
         </CardHeader>
         <CardContent className="p-0">
-          <TeamLiveTable
-            members={members}
-            renderAction={(member) => (
-              <Button asChild size="sm" variant="outline">
-                <Link
-                  to={`/admin/agents/${member.userId}`}
-                  title={`Voir ${member.name} en lecture seule`}
-                  aria-label={`Voir ${member.name} en lecture seule`}
-                  className="whitespace-nowrap"
-                >
-                  <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                  Vue agent
-                </Link>
-              </Button>
-            )}
-          />
+          {teamError && !teamLoaded && members.length === 0 ? (
+            <div className="p-6">
+              <ErrorState
+                variant="inline"
+                title="Équipe indisponible"
+                description={`${teamError} Aucun compteur n’est affiché à la place d’une équipe qui n’a pas pu être lue.`}
+                onRetry={() => void loadTeam()}
+              />
+            </div>
+          ) : (
+            <TeamLiveTable
+              members={members}
+              emptyMessage={
+                teamLoaded
+                  ? 'Aucun commercial avec le rôle « agent ». Créez-les dans Utilisateurs.'
+                  : 'Chargement de l’équipe…'
+              }
+              renderAction={(member) => (
+                <Button asChild size="sm" variant="outline">
+                  <Link
+                    to={`/admin/agents/${member.userId}`}
+                    title={`Voir ${member.name} en lecture seule`}
+                    aria-label={`Voir ${member.name} en lecture seule`}
+                    className="whitespace-nowrap"
+                  >
+                    <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                    Vue agent
+                  </Link>
+                </Button>
+              )}
+            />
+          )}
         </CardContent>
       </Card>
 

@@ -124,12 +124,71 @@ export function safeImportString(val: unknown): string {
 }
 
 /** Premier champ « truthy » parmi les clés, comme les `||` de l'import historique. */
-function firstValue(row: Record<string, unknown>, keys: string[]): unknown {
+function firstValue(row: Record<string, unknown>, keys: readonly string[]): unknown {
   for (const key of keys) {
     const value = row[key];
     if (value) return value;
   }
   return undefined;
+}
+
+/**
+ * En-têtes acceptés pour chaque champ, du plus canonique au plus tolérant.
+ *
+ * SOURCE UNIQUE : le modèle CSV téléchargé par l'écran /import utilise
+ * « Nom entreprise », « Activité » et « Site web ». Ces trois-là n'étaient
+ * reconnus nulle part : chaque ligne du modèle partait donc sans nom
+ * d'entreprise et était comptée « ignorée » — le fichier modèle ne s'importait
+ * pas. Les libellés FR sont désormais des alias de première classe, et le test
+ * `tests/import/importTemplate.test.ts` vérifie que CHAQUE en-tête du modèle
+ * est couvert ici : impossible de faire dériver le fichier et le parseur.
+ */
+export const IMPORT_FIELD_ALIASES = {
+  businessName: [
+    'business_name',
+    'Nom entreprise',
+    'Nom du commerce',
+    'Entreprise',
+    "Nom de l'entreprise",
+    'Raison sociale',
+  ],
+  contactName: ['contact_name', 'Nom du contact', 'Nom contact', 'Contact'],
+  phone: ['phone', 'Téléphone', 'Telephone', 'Tél', 'Tel', 'Mobile'],
+  email: ['email', 'Email', 'E-mail', 'Mail', 'Courriel'],
+  activity: ['activity', 'Activité', 'Activite', 'Métier', 'Metier', 'Secteur'],
+  city: ['city', 'Ville', 'Localité', 'Localite'],
+  country: ['country', 'Pays'],
+  googleRating: ['google_rating', 'Note Google', 'Note', 'Google Rating'],
+  googleReviews: ['google_reviews', 'Avis', 'Avis Google', "Nombre d'avis", 'Google Reviews'],
+  hasSite: ['has_site', 'A un site', 'Présence site', 'Presence site'],
+  siteUrl: ['site_url', 'Site web', 'Site internet', 'URL du site', 'Website'],
+  siteStatus: ['site_status', 'Statut du site'],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Clés de `MappedImportContact` utilisables comme colonne de fichier. */
+export type ImportField = keyof typeof IMPORT_FIELD_ALIASES;
+
+/** Valeur d'une colonne : le mapping explicite prime, puis les alias connus. */
+function pickValue(
+  row: Record<string, unknown>,
+  mapping: Record<string, string>,
+  field: ImportField,
+): unknown {
+  const mapped = mapping[field];
+  const aliases = IMPORT_FIELD_ALIASES[field];
+  return firstValue(row, mapped ? [mapped, ...aliases] : aliases);
+}
+
+/**
+ * Nombre lu d'une cellule, ou `null`.
+ *
+ * Une note « 4,5 » (virgule décimale d'un Excel francophone) est une note
+ * valide ; `Number('4,5')` rendait `NaN`, qui partait ensuite en base.
+ */
+function numberOrNull(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(String(value).trim().replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 /**
@@ -142,78 +201,33 @@ export function mapExcelRow(
   row: Record<string, unknown>,
   mapping: Record<string, string> = {},
 ): MappedImportContact {
-  const businessName = safeImportString(
-    firstValue(row, [
-      mapping.businessName || 'business_name',
-      mapping.businessName || 'Nom du commerce',
-      'business_name',
-      'Nom du commerce',
-    ]),
-  );
+  const businessName = safeImportString(pickValue(row, mapping, 'businessName'));
+
+  const siteUrl = safeImportString(pickValue(row, mapping, 'siteUrl')) || null;
+  // Une URL renseignée sans colonne « a un site » ne doit pas produire un
+  // prospect « sans site » avec une adresse de site : même règle que /batch.
+  const hasSite =
+    safeImportString(pickValue(row, mapping, 'hasSite')) ||
+    (siteUrl ? 'site_fonctionnel' : 'pas_de_site');
+  const siteStatus =
+    safeImportString(pickValue(row, mapping, 'siteStatus')) ||
+    (siteUrl ? 'site_fonctionnel' : 'pas_de_site');
+
+  const country = safeImportString(pickValue(row, mapping, 'country')).toUpperCase();
 
   return {
     businessName,
-    contactName:
-      safeImportString(
-        firstValue(row, [
-          mapping.contactName || 'contact_name',
-          mapping.contactName || 'Nom du contact',
-          'contact_name',
-          'Nom du contact',
-        ]),
-      ) || null,
-    phone: normalizePhone(
-      safeImportString(
-        firstValue(row, [
-          mapping.phone || 'phone',
-          mapping.phone || 'Téléphone',
-          'phone',
-          'Téléphone',
-        ]),
-      ),
-    ),
-    email: normalizeEmail(
-      safeImportString(firstValue(row, [mapping.email || 'email', 'email'])),
-    ),
-    activity:
-      safeImportString(
-        firstValue(row, [
-          mapping.activity || 'activity',
-          mapping.activity || 'Métier',
-          'activity',
-          'Métier',
-        ]),
-      ) || null,
-    city:
-      safeImportString(
-        firstValue(row, [mapping.city || 'city', mapping.city || 'Ville', 'city', 'Ville']),
-      ) || null,
-    country: (() => {
-      const raw = safeImportString(
-        firstValue(row, [mapping.country || 'country', mapping.country || 'Pays', 'country', 'Pays']),
-      )?.toUpperCase();
-      return raw === 'FR' || raw === 'DE' ? raw : 'CH';
-    })(),
-    googleRating: row[mapping.googleRating || 'google_rating']
-      ? Number(row[mapping.googleRating || 'google_rating'])
-      : null,
-    googleReviews: row[mapping.googleReviews || 'google_reviews']
-      ? Number(row[mapping.googleReviews || 'google_reviews'])
-      : null,
-    hasSite:
-      safeImportString(
-        firstValue(row, [
-          mapping.hasSite || 'has_site',
-          mapping.hasSite || 'has_site',
-          'has_site',
-        ]),
-      ) || 'pas_de_site',
-    siteUrl:
-      safeImportString(firstValue(row, [mapping.siteUrl || 'site_url', 'site_url'])) || null,
-    siteStatus:
-      safeImportString(
-        firstValue(row, [mapping.siteStatus || 'site_status', 'site_status']),
-      ) || 'pas_de_site',
+    contactName: safeImportString(pickValue(row, mapping, 'contactName')) || null,
+    phone: normalizePhone(safeImportString(pickValue(row, mapping, 'phone'))),
+    email: normalizeEmail(safeImportString(pickValue(row, mapping, 'email'))),
+    activity: safeImportString(pickValue(row, mapping, 'activity')) || null,
+    city: safeImportString(pickValue(row, mapping, 'city')) || null,
+    country: country === 'FR' || country === 'DE' ? country : 'CH',
+    googleRating: numberOrNull(pickValue(row, mapping, 'googleRating')),
+    googleReviews: numberOrNull(pickValue(row, mapping, 'googleReviews')),
+    hasSite,
+    siteUrl,
+    siteStatus,
   };
 }
 

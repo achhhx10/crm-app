@@ -5,6 +5,64 @@ import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { SessionWarning } from '../SessionWarning';
 import { BriefBanner } from '../collab/BriefBanner';
+import { RATE_LIMITED_EVENT, rateLimitState, type RateLimitState } from '../../lib/api';
+
+/**
+ * Bandeau global de quota (429).
+ *
+ * Un 429 n'est pas une erreur d'écran : c'est le serveur qui demande à TOUTE
+ * l'application de se taire un instant. Les pollings sont déjà suspendus par
+ * `request()` (aucune requête ne part pendant la fenêtre) ; ce bandeau rend la
+ * pause LISIBLE, avec un compte à rebours, et disparaît tout seul.
+ */
+export function RateLimitBannerView({ secondsLeft }: { secondsLeft: number }) {
+  if (secondsLeft <= 0) return null;
+  return (
+    <div
+      data-testid="rate-limit-banner"
+      role="status"
+      aria-live="polite"
+      className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-900 dark:text-amber-200 sm:px-6"
+    >
+      Trop de requêtes — réessai dans {secondsLeft} s
+    </div>
+  );
+}
+
+/**
+ * Compte à rebours alimenté par l'événement `crm:rate-limited`.
+ *
+ * Le minuteur ne tourne QUE pendant une fenêtre active : inutile de réveiller
+ * React chaque seconde sur une application au repos.
+ */
+export function RateLimitBanner() {
+  const [until, setUntil] = useState<number>(() => rateLimitState()?.until ?? 0);
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const onRateLimited = (event: Event) => {
+      const detail = (event as CustomEvent<RateLimitState>).detail;
+      setUntil(typeof detail?.until === 'number' ? detail.until : Date.now() + 1_000);
+      setNow(Date.now());
+    };
+
+    window.addEventListener(RATE_LIMITED_EVENT, onRateLimited);
+    return () => window.removeEventListener(RATE_LIMITED_EVENT, onRateLimited);
+  }, []);
+
+  useEffect(() => {
+    if (until <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const at = Date.now();
+      setNow(at);
+      if (at >= until) window.clearInterval(timer);
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [until]);
+
+  const secondsLeft = until > now ? Math.ceil((until - now) / 1_000) : 0;
+  return <RateLimitBannerView secondsLeft={secondsLeft} />;
+}
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -34,6 +92,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           collapsed={collapsed}
         />
+        {/* Quota serveur (429) — au-dessus de tout le reste, y compris les briefs. */}
+        <RateLimitBanner />
         {/* Briefs 2.0 — bannière globale, alimentée par le flux partagé. */}
         <BriefBanner />
         <main className="p-6">

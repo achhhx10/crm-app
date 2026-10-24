@@ -64,13 +64,19 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   const [dueCount, setDueCount] = useState(0);
   const [chatUnread, setChatUnread] = useState(0);
 
+  // Pendant une fenêtre de quota (429), les badges ne tirent PAS : le serveur a
+  // demandé une pause globale, et un compteur légèrement périmé vaut mieux
+  // qu'un refus prolongé. `request()` refuse de toute façon ; ce garde évite en
+  // plus de réveiller inutilement les promesses.
   const loadDueCount = useCallback(() => {
+    if (api.isRateLimited()) return;
     api.calls.dueCount()
       .then(res => setDueCount(res?.total ?? 0))
       .catch(() => setDueCount(0));
   }, []);
 
   const loadChatUnread = useCallback(() => {
+    if (api.isRateLimited()) return;
     api.chat.unread()
       .then(res => setChatUnread(res?.total ?? 0))
       .catch(() => setChatUnread(0));

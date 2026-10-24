@@ -1,7 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
-import { ApiError } from '../lib/api';
+import {
+  ApiError,
+  consumeSessionNotice,
+  peekReturnTo,
+  retryAfterLabel,
+  userFacingErrorMessage,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { homePathForRole } from '../lib/permissions';
 import { Button } from '../components/ui/button';
@@ -19,8 +25,12 @@ interface LocationState {
  * Le serveur répond 401 pour un mauvais mot de passe, 403 pour un compte
  * désactivé et 429 au-delà du quota. Ces trois cas ne se corrigent pas de la
  * même façon : les confondre en « erreur de connexion » ne laisse aucune piste.
- * Le 401 est reformulé côté client car le serveur ne distingue volontairement
- * pas email inconnu et mot de passe faux (anti-oracle).
+ *
+ * Le 401 reste VOLONTAIREMENT indifférencié (« Email ou mot de passe
+ * incorrect ») : le serveur ne dit pas si l'email existe, et cet écran ne doit
+ * pas le dire non plus avant authentification. Les motifs précis (compte
+ * désactivé, révoqué, disparu) ne viennent QUE d'un refus de session déjà
+ * délivrée, jamais d'une tentative de connexion.
  */
 function loginErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
@@ -31,18 +41,17 @@ function loginErrorMessage(err: unknown): string {
         return err.message || 'Ce compte est désactivé. Contactez votre administrateur.';
       case 429:
         return err.retryAfter
-          ? `Trop de tentatives de connexion. Réessayez dans ${Math.ceil(err.retryAfter / 60)} minute${Math.ceil(err.retryAfter / 60) > 1 ? 's' : ''}.`
-          : 'Trop de tentatives de connexion. Réessayez dans quelques minutes.';
+          ? `Trop de tentatives de connexion. Réessayez dans ${retryAfterLabel(err.retryAfter)}.`
+          : 'Trop de tentatives de connexion. Réessayez dans quelques instants.';
       case 400:
         return err.message || 'Email et mot de passe sont requis.';
       default:
         return err.message || 'La connexion a échoué. Réessayez.';
     }
   }
-  if (err instanceof TypeError) {
-    return 'Impossible de joindre le serveur. Vérifiez votre connexion puis réessayez.';
-  }
-  return err instanceof Error ? err.message : 'Erreur de connexion';
+  // Délai dépassé, serveur injoignable, message navigateur anglais : le
+  // vocabulaire est décidé une seule fois dans `userFacingErrorMessage`.
+  return userFacingErrorMessage(err, 'Erreur de connexion');
 }
 
 export function LoginPage() {
@@ -50,16 +59,42 @@ export function LoginPage() {
   const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  // Motif d'un refus de session (compte désactivé/révoqué/disparu) : affiché
+  // dès que la session est constatée anonyme, au lieu du générique « session
+  // expirée » qui masquait la vraie raison.
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const reduce = useReducedMotion();
 
-  /** Retour à la page demandée (jamais une URL externe). */
+  // La destination est lue UNE fois au montage : `saveSession()` l'efface
+  // ensuite (elle a servi), et la relire à chaque rendu la ferait disparaître
+  // juste avant la redirection.
+  const [rememberedReturnTo] = useState(() => peekReturnTo());
+
+  // Le motif est consommé dès que la session est tranchée (anonyme). On attend
+  // la fin de `status === 'loading'` : au tout premier rendu, le 401 de
+  // `/auth/me` n'a pas encore répondu et le motif n'existe pas encore.
+  useEffect(() => {
+    if (status === 'loading') return;
+    const notice = consumeSessionNotice();
+    if (notice) setError((current) => current || notice.message);
+  }, [status]);
+
+  /**
+   * Retour à la page demandée (jamais une URL externe).
+   *
+   * Trois sources, dans cet ordre :
+   *   1. `state.from` — la redirection vient d'une garde de route (le plus précis) ;
+   *   2. `crm_return_to` — un 401 a mémorisé la route AVANT la purge (query
+   *      comprise) ; c'est ce qui évite de perdre un lien profond ;
+   *   3. l'accueil du rôle.
+   */
   const redirectTo = useMemo(() => {
     const from = (location.state as LocationState | null)?.from;
-    if (!from?.pathname) return homePathForRole(user?.role);
-    return `${from.pathname}${from.search ?? ''}${from.hash ?? ''}`;
-  }, [location.state, user?.role]);
+    if (from?.pathname) return `${from.pathname}${from.search ?? ''}${from.hash ?? ''}`;
+    if (rememberedReturnTo) return rememberedReturnTo;
+    return homePathForRole(user?.role);
+  }, [location.state, user?.role, rememberedReturnTo]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

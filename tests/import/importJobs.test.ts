@@ -26,6 +26,7 @@ import {
   runImportMaintenance,
 } from '../../server/workers/import.js';
 import { queueWorkerStatus, startQueueWorker, stopQueueWorker } from '../../server/workers/index.js';
+import { buildImportTemplateCsv } from '../../src/pages/ImportPage';
 
 /**
  * P4.1 — import asynchrone : service, reprise et worker, sur PGlite.
@@ -79,6 +80,15 @@ async function writeCsv(rows: string[][], name = 'import.csv'): Promise<string> 
   // BOM UTF-8 : sans lui, SheetJS lit un CSV accentué en cp1252 et la colonne
   // « Téléphone » devient illisible. Le modèle téléchargé par l'UI a ce BOM.
   const content = rows.map((row) => row.join(',')).join('\n');
+  await writeFile(file, `\ufeff${content}`, 'utf8');
+  return file;
+}
+
+/** Écrit un CSV DÉJÀ sérialisé (le modèle de l'UI, octet pour octet). */
+async function writeCsvContent(content: string, name = 'modele-prospects.csv'): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'crm-import-'));
+  tempDirs.push(dir);
+  const file = path.join(dir, name);
   await writeFile(file, `\ufeff${content}`, 'utf8');
   return file;
 }
@@ -158,6 +168,45 @@ describe('mapping et parsing', () => {
     const rows = parseImportFile(file);
     expect(rows).toHaveLength(2);
     expect(rows[0].business_name).toBe('Alpha');
+  });
+});
+
+describe('modèle CSV téléchargé depuis /import', () => {
+  /**
+   * Le défaut d'origine : le fichier modèle téléchargé par l'utilisateur
+   * s'importait à 100 % en « ignoré », parce que ses en-têtes (« Nom
+   * entreprise », « Activité », « Site web ») n'étaient reconnus par aucun
+   * alias. Ici on écrit le modèle EXACT généré par l'UI, sans mapping, et on
+   * exige 2 importés / 0 ignoré.
+   */
+  it('s’importe tel quel : 2 lignes importées, 0 ignorée', async () => {
+    const file = await writeCsvContent(buildImportTemplateCsv());
+    const job = await createImportJob(jobInput(file, 2, { filename: 'modele-prospects.csv' }));
+
+    const finished = await processImportJob(job);
+
+    expect(finished.status).toBe('completed');
+    expect(finished.totalRows).toBe(2);
+    expect(finished.processedRows).toBe(2);
+    expect(finished.imported).toBe(2);
+    expect(finished.skipped).toBe(0);
+    expect(finished.errorCount).toBe(0);
+
+    const rows = await db.select().from(schema.contacts).orderBy(schema.contacts.businessName);
+    expect(rows.map((row: any) => row.businessName)).toEqual([
+      'Boulangerie Dupont',
+      'Garage Zenetti',
+    ]);
+
+    const bakery = rows.find((row: any) => row.businessName === 'Boulangerie Dupont');
+    expect(bakery.activity).toBe('boulangerie');
+    expect(bakery.city).toBe('Delémont');
+    expect(bakery.phone).toBe('+41791234567');
+
+    const garage = rows.find((row: any) => row.businessName === 'Garage Zenetti');
+    expect(garage.activity).toBe('garage');
+    expect(garage.siteUrl).toBe('https://garage-zenetti.ch');
+    expect(garage.hasSite).toBe('site_fonctionnel');
   });
 });
 

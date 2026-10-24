@@ -3304,7 +3304,13 @@ export interface TrainingRoleplayReviewInput {
   action: 'publish' | 'send_back';
   score?: number | null;
   feedback?: string | null;
-  /** Statut cible quand l'action est `send_back` (`draft` ou `submitted`). */
+  /**
+   * Statut cible quand l'action est `send_back` : `draft` UNIQUEMENT.
+   *
+   * `submitted` est refusé : le jeu de rôle resterait dans la file de
+   * relecture, et le bouton « Renvoyer » ne renverrait donc rien. L'absence
+   * de statut vaut `draft` (le renvoi par défaut sort de la file).
+   */
   status?: TrainingRoleplayStatus;
 }
 
@@ -3312,9 +3318,10 @@ export interface TrainingRoleplayReviewInput {
  * POST /api/admin/training/roleplays/:id/review — relire un jeu de rôle.
  *
  * `publish` : le jeu de rôle est PUBLIÉ (note + retour). C'est ce statut qui
- * compte pour la N1.
- * `send_back` : il est renvoyé à l'agent (`submitted` par défaut, ou `draft`
- * s'il doit le retravailler) avec un retour.
+ * compte pour la N1 — et qui peut donc déclencher l'auto-délivrance de la
+ * certification si le parcours est complet.
+ * `send_back` : il est renvoyé à l'agent en `draft` avec un retour. Un renvoi
+ * qui laisserait le statut à `submitted` est REFUSÉ : il ne renverrait rien.
  *
  * L'action est AUDITÉE : elle engage la certification de l'agent.
  */
@@ -3359,8 +3366,18 @@ export async function reviewRoleplay(
     score = Math.round(input.score);
     feedback = input.feedback ?? null;
   } else {
-    const target = input.status === 'draft' ? 'draft' : 'submitted';
-    status = target;
+    // Un renvoi DOIT sortir le jeu de rôle de la file (`submitted`). Sinon
+    // l'admin clique « Renvoyer », la ligne réapparaît aussitôt, et l'agent
+    // n'a rien reçu. `draft` est le seul statut de renvoi acceptable.
+    const target = input.status ?? 'draft';
+    if (target !== 'draft') {
+      throw new TrainingError(
+        400,
+        'Un renvoi doit retirer le jeu de rôle de la file de relecture (statut « draft » attendu)',
+        'send_back_status_invalid',
+      );
+    }
+    status = 'draft';
     score = typeof input.score === 'number' && Number.isFinite(input.score) ? Math.round(input.score) : null;
     feedback = input.feedback ?? null;
     if (!feedback) {

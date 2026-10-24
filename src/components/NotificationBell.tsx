@@ -66,6 +66,9 @@ export function useNotifications() {
   const [unread, setUnread] = useState(0);
 
   const load = useCallback(async () => {
+    // Quota serveur (429) : on conserve l'état affiché et on ne tire pas. Le
+    // bandeau de `Layout` explique la pause ; le prochain tick reprendra.
+    if (api.isRateLimited()) return;
     try {
       const res = await api.notifications(false);
       setRows(res.notifications || []);

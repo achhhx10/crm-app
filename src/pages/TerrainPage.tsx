@@ -7,7 +7,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
-import { api } from '../lib/api';
+import { ErrorState } from '../components/ui/error-state';
+import { api, ApiError, isTimeoutError } from '../lib/api';
 import { LANGUAGES } from '../lib/utils';
 import {
   isOffline, pendingCount, readJournal, readQueue, syncQueue, type QueuedCall,
@@ -20,6 +21,70 @@ import {
  * - agenda de la semaine + itinéraire (lien carte, 0 dépendance) ;
  * - devis partageables : le client ouvre, on voit qu'il a ouvert.
  */
+
+/* ------------------------------------------------------------------ *
+ * Erreurs — contrats purs, testables sans DOM
+ * ------------------------------------------------------------------ */
+
+/**
+ * Chaque bloc (`scripts`, `meetings`, `quotes`) avait son
+ * `.catch(() => setX([]))` : une panne se lisait « 0 rendez-vous », « aucun
+ * devis », « aucun argumentaire ». On nomme le bloc fautif.
+ */
+export function terrainLoadErrorMessage(error: unknown, resource: string): string {
+  if (error instanceof ApiError) {
+    if (error.status === 429) {
+      return `Trop de requêtes pour ${resource} : patientez quelques secondes avant de réessayer.`;
+    }
+    if (error.status >= 500) {
+      return `Le serveur a rencontré une erreur sur ${resource}. Les données déjà affichées sont conservées.`;
+    }
+    const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
+    return serverMessage || `Impossible de charger ${resource} (HTTP ${error.status}).`;
+  }
+  if (isTimeoutError(error)) {
+    return `Le serveur n’a pas répondu à temps pour ${resource}. Réessayez.`;
+  }
+  if (error instanceof TypeError) {
+    return `Connexion au serveur impossible pour ${resource}. Vérifiez votre réseau puis réessayez.`;
+  }
+  return error instanceof Error && error.message
+    ? error.message
+    : `Impossible de charger ${resource}.`;
+}
+
+export type TerrainErrorKey = 'scripts' | 'meetings' | 'quotes';
+
+export type TerrainErrors = Partial<Record<TerrainErrorKey, string | null>>;
+
+export const TERRAIN_BLOCK_LABELS: Record<TerrainErrorKey, string> = {
+  scripts: 'les argumentaires',
+  meetings: 'l’agenda',
+  quotes: 'les devis partagés',
+};
+
+/**
+ * Résumé des blocs en échec. L'erreur prime sur le vide : un bloc en échec ne
+ * doit pas afficher son message « aucun … ».
+ */
+export function terrainErrorsSummary(errors: TerrainErrors): string | null {
+  const failed = (Object.keys(TERRAIN_BLOCK_LABELS) as TerrainErrorKey[])
+    .filter((key) => Boolean(errors[key]));
+  if (failed.length === 0) return null;
+  return `Certaines données n’ont pas pu être chargées : ${failed
+    .map((key) => TERRAIN_BLOCK_LABELS[key])
+    .join(', ')}.`;
+}
+
+export function terrainUpdatedLabel(timestamp: number | null): string | null {
+  if (!timestamp) return null;
+  try {
+    return new Date(timestamp).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return null;
+  }
+}
+
 export function TerrainPage() {
   const [online, setOnline] = useState(!isOffline());
   const [pending, setPending] = useState(0);
@@ -29,6 +94,8 @@ export function TerrainPage() {
   const [scriptList, setScriptList] = useState<Array<{ id: number; kind: string; title: string; body: string }>>([]);
   const [meetings, setMeetings] = useState<Awaited<ReturnType<typeof api.agenda>>['meetings']>([]);
   const [quotes, setQuotes] = useState<Awaited<ReturnType<typeof api.quotes>>['quotes']>([]);
+  const [errors, setErrors] = useState<TerrainErrors>({});
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
 
   const refreshLocal = useCallback(() => setPending(pendingCount()), []);
 
@@ -60,22 +127,75 @@ export function TerrainPage() {
     if (online && pendingCount() > 0) void doSync();
   }, [online, doSync]);
 
-  useEffect(() => {
-    api.scripts({ language }).then((r) => setScriptList(r.scripts || [])).catch(() => setScriptList([]));
-  }, [language]);
+  const loadScripts = useCallback(async (language: string) => {
+    try {
+      const res = await api.scripts({ language });
+      setScriptList(res.scripts || []);
+      setErrors((prev) => ({ ...prev, scripts: null }));
+      setLastLoadedAt(Date.now());
+    } catch (error) {
+      // On NE vide PAS la liste : les derniers argumentaires restent lisibles.
+      setErrors((prev) => ({
+        ...prev,
+        scripts: terrainLoadErrorMessage(error, 'les argumentaires'),
+      }));
+    }
+  }, []);
 
-  useEffect(() => {
+  const loadMeetings = useCallback(async () => {
     const from = new Date(Date.now() - 86_400_000);
     const to = new Date(Date.now() + 7 * 86_400_000);
-    api.agenda({ from: from.toISOString(), to: to.toISOString() })
-      .then((r) => setMeetings(r.meetings || []))
-      .catch(() => setMeetings([]));
-    api.quotes().then((r) => setQuotes(r.quotes || [])).catch(() => setQuotes([]));
+    try {
+      const res = await api.agenda({ from: from.toISOString(), to: to.toISOString() });
+      setMeetings(res.meetings || []);
+      setErrors((prev) => ({ ...prev, meetings: null }));
+      setLastLoadedAt(Date.now());
+    } catch (error) {
+      setErrors((prev) => ({
+        ...prev,
+        meetings: terrainLoadErrorMessage(error, 'l’agenda'),
+      }));
+    }
   }, []);
+
+  const loadQuotes = useCallback(async () => {
+    try {
+      const res = await api.quotes();
+      setQuotes(res.quotes || []);
+      setErrors((prev) => ({ ...prev, quotes: null }));
+      setLastLoadedAt(Date.now());
+    } catch (error) {
+      // Le bouton « Actualiser » n'avait aucun `catch` : la promesse rejetée
+      // n'était même pas affichée. Elle l'est maintenant.
+      setErrors((prev) => ({
+        ...prev,
+        quotes: terrainLoadErrorMessage(error, 'les devis partagés'),
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadScripts(language);
+  }, [language, loadScripts]);
+
+  useEffect(() => {
+    void loadMeetings();
+    void loadQuotes();
+  }, [loadMeetings, loadQuotes]);
+
+  const retryTerrain = useCallback(() => {
+    void loadScripts(language);
+    void loadMeetings();
+    void loadQuotes();
+  }, [language, loadScripts, loadMeetings, loadQuotes]);
 
   const itinerary = meetings
     .filter((m) => m.latitude != null && m.longitude != null && m.status === 'planifie')
     .slice(0, 12);
+
+  const errorsSummary = terrainErrorsSummary(errors);
+  const updatedAt = terrainUpdatedLabel(lastLoadedAt);
+  const blockFailed = (key: TerrainErrorKey) => Boolean(errors[key]);
 
   return (
     <div className="space-y-6">
@@ -84,7 +204,8 @@ export function TerrainPage() {
           <h1 className="text-2xl font-bold">Terrain</h1>
           <p className="text-sm text-muted-foreground">
             {online ? 'Connecté' : 'Hors ligne'} · {pending} appel{pending > 1 ? 's' : ''} en file
-            · {meetings.length} rendez-vous sur 7 jours
+            {' · '}
+            {blockFailed('meetings') ? 'agenda indisponible' : `${meetings.length} rendez-vous sur 7 jours`}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -101,6 +222,21 @@ export function TerrainPage() {
 
       {syncInfo && (
         <p className="rounded-md bg-primary/5 px-3 py-2 text-sm">Synchronisation : {syncInfo}</p>
+      )}
+
+      {/* Bandeau global : un bloc en échec n'affiche jamais « aucun … » à sa
+          place, et les données déjà chargées restent visibles. */}
+      {errorsSummary && (
+        <ErrorState
+          variant="inline"
+          title="Certaines données terrain n’ont pas pu être chargées"
+          description={`${errorsSummary}${
+            updatedAt
+              ? ` Dernière mise à jour réussie à ${updatedAt}.`
+              : ' Aucun chargement réussi pour l’instant.'
+          }`}
+          onRetry={retryTerrain}
+        />
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -122,7 +258,14 @@ export function TerrainPage() {
           </CardHeader>
           <CardContent className="max-h-[420px] space-y-3 overflow-y-auto">
             {scriptList.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Aucun argumentaire pour cette langue.</p>
+              blockFailed('scripts') ? (
+                <p className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                  {errors.scripts}
+                  <Button size="sm" variant="outline" onClick={() => void loadScripts(language)}>Réessayer</Button>
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">Aucun argumentaire pour cette langue.</p>
+              )
             ) : scriptList.map((s) => (
               <details key={s.id} className="rounded-md border border-border p-3 text-sm">
                 <summary className="cursor-pointer font-medium">{s.title}</summary>
@@ -161,7 +304,14 @@ export function TerrainPage() {
               </Button>
             )}
             {meetings.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Aucun rendez-vous planifié.</p>
+              blockFailed('meetings') ? (
+                <p className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                  {errors.meetings}
+                  <Button size="sm" variant="outline" onClick={() => void loadMeetings()}>Réessayer</Button>
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">Aucun rendez-vous planifié.</p>
+              )
             ) : meetings.map((m) => (
               <div key={m.id} className="flex flex-wrap items-center gap-2 border-b border-border/50 py-2 text-sm last:border-0">
                 <span className="tabular-nums text-xs text-muted-foreground">
@@ -194,7 +344,7 @@ export function TerrainPage() {
         <CardHeader>
           <div className="flex items-center justify-between gap-2">
             <CardTitle>Devis partagés</CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => api.quotes().then((r) => setQuotes(r.quotes || []))}>
+            <Button variant="ghost" size="sm" onClick={() => void loadQuotes()}>
               <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Actualiser
             </Button>
           </div>
@@ -202,9 +352,16 @@ export function TerrainPage() {
         </CardHeader>
         <CardContent className="p-0">
           {quotes.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">
-              Aucun devis partagé. Depuis la fiche d&apos;un prospect ou d&apos;un deal, « Partager le devis » génère un lien client.
-            </p>
+            blockFailed('quotes') ? (
+              <p className="flex flex-wrap items-center gap-2 p-6 text-sm text-destructive">
+                {errors.quotes}
+                <Button size="sm" variant="outline" onClick={() => void loadQuotes()}>Réessayer</Button>
+              </p>
+            ) : (
+              <p className="p-6 text-sm text-muted-foreground">
+                Aucun devis partagé. Depuis la fiche d&apos;un prospect ou d&apos;un deal, « Partager le devis » génère un lien client.
+              </p>
+            )
           ) : (
             <ul className="divide-y text-sm">
               {quotes.map((q) => (

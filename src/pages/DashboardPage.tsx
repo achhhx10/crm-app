@@ -1,14 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams, Link, Navigate } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   Banknote, FileText, Target, AlertTriangle, Gift, Phone,
   Radar, CircuitBoard, Users,
 } from 'lucide-react';
-import { api, isAdminUser, scopeSuffix, type CanonicalRole, type ContactMetrics } from '../lib/api';
+import {
+  api, isAdminUser, scopeSuffix, userFacingErrorMessage,
+  type CanonicalRole, type ContactMetrics,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
 import { Skeleton } from '../components/ui/skeleton';
+import { ErrorState } from '../components/ui/error-state';
 import { DateRangePicker } from '../components/ui/date-range';
 import { LiveFeed } from '../components/dashboard/LiveFeed';
 import {
@@ -113,15 +117,55 @@ function VitalCard({
 }
 
 /**
+ * Instantané ATOMIQUE du dashboard.
+ *
+ * Les douze appels sont enregistrés ensemble : un rafraîchissement raté ne
+ * remplace donc jamais une partie des chiffres par des zéros. Un instantané
+ * `null` signifie « rien n'a encore été chargé » (échec initial, ou premier
+ * chargement en cours) ; l'écran ne doit alors afficher AUCUN compteur.
+ */
+export interface DashboardSnapshot {
+  kpis: any;
+  contactMetrics: ContactMetrics | null;
+  funnel: FunnelStep[];
+  funnelNote: string;
+  sources: any[];
+  diagnostics: any;
+  friction: any;
+  sourcesNote: string;
+  pipelineData: PipelineData | null;
+  agents: AgentPerformanceRow[];
+  activity: ActivityItem[];
+  objections: ObjectionBreakdown | null;
+  actions: {
+    total: number;
+    counts: { followup: number; stale_quote: number; cold_hot: number };
+    thresholds: { staleQuoteAfterDays: number; coldHotAfterDays: number };
+    items: ActionItem[];
+    note?: string;
+  } | null;
+}
+
+/** Horodatage court et stable, partagé par l'en-tête et le bandeau d'erreur. */
+export function formatDashboardTimestamp(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+}
+
+/**
  * Le dashboard ADMIN proprement dit.
  *
  * Isolé dans son propre composant pour que le renvoi ci-dessus ne change
  * jamais l'ordre des hooks : React n'autorise pas un nombre de hooks variable
  * d'un rendu à l'autre.
+ *
+ * Le conteneur ne fait QUE charger et conserver le dernier instantané valide.
+ * Tout le rendu vit dans `DashboardScreen`, pur et testable en SSR.
  */
 function AdminDashboard() {
   const { toast } = useToast();
-  const reduce = useReducedMotion();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const preset = searchParams.get('range') || 'month';
@@ -137,52 +181,15 @@ function AdminDashboard() {
     }, { replace: true });
   }, [setSearchParams]);
 
-  const [kpis, setKpis] = useState<any>(null);
-  /**
-   * Contrat de métriques unique (E0.2). Le dashboard ne déduit aucun total
-   * d'une autre série : portefeuille, pipeline et exclusions viennent d'ici,
-   * comme sur Prospects et Pipeline.
-   */
-  const [contactMetrics, setContactMetrics] = useState<ContactMetrics | null>(null);
-  const [funnel, setFunnel] = useState<FunnelStep[]>([]);
-  const [funnelNote, setFunnelNote] = useState('');
-  const [sources, setSources] = useState<any[]>([]);
-  const [diagnostics, setDiagnostics] = useState<any>(null);
-  const [friction, setFriction] = useState<any>(null);
-  const [sourcesNote, setSourcesNote] = useState('');
-  const [pipelineData, setPipelineData] = useState<PipelineData | null>(null);
-  /**
-   * KPI PERSONNELS par agent (E1.2).
-   *
-   * Ce ne sont pas des agrégats « par commercial » recalculés par le
-   * dashboard : ce sont les chiffres que chaque agent voit sur son accueil,
-   * produits par le service des KPI personnels. Un total recompté à part
-   * pourrait diverger de l'écran de l'agent — c'est le malentendu que ce
-   * tableau doit éviter.
-   */
-  const [agents, setAgents] = useState<AgentPerformanceRow[]>([]);
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
-  const [objections, setObjections] = useState<ObjectionBreakdown | null>(null);
-  /**
-   * Niveau 0 du dashboard : les actions qui rentrent dans les critères
-   * aujourd'hui. Le serveur les calcule déjà (`GET /dashboard/actions`) ;
-   * le navigateur ne recompte rien et ne décide pas d'un seuil.
-   */
-  const [actions, setActions] = useState<{
-    total: number;
-    counts: { followup: number; stale_quote: number; cold_hot: number };
-    thresholds: { staleQuoteAfterDays: number; coldHotAfterDays: number };
-    items: ActionItem[];
-    note?: string;
-  } | null>(null);
+  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  /** Réponses hors séquence (changement de période) : la dernière gagne. */
+  const requestRef = useRef(0);
 
-  useEffect(() => {
-    loadData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset, range.from, range.to]);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    const requestId = ++requestRef.current;
     setLoading(true);
     const params: Record<string, string> = {};
     if (preset !== 'all') {
@@ -206,26 +213,121 @@ function AdminDashboard() {
         api.dashboard.summary(params),
         api.dashboard.actions(),
       ]);
-      setKpis(k);
-      setContactMetrics(cm);
-      setActions(due);
-      setFunnel(f.steps || []);
-      setFriction(f.friction ?? null);
-      setDiagnostics(diag ?? null);
-      setFunnelNote(f.note || '');
-      setSources(src.rows || []);
-      setSourcesNote(src.note || '');
-      setPipelineData(p.pipeline);
-      setAgents(sum?.agents || []);
-      setActivity(act.activity || []);
-      setObjections(obj);
+      if (requestId !== requestRef.current) return;
+      // Remplacer l'instantané d'un seul coup : jamais un mélange de chiffres
+      // neufs et de zéros issus d'un échec partiel.
+      setSnapshot({
+        kpis: k,
+        contactMetrics: cm,
+        funnel: f.steps || [],
+        friction: f.friction ?? null,
+        diagnostics: diag ?? null,
+        funnelNote: f.note || '',
+        sources: src.rows || [],
+        sourcesNote: src.note || '',
+        pipelineData: p.pipeline,
+        agents: sum?.agents || [],
+        activity: act.activity || [],
+        objections: obj,
+        actions: due,
+      });
+      setError(null);
+      setLastUpdated(new Date().toISOString());
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       console.error('Dashboard load error:', err);
+      // On NE touche PAS à `snapshot` : les derniers chiffres valides restent
+      // affichés, accompagnés d'un bandeau d'erreur.
+      setError(userFacingErrorMessage(err, 'Impossible de charger le tableau de bord.'));
       toast('Impossible de charger le tableau de bord', 'error');
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
+  }, [preset, range.from, range.to, toast]);
+
+  useEffect(() => { void loadData(); }, [loadData]);
+
+  return (
+    <DashboardScreen
+      snapshot={snapshot}
+      loading={loading}
+      error={error}
+      lastUpdated={lastUpdated}
+      range={range}
+      preset={preset}
+      onRangeChange={onRangeChange}
+      onRetry={loadData}
+    />
+  );
+}
+
+export interface DashboardScreenProps {
+  /** `null` = aucun chargement réussi pour l'instant. */
+  snapshot: DashboardSnapshot | null;
+  loading: boolean;
+  error: string | null;
+  lastUpdated: string | null;
+  range: { from: string; to: string };
+  preset: string;
+  onRangeChange: (next: { from: string; to: string }, preset: string) => void;
+  onRetry: () => void;
+}
+
+/**
+ * Rendu PUR du dashboard (aucun accès réseau).
+ *
+ * Règles d'erreur verrouillées ici :
+ *   - échec initial (aucun instantané) → `ErrorState` pleine page, pas un
+ *     tableau de bord à zéro ;
+ *   - échec d'un rafraîchissement (instantané présent) → bandeau inline + les
+ *     derniers chiffres valides et leur horodatage.
+ */
+export function DashboardScreen({
+  snapshot,
+  loading,
+  error,
+  lastUpdated,
+  range,
+  preset,
+  onRangeChange,
+  onRetry,
+}: DashboardScreenProps) {
+  const reduce = useReducedMotion();
+  const item = {
+    hidden: reduce ? {} : { opacity: 0, y: 8 },
+    show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] as const } },
   };
+
+  if (loading && !snapshot) {
+    return (
+      <div className="space-y-6">
+        <Skeleton variant="card" className="h-16" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[0, 1, 2, 3].map(i => <Skeleton key={i} variant="card" className="h-32" />)}
+        </div>
+        <Skeleton variant="card" className="h-[360px]" />
+      </div>
+    );
+  }
+
+  if (error && !snapshot) {
+    return (
+      <ErrorState
+        variant="page"
+        title="Impossible de charger le tableau de bord"
+        description={error}
+        onRetry={() => void onRetry()}
+      />
+    );
+  }
+
+  if (!snapshot) return null;
+
+  const {
+    kpis, contactMetrics, funnel, funnelNote, sources, diagnostics, friction, sourcesNote,
+    pipelineData, agents, activity, objections, actions,
+  } = snapshot;
+  const lastUpdatedLabel = formatDashboardTimestamp(lastUpdated);
 
   const periodLabel = (() => {
     if (!kpis?.range) return '';
@@ -241,32 +343,6 @@ function AdminDashboard() {
     ? diagnostics.openQuotes
     : null;
 
-  const params = (() => {
-    const out: Record<string, string> = {};
-    if (preset !== 'all') {
-      if (range.from) out.from = range.from;
-      if (range.to) out.to = range.to;
-    }
-    return out;
-  })();
-
-  const item = {
-    hidden: reduce ? {} : { opacity: 0, y: 8 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.16, 1, 0.3, 1] as const } },
-  };
-
-  if (loading) {
-    return (
-      <div className="space-y-6">
-        <Skeleton variant="card" className="h-16" />
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[0, 1, 2, 3].map(i => <Skeleton key={i} variant="card" className="h-32" />)}
-        </div>
-        <Skeleton variant="card" className="h-[360px]" />
-      </div>
-    );
-  }
-
   const pipelineChart = pipelineData
     ? Object.entries(pipelineData).map(([key, value]) => ({ name: key, value }))
     : [];
@@ -279,8 +355,28 @@ function AdminDashboard() {
     <motion.div className="space-y-6" initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.05 } } }}>
       <motion.div variants={item} className="flex flex-wrap items-center justify-between gap-3">
         <DateRangePicker value={range} preset={preset} onChange={onRangeChange} />
-        {kpis?.range && <p className="text-sm text-muted-foreground">{periodLabel}</p>}
+        <div className="flex flex-col items-end gap-0.5">
+          {kpis?.range && <p className="text-sm text-muted-foreground">{periodLabel}</p>}
+          {lastUpdatedLabel && (
+            <p className="text-xs text-muted-foreground">
+              Dernière mise à jour : {lastUpdatedLabel}
+            </p>
+          )}
+        </div>
       </motion.div>
+
+      {error && (
+        <ErrorState
+          variant="inline"
+          title="Mise à jour impossible — chiffres conservés"
+          description={
+            lastUpdatedLabel
+              ? `${error} Dernière mise à jour réussie : ${lastUpdatedLabel}.`
+              : error
+          }
+          onRetry={() => void onRetry()}
+        />
+      )}
 
       {contactMetrics && (
         <motion.div

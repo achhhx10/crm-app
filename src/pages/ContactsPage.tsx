@@ -1129,6 +1129,70 @@ function PreviewStat({
   );
 }
 
+/** Traduit une erreur d'API en français, en ne divulguant jamais de code brut. */
+export function listLoadErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 429) {
+      return 'Trop de requêtes : patientez quelques secondes avant de réessayer.';
+    }
+    if (error.status >= 500) {
+      return 'Le serveur a rencontré une erreur. Vos données n’ont pas été modifiées.';
+    }
+    const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
+    return serverMessage || `Le chargement des prospects a échoué (HTTP ${error.status}).`;
+  }
+  if (error instanceof TypeError) {
+    return 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.';
+  }
+  return error instanceof Error && error.message ? error.message : 'Le chargement des prospects a échoué.';
+}
+
+/**
+ * État d'affichage de la liste — et l'ordre des priorités est le correctif :
+ *
+ * une ERREUR de chargement passe AVANT le vide. Avant, `loadContacts` avalait
+ * l'échec (`console.error`) et la page affichait « Aucun prospect » : un
+ * serveur en panne se lisait comme un portefeuille vide, et l'utilisateur
+ * appelait son administrateur pour un problème qui n'existait pas.
+ */
+export type ProspectsListState = 'loading' | 'error' | 'empty' | 'table';
+
+export function prospectsListState(
+  loading: boolean,
+  count: number,
+  error: string | null,
+): ProspectsListState {
+  if (loading && count === 0) return 'loading';
+  if (error && count === 0) return 'error';
+  return count === 0 ? 'empty' : 'table';
+}
+
+/** Bandeau d'erreur PERSISTANT de la liste, avec reprise explicite. */
+export function ProspectsListErrorBanner({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-destructive"
+    >
+      <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden="true" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold">Impossible de charger les prospects</p>
+        <p className="text-sm">{message}</p>
+      </div>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        <RefreshCw className="h-3.5 w-3.5 mr-1" aria-hidden="true" /> Réessayer
+      </Button>
+    </div>
+  );
+}
+
 export function ContactsPage() {
   const { toast } = useToast();
   const user = currentUser() || {};
@@ -1214,6 +1278,12 @@ export function ContactsPage() {
   const [activities, setActivities] = useState<string[]>([]);
   const [cities, setCities] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  /**
+   * Échec de CHARGEMENT de la liste. Distinct d'une liste vide : il reste
+   * affiché (bandeau + « Réessayer ») tant qu'un rechargement n'a pas réussi,
+   * et il ne doit JAMAIS se transformer en « aucun prospect ».
+   */
+  const [listError, setListError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [editingContact, setEditingContact] = useState<Contact | null>(null);
   // Panneau latéral « Vue prospect » (Lot 3) : ouvert par le NOM de la ligne.
@@ -1350,6 +1420,7 @@ export function ContactsPage() {
 
   const loadContacts = async () => {
     setLoading(true);
+    setListError(null);
     try {
       const params: Record<string, string> = { page: String(page), limit: '100' };
       if (stageFilter !== 'all') params.stage = stageFilter;
@@ -1385,7 +1456,10 @@ export function ContactsPage() {
       setTotal(result.total);
       if (contract) setMetrics(contract);
     } catch (err) {
+      // Ne JAMAIS laisser la liste vide parler à la place de l'erreur :
+      // le bandeau reste affiché et « Réessayer » relance la requête.
       console.error(err);
+      setListError(listLoadErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -1546,6 +1620,11 @@ export function ContactsPage() {
     if (languageFilter !== 'all') params.language = languageFilter;
     params.dnc = dncFilter;
     params.archived = archivedFilter;
+    // « À appeler aujourd'hui » est la vue par DÉFAUT de l'écran : sans ce
+    // paramètre, l'export sortait tout le portefeuille alors que la table
+    // n'affichait que la journée. C'est la fidélité de l'export, pas un filtre
+    // en plus.
+    if (dueTodayFilter === 'today') params.dueToday = 'true';
     if (calledFilter === 'never') params.excludeCalled = 'true';
     else if (calledFilter === 'already') params.called = 'only';
     if (assigneeFilter !== 'all') params.assignedTo = assigneeFilter;
@@ -1624,6 +1703,9 @@ export function ContactsPage() {
   // la liste reçue EST la vue. Aucun filtre local, donc aucun risque de
   // contredire le compteur renvoyé par l'API.
   const visibleContacts = contacts;
+  // « error » passe AVANT « empty » : un échec de chargement ne s'affiche
+  // jamais comme un portefeuille vide (voir `prospectsListState`).
+  const listState = prospectsListState(loading, visibleContacts.length, listError);
   const totalPages = Math.ceil(total / 100);
   const advancedCount = [
     calledFilter !== 'all',
@@ -2143,9 +2225,18 @@ export function ContactsPage() {
         )}
       </div>
 
+      {/* Erreur de chargement : bandeau PERSISTANT, y compris quand des lignes
+          précédentes sont encore affichées. « Réessayer » rejoue la requête. */}
+      {listError && (
+        <ProspectsListErrorBanner
+          message={listError}
+          onRetry={() => { void loadContacts(); }}
+        />
+      )}
+
       {/* Table */}
       <Card>
-        <CardContent className={visibleContacts.length === 0 && !loading ? 'p-0' : 'p-0 overflow-x-auto'}>
+        <CardContent className={listState === 'table' ? 'p-0 overflow-x-auto' : 'p-0'}>
           {/*
             Liste vide : on remplace la table par un état vide explicite.
             Laisser une table à en-têtes avec « Aucun prospect trouvé » revient
@@ -2153,14 +2244,14 @@ export function ContactsPage() {
             se lit comme « il en existe, mais pas ceux-là », ce qui est faux
             quand le portefeuille est réellement vide.
           */}
-          {visibleContacts.length === 0 && !loading ? (
+          {listState === 'empty' ? (
             <PortfolioEmptyNotice
               filtered={emptyBecauseFiltered}
               isAdmin={isAdmin}
               onResetFilters={resetAllFilters}
               className="border-0"
             />
-          ) : (
+          ) : listState === 'table' ? (
           <>
           {/*
             tableLayout:fixed sizes columns from the header row. The declared
@@ -2315,7 +2406,7 @@ export function ContactsPage() {
             </tbody>
           </table>
           </>
-          )}
+          ) : null}
         </CardContent>
       </Card>
 

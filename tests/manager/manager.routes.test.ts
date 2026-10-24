@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -263,5 +263,143 @@ describe('D15/P10 — périmètre manager', () => {
       departmentId: salesChId,
       country: 'CH',
     });
+  });
+});
+
+/**
+ * V1-D — COMPTES & MANAGER.
+ *
+ * Ce que ces tests figent :
+ *   - créer un manager sans département est REFUSÉ, pas interprété comme
+ *     « tout le pays » en silence ;
+ *   - la création avec département/pays relit bien les deux champs ;
+ *   - une promotion en manager sans département est refusée, et retirer le
+ *     département d'un manager existant aussi ;
+ *   - toute modification réelle de `users.role` écrit une ligne d'audit avec
+ *     avant/après et l'acteur — y compris la révocation d'admin ;
+ *   - `/manager/overview` nomme le périmètre réel (`scopeMode`/`scopeWarning`).
+ */
+describe('V1-D — création manager, scope explicite et audit des rôles', () => {
+  it('refuse un manager sans département avec la conséquence nommée', async () => {
+    const res = await auth(request(app).post('/api/auth/register'), adminToken).send({
+      name: 'Manager sans département',
+      email: 'manager-sans-dept@test.ch',
+      password: PASSWORD,
+      role: 'manager',
+      country: 'CH',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/département/i);
+    expect(res.body.error).toMatch(/TOUT LE PAYS/);
+  });
+
+  it('crée un manager avec département et pays, puis les relit', async () => {
+    const email = 'manager-nouveau@test.ch';
+    const created = await auth(request(app).post('/api/auth/register'), adminToken).send({
+      name: 'Manager nouveau',
+      email,
+      password: PASSWORD,
+      role: 'manager',
+      departmentId: salesChId,
+      country: 'CH',
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect(created.body).toMatchObject({
+      role: 'manager',
+      departmentId: salesChId,
+      country: 'CH',
+    });
+
+    const list = await auth(request(app).get('/api/auth/users'), adminToken);
+    expect(list.status).toBe(200);
+    const row = list.body.find((user: any) => user.email === email);
+    expect(row).toMatchObject({ role: 'manager', departmentId: salesChId, country: 'CH' });
+  });
+
+  it("refuse une promotion en manager sans département, et l'écrit nulle part", async () => {
+    const agentId = await insertUser('Agent promotion', 'agent-promotion@test.ch', 'agent', null, 'CH');
+    const res = await auth(request(app).put(`/api/auth/users/${agentId}`), adminToken)
+      .send({ role: 'manager' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/TOUT LE PAYS/);
+
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, agentId));
+    expect(row.role).toBe('agent');
+  });
+
+  it("refuse le retrait du département d'un manager", async () => {
+    const [manager] = await db.select().from(schema.users)
+      .where(eq(schema.users.email, 'manager-ch@test.ch'));
+    const res = await auth(request(app).put(`/api/auth/users/${manager.id}`), adminToken)
+      .send({ departmentId: null });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/conserver un département/i);
+
+    const [after] = await db.select().from(schema.users).where(eq(schema.users.id, manager.id));
+    expect(after.departmentId).toBe(salesChId);
+
+    // Retirer le pays ferait retomber le service sur CH par défaut : la
+    // validation générique le refuse déjà, on le fige ici.
+    const noCountry = await auth(request(app).put(`/api/auth/users/${manager.id}`), adminToken)
+      .send({ country: null });
+    expect(noCountry.status).toBe(400);
+    expect(noCountry.body.error).toMatch(/pays invalide/i);
+  });
+
+  it('audite promotion, changement et révocation de rôle avec avant/après et acteur', async () => {
+    const [admin] = await db.select().from(schema.users)
+      .where(eq(schema.users.email, 'admin-manager@test.ch'));
+    const userId = await insertUser('Audit rôle', 'audit-role@test.ch', 'agent', salesChId, 'CH');
+
+    const promote = await auth(request(app).put(`/api/auth/users/${userId}`), adminToken)
+      .send({ role: 'manager', departmentId: salesChId });
+    expect(promote.status, JSON.stringify(promote.body)).toBe(200);
+    expect(promote.body.role).toBe('manager');
+
+    const makeAdmin = await auth(request(app).put(`/api/auth/users/${userId}`), adminToken)
+      .send({ role: 'admin' });
+    expect(makeAdmin.status, JSON.stringify(makeAdmin.body)).toBe(200);
+    expect(makeAdmin.body.role).toBe('admin');
+
+    // RÉVOCATION d'admin : le cas le plus sensible doit laisser la même trace.
+    const demote = await auth(request(app).put(`/api/auth/users/${userId}`), adminToken)
+      .send({ role: 'agent' });
+    expect(demote.status, JSON.stringify(demote.body)).toBe(200);
+    expect(demote.body.role).toBe('agent');
+
+    const entries = await db.select().from(schema.auditLog)
+      .where(and(eq(schema.auditLog.entity, 'users'), eq(schema.auditLog.entityId, userId)))
+      .orderBy(schema.auditLog.id);
+    const roles = entries
+      .filter((entry: any) => entry.action === 'role_change')
+      .map((entry: any) => ({ before: entry.before, after: entry.after, actor: entry.actorUserId }));
+
+    expect(roles).toEqual([
+      { before: { role: 'agent' }, after: { role: 'manager' }, actor: admin.id },
+      { before: { role: 'manager' }, after: { role: 'admin' }, actor: admin.id },
+      { before: { role: 'admin' }, after: { role: 'agent' }, actor: admin.id },
+    ]);
+  });
+
+  it('expose le périmètre réel, y compris « tout le pays »', async () => {
+    const ch = await auth(request(app).get('/api/manager/overview'));
+    expect(ch.status).toBe(200);
+    expect(ch.body.scope).toMatchObject({
+      scopeMode: 'department',
+      departmentName: 'Ventes CH',
+      country: 'CH',
+      scopeWarning: null,
+    });
+
+    // Manager FR historique, sans département : le périmètre est réellement
+    // tout le pays. L'API doit le dire au lieu de laisser l'écran le deviner.
+    const fr = await auth(request(app).get('/api/manager/overview'), managerFrToken);
+    expect(fr.status).toBe(200);
+    expect(fr.body.scope).toMatchObject({
+      scopeMode: 'country',
+      departmentId: null,
+      country: 'FR',
+    });
+    expect(fr.body.scope.scopeWarning).toMatch(/TOUS les départements de FR/);
   });
 });

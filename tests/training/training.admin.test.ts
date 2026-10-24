@@ -17,6 +17,7 @@ import { certifyLegacyAgent } from '../helpers/training.js';
 import { TrainingBlock } from '../../src/pages/AdminPilotagePage';
 import {
   RevokeCertificationForm,
+  RoleplayPublishConfirmation,
   RoleplayReviewQueue,
   TrainingAgentsTable,
   TrainingGlobalHeader,
@@ -394,13 +395,36 @@ describe('Console de formation — file de relecture', () => {
     expect(noScore.status).toBe(400);
     expect(noScore.body.code).toBe('score_required');
 
+    // Un renvoi qui laisserait `submitted` ne renverrait RIEN : le jeu de rôle
+    // resterait dans la file. Le service doit refuser cet état.
+    const stillQueued = await auth(
+      request(app).post(`/api/admin/training/roleplays/${roleplayId}/review`),
+      adminToken,
+    ).send({ action: 'send_back', feedback: 'Sans effet', status: 'submitted' });
+    expect(stillQueued.status).toBe(400);
+    expect(stillQueued.body.code).toBe('send_back_status_invalid');
+
+    const queueBefore = await auth(
+      request(app).get('/api/admin/training/roleplays?status=submitted'),
+      adminToken,
+    );
+    expect(queueBefore.body.roleplays.some((r: any) => r.id === roleplayId)).toBe(true);
+
     const sentBack = await auth(
       request(app).post(`/api/admin/training/roleplays/${roleplayId}/review`),
       adminToken,
     ).send({ action: 'send_back', feedback: 'Reprenez la reformulation du prix' });
     expect(sentBack.status, JSON.stringify(sentBack.body)).toBe(200);
-    expect(sentBack.body.status).toBe('submitted');
+    // Le renvoi produit `draft` : c'est ce statut qui SORT de la file.
+    expect(sentBack.body.status).toBe('draft');
     expect(sentBack.body.feedback).toBe('Reprenez la reformulation du prix');
+
+    // La preuve : le jeu de rôle a bien disparu de la file de relecture.
+    const queueAfter = await auth(
+      request(app).get('/api/admin/training/roleplays?status=submitted'),
+      adminToken,
+    );
+    expect(queueAfter.body.roleplays.some((r: any) => r.id === roleplayId)).toBe(false);
 
     expect(await auditCount('review_send_back')).toBeGreaterThanOrEqual(1);
     expect(await auditCount('review_publish')).toBeGreaterThanOrEqual(3);
@@ -690,6 +714,98 @@ describe('Console de formation — écrans', () => {
     expect(html).toContain('Déroulé');
     expect(html).toContain('Publier');
     expect(html).toContain('Renvoyer');
+  });
+
+  it('publier un jeu de rôle demande une confirmation qui nomme l’agent et la N1', () => {
+    const html = renderToStaticMarkup(
+      createElement(RoleplayPublishConfirmation, {
+        roleplay: {
+          id: 77,
+          moduleId: 1,
+          moduleKey: TRAINING_MODULES[0].key,
+          moduleTitle: TRAINING_MODULES[0].title,
+          scenario: 'Le client refuse le prix',
+          script: null,
+          status: 'submitted',
+          score: null,
+          feedback: null,
+          reviewerUserId: null,
+          createdAt: '2026-10-23T09:30:00.000Z',
+          reviewedAt: null,
+          agent: {
+            userId: blockedAgentId,
+            name: 'Agent Bloqué',
+            email: 'blocked-console@test.ch',
+          },
+        },
+        busy: false,
+        onCancel: () => {},
+        onConfirm: () => {},
+      }),
+    );
+
+    // La confirmation est explicite et NOMINATIVE : un clic « Publier » peut
+    // délivrer la certification N1, ce n'est pas une simple relecture.
+    expect(html).toContain('Confirmer la publication');
+    expect(html).toContain('Agent Bloqué');
+    expect(html).toContain('certification N1');
+    expect(html).toContain('Confirmer et publier');
+  });
+
+  it('« Certifier » est désactivé quand des étapes manquent encore', async () => {
+    const res = await auth(request(app).get('/api/admin/training/overview'), adminToken);
+    const blocked = res.body.agents.find((a: any) => a.userId === blockedAgentId);
+    expect(blocked.missing.length).toBeGreaterThan(0);
+
+    const html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/admin/formation'] },
+        createElement(TrainingAgentsTable, {
+          rows: [blocked],
+          expandedUserId: blockedAgentId,
+          onToggle: () => {},
+          onGrant: () => {},
+          onGrantPartial: () => {},
+          onRevoke: () => {},
+        }),
+      ),
+    );
+
+    // Le bouton existe mais reste inerte : on ne certifie pas un parcours
+    // incomplet, et le motif du blocage est visible dans la ligne.
+    expect(html).toMatch(new RegExp(`data-testid="certify-${blockedAgentId}"[^>]*disabled`));
+    expect(html).toContain('La certification constate un parcours validé');
+  });
+
+  it('les formulaires d’octroi et de révocation sont rendus DANS la ligne dépliée', async () => {
+    const res = await auth(request(app).get('/api/admin/training/overview'), adminToken);
+    const blocked = res.body.agents.find((a: any) => a.userId === blockedAgentId);
+
+    const html = renderToStaticMarkup(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ['/admin/formation'] },
+        createElement(TrainingAgentsTable, {
+          rows: [blocked],
+          expandedUserId: blockedAgentId,
+          onToggle: () => {},
+          onGrant: () => {},
+          onGrantPartial: () => {},
+          onRevoke: () => {},
+          renderExpandedFooter: () =>
+            createElement('div', { 'data-testid': 'expanded-form-slot' }, 'Formulaire ici'),
+        }),
+      ),
+    );
+
+    const detailIndex = html.indexOf(`training-agent-detail-${blockedAgentId}`);
+    const formIndex = html.indexOf('expanded-form-slot');
+    const tableEnd = html.indexOf('</table>');
+    expect(detailIndex).toBeGreaterThan(-1);
+    expect(formIndex).toBeGreaterThan(detailIndex);
+    // Le formulaire est DANS le tableau (donc dans la ligne), pas après.
+    expect(formIndex).toBeLessThan(tableEnd);
   });
 });
 

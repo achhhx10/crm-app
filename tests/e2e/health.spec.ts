@@ -61,11 +61,21 @@ vi.mock('../../server/db/index.js', () => {
 });
 
 // Le front ne doit jamais appeler le vrai réseau dans ce spec.
-vi.mock('../../src/lib/api.js', () => ({
-  api: {
-    observability: vi.fn(),
-  },
-}));
+//
+// On part du module RÉEL et on ne remplace que `api` : le Layout/SessionWarning
+// importe aussi des constantes (`REFRESH_SKEW_SECONDS`, événements de quota)
+// qui doivent exister, sinon le seul fait de rendre une route gardée casse la
+// collecte du fichier. Aucun appel réseau n'est fait à l'import du module.
+vi.mock('../../src/lib/api.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/api')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      observability: vi.fn(),
+    },
+  };
+});
 
 vi.mock('../../src/lib/auth.js', () => ({
   useAuth: () => ({

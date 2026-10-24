@@ -1,5 +1,6 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../pages/LoginPage';
+import { NotFoundPage } from '../pages/NotFoundPage';
 import { adminRoutes } from './admin';
 import { managerRoutes } from './manager';
 import { agentRoutes } from './agent';
@@ -30,6 +31,15 @@ const allRoutes: AppRoute[] = [...agentRoutes, ...adminRoutes, ...managerRoutes,
  * Toutes les routes privées sont ENFANTS d'une seule route `PrivateRoute` :
  * le layout et le Suspense sont donc impossibles à oublier sur une nouvelle
  * page. Les routes `admin` sont en plus enveloppées dans AdminRoute.
+ *
+ * La route `*` est elle aussi SOUS `PrivateRoute` — et non plus en dehors :
+ *   • un visiteur non authentifié est renvoyé vers `/login` par la garde ;
+ *   • un utilisateur authentifié voit une vraie page 404, DANS le layout (donc
+ *     avec sa navigation), qui affiche l'adresse demandée et propose un retour
+ *     adapté à son rôle.
+ * Auparavant, `*` faisait `<Navigate to="/" replace />` : l'URL fautive était
+ * silencieusement remplacée par l'accueil, sans que l'utilisateur puisse savoir
+ * qu'il s'était trompé d'adresse.
  */
 export function AppRoutes() {
   return (
@@ -52,9 +62,8 @@ export function AppRoutes() {
             }
           />
         ))}
+        <Route path="*" element={<NotFoundPage />} />
       </Route>
-
-      <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

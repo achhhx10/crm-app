@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import React, { useCallback, useEffect, useState } from 'react';
+import { api, ApiError, isTimeoutError } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
+import { ErrorState } from '../components/ui/error-state';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
@@ -46,6 +47,55 @@ interface Deal {
   contactCity?: string | null;
 }
 
+/* ------------------------------------------------------------------ *
+ * Erreurs — contrats purs, testables sans DOM
+ * ------------------------------------------------------------------ */
+
+export function dealsLoadErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 429) {
+      return 'Trop de requêtes : patientez quelques secondes avant de réessayer.';
+    }
+    if (error.status >= 500) {
+      return 'Le serveur a rencontré une erreur. La liste affichée n’a pas été modifiée.';
+    }
+    const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
+    return serverMessage || `Le chargement des deals a échoué (HTTP ${error.status}).`;
+  }
+  if (isTimeoutError(error)) {
+    return 'Le serveur n’a pas répondu à temps. Vérifiez votre connexion puis réessayez.';
+  }
+  if (error instanceof TypeError) {
+    return 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.';
+  }
+  return error instanceof Error && error.message
+    ? error.message
+    : 'Le chargement des deals a échoué.';
+}
+
+export type DealsViewState = 'loading' | 'error' | 'empty' | 'table';
+
+/** L'erreur prime sur le vide : un échec ne s'écrit jamais « Aucun deal trouvé ». */
+export function dealsViewState(
+  loading: boolean,
+  hasData: boolean,
+  error: string | null,
+): DealsViewState {
+  if (hasData) return 'table';
+  if (error) return 'error';
+  if (loading) return 'loading';
+  return 'empty';
+}
+
+export function dealsUpdatedLabel(timestamp: number | null): string | null {
+  if (!timestamp) return null;
+  try {
+    return new Date(timestamp).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return null;
+  }
+}
+
 export function DealsPage() {
   const { toast } = useToast();
   const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
@@ -74,6 +124,8 @@ export function DealsPage() {
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [linesDeal, setLinesDeal] = useState<Deal | null>(null);
   const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
   const [editForm, setEditForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
   const [editError, setEditError] = useState('');
 
@@ -111,11 +163,10 @@ export function DealsPage() {
   });
   const [formError, setFormError] = useState('');
 
-  useEffect(() => {
-    loadData();
-  }, [page, rangePreset, range.from, range.to]);
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    // Le premier chargement (ou une reprise après erreur) montre le squelette ;
+    // un rafraîchissement avec des lignes affichées ne les fait pas clignoter.
+    if (deals.length === 0 && !stats) setLoading(true);
     try {
       const [d, s] = await Promise.all([
         api.deals.list({ page: String(page), limit: '20' }),
@@ -126,12 +177,24 @@ export function DealsPage() {
       setDeals(d.deals);
       setTotal(d.total);
       setStats(s);
+      setLoadError(null);
+      setLastLoadedAt(Date.now());
     } catch (err) {
-      console.error('Erreur chargement deals:', err);
+      // Avant : `console.error` seulement, puis l'écran affichait « Aucun deal
+      // trouvé ». Une panne se lisait comme un portefeuille vide. Les lignes
+      // déjà chargées restent affichées sous le bandeau.
+      setLoadError(dealsLoadErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  };
+    // `deals` et `stats` ne servent qu'à choisir d'afficher le squelette : les
+    // inclure relancerait la requête à chaque réponse.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, rangePreset, range.from, range.to]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const getContactName = (deal: Deal) =>
     deal.contactName || `#${deal.contactId}`;
@@ -196,9 +259,42 @@ export function DealsPage() {
     );
   }
 
+  const hasData = deals.length > 0 || stats !== null;
+  const viewState = dealsViewState(loading, hasData, loadError);
+  const updatedAt = dealsUpdatedLabel(lastLoadedAt);
+
+  // Aucune donnée + erreur : page d'erreur avec reprise, jamais « Aucun deal ».
+  if (viewState === 'error') {
+    return (
+      <div className="space-y-6">
+        <DateRangePicker value={range} preset={rangePreset} onChange={onRangeChange} />
+        <ErrorState
+          title="Impossible de charger les deals"
+          description={`${loadError ?? 'La liste des deals n’a pas pu être chargée.'}${
+            updatedAt ? ` Dernière mise à jour réussie à ${updatedAt}.` : ''
+          }`}
+          onRetry={() => void loadData()}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <DateRangePicker value={range} preset={rangePreset} onChange={onRangeChange} />
+
+      {/* Erreur sur un rafraîchissement : les lignes précédentes restent
+          affichées et le bandeau est daté. */}
+      {loadError && (
+        <ErrorState
+          variant="inline"
+          title="Impossible d’actualiser les deals"
+          description={`${loadError}${
+            updatedAt ? ` Dernière mise à jour réussie à ${updatedAt}.` : ''
+          }`}
+          onRetry={() => void loadData()}
+        />
+      )}
 
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
@@ -315,7 +411,7 @@ export function DealsPage() {
                   </TableRow>
                 );
               })}
-              {deals.length === 0 && (
+              {deals.length === 0 && !loadError && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
                     Aucun deal trouvé

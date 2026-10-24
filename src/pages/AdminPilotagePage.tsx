@@ -11,6 +11,7 @@ import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { DateRangePicker } from '../components/ui/date-range';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { ErrorState } from '../components/ui/error-state';
 import { useToast } from '../components/ui/toast';
 import {
   AgentPerformanceTable,
@@ -18,6 +19,7 @@ import {
 } from '../components/dashboard/AgentPerformanceTable';
 import {
   api,
+  userFacingErrorMessage,
   type AdminCampaignConversion,
   type AdminConversionReport,
   type CityAlias,
@@ -59,6 +61,67 @@ const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ classNam
   { id: 'previsionnel', label: 'Prévisionnel', icon: TrendingUp },
   { id: 'conversion', label: 'Conversion', icon: TrendingUp },
 ];
+
+/**
+ * Message affichable d'un échec d'onglet.
+ *
+ * Un seul vocabulaire pour les cinq onglets : le message brut du serveur quand
+ * il est lisible, sinon une phrase actionnable. « Failed to fetch » ne doit
+ * jamais atteindre l'écran.
+ */
+export function pilotageErrorMessage(error: unknown, fallback: string): string {
+  return userFacingErrorMessage(error, fallback);
+}
+
+/** Heure courte de la dernière lecture réussie (« 14:05 »). */
+export function formatPilotageTimestamp(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+}
+
+/**
+ * Bandeau d'erreur commun aux onglets.
+ *
+ * - aucun instantané valide → `ErrorState` pleine page (l'onglet n'affiche
+ *   alors AUCUN chiffre, jamais des zéros) ;
+ * - un instantané existe → bandeau inline qui conserve les dernières données
+ *   valides et rappelle leur horodatage.
+ */
+export function PilotageTabError({
+  title,
+  error,
+  hasData,
+  lastUpdated,
+  onRetry,
+}: {
+  title: string;
+  error: string;
+  hasData: boolean;
+  lastUpdated?: string | null;
+  onRetry: () => void;
+}) {
+  if (!hasData) {
+    return (
+      <ErrorState
+        variant="page"
+        title={title}
+        description={error}
+        onRetry={onRetry}
+      />
+    );
+  }
+  const label = formatPilotageTimestamp(lastUpdated ?? null);
+  return (
+    <ErrorState
+      variant="inline"
+      title="Mise à jour impossible — données conservées"
+      description={label ? `${error} Dernière mise à jour réussie : ${label}.` : error}
+      onRetry={onRetry}
+    />
+  );
+}
 
 export function AdminPilotagePage() {
   const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
@@ -269,6 +332,7 @@ function PilotageTab() {
   const [summary, setSummary] = useState<PilotageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   /**
    * L'APERÇU DE FORMATION vient de l'API de formation, pas du résumé de
    * pilotage : c'est la MÊME source que la console `/admin/formation`, donc
@@ -289,16 +353,20 @@ function PilotageTab() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
     const params: Record<string, string> = {};
     if (range.from) params.from = range.from;
     if (range.to) params.to = range.to;
     try {
       // Une seule réponse pour les cinq blocs : le serveur a déjà tout
       // calculé, le navigateur ne recompute aucun total.
-      setSummary(await api.dashboard.summary(params));
+      const next = await api.dashboard.summary(params);
+      setSummary(next);
+      setError(null);
+      setLastUpdated(new Date().toISOString());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur inconnue');
+      // On conserve `summary` : le dernier résumé valide reste affiché et le
+      // bandeau signale que la mise à jour a échoué.
+      setError(pilotageErrorMessage(err, 'Impossible de charger le pilotage.'));
     } finally {
       setLoading(false);
     }
@@ -316,25 +384,52 @@ function PilotageTab() {
       setTrainingOverview(await api.adminTraining.overview());
       setTrainingError(null);
     } catch (err) {
-      setTrainingOverview(null);
-      setTrainingError(err instanceof Error ? err.message : 'Erreur inconnue');
+      // Un rafraîchissement raté conserve l'aperçu précédent ; seul le
+      // premier échec laisse `overview` à null (« indisponible »).
+      setTrainingError(pilotageErrorMessage(err, 'Service de formation injoignable.'));
     }
   }, []);
 
   useEffect(() => { void loadTraining(); }, [loadTraining]);
 
   if (loading && !summary) return <p className="text-sm text-muted-foreground">Chargement du pilotage…</p>;
-  if (error && !summary) return <p role="alert" className="text-sm text-destructive">{error}</p>;
+  if (error && !summary) {
+    return (
+      <PilotageTabError
+        title="Impossible de charger le pilotage"
+        error={error}
+        hasData={false}
+        onRetry={() => void load()}
+      />
+    );
+  }
   if (!summary) return null;
+
+  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
     <div className="space-y-6" data-testid="pilotage-decision-screen">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <DateRangePicker value={range} preset={preset} onChange={onRangeChange} />
-        {summary.range?.label && (
-          <p className="text-sm text-muted-foreground">Période analysée : {summary.range.label}</p>
-        )}
+        <div className="flex flex-col items-end gap-0.5">
+          {summary.range?.label && (
+            <p className="text-sm text-muted-foreground">Période analysée : {summary.range.label}</p>
+          )}
+          {lastUpdatedLabel && (
+            <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+          )}
+        </div>
       </div>
+
+      {error && (
+        <PilotageTabError
+          title="Impossible de charger le pilotage"
+          error={error}
+          hasData
+          lastUpdated={lastUpdated}
+          onRetry={() => void load()}
+        />
+      )}
 
       {/* 1 — ENTONNOIR GLOBAL */}
       <FunnelBlock funnel={summary.funnel} />
@@ -352,7 +447,7 @@ function PilotageTab() {
       <DataQualityBlock quality={summary.dataQuality} />
 
       {/* 5 — FORMATION (chiffres du serveur, via la console de formation) */}
-      <TrainingBlock overview={trainingOverview} error={trainingError} />
+      <TrainingBlock overview={trainingOverview} error={trainingError} onRetry={() => void loadTraining()} />
 
       {/* 6 — FORMATION × PERFORMANCE (corrélation, pas causalité) */}
       <TrainingPerformanceBlock performance={summary.trainingPerformance} />
@@ -681,9 +776,11 @@ export function DataQualityBlock({ quality }: { quality?: PilotageSummary['dataQ
 export function TrainingBlock({
   overview,
   error,
+  onRetry,
 }: {
   overview: TrainingAdminOverview | null;
   error?: string | null;
+  onRetry?: () => void;
 }) {
   const title = (
     <CardTitle className="flex items-center gap-2">
@@ -692,7 +789,7 @@ export function TrainingBlock({
     </CardTitle>
   );
 
-  if (error) {
+  if (error && !overview) {
     return (
       <Card data-testid="pilotage-training">
         <CardHeader>
@@ -702,10 +799,12 @@ export function TrainingBlock({
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="rounded-lg border border-dashed border-border p-4">
-            <p className="text-sm font-medium">Chiffres de formation indisponibles</p>
-            <p className="mt-1 text-sm text-muted-foreground">{error}</p>
-          </div>
+          <ErrorState
+            variant="inline"
+            title="Chiffres de formation indisponibles"
+            description={error}
+            onRetry={onRetry}
+          />
         </CardContent>
       </Card>
     );
@@ -745,6 +844,14 @@ export function TrainingBlock({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
+        {error && (
+          <ErrorState
+            variant="inline"
+            title="Mise à jour de la formation impossible — chiffres conservés"
+            description={error}
+            onRetry={onRetry}
+          />
+        )}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {counters.map((counter) => (
             <div key={counter.label} className="rounded-lg border border-border p-3">
@@ -927,23 +1034,62 @@ type Quality = Awaited<ReturnType<typeof api.dataQuality>>;
 function QualityTab() {
   const { toast } = useToast();
   const [data, setData] = useState<Quality | null>(null);
-  const [aliases, setAliases] = useState<CityAlias[]>([]);
+  /** `null` = jamais chargé (≠ « aucun alias »). */
+  const [aliases, setAliases] = useState<CityAlias[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [aliasesError, setAliasesError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   const [aliasDraft, setAliasDraft] = useState({ alias: '', canonical: '' });
   const [aliasBusy, setAliasBusy] = useState(false);
   const [aliasError, setAliasError] = useState<string | null>(null);
   const [aliasToDelete, setAliasToDelete] = useState<CityAlias | null>(null);
 
+  /**
+   * Les deux sources sont INDÉPENDANTES : un échec des alias ne doit pas
+   * effacer l'analyse, et inversement. On ne remplace chaque état qu'en cas
+   * de succès (stale-while-error).
+   */
   const load = useCallback(async () => {
-    try { setData(await api.dataQuality()); } catch { /* on garde l'état */ }
-    try { setAliases((await api.cityAliases()).aliases); } catch { /* on garde l'état */ }
+    setLoading(true);
+    const [qualityResult, aliasesResult] = await Promise.allSettled([
+      api.dataQuality(),
+      api.cityAliases(),
+    ]);
+    if (qualityResult.status === 'fulfilled') {
+      setData(qualityResult.value);
+      setDataError(null);
+      setLastUpdated(new Date().toISOString());
+    } else {
+      setDataError(pilotageErrorMessage(qualityResult.reason, 'Impossible d’analyser la qualité des données.'));
+    }
+    if (aliasesResult.status === 'fulfilled') {
+      setAliases(aliasesResult.value.aliases);
+      setAliasesError(null);
+    } else {
+      setAliasesError(pilotageErrorMessage(aliasesResult.reason, 'Impossible de charger les alias de villes.'));
+    }
+    setLoading(false);
   }, []);
   useEffect(() => { void load(); }, [load]);
 
   const merge = async (contactId: number, survivorId: number) => {
     setBusy(true);
-    try { await api.mergeContact(contactId, survivorId); await load(); } finally { setBusy(false); }
+    setActionError(null);
+    try {
+      await api.mergeContact(contactId, survivorId);
+      await load();
+      toast('Doublon fusionné : le survivant est conservé, l’autre est archivé.', 'success');
+    } catch (err) {
+      const message = pilotageErrorMessage(err, 'Fusion impossible.');
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const addAlias = async (event: React.FormEvent) => {
@@ -966,7 +1112,7 @@ function QualityTab() {
         'success',
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Ajout de l’alias impossible';
+      const message = pilotageErrorMessage(err, 'Ajout de l’alias impossible.');
       setAliasError(message);
       toast(message, 'error');
     } finally {
@@ -983,23 +1129,55 @@ function QualityTab() {
       await load();
       toast('Alias supprimé. Les fiches déjà renommées ne sont pas modifiées.', 'success');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Suppression de l’alias impossible';
+      const message = pilotageErrorMessage(err, 'Suppression de l’alias impossible.');
       setAliasError(message);
       toast(message, 'error');
-      throw err;
+      // La boîte reste ouverte : l'admin peut réessayer sans perdre son choix.
     }
   };
 
-  if (!data) return <p className="text-sm text-muted-foreground">Analyse en cours…</p>;
+  if (loading && !data) return <p className="text-sm text-muted-foreground">Analyse en cours…</p>;
+  if (dataError && !data) {
+    return (
+      <PilotageTabError
+        title="Impossible d’analyser la qualité des données"
+        error={dataError}
+        hasData={false}
+        onRetry={() => void load()}
+      />
+    );
+  }
+  if (!data) return null;
   const coverage = data.cityCoverage ?? {
     scannedCities: 0,
     withoutActiveAgent: 0,
     sample: [],
     note: 'Indicateur indisponible : relancez l’analyse.',
   };
+  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
     <div className="space-y-4">
+      {dataError && (
+        <PilotageTabError
+          title="Impossible d’analyser la qualité des données"
+          error={dataError}
+          hasData
+          lastUpdated={lastUpdated}
+          onRetry={() => void load()}
+        />
+      )}
+      {actionError && (
+        <ErrorState
+          variant="inline"
+          title="Dernière action non appliquée"
+          description={actionError}
+          onRetry={() => void load()}
+        />
+      )}
+      {lastUpdatedLabel && (
+        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Groupes de doublons" value={data.duplicates.total} icon={Database} />
         <Stat label="Sans téléphone" value={data.missing.phone} />
@@ -1099,7 +1277,18 @@ function QualityTab() {
               <p role="alert" className="mt-2 text-xs text-destructive">{aliasError}</p>
             )}
 
-            {aliases.length === 0 ? (
+            {aliasesError ? (
+              <div className="mt-3">
+                <ErrorState
+                  variant="inline"
+                  title="Alias de villes indisponibles"
+                  description={aliasesError}
+                  onRetry={() => void load()}
+                />
+              </div>
+            ) : !aliases ? (
+              <p className="mt-3 text-sm text-muted-foreground">Chargement des alias…</p>
+            ) : aliases.length === 0 ? (
               <p className="mt-3 text-sm text-muted-foreground">Aucun alias déclaré.</p>
             ) : (
               <ul className="mt-3 divide-y rounded-lg border">
@@ -1202,23 +1391,97 @@ function Stat({ label, value, icon: Icon }: { label: string; value: number; icon
   );
 }
 
-function TargetsTab() {
-  const [board, setBoard] = useState<Awaited<ReturnType<typeof api.targetsBoard>> | null>(null);
+type TargetsBoard = Awaited<ReturnType<typeof api.targetsBoard>>;
+type TargetDraft = { calls: number; rdv: number; deals: number; revenue: number };
+
+export interface TargetsTabViewProps {
+  board: TargetsBoard | null;
+  loading: boolean;
+  /** Erreur de LECTURE (instantané conservé s'il existe). */
+  error: string | null;
+  /** Erreur d'ÉCRITURE : le tableau reste affiché, la sauvegarde est signalée. */
+  saveError: string | null;
+  savingUserId: number | null;
+  lastUpdated: string | null;
+  onRetry: () => void;
+  onSave: (userId: number, draft: TargetDraft) => Promise<void>;
+}
+
+/**
+ * Vue PURE de l'onglet Objectifs.
+ *
+ * Un échec de lecture sans tableau affiche une page d'erreur — jamais des
+ * objectifs à zéro. Un échec de sauvegarde laisse les valeurs en place,
+ * affiche un message persistant (le toast seul disparaît trop vite) et garde
+ * la ligne en édition.
+ */
+export function TargetsTabView({
+  board,
+  loading,
+  error,
+  saveError,
+  savingUserId,
+  lastUpdated,
+  onRetry,
+  onSave,
+}: TargetsTabViewProps) {
+  if (loading && !board) return <p className="text-sm text-muted-foreground">Chargement…</p>;
+  if (error && !board) {
+    return (
+      <PilotageTabError
+        title="Impossible de charger les objectifs"
+        error={error}
+        hasData={false}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (!board) return null;
+  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
+
+  return (
+    <div className="space-y-3">
+      {error && (
+        <PilotageTabError
+          title="Impossible de charger les objectifs"
+          error={error}
+          hasData
+          lastUpdated={lastUpdated}
+          onRetry={onRetry}
+        />
+      )}
+      {saveError && (
+        <ErrorState
+          variant="inline"
+          title="Objectifs non enregistrés"
+          description={saveError}
+          onRetry={() => onRetry()}
+          retryLabel="Recharger"
+        />
+      )}
+      {lastUpdatedLabel && (
+        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+      )}
+      <TargetsBoardTable
+        board={board}
+        savingUserId={savingUserId}
+        onSave={onSave}
+      />
+    </div>
+  );
+}
+
+function TargetsBoardTable({
+  board,
+  savingUserId,
+  onSave,
+}: {
+  board: TargetsBoard;
+  savingUserId: number | null;
+  onSave: (userId: number, draft: TargetDraft) => Promise<void>;
+}) {
   const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState({ calls: 0, rdv: 0, deals: 0, revenue: 0 });
-
-  const load = useCallback(async () => { try { setBoard(await api.targetsBoard()); } catch { /* ignore */ } }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  const save = async (userId: number) => {
-    try {
-      await api.setTarget(userId, board!.periodStart, draft);
-      setEditing(null);
-      await load();
-    } catch { /* ignore */ }
-  };
-
-  if (!board) return <p className="text-sm text-muted-foreground">Chargement…</p>;
+  const [draft, setDraft] = useState<TargetDraft>({ calls: 0, rdv: 0, deals: 0, revenue: 0 });
 
   return (
     <Card>
@@ -1261,9 +1524,23 @@ function TargetsTab() {
                             aria-label={`${k} pour ${r.name}`}
                             value={draft[k]}
                             onChange={(e) => setDraft((d) => ({ ...d, [k]: Number(e.target.value) }))}
+                            disabled={savingUserId === r.userId}
                           />
                         ))}
-                        <Button size="sm" onClick={() => void save(r.userId)}>OK</Button>
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            void onSave(r.userId, draft)
+                              .then(() => setEditing(null))
+                              .catch(() => {
+                                // Message persistant déjà affiché : la ligne
+                                // reste en édition pour corriger et réessayer.
+                              });
+                          }}
+                          disabled={savingUserId === r.userId}
+                        >
+                          {savingUserId === r.userId ? '…' : 'OK'}
+                        </Button>
                       </div>
                     ) : (
                       <button
@@ -1295,31 +1572,125 @@ function TargetsTab() {
   );
 }
 
-function ForecastTab() {
-  const [data, setData] = useState<Awaited<ReturnType<typeof api.forecast>> | null>(null);
+function TargetsTab() {
+  const { toast } = useToast();
+  const [board, setBoard] = useState<TargetsBoard | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savingUserId, setSavingUserId] = useState<number | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
-  const load = useCallback(async () => { try { setData(await api.forecast()); } catch { /* ignore */ } }, []);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const next = await api.targetsBoard();
+      setBoard(next);
+      setError(null);
+      setSaveError(null);
+      setLastUpdated(new Date().toISOString());
+    } catch (err) {
+      setError(pilotageErrorMessage(err, 'Impossible de charger les objectifs.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
   useEffect(() => { void load(); }, [load]);
 
-  /**
-   * Écriture UNIQUE par geste.
-   *
-   * Le slider appelait `setProbabilities` + `load()` à chaque `onChange` :
-   * un glissement de 0 à 80 % produisait ~80 écritures et 80 relectures, ce
-   * qui saturait le serveur et le rate limit. L'état local suit le doigt ;
-   * le serveur n'est écrit qu'au relâchement (pointeur, clavier, blur).
-   */
-  const updateProb = useCallback(async (stage: string, probability: number) => {
+  const save = async (userId: number, draft: TargetDraft) => {
+    if (!board) return;
+    setSavingUserId(userId);
+    setSaveError(null);
     try {
-      await api.setProbabilities([{ stage, probability }]);
+      await api.setTarget(userId, board.periodStart, draft);
       await load();
-    } catch { /* ignore */ }
-  }, [load]);
+      toast('Objectifs enregistrés.', 'success');
+    } catch (err) {
+      const message = pilotageErrorMessage(err, 'Enregistrement des objectifs impossible.');
+      // Message persistant ET toast : le toast peut manquer, le tableau doit
+      // continuer à dire que la valeur affichée n'est pas enregistrée.
+      setSaveError(message);
+      toast(`Objectifs non enregistrés : ${message}`, 'error');
+      throw err;
+    } finally {
+      setSavingUserId(null);
+    }
+  };
 
-  if (!data) return <p className="text-sm text-muted-foreground">Calcul en cours…</p>;
+  return (
+    <TargetsTabView
+      board={board}
+      loading={loading}
+      error={error}
+      saveError={saveError}
+      savingUserId={savingUserId}
+      lastUpdated={lastUpdated}
+      onRetry={() => void load()}
+      onSave={save}
+    />
+  );
+}
+
+type ForecastData = Awaited<ReturnType<typeof api.forecast>>;
+
+export interface ForecastViewProps {
+  data: ForecastData | null;
+  loading: boolean;
+  error: string | null;
+  /** Échec d'écriture d'une probabilité : le prévisionnel affiché reste valide. */
+  saveError: string | null;
+  lastUpdated: string | null;
+  onRetry: () => void;
+  onCommit: (stage: string, probability: number) => Promise<void>;
+}
+
+/** Rendu PUR du Prévisionnel : erreur pleine page ou bandeau + dernier calcul. */
+export function ForecastView({
+  data,
+  loading,
+  error,
+  saveError,
+  lastUpdated,
+  onRetry,
+  onCommit,
+}: ForecastViewProps) {
+  if (loading && !data) return <p className="text-sm text-muted-foreground">Calcul en cours…</p>;
+  if (error && !data) {
+    return (
+      <PilotageTabError
+        title="Impossible de calculer le prévisionnel"
+        error={error}
+        hasData={false}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (!data) return null;
+  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
     <div className="space-y-4">
+      {error && (
+        <PilotageTabError
+          title="Impossible de calculer le prévisionnel"
+          error={error}
+          hasData
+          lastUpdated={lastUpdated}
+          onRetry={onRetry}
+        />
+      )}
+      {saveError && (
+        <ErrorState
+          variant="inline"
+          title="Probabilité non enregistrée"
+          description={saveError}
+          onRetry={onRetry}
+          retryLabel="Recharger"
+        />
+      )}
+      {lastUpdatedLabel && (
+        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Stat label="Scénario bas (60 %)" value={data.totals.scenarios.low} />
         <Stat label="Scénario central" value={data.totals.scenarios.central} />
@@ -1372,7 +1743,7 @@ function ForecastTab() {
                 key={p.stage}
                 stage={p.stage}
                 probability={p.probability}
-                onCommit={updateProb}
+                onCommit={onCommit}
               />
             ))}
           </CardContent>
@@ -1410,6 +1781,69 @@ function ForecastTab() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+function ForecastTab() {
+  const { toast } = useToast();
+  const [data, setData] = useState<ForecastData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const next = await api.forecast();
+      setData(next);
+      setError(null);
+      setSaveError(null);
+      setLastUpdated(new Date().toISOString());
+    } catch (err) {
+      setError(pilotageErrorMessage(err, 'Impossible de calculer le prévisionnel.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  /**
+   * Écriture UNIQUE par geste.
+   *
+   * Le slider appelait `setProbabilities` + `load()` à chaque `onChange` :
+   * un glissement de 0 à 80 % produisait ~80 écritures et 80 relectures, ce
+   * qui saturait le serveur et le rate limit. L'état local suit le doigt ;
+   * le serveur n'est écrit qu'au relâchement (pointeur, clavier, blur).
+   *
+   * Un échec est TOUJOURS signalé : toast + message persistant au-dessus du
+   * prévisionnel. Auparavant, la promesse rejetée était avalée et l'admin
+   * croyait sa probabilité enregistrée.
+   */
+  const updateProb = useCallback(async (stage: string, probability: number) => {
+    setSaveError(null);
+    try {
+      await api.setProbabilities([{ stage, probability }]);
+      await load();
+    } catch (err) {
+      const message = pilotageErrorMessage(err, 'Enregistrement de la probabilité impossible.');
+      setSaveError(message);
+      toast(`Probabilité non enregistrée : ${message}`, 'error');
+      // Le slider revient à la valeur réellement enregistrée.
+      throw err;
+    }
+  }, [load, toast]);
+
+  return (
+    <ForecastView
+      data={data}
+      loading={loading}
+      error={error}
+      saveError={saveError}
+      lastUpdated={lastUpdated}
+      onRetry={() => void load()}
+      onCommit={updateProb}
+    />
   );
 }
 
@@ -1451,10 +1885,15 @@ function ProbabilitySlider({
     setSaving(true);
     try {
       await onCommit(stage, value / 100);
+    } catch {
+      // Échec déjà signalé par le parent : on remet le curseur sur la valeur
+      // serveur pour ne pas laisser croire que l'écriture a réussi.
+      lastSent.current = committed;
+      setDraft(committed);
     } finally {
       setSaving(false);
     }
-  }, [draft, onCommit, saving, stage]);
+  }, [committed, draft, onCommit, saving, stage]);
 
   return (
     <div className="flex items-center gap-3">
@@ -1707,14 +2146,18 @@ function ConversionTab() {
   const [report, setReport] = useState<AdminConversionReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
     try {
-      setReport(await api.adminConversionCampaigns(conversionRange(preset)));
+      const next = await api.adminConversionCampaigns(conversionRange(preset));
+      setReport(next);
+      setError(null);
+      setLastUpdated(new Date().toISOString());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur inconnue');
+      // Le rapport précédent reste affiché : seul le bandeau change.
+      setError(pilotageErrorMessage(err, 'Impossible de calculer la conversion.'));
     } finally {
       setLoading(false);
     }
@@ -1723,58 +2166,122 @@ function ConversionTab() {
   useEffect(() => { void load(); }, [load]);
 
   if (loading && !report) return <p className="text-sm text-muted-foreground">Calcul de la conversion…</p>;
-  if (error && !report) return <p role="alert" className="text-sm text-destructive">{error}</p>;
+  if (error && !report) {
+    return (
+      <PilotageTabError
+        title="Impossible de calculer la conversion"
+        error={error}
+        hasData={false}
+        onRetry={() => void load()}
+      />
+    );
+  }
   if (!report) return null;
 
-  return <ConversionReportView report={report} preset={preset} onPresetChange={setPreset} />;
+  return (
+    <div className="space-y-3">
+      {error && (
+        <PilotageTabError
+          title="Impossible de calculer la conversion"
+          error={error}
+          hasData
+          lastUpdated={lastUpdated}
+          onRetry={() => void load()}
+        />
+      )}
+      <ConversionReportView report={report} preset={preset} onPresetChange={setPreset} />
+    </div>
+  );
 }
 
-export function ComplianceTab() {
-  const [preview, setPreview] = useState<{ events: number; audit: number; eventsDays: number; auditDays: number } | null>(null);
-  const [auditRows, setAuditRows] = useState<Awaited<ReturnType<typeof api.auditLog>>['audit']>([]);
-  const [busy, setBusy] = useState(false);
-  const { toast } = useToast();
-  const [exporting, setExporting] = useState<'optouts' | 'audit' | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
+export interface RetentionPreview {
+  events: number;
+  audit: number;
+  eventsDays: number;
+  auditDays: number;
+}
 
-  const load = useCallback(async () => {
-    try {
-      const [pv, au] = await Promise.all([api.retentionPreview(), api.auditLog()]);
-      setPreview(pv);
-      setAuditRows(au.audit || []);
-    } catch { /* ignore */ }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+export type AuditRows = Awaited<ReturnType<typeof api.auditLog>>['audit'];
 
-  const purge = async () => {
-    if (!window.confirm('Supprimer définitivement les enregistrements au-delà de la politique de rétention ?')) return;
-    setBusy(true);
-    try { await api.retentionPurge({ confirm: true }); await load(); } finally { setBusy(false); }
-  };
+export interface ComplianceViewProps {
+  preview: RetentionPreview | null;
+  /** `null` = journal jamais chargé (≠ « aucune entrée »). */
+  auditRows: AuditRows | null;
+  loading: boolean;
+  /** Erreur de LECTURE : les données déjà chargées restent affichées. */
+  error: string | null;
+  /** Erreur d'ACTION (export, purge) : message persistant. */
+  actionError: string | null;
+  lastUpdated: string | null;
+  exporting: 'optouts' | 'audit' | null;
+  busy: boolean;
+  onRetry: () => void;
+  onExport: (kind: 'optouts' | 'audit') => void;
+  onPurge: () => void;
+}
 
-  // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
-  const runExport = async (kind: 'optouts' | 'audit') => {
-    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l\'audit';
-    setExporting(kind);
-    setExportError(null);
-    try {
-      const { filename } = kind === 'optouts'
-        ? await api.exportOptoutsCsv()
-        : await api.exportAuditCsv();
-      toast(`${label} téléchargé (${filename})`, 'success');
-    } catch (err) {
-      const msg = err instanceof TypeError
-        ? 'Connexion à l\'API impossible. Vérifiez votre accès réseau.'
-        : `${label} impossible : ${err instanceof Error ? err.message : 'erreur inconnue'}`;
-      setExportError(msg);
-      toast(msg, 'error');
-    } finally {
-      setExporting(null);
-    }
-  };
+/**
+ * Rendu PUR de la Conformité.
+ *
+ * Une panne ne doit JAMAIS emprunter les valeurs de secours de la politique
+ * (90 / 365 jours) ni afficher « Aucune entrée » : ces deux textes
+ * ressemblent à des faits. Ils ne sont rendus qu'après une lecture réussie.
+ */
+export function ComplianceView({
+  preview,
+  auditRows,
+  loading,
+  error,
+  actionError,
+  lastUpdated,
+  exporting,
+  busy,
+  onRetry,
+  onExport,
+  onPurge,
+}: ComplianceViewProps) {
+  if (loading && !preview && !auditRows) {
+    return <p className="text-sm text-muted-foreground">Chargement de la conformité…</p>;
+  }
+
+  if (error && !preview && !auditRows) {
+    return (
+      <ErrorState
+        variant="page"
+        title="Impossible de charger la conformité"
+        description={error}
+        onRetry={onRetry}
+      />
+    );
+  }
+
+  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
     <div className="space-y-4">
+      {error && (
+        <ErrorState
+          variant="inline"
+          title="Mise à jour impossible — données conservées"
+          description={
+            lastUpdatedLabel
+              ? `${error} Dernière mise à jour réussie : ${lastUpdatedLabel}.`
+              : error
+          }
+          onRetry={onRetry}
+        />
+      )}
+      {actionError && (
+        <ErrorState
+          variant="inline"
+          title="Dernière action non appliquée"
+          description={actionError}
+        />
+      )}
+      {lastUpdatedLabel && (
+        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+      )}
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card>
           <CardHeader>
@@ -1787,7 +2294,7 @@ export function ComplianceTab() {
           <CardContent className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              onClick={() => void runExport('optouts')}
+              onClick={() => onExport('optouts')}
               disabled={exporting !== null}
               aria-busy={exporting === 'optouts'}
             >
@@ -1796,16 +2303,13 @@ export function ComplianceTab() {
             </Button>
             <Button
               variant="outline"
-              onClick={() => void runExport('audit')}
+              onClick={() => onExport('audit')}
               disabled={exporting !== null}
               aria-busy={exporting === 'audit'}
             >
               <Download className="mr-2 h-4 w-4" aria-hidden="true" />
               {exporting === 'audit' ? 'Export…' : 'Audit.csv'}
             </Button>
-            {exportError && (
-              <p role="alert" className="w-full text-sm text-destructive">{exportError}</p>
-            )}
           </CardContent>
         </Card>
 
@@ -1815,15 +2319,27 @@ export function ComplianceTab() {
               <Trash2 className="h-4 w-4 text-primary" aria-hidden="true" />
               Politique de rétention
             </CardTitle>
-            <CardDescription>Événements {preview?.eventsDays ?? 90} j · audit {preview?.auditDays ?? 365} j.</CardDescription>
+            <CardDescription>
+              {preview
+                ? `Événements ${preview.eventsDays} j · audit ${preview.auditDays} j.`
+                : 'Politique de rétention indisponible — aucune valeur par défaut affichée.'}
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            {preview && (
+            {preview ? (
               <p className="mb-3 text-sm text-muted-foreground">
                 {preview.events} événements et {preview.audit} entrées d&apos;audit dépasseraient la période.
               </p>
+            ) : (
+              <p className="mb-3 text-sm text-muted-foreground">
+                Le nombre d&apos;enregistrements à purger est inconnu tant que la politique n&apos;a pas été lue.
+              </p>
             )}
-            <Button variant="outline" onClick={() => void purge()} disabled={busy || !preview || (preview.events + preview.audit === 0)}>
+            <Button
+              variant="outline"
+              onClick={onPurge}
+              disabled={busy || !preview || (preview.events + preview.audit === 0)}
+            >
               {busy ? 'Purge…' : 'Purger maintenant'}
             </Button>
           </CardContent>
@@ -1835,8 +2351,25 @@ export function ComplianceTab() {
           <CardTitle>Journal d&apos;audit (100 dernières entrées)</CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {auditRows.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">Aucune entrée pour l&apos;instant.</p>
+          {auditRows === null ? (
+            error ? (
+              <div className="p-6">
+                <ErrorState
+                  variant="inline"
+                  title="Journal d’audit indisponible"
+                  description={error}
+                  onRetry={onRetry}
+                />
+              </div>
+            ) : (
+              <p className="p-6 text-sm text-muted-foreground">Chargement du journal d’audit…</p>
+            )
+          ) : auditRows.length === 0 ? (
+            <p className="p-6 text-sm text-muted-foreground">
+              {error
+                ? 'Aucune entrée lors de la dernière lecture réussie.'
+                : 'Aucune entrée pour l’instant.'}
+            </p>
           ) : (
             <ul className="max-h-96 divide-y overflow-y-auto text-sm">
               {auditRows.map((a) => (
@@ -1854,6 +2387,88 @@ export function ComplianceTab() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+export function ComplianceTab() {
+  const { toast } = useToast();
+  const [preview, setPreview] = useState<RetentionPreview | null>(null);
+  const [auditRows, setAuditRows] = useState<AuditRows | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState<'optouts' | 'audit' | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [pv, au] = await Promise.all([api.retentionPreview(), api.auditLog()]);
+      setPreview(pv);
+      setAuditRows(au.audit || []);
+      setError(null);
+      setLastUpdated(new Date().toISOString());
+    } catch (err) {
+      // `preview` / `auditRows` restent intacts : aucune valeur 90/365 n'est
+      // inventée, et le journal déjà lu n'est pas remplacé par du vide.
+      setError(pilotageErrorMessage(err, 'Impossible de charger la conformité.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const purge = async () => {
+    if (!window.confirm('Supprimer définitivement les enregistrements au-delà de la politique de rétention ?')) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.retentionPurge({ confirm: true });
+      await load();
+      toast('Purge de rétention effectuée.', 'success');
+    } catch (err) {
+      const message = pilotageErrorMessage(err, 'Purge impossible.');
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
+  const runExport = async (kind: 'optouts' | 'audit') => {
+    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l\'audit';
+    setExporting(kind);
+    setActionError(null);
+    try {
+      const { filename } = kind === 'optouts'
+        ? await api.exportOptoutsCsv()
+        : await api.exportAuditCsv();
+      toast(`${label} téléchargé (${filename})`, 'success');
+    } catch (err) {
+      const message = `${label} impossible : ${pilotageErrorMessage(err, 'erreur inconnue.')}`;
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  return (
+    <ComplianceView
+      preview={preview}
+      auditRows={auditRows}
+      loading={loading}
+      error={error}
+      actionError={actionError}
+      lastUpdated={lastUpdated}
+      exporting={exporting}
+      busy={busy}
+      onRetry={() => void load()}
+      onExport={(kind) => void runExport(kind)}
+      onPurge={() => void purge()}
+    />
   );
 }
 

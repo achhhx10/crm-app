@@ -1,18 +1,44 @@
-import React, { useEffect, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useId, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { cn } from '../../lib/utils';
+
+/**
+ * Accessible-name plumbing.
+ *
+ * `<Dialog>` generates one stable id per instance with React `useId()` and
+ * exposes it through this context. `<DialogTitle>` writes that id on its <h2>,
+ * and the panel points `aria-labelledby` at it. Callers keep the exact same
+ * API they had before (no id/prop to pass), so every existing dialog gets a
+ * name as soon as it renders a DialogTitle.
+ *
+ * Escape hatch: `<Dialog aria-label="…">` wins over the title-derived name
+ * (used for dialogs without a visible heading, e.g. media previews).
+ */
+const DialogTitleContext = createContext<{ titleId: string } | null>(null);
 
 interface DialogProps {
   open: boolean;
   onClose: () => void;
   children: React.ReactNode;
   className?: string;
+  /** Explicit accessible name. When set, it takes precedence over the `DialogTitle` id. */
+  'aria-label'?: string;
+  /** Id of an element that describes the dialog, if any. */
+  'aria-describedby'?: string;
 }
 
-export function Dialog({ open, onClose, children, className = '' }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  children,
+  className = '',
+  'aria-label': ariaLabel,
+  'aria-describedby': ariaDescribedBy,
+}: DialogProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   // Element focused before the dialog opened; focus returns to it on close.
   const openerRef = useRef<HTMLElement | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
     if (!open) return;
@@ -92,6 +118,8 @@ export function Dialog({ open, onClose, children, className = '' }: DialogProps)
             tabIndex={-1}
             role="dialog"
             aria-modal="true"
+            {...(ariaLabel ? { 'aria-label': ariaLabel } : { 'aria-labelledby': titleId })}
+            aria-describedby={ariaDescribedBy}
             onClick={(e) => e.stopPropagation()}
             className={cn('relative w-full max-w-lg rounded-lg border border-border bg-card text-card-foreground shadow-xl focus:outline-none', className)}
             initial={{ opacity: 0, scale: 0.96, y: 10 }}
@@ -99,7 +127,9 @@ export function Dialog({ open, onClose, children, className = '' }: DialogProps)
             exit={{ opacity: 0, scale: 0.96, y: 10 }}
             transition={{ type: 'spring', stiffness: 320, damping: 30 }}
           >
-            <div className="max-h-[80vh] overflow-y-auto p-6">{children}</div>
+            <div className="max-h-[80vh] overflow-y-auto p-6">
+              <DialogTitleContext.Provider value={{ titleId }}>{children}</DialogTitleContext.Provider>
+            </div>
           </motion.div>
         </motion.div>
       )}
@@ -111,8 +141,26 @@ export function DialogHeader({ children, className = '' }: { children: React.Rea
   return <div className={cn('flex flex-col space-y-1.5 text-center sm:text-left', className)}>{children}</div>;
 }
 
-export function DialogTitle({ children, className = '' }: { children: React.ReactNode; className?: string }) {
-  return <h2 className={cn('text-lg font-semibold leading-none tracking-tight', className)}>{children}</h2>;
+export function DialogTitle({
+  children,
+  className = '',
+  id,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  /** Optional explicit id; otherwise the enclosing Dialog id is used. */
+  id?: string;
+}) {
+  const context = useContext(DialogTitleContext);
+  // Always call the hook (rules of hooks); only used when rendered outside a Dialog.
+  const fallbackId = useId();
+  const titleId = id ?? context?.titleId ?? fallbackId;
+
+  return (
+    <h2 id={titleId} className={cn('text-lg font-semibold leading-none tracking-tight', className)}>
+      {children}
+    </h2>
+  );
 }
 
 export function DialogFooter({ children, className = '' }: { children: React.ReactNode; className?: string }) {

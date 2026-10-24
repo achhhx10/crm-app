@@ -108,7 +108,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setStatus('authenticated');
       } catch (err) {
         if (cancelled) return;
-        // 401 : `api.ts` a déjà purgé et redirigé. 403 : compte désactivé.
+        // 401 : `api.ts` a déjà purgé et mémorisé le motif ; la redirection est
+        // faite par `PrivateRoute` (routeur, sans rechargement). 403 : compte
+        // désactivé. Dans les deux cas on aligne l'état local sans renaviguer.
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           purgeSession();
           setUser(null);

@@ -153,6 +153,19 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       res.status(400).json({ error: 'Un manager doit avoir un pays de périmètre explicite (CH, FR ou DE)' });
       return;
     }
+    // V1-D — Un manager sans département n'est PAS créé silencieusement : son
+    // périmètre serait alors « tout le pays », ce qui ouvre bien plus de
+    // comptes que ce que l'admin croit accorder. On refuse avec un message qui
+    // nomme la conséquence réelle, et l'UI bloque la soumission en amont.
+    if (userRole === 'manager' && resolvedDepartmentId === null) {
+      res.status(400).json({
+        error:
+          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUT LE PAYS (' +
+          normalizedCountry +
+          ') : choisissez un département.',
+      });
+      return;
+    }
 
     const hashedPassword = await hashPassword(password);
     const [user] = await db.insert(users).values({
@@ -912,6 +925,41 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
+    // V1-D — Le scope manager ne doit jamais devenir « tout le pays » par
+    // accident d'édition. On bloque les deux chemins qui l'ouvriraient :
+    // promotion en manager sans département, et retrait du département d'un
+    // manager existant. Les managers historiques déjà sans département restent
+    // modifiables (nom, mot de passe…) mais ne peuvent pas perdre davantage de
+    // périmètre.
+    const nextRole = patch.role ?? target.role;
+    const nextDepartmentId = patch.departmentId !== undefined ? patch.departmentId : target.departmentId;
+    if (patch.role === 'manager' && target.role !== 'manager' && nextDepartmentId === null) {
+      res.status(400).json({
+        error:
+          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUT LE PAYS : choisissez un département.',
+      });
+      return;
+    }
+    if (
+      target.role === 'manager' &&
+      nextRole === 'manager' &&
+      target.departmentId !== null &&
+      patch.departmentId === null
+    ) {
+      res.status(400).json({
+        error:
+          'Un manager doit conserver un département de périmètre : le retirer étendrait son accès à TOUT LE PAYS.',
+      });
+      return;
+    }
+    if (patch.role === 'manager' && target.role !== 'manager') {
+      const nextCountry = patch.country !== undefined ? patch.country : target.country;
+      if (!nextCountry || !['CH', 'FR', 'DE'].includes(nextCountry)) {
+        res.status(400).json({ error: 'Un manager doit avoir un pays de périmètre explicite (CH, FR ou DE)' });
+        return;
+      }
+    }
+
     // Une rétrogradation d'admin passe par la MÊME transaction verrouillée que la
     // désactivation : décompte des admins actifs et écriture sous un seul et même
     // verrou, sinon deux rétrogradations parallèles passent toutes les deux.
@@ -942,6 +990,22 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
         actorUserId: req.user!.userId,
         before: { canClose: Boolean(target.canClose) },
         after: { canClose: Boolean(canClose) },
+      });
+    }
+
+    // V1-D — Toute modification RÉELLE de `users.role` laisse une trace
+    // avant/après avec l'acteur. Cela couvre la promotion en admin comme la
+    // RÉVOCATION d'admin (target.role='admin' → 'agent'/'manager'), qui est la
+    // décision la plus sensible de l'écran : sans elle, on ne peut pas
+    // répondre à « qui a retiré les droits de X, et quand ? ».
+    if (patch.role !== undefined && updated.role !== target.role) {
+      await audit({
+        entity: 'users',
+        entityId: id,
+        action: 'role_change',
+        actorUserId: req.user!.userId,
+        before: { role: target.role },
+        after: { role: updated.role },
       });
     }
 

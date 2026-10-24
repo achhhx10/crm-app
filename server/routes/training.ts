@@ -547,8 +547,10 @@ adminRouter.get(
  * POST /api/admin/training/roleplays/:id/review — relire un jeu de rôle.
  *
  * `publish` : le jeu de rôle est PUBLIÉ (note + retour) — c'est ce statut qui
- * compte pour la N1. `send_back` : il est renvoyé à l'agent (statut cible
- * `draft` ou `submitted`) avec un retour OBLIGATOIRE.
+ * compte pour la N1, et il peut déclencher l'auto-délivrance de la
+ * certification si le parcours est complet. `send_back` : il est renvoyé à
+ * l'agent en `draft` avec un retour OBLIGATOIRE. `submitted` est refusé par
+ * le service : un renvoi doit sortir le jeu de rôle de la file de relecture.
  *
  * L'action est AUDITÉE par le service.
  */

@@ -1191,7 +1191,7 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
  */
 router.get('/export', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const { search, stage, activity, minRating, hasSite, city, country, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo } = req.query;
+    const { search, stage, activity, minRating, hasSite, city, country, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo, dueToday, called, excludeCalled } = req.query;
 
     let query = db.select().from(contacts);
     const conditions = [];
@@ -1246,6 +1246,27 @@ router.get('/export', authMiddleware, requireRole('admin'), async (req: AuthRequ
       }
       if (minReviews && typeof minReviews === 'string') conditions.push(sql`${contacts.googleReviews} >= ${Number(minReviews)}`);
       if (hasReviews === 'true') conditions.push(sql`${contacts.googleReviews} IS NOT NULL`);
+
+      // « À appeler aujourd'hui » : même prédicat que la liste (`dueTodayCondition`)
+      // pour que le fichier exporté contienne EXACTEMENT la population affichée.
+      // Sans lui, l'écran par défaut montrait la journée et l'export sortait
+      // tout le portefeuille.
+      if (dueToday === 'true') conditions.push(dueTodayCondition(req));
+
+      // Historique d'appel : miroir strict de la liste (`excludeCalled`, `called`).
+      // L'UI envoyait déjà ces paramètres mais l'export les ignorait : exporter
+      // « jamais appelés » rendait aussi les prospects déjà travaillés.
+      if (excludeCalled === 'true' || called === 'never') {
+        const sub = isAdmin(req)
+          ? sql`SELECT 1 FROM calls WHERE calls.contact_id = ${contacts.id}`
+          : sql`SELECT 1 FROM calls WHERE calls.contact_id = ${contacts.id} AND calls.user_id = ${req.user!.userId}`;
+        conditions.push(sql`NOT EXISTS (${sub})`);
+      } else if (called === 'only') {
+        const sub = isAdmin(req)
+          ? sql`SELECT 1 FROM calls WHERE calls.contact_id = ${contacts.id}`
+          : sql`SELECT 1 FROM calls WHERE calls.contact_id = ${contacts.id} AND calls.user_id = ${req.user!.userId}`;
+        conditions.push(sql`EXISTS (${sub})`);
+      }
     }
 
     // Le filtre de portefeuille manquait purement et simplement ici : exporter

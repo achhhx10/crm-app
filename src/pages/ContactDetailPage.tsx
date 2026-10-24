@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { api, type TeamUser } from '../lib/api';
+import { api, ApiError, isTimeoutError, type TeamUser } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { ErrorState } from '../components/ui/error-state';
 import { Select } from '../components/ui/select';
 import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useToast } from '../components/ui/toast';
@@ -172,6 +173,139 @@ export function ComplianceCard({
 }
 
 
+/* ------------------------------------------------------------------ *
+ * Échec de chargement — 404 métier vs panne réseau
+ * ------------------------------------------------------------------ */
+
+/** Blocs secondaires de la fiche : chacun garde ses données en cas d'échec. */
+export type ContactSectionKey = 'calls' | 'referrals' | 'history' | 'meetings' | 'notes';
+
+export const SECTION_LABELS: Record<ContactSectionKey, string> = {
+  calls: 'appels',
+  referrals: 'recommandations',
+  history: 'historique des étapes',
+  meetings: 'rendez-vous',
+  notes: 'notes internes',
+};
+
+/**
+ * Un `catch(() => null)` confondait deux situations que l'utilisateur ne peut
+ * pas traiter de la même façon :
+ *
+ *  - `404` : le prospect n'existe pas (ou plus) — message métier, retour liste ;
+ *  - réseau / serveur : la fiche existe probablement encore, il faut réessayer
+ *    et surtout NE PAS afficher « Prospect introuvable ».
+ */
+export type ContactLoadFailure =
+  | { kind: 'not_found' }
+  | { kind: 'error'; message: string };
+
+export function contactLoadFailure(error: unknown): ContactLoadFailure {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return { kind: 'not_found' };
+    if (error.status === 403) {
+      return { kind: 'error', message: "Vous n’avez pas accès à ce prospect." };
+    }
+    if (error.status === 429) {
+      return {
+        kind: 'error',
+        message: 'Trop de requêtes : patientez quelques secondes avant de réessayer.',
+      };
+    }
+    if (error.status >= 500) {
+      return {
+        kind: 'error',
+        message: 'Le serveur a rencontré une erreur. La fiche n’a pas été modifiée.',
+      };
+    }
+    const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
+    return {
+      kind: 'error',
+      message: serverMessage || `Le chargement de la fiche a échoué (HTTP ${error.status}).`,
+    };
+  }
+  if (isTimeoutError(error)) {
+    return {
+      kind: 'error',
+      message: 'Le serveur n’a pas répondu à temps. Vérifiez votre connexion puis réessayez.',
+    };
+  }
+  if (error instanceof TypeError) {
+    return {
+      kind: 'error',
+      message: 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.',
+    };
+  }
+  return {
+    kind: 'error',
+    message: error instanceof Error && error.message
+      ? error.message
+      : 'Le chargement de la fiche a échoué.',
+  };
+}
+
+export type ContactDetailViewState = 'loading' | 'not_found' | 'error' | 'content';
+
+/**
+ * Priorité d'affichage de la FICHE :
+ *
+ * 1. un 404 est autoritaire → page « introuvable » ;
+ * 2. une fiche déjà chargée reste affichée, même si le rafraîchissement a
+ *    échoué (le bandeau daté explique l'échec) ;
+ * 3. sans fiche : chargement, puis erreur avec reprise — jamais « introuvable ».
+ */
+export function contactDetailState(
+  loading: boolean,
+  hasContact: boolean,
+  failure: ContactLoadFailure | null,
+): ContactDetailViewState {
+  if (failure?.kind === 'not_found') return 'not_found';
+  if (hasContact) return 'content';
+  if (loading) return 'loading';
+  if (failure?.kind === 'error') return 'error';
+  return 'loading';
+}
+
+/** Heure du dernier chargement réussi, pour dater un bandeau d'échec. */
+export function detailUpdatedLabel(timestamp: number | null): string | null {
+  if (!timestamp) return null;
+  try {
+    return new Date(timestamp).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bandeau d'échec de rafraîchissement. `inline` : la fiche déjà affichée reste
+ * lisible sous le bandeau, contrairement à une page d'erreur qui la masquerait.
+ */
+export function ContactDetailRefreshBanner({
+  title = 'Impossible d’actualiser la fiche',
+  message,
+  updatedAt,
+  onRetry,
+}: {
+  title?: string;
+  message: string;
+  updatedAt: number | null;
+  onRetry: () => void;
+}) {
+  const at = detailUpdatedLabel(updatedAt);
+  return (
+    <ErrorState
+      variant="inline"
+      title={title}
+      description={`${message}${
+        at
+          ? ` Dernière mise à jour réussie à ${at}.`
+          : ' Les informations affichées datent du dernier chargement réussi.'
+      }`}
+      onRetry={onRetry}
+    />
+  );
+}
+
 export function ContactDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -183,7 +317,16 @@ export function ContactDetailPage() {
   const [referralsData, setReferralsData] = useState<{ referrals: ReferralItem[]; total: number; signed: number }>({ referrals: [], total: 0, signed: 0 });
   const [deals, setDeals] = useState<DealRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [notFound, setNotFound] = useState(false);
+  /** Échec de la fiche elle-même : `null` = dernier chargement réussi. */
+  const [loadFailure, setLoadFailure] = useState<ContactLoadFailure | null>(null);
+  /** Échec d'un bloc secondaire : le bloc garde ses dernières données. */
+  const [sectionErrors, setSectionErrors] = useState<Partial<Record<ContactSectionKey, string | null>>>({});
+  const [dealsError, setDealsError] = useState<string | null>(null);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
+  /** Incrémenté pour rejouer le chargement complet depuis une reprise. */
+  const [reloadKey, setReloadKey] = useState(0);
+  /** Dernier identifiant chargé : changer de fiche ne montre pas l'ancienne. */
+  const loadedIdRef = useRef<number | null>(null);
   const [showEdit, setShowEdit] = useState(false);
   const [showCall, setShowCall] = useState(false);
   // Roster COMPLÈTE, comptes désactivés compris, et typée `TeamUser` : le type
@@ -224,27 +367,72 @@ export function ContactDetailPage() {
   useEffect(() => {
     if (!id) return;
     const contactId = Number(id);
+    let cancelled = false;
+    // Nouvelle fiche : on repart d'un écran propre. Sans ça, la fiche
+    // précédente resterait affichée pendant le chargement (et son éventuel
+    // bandeau « introuvable » suivrait la navigation).
+    if (loadedIdRef.current !== contactId) {
+      loadedIdRef.current = contactId;
+      setContact(null);
+      setLoadFailure(null);
+      setSectionErrors({});
+      setDeals([]);
+      setDealsError(null);
+      setLastLoadedAt(null);
+    }
     setLoading(true);
-    Promise.all([
-      api.contacts.get(contactId).catch(() => null),
-      api.calls.byContact(contactId).catch(() => []),
-      api.referrals.byContact(contactId).catch(() => ({ referrals: [], total: 0, signed: 0 })),
-      api.contacts.history(contactId).catch(() => []),
-      api.contactMeetings(contactId).catch(() => ({ meetings: [] })),
-      api.contactNotes(contactId).catch(() => ({ notes: [] })),
-    ]).then(([contactData, callsData, referralsResult, historyData, meetingsRes, notesRes]) => {
-      if (!contactData) {
-        setNotFound(true);
+    // On ne vide PAS `loadFailure` avant le résultat : pendant un rafraîchissement
+    // d'une fiche déjà affichée, le bandeau précédent reste lisible plutôt que
+    // de clignoter. Il est remplacé par le résultat, succès ou échec.
+    void (async () => {
+      const [contactRes, callsRes, referralsRes, historyRes, meetingsRes, notesRes] =
+        await Promise.allSettled([
+          api.contacts.get(contactId),
+          api.calls.byContact(contactId),
+          api.referrals.byContact(contactId),
+          api.contacts.history(contactId),
+          api.contactMeetings(contactId),
+          api.contactNotes(contactId),
+        ]);
+      if (cancelled) return;
+
+      // --- Fiche : 404 métier vs panne -------------------------------
+      if (contactRes.status === 'rejected') {
+        setLoadFailure(contactLoadFailure(contactRes.reason));
+      } else if (contactRes.value) {
+        setContact(contactRes.value);
+        setLoadFailure(null);
+        setLastLoadedAt(Date.now());
       } else {
-        setContact(contactData);
-        setCalls(callsData || []);
-        setReferralsData(referralsResult || { referrals: [], total: 0, signed: 0 });
-        setStageHistory(historyData || []);
-        setMeetings((meetingsRes as any)?.meetings || []);
-        setNotes((notesRes as any)?.notes || []);
+        // Une réponse vide n'est pas un 404 : c'est un contrat serveur cassé.
+        setLoadFailure({
+          kind: 'error',
+          message: 'Le serveur a répondu sans contenu pour ce prospect. Réessayez.',
+        });
       }
-    }).finally(() => setLoading(false));
-  }, [id]);
+
+      // --- Blocs secondaires : conservés si l'appel échoue ------------
+      const nextErrors: Partial<Record<ContactSectionKey, string | null>> = {
+        calls: null, referrals: null, history: null, meetings: null, notes: null,
+      };
+      if (callsRes.status === 'fulfilled') setCalls(callsRes.value || []);
+      else nextErrors.calls = 'Impossible de charger les appels.';
+      if (referralsRes.status === 'fulfilled') {
+        setReferralsData(referralsRes.value || { referrals: [], total: 0, signed: 0 });
+      } else nextErrors.referrals = 'Impossible de charger les recommandations.';
+      if (historyRes.status === 'fulfilled') setStageHistory(historyRes.value || []);
+      else nextErrors.history = 'Impossible de charger l’historique des étapes.';
+      if (meetingsRes.status === 'fulfilled') setMeetings((meetingsRes.value as any)?.meetings || []);
+      else nextErrors.meetings = 'Impossible de charger les rendez-vous.';
+      if (notesRes.status === 'fulfilled') setNotes((notesRes.value as any)?.notes || []);
+      else nextErrors.notes = 'Impossible de charger les notes internes.';
+
+      // Une panne de la fiche explique déjà l'échec des blocs : pas de doublon.
+      setSectionErrors(contactRes.status === 'rejected' ? {} : nextErrors);
+      setLoading(false);
+    })();
+    return () => { cancelled = true; };
+  }, [id, reloadKey]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -267,9 +455,21 @@ export function ContactDetailPage() {
   const reloadContact = async () => {
     if (!id) return;
     try {
-      setContact(await api.contacts.get(Number(id)));
-    } catch {
-      /* keep the previous view */
+      const next = await api.contacts.get(Number(id));
+      if (!next) {
+        setLoadFailure({
+          kind: 'error',
+          message: 'Le serveur a répondu sans contenu pour ce prospect. Réessayez.',
+        });
+        return;
+      }
+      setContact(next);
+      setLoadFailure(null);
+      setLastLoadedAt(Date.now());
+    } catch (error) {
+      // Un rafraîchissement raté ne détruit pas la fiche affichée : on garde
+      // les dernières données et on date l'échec. Un 404 reste autoritaire.
+      setLoadFailure(contactLoadFailure(error));
     }
   };
 
@@ -277,8 +477,9 @@ export function ContactDetailPage() {
     if (!id) return;
     try {
       setCalls((await api.calls.byContact(Number(id))) || []);
+      setSectionErrors((prev) => ({ ...prev, calls: null }));
     } catch {
-      /* keep the previous view */
+      setSectionErrors((prev) => ({ ...prev, calls: 'Impossible de charger les appels.' }));
     }
   };
 
@@ -367,19 +568,41 @@ export function ContactDetailPage() {
     if (!id) return;
     try {
       setStageHistory((await api.contacts.history(Number(id))) || []);
+      setSectionErrors((prev) => ({ ...prev, history: null }));
     } catch {
-      /* keep the previous view */
+      setSectionErrors((prev) => ({ ...prev, history: 'Impossible de charger l’historique des étapes.' }));
     }
   };
 
+  /**
+   * Deals du prospect (admin). Un échec laissait la section afficher « Aucun
+   * deal pour ce prospect » : on distingue désormais l'erreur du vide et on
+   * conserve la liste précédente.
+   */
+  const loadDeals = useCallback(async (contactId: number) => {
+    try {
+      const res = await api.deals.list({ contactId: String(contactId), limit: '50' });
+      setDeals(res.deals || []);
+      setDealsError(null);
+    } catch (error) {
+      setDealsError(
+        error instanceof TypeError
+          ? 'Connexion au serveur impossible. Vérifiez votre réseau puis réessayez.'
+          : 'Impossible de charger les deals de ce prospect.',
+      );
+    }
+  }, []);
+
   useEffect(() => {
     if (!isAdmin || !id) return;
-    api.deals.list({ contactId: id, limit: '50' })
-      .then(res => setDeals(res.deals || []))
-      .catch(() => setDeals([]));
-  }, [isAdmin, id]);
+    void loadDeals(Number(id));
+  }, [isAdmin, id, loadDeals]);
 
-  if (loading) {
+  const retryAll = useCallback(() => setReloadKey((key) => key + 1), []);
+
+  const viewState = contactDetailState(loading, Boolean(contact), loadFailure);
+
+  if (viewState === 'loading') {
     return (
       <div className="flex items-center justify-center h-64">
         <p className="text-muted-foreground">Chargement...</p>
@@ -387,7 +610,10 @@ export function ContactDetailPage() {
     );
   }
 
-  if (notFound || !contact) {
+  // 404 réel : un message métier, pas une panne. Un 403 ou un 5xx passent par
+  // `ErrorState` ci-dessous, avec une reprise — l'utilisateur ne doit jamais
+  // lire « introuvable » quand le serveur est simplement muet.
+  if (viewState === 'not_found') {
     return (
       <div className="flex flex-col items-center justify-center h-64 gap-4">
         <p className="text-muted-foreground">Prospect introuvable</p>
@@ -398,8 +624,43 @@ export function ContactDetailPage() {
     );
   }
 
+  if (viewState === 'error' || !contact) {
+    return (
+      <ErrorState
+        title="Impossible de charger ce prospect"
+        description={loadFailure?.kind === 'error'
+          ? loadFailure.message
+          : 'La fiche n’a pas pu être chargée. Réessayez.'}
+        onRetry={retryAll}
+      >
+        <Button asChild variant="ghost" size="sm">
+          <Link to="/contacts"><ArrowLeft className="h-3.5 w-3.5 mr-1.5" /> Retour aux prospects</Link>
+        </Button>
+      </ErrorState>
+    );
+  }
+
+  const failedSections = (Object.keys(SECTION_LABELS) as ContactSectionKey[])
+    .filter((key) => Boolean(sectionErrors[key]))
+    .map((key) => SECTION_LABELS[key]);
+  const refreshMessage = [
+    loadFailure?.kind === 'error' ? loadFailure.message : null,
+    failedSections.length > 0
+      ? `Certaines informations n’ont pas pu être chargées (${failedSections.join(', ')}).`
+      : null,
+  ].filter(Boolean).join(' ');
+  const sectionFailed = (key: ContactSectionKey) => Boolean(sectionErrors[key]);
+
   return (
     <div className="space-y-6">
+      {refreshMessage && (
+        <ContactDetailRefreshBanner
+          title={loadFailure?.kind === 'error' ? 'Impossible d’actualiser la fiche' : 'Chargement partiel'}
+          message={refreshMessage}
+          updatedAt={lastLoadedAt}
+          onRetry={retryAll}
+        />
+      )}
       {/* Header */}
       <div className="flex flex-wrap items-center gap-4">
         <Button variant="ghost" size="icon" asChild>
@@ -524,6 +785,20 @@ export function ContactDetailPage() {
             <Badge variant="secondary">{deals.length}</Badge>
           </CardHeader>
           <CardContent className="p-0">
+            {dealsError && (
+              <div className="p-4">
+                <ErrorState
+                  variant="inline"
+                  title="Impossible de charger les deals"
+                  description={`${dealsError}${
+                    detailUpdatedLabel(lastLoadedAt)
+                      ? ` Dernière mise à jour réussie à ${detailUpdatedLabel(lastLoadedAt)}.`
+                      : ''
+                  }`}
+                  onRetry={() => { if (id) void loadDeals(Number(id)); }}
+                />
+              </div>
+            )}
             <Table>
               <TableHeader>
                 <TableRow>
@@ -542,7 +817,7 @@ export function ContactDetailPage() {
                     <TableCell>{deal.createdAt ? formatDate(deal.createdAt) : '-'}</TableCell>
                   </TableRow>
                 ))}
-                {deals.length === 0 && (
+                {deals.length === 0 && !dealsError && (
                   <TableRow>
                     <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
                       Aucun deal pour ce prospect
@@ -578,7 +853,14 @@ export function ContactDetailPage() {
         </CardHeader>
         <CardContent className="p-0">
           {stageHistory.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">Aucun changement de stage enregistré.</p>
+            sectionFailed('history') ? (
+              <p className="flex flex-wrap items-center gap-2 p-6 text-sm text-destructive">
+                {sectionErrors.history}
+                <Button size="sm" variant="outline" onClick={retryAll}>Réessayer</Button>
+              </p>
+            ) : (
+              <p className="p-6 text-sm text-muted-foreground">Aucun changement de stage enregistré.</p>
+            )
           ) : (
             <ol className="divide-y">
               {stageHistory.map((h) => (
@@ -621,7 +903,14 @@ export function ContactDetailPage() {
             </Button>
           </div>
           {meetings.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Aucun rendez-vous planifié.</p>
+            sectionFailed('meetings') ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                {sectionErrors.meetings}
+                <Button size="sm" variant="outline" onClick={retryAll}>Réessayer</Button>
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Aucun rendez-vous planifié.</p>
+            )
           ) : (
             <ul className="divide-y text-sm">
               {meetings.map((m) => (
@@ -667,7 +956,14 @@ export function ContactDetailPage() {
             </div>
           </div>
           {notes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Aucune note interne pour l'instant.</p>
+            sectionFailed('notes') ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+                {sectionErrors.notes}
+                <Button size="sm" variant="outline" onClick={retryAll}>Réessayer</Button>
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">Aucune note interne pour l'instant.</p>
+            )
           ) : (
             <ul className="divide-y text-sm">
               {notes.map((n) => (
@@ -864,7 +1160,12 @@ export function ContactDetailPage() {
               {calls.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                    Aucun appel enregistré
+                    {sectionFailed('calls') ? (
+                      <span className="inline-flex flex-wrap items-center justify-center gap-2 text-destructive">
+                        {sectionErrors.calls}
+                        <Button size="sm" variant="outline" onClick={reloadCalls}>Réessayer</Button>
+                      </span>
+                    ) : 'Aucun appel enregistré'}
                   </TableCell>
                 </TableRow>
               )}
@@ -907,7 +1208,12 @@ export function ContactDetailPage() {
               {referralsData.referrals.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={3} className="text-center py-8 text-muted-foreground">
-                    Aucune recommandation
+                    {sectionFailed('referrals') ? (
+                      <span className="inline-flex flex-wrap items-center justify-center gap-2 text-destructive">
+                        {sectionErrors.referrals}
+                        <Button size="sm" variant="outline" onClick={retryAll}>Réessayer</Button>
+                      </span>
+                    ) : 'Aucune recommandation'}
                   </TableCell>
                 </TableRow>
               )}

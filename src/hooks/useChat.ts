@@ -64,6 +64,11 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   const [error, setError] = useState<string | null>(null);
 
   const loadChannels = useCallback(async (silent = false) => {
+    // Quota serveur (429) : le repli de polling s'abstient pendant la fenêtre.
+    if (api.isRateLimited()) {
+      setLoadingChannels(false);
+      return [];
+    }
     try {
       const res = await api.chat.channels();
       setChannels(res.channels || []);
