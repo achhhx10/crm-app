@@ -1,29 +1,34 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import { useSearchParams, Link, Navigate } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import {
-  Banknote, FileText, Target, BellRing, AlertTriangle, Trophy, Gift, Phone,
-  Globe, Radar, CircuitBoard,
+  Banknote, FileText, Target, AlertTriangle, Gift, Phone,
+  Radar, CircuitBoard, Users,
 } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, isAdminUser, scopeSuffix, type CanonicalRole, type ContactMetrics } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
-import { Button } from '../components/ui/button';
 import { Skeleton } from '../components/ui/skeleton';
 import { DateRangePicker } from '../components/ui/date-range';
 import { LiveFeed } from '../components/dashboard/LiveFeed';
+import {
+  AgentPerformanceTable,
+  type AgentPerformanceRow,
+} from '../components/dashboard/AgentPerformanceTable';
 import { RadialProgress } from '../components/bits/RadialProgress';
 import { MicroBar } from '../components/bits/MicroBar';
 import { TrendDelta } from '../components/bits/TrendDelta';
 import { FunnelChart, FunnelStep } from '../components/bits/FunnelChart';
-import { ActionsPanel } from '../components/bits/ActionsPanel';
+import { ActionsPanel, type ActionItem } from '../components/bits/ActionsPanel';
 import { CountUp } from '../components/bits/CountUp';
-import { TWEPerformanceChart } from '../components/bits/TWEPerformanceChart';
 import { useToast } from '../components/ui/toast';
 import { formatCurrency, formatDate, formatSource, CALL_RESULTS, OBJECTIONS } from '../lib/utils';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
-import type { PerformanceData, ActivityItem, ObjectionBreakdown, PipelineData, FunnelStage } from '../types';
+import type { ActivityItem, ObjectionBreakdown, PipelineData } from '../types';
 
 /**
+ * TABLEAU DE BORD — ESPACE ADMIN (E1.1).
+ *
  * Three levels of reading, most decision first:
  *   1. vital metrics   — money in, money on the table, hit rate
  *   2. funnel          — where prospects are lost between stages
@@ -32,7 +37,46 @@ import type { PerformanceData, ActivityItem, ObjectionBreakdown, PipelineData, F
  * Every figure comes from a route that reads the database. Website visits,
  * inbound requests and ROI are absent on purpose: nothing here records traffic
  * or spend, so showing them would mean showing zeros.
+ *
+ * ROLE : cet écran est ADMIN. Il contient des agrégats d'équipe
+ * (« Performance par démarcheur », pilotage par origine, activité des
+ * collègues). Un agent n'y a rien à lire : il est renvoyé vers SON accueil,
+ * `/today`, où il ne voit que ses propres chiffres. Le renvoi est fait ici,
+ * dans la page, et pas seulement dans le routeur — ainsi, un montage direct
+ * de `DashboardPage` (test, SSR, futur embed) reste sûr.
  */
+/**
+ * Destination d'un AGENT qui ouvre le dashboard d'administration.
+ *
+ * Écrite en une constante : la page l'utilise pour le renvoi, et le contrat
+ * de routes la vérifie. Un agent qui tombe sur `/` atterrit donc chez lui,
+ * sur son espace « Aujourd'hui ».
+ */
+export const AGENT_HOME_PATH = '/today';
+
+/**
+ * Le dashboard est-il destiné à l'admin ?
+ *
+ * Le rôle canonique (`admin` / `agent`) est le SEUL juge : un agent n'a rien
+ * à lire dans un écran d'agrégats d'équipe.
+ */
+export function isDashboardAdminAudience(role: CanonicalRole | null | undefined): boolean {
+  return role === 'admin';
+}
+
+export function DashboardPage() {
+  const { role, status } = useAuth();
+
+  // Session en cours de vérification : on n'affiche ni le dashboard admin ni
+  // le renvoi, pour ne pas faire clignoter une destination qui change.
+  if (status !== 'authenticated') return null;
+
+  if (!isDashboardAdminAudience(role)) {
+    return <Navigate to={AGENT_HOME_PATH} replace />;
+  }
+
+  return <AdminDashboard />;
+}
 
 function VitalCard({
   icon: Icon,
@@ -68,7 +112,14 @@ function VitalCard({
   );
 }
 
-export function DashboardPage() {
+/**
+ * Le dashboard ADMIN proprement dit.
+ *
+ * Isolé dans son propre composant pour que le renvoi ci-dessus ne change
+ * jamais l'ordre des hooks : React n'autorise pas un nombre de hooks variable
+ * d'un rendu à l'autre.
+ */
+function AdminDashboard() {
   const { toast } = useToast();
   const reduce = useReducedMotion();
 
@@ -87,17 +138,43 @@ export function DashboardPage() {
   }, [setSearchParams]);
 
   const [kpis, setKpis] = useState<any>(null);
+  /**
+   * Contrat de métriques unique (E0.2). Le dashboard ne déduit aucun total
+   * d'une autre série : portefeuille, pipeline et exclusions viennent d'ici,
+   * comme sur Prospects et Pipeline.
+   */
+  const [contactMetrics, setContactMetrics] = useState<ContactMetrics | null>(null);
   const [funnel, setFunnel] = useState<FunnelStep[]>([]);
   const [funnelNote, setFunnelNote] = useState('');
   const [sources, setSources] = useState<any[]>([]);
   const [diagnostics, setDiagnostics] = useState<any>(null);
-  const [actions, setActions] = useState<any>(null);
   const [friction, setFriction] = useState<any>(null);
   const [sourcesNote, setSourcesNote] = useState('');
   const [pipelineData, setPipelineData] = useState<PipelineData | null>(null);
-  const [performance, setPerformance] = useState<PerformanceData[]>([]);
+  /**
+   * KPI PERSONNELS par agent (E1.2).
+   *
+   * Ce ne sont pas des agrégats « par commercial » recalculés par le
+   * dashboard : ce sont les chiffres que chaque agent voit sur son accueil,
+   * produits par le service des KPI personnels. Un total recompté à part
+   * pourrait diverger de l'écran de l'agent — c'est le malentendu que ce
+   * tableau doit éviter.
+   */
+  const [agents, setAgents] = useState<AgentPerformanceRow[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [objections, setObjections] = useState<ObjectionBreakdown | null>(null);
+  /**
+   * Niveau 0 du dashboard : les actions qui rentrent dans les critères
+   * aujourd'hui. Le serveur les calcule déjà (`GET /dashboard/actions`) ;
+   * le navigateur ne recompte rien et ne décide pas d'un seuil.
+   */
+  const [actions, setActions] = useState<{
+    total: number;
+    counts: { followup: number; stale_quote: number; cold_hot: number };
+    thresholds: { staleQuoteAfterDays: number; coldHotAfterDays: number };
+    items: ActionItem[];
+    note?: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -113,27 +190,33 @@ export function DashboardPage() {
       if (range.to) params.to = range.to;
     }
     try {
-      const [k, f, src, diag, acts, p, perf, act, obj] = await Promise.all([
+      // `summary` porte les KPI personnels par agent (E1.2) : c'est la même
+      // source que l'accueil de chaque agent et que la vue lecture seule
+      // `/admin/agents/:id`. Aucune méthode client nouvelle n'est nécessaire :
+      // `api.dashboard.summary` existe déjà.
+      const [k, f, src, diag, p, act, obj, cm, sum, due] = await Promise.all([
         api.dashboard.kpis(params),
         api.dashboard.funnel(params),
         api.dashboard.sources(params),
         api.dashboard.diagnostics(params),
-        api.dashboard.actions(),
         api.dashboard.pipeline(),
-        api.dashboard.performance(params),
         api.dashboard.activity(params),
         api.dashboard.objections(params),
+        api.metrics.contacts(),
+        api.dashboard.summary(params),
+        api.dashboard.actions(),
       ]);
       setKpis(k);
+      setContactMetrics(cm);
+      setActions(due);
       setFunnel(f.steps || []);
       setFriction(f.friction ?? null);
       setDiagnostics(diag ?? null);
-      setActions(acts ?? null);
       setFunnelNote(f.note || '');
       setSources(src.rows || []);
       setSourcesNote(src.note || '');
       setPipelineData(p.pipeline);
-      setPerformance(perf.performance || []);
+      setAgents(sum?.agents || []);
       setActivity(act.activity || []);
       setObjections(obj);
     } catch (err) {
@@ -199,15 +282,42 @@ export function DashboardPage() {
         {kpis?.range && <p className="text-sm text-muted-foreground">{periodLabel}</p>}
       </motion.div>
 
-      <motion.div variants={item}>
-        <LiveFeed />
-      </motion.div>
+      {contactMetrics && (
+        <motion.div
+          variants={item}
+          className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm"
+        >
+          <span className="flex items-center gap-1.5">
+            <Users className="h-4 w-4 text-primary" aria-hidden="true" />
+            <strong className="tabular-nums">{contactMetrics.totals.portfolio.toLocaleString('fr-CH')}</strong>
+            <span className="text-muted-foreground">prospects{scopeSuffix(isAdminUser())}</span>
+          </span>
+          <span className="text-muted-foreground">
+            <strong className="tabular-nums text-foreground">{contactMetrics.totals.pipeline.toLocaleString('fr-CH')}</strong>
+            {' '}dans le pipeline ouvert
+          </span>
+          <span className="text-muted-foreground">
+            <strong className="tabular-nums text-foreground">{contactMetrics.totals.terminal.toLocaleString('fr-CH')}</strong>
+            {' '}signés ou perdus
+          </span>
+          {(contactMetrics.totals.dnc > 0 || contactMetrics.totals.missingPhone > 0) && (
+            <span className="text-muted-foreground">
+              Exclus : {contactMetrics.totals.dnc.toLocaleString('fr-CH')} DNC ·{' '}
+              {contactMetrics.totals.missingPhone.toLocaleString('fr-CH')} sans téléphone
+            </span>
+          )}
+        </motion.div>
+      )}
 
-      {actions?.items?.length > 0 && (
+      {actions && actions.items.length > 0 && (
         <motion.div variants={item}>
           <ActionsPanel items={actions.items} thresholds={actions.thresholds} />
         </motion.div>
       )}
+
+      <motion.div variants={item}>
+        <LiveFeed />
+      </motion.div>
 
       {/* NIVEAU 1 — métriques vitales */}
       <motion.section variants={item} aria-labelledby="niveau1">
@@ -441,24 +551,11 @@ export function DashboardPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <motion.div variants={item}>
-          <Card className="h-full">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-info" /> Performance par démarcheur
-              </CardTitle>
-              <CardDescription>Appels passés vs RDV obtenus</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {performance.length > 0 ? (
-                <TWEPerformanceChart data={performance} />
-              ) : (
-                <p className="py-16 text-center text-sm text-muted-foreground">
-                  Aucune donnée de performance
-                </p>
-              )}
-            </CardContent>
-          </Card>
+        <motion.div variants={item} className="lg:col-span-2">
+          {/* PERFORMANCE PAR AGENT — les KPI PERSONNELS de chaque agent, pas un
+              agrégat « par commercial » recalculé ici. Chaque nom ouvre la vue
+              lecture seule `/admin/agents/:id`. */}
+          <AgentPerformanceTable rows={agents} />
         </motion.div>
 
         <motion.div variants={item}>

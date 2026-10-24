@@ -53,7 +53,7 @@ describe('migrations versionnées (PGlite)', () => {
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -65,7 +65,11 @@ describe('migrations versionnées (PGlite)', () => {
       'email_outbox', 'audit_log', 'stage_probabilities', 'scripts', 'quote_links',
       'quote_views', 'rep_targets', 'teams', 'team_members', 'contact_assignments',
       'campaigns', 'queue_items', 'queue_claims', 'agent_quotas', 'assignment_rules',
-      'chat_channels', 'chat_messages', 'chat_reads', 'call_reviews', 'import_jobs',
+      'chat_channels', 'chat_messages', 'chat_reads', 'chat_channel_members', 'call_reviews', 'import_jobs',
+      'training_modules', 'training_lessons', 'training_quizzes', 'training_questions',
+      'training_lesson_progress', 'training_module_progress', 'training_attempts',
+      'training_roleplays', 'training_certifications',
+      'contact_preferences', 'contact_saved_views',
     ]) {
       expect(tables, `table manquante : ${table}`).toContain(table);
     }
@@ -82,7 +86,15 @@ describe('migrations versionnées (PGlite)', () => {
       "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
     );
     expect(userColumns.rows.map((row) => row.column_name)).toEqual(
-      expect.arrayContaining(['team_id', 'token_version']),
+      expect.arrayContaining(['team_id', 'token_version', 'can_close']),
+    );
+
+    // V2.3 — la certification n'est plus binaire : capacités JSON contrôlées.
+    const certificationColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'training_certifications'",
+    );
+    expect(certificationColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining(['capabilities']),
     );
 
     const memberColumns = await db.query<{ column_name: string }>(
@@ -91,6 +103,52 @@ describe('migrations versionnées (PGlite)', () => {
     expect(memberColumns.rows.map((row) => row.column_name)).toEqual(
       expect.arrayContaining(['team_id', 'user_id', 'role_in_team']),
     );
+
+    // V2 Lot 4 : colonnes additives du chat et table des membres explicites.
+    const chatColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'chat_channels'",
+    );
+    expect(chatColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining(['created_by', 'is_archived', 'direct_key']),
+    );
+
+    // V2.3 — cycle de vie des messages : édition et tombstone.
+    const messageColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'chat_messages'",
+    );
+    expect(messageColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining(['edited_at', 'deleted_at', 'deleted_by']),
+    );
+
+    const chatMemberColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'chat_channel_members'",
+    );
+    expect(chatMemberColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining(['channel_id', 'user_id', 'added_at']),
+    );
+
+    const directKeyIndex = await db.query<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE tablename = 'chat_channels' AND indexname = 'chat_channels_direct_key_uq'",
+    );
+    expect(directKeyIndex.rows[0]?.indexdef).toContain('UNIQUE');
+    expect(directKeyIndex.rows[0]?.indexdef).toContain('direct_key');
+
+    // V2 Lot 4 — Briefs 2.0 : colonnes additives, priorité contrôlée, index
+    // d'expiration. `sections` doit rester NULLABLE (legacy = parse du corps).
+    const briefColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'briefs'",
+    );
+    expect(briefColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining(['sections', 'priority', 'expires_at', 'body']),
+    );
+    const priorityCheck = await db.query<{ pg_get_constraintdef: string }>(
+      "SELECT pg_get_constraintdef(oid) AS pg_get_constraintdef FROM pg_constraint WHERE conname = 'briefs_priority_check'",
+    );
+    expect(priorityCheck.rows[0]?.pg_get_constraintdef).toContain("'normal'");
+    const expiryIndex = await db.query<{ indexdef: string }>(
+      "SELECT indexdef FROM pg_indexes WHERE tablename = 'briefs' AND indexname = 'idx_briefs_expires_at'",
+    );
+    expect(expiryIndex.rows[0]?.indexdef).toContain('expires_at');
 
     const rules = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM alert_rules');
     expect(rules.rows[0].count).toBe(10);
@@ -202,7 +260,7 @@ describe('migrations versionnées (PGlite)', () => {
     await runMigrations(db, { lock: false });
 
     const tables = Object.values(schema).filter((value) => isTable(value));
-    expect(tables.length).toBe(37);
+    expect(tables.length).toBe(71);
 
     for (const table of tables) {
       const tableName = getTableName(table as never);
@@ -239,13 +297,19 @@ describe('migrations versionnées (PGlite)', () => {
       '0010_import_jobs',
       '0011_perf_indexes',
       '0012_contact_anonymization',
+      '0013_training',
+      '0014_contact_preferences',
+      '0015_chat_direct',
+      '0016_brief_sections',
+      '0017_partial_certification',
+      '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(13);
+    expect(count.rows[0].count).toBe(30);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(['applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied']);
+    expect(status.map((row) => row.state)).toEqual(['applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied', 'applied']);
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -260,6 +324,14 @@ describe('migrations versionnées (PGlite)', () => {
       '0010_import_jobs',
       '0011_perf_indexes',
       '0012_contact_anonymization',
+      '0013_training',
+      '0014_contact_preferences',
+      '0015_chat_direct',
+      '0016_brief_sections',
+      '0017_partial_certification',
+      '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses',
+      '0028_training_v2_schema',
+      '0029_training_v2_seed_legacy',
     ]);
   });
 
@@ -292,7 +364,7 @@ describe('migrations versionnées (PGlite)', () => {
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -328,7 +400,7 @@ describe('migrations versionnées (PGlite)', () => {
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -544,5 +616,518 @@ describe('migrations versionnées (PGlite)', () => {
     );
     expect(migration).toBeDefined();
     await db.exec?.(migration!.sql);
+  });
+
+  it('crée le domaine formation et applique la règle des certifications legacy (0013)', async () => {
+    const db = await newDb();
+
+    // On rejoue la base JUSQU'À 0012 pour figer l'état « avant la formation ».
+    const dir = await mkdtemp(path.join(tmpdir(), 'crm-training-'));
+    tempDirs.push(dir);
+    const all = await loadMigrations();
+    for (const migration of all.filter((item) => item.version < '0013_training')) {
+      await writeFile(path.join(dir, migration.filename), migration.sql, 'utf8');
+    }
+    await runMigrations(db, { dir, lock: false });
+
+    // Deux comptes existent AVANT la migration de formation.
+    await db.query(
+      "INSERT INTO users (name, email, password, role) VALUES ('Avant Agent', 'avant-0013@test.ch', 'x', 'agent')",
+    );
+    await db.query(
+      "INSERT INTO users (name, email, password, role) VALUES ('Avant Admin', 'avant-admin-0013@test.ch', 'x', 'admin')",
+    );
+
+    const training = all.find((item) => item.version === '0013_training');
+    expect(training).toBeDefined();
+    await db.exec?.(training!.sql);
+
+    // Les comptes PRÉEXISTANTS sont certifiés N1 legacy : actifs, sans
+    // expiration, sans note (aucune évaluation n'a eu lieu).
+    const legacy = await db.query<{
+      user_id: number;
+      level: string;
+      source: string;
+      status: string;
+      expires_at: Date | null;
+      score: number | null;
+    }>(
+      'SELECT user_id, level, source, status, expires_at, score FROM training_certifications ORDER BY user_id',
+    );
+    expect(legacy.rows).toHaveLength(2);
+    for (const row of legacy.rows) {
+      expect(row.level).toBe('N1');
+      expect(row.source).toBe('legacy');
+      expect(row.status).toBe('active');
+      expect(row.expires_at).toBeNull();
+      expect(row.score).toBeNull();
+    }
+
+    // Un compte créé APRÈS la migration n'a AUCUNE certification : c'est
+    // exactement lui que le gate de phoning doit bloquer.
+    await db.query(
+      "INSERT INTO users (name, email, password, role) VALUES ('Apres Agent', 'apres-0013@test.ch', 'x', 'agent')",
+    );
+    const after = await db.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+         FROM training_certifications c
+         JOIN users u ON u.id = c.user_id
+        WHERE u.email = 'apres-0013@test.ch'`,
+    );
+    expect(after.rows[0].count).toBe(0);
+
+    // Rejouer la migration ne duplique pas la certification legacy, et ne
+    // certifie PAS le compte créé après la migration (frontière de dates).
+    await db.exec?.(training!.sql);
+    const again = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM training_certifications',
+    );
+    expect(again.rows[0].count).toBe(2);
+    const stillNone = await db.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+         FROM training_certifications c
+         JOIN users u ON u.id = c.user_id
+        WHERE u.email = 'apres-0013@test.ch'`,
+    );
+    expect(stillNone.rows[0].count).toBe(0);
+
+    // Les index de lecture du domaine existent réellement.
+    const indexes = await db.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename LIKE 'training\_%'
+        ORDER BY indexname`,
+    );
+    expect(indexes.rows.map((row) => row.indexname)).toEqual(
+      expect.arrayContaining([
+        'idx_training_certifications_expiry',
+        'idx_training_certifications_level_status',
+        'idx_training_certifications_user_status',
+        'idx_training_lesson_progress_user_status',
+        'idx_training_lessons_module_order',
+        'idx_training_module_progress_user_status',
+        'idx_training_modules_catalogue',
+        'idx_training_questions_quiz_order',
+        'training_lessons_key_uq',
+        'training_modules_key_uq',
+        'training_questions_key_uq',
+        'training_quizzes_module_uq',
+      ]),
+    );
+
+    // Les vocabulaires fermés sont appliqués par la base elle-même.
+    await expect(
+      db.query(
+        "INSERT INTO training_modules (key, title, objective, language) VALUES ('x', 't', 'o', 'xx')",
+      ),
+    ).rejects.toThrow(/training_modules_language_check/);
+
+    await expect(
+      db.query(
+        `INSERT INTO training_certifications (user_id, level, source, status)
+         VALUES (1, 'N1', 'legacy', 'revoked')`,
+      ),
+    ).rejects.toThrow(/training_certifications_revoked_at_check/);
+
+    // Un module supprimé emporte ses leçons (cascade).
+    await db.query(
+      `INSERT INTO training_modules (key, title, objective, order_index)
+       VALUES ('m-cascade', 'Module cascade', 'Objectif', 99)`,
+    );
+    const moduleId = await db.query<{ id: number }>(
+      "SELECT id FROM training_modules WHERE key = 'm-cascade'",
+    );
+    await db.query(
+      `INSERT INTO training_lessons (module_id, key, title, body)
+       VALUES ($1, 'm-cascade-lecon', 'Leçon', 'corps')`,
+      [moduleId.rows[0].id],
+    );
+    await db.query('DELETE FROM training_modules WHERE id = $1', [moduleId.rows[0].id]);
+    const orphans = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM training_lessons WHERE module_id = $1',
+      [moduleId.rows[0].id],
+    );
+    expect(orphans.rows[0].count).toBe(0);
+  });
+
+  it('crée les préférences de prospect et les vues enregistrées par utilisateur (0014)', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    await db.query("INSERT INTO users (name, email, password, role) VALUES ('Agent 14', 'agent-0014@test.ch', 'x', 'agent')");
+    await db.query("INSERT INTO users (name, email, password, role) VALUES ('Autre 14', 'autre-0014@test.ch', 'x', 'agent')");
+    await db.query("INSERT INTO contacts (business_name) VALUES ('Prospect 0014')");
+
+    // Masquage : une seule ligne par couple (user, prospect), et un UPSERT
+    // idempotent met à jour la date au lieu de dupliquer.
+    const first = await db.query<{ hidden_at: Date }>(
+      `INSERT INTO contact_preferences (user_id, contact_id, hidden_at)
+       VALUES (1, 1, '2026-01-01T08:00:00Z')
+       RETURNING hidden_at`,
+    );
+    expect(first.rows).toHaveLength(1);
+    await expect(
+      db.query('INSERT INTO contact_preferences (user_id, contact_id) VALUES (1, 1)'),
+    ).rejects.toThrow(/contact_preferences_user_contact_uq/);
+    await db.query(
+      `INSERT INTO contact_preferences (user_id, contact_id, hidden_at)
+       VALUES (1, 1, '2026-01-02T08:00:00Z')
+       ON CONFLICT (user_id, contact_id) DO UPDATE SET hidden_at = EXCLUDED.hidden_at`,
+    );
+    const prefs = await db.query<{ count: number; hidden_at: Date }>(
+      'SELECT COUNT(*)::int AS count, MAX(hidden_at) AS hidden_at FROM contact_preferences',
+    );
+    expect(prefs.rows[0].count).toBe(1);
+    // `timestamp` est sans fuseau : on compare l'ORDRE des dates, pas une
+    // heure UTC qui dépend du fuseau de la session PGlite.
+    expect(new Date(prefs.rows[0].hidden_at).getTime()).toBeGreaterThan(
+      new Date(first.rows[0].hidden_at).getTime(),
+    );
+
+    // Le masquage est PERSONNEL : un autre utilisateur peut masquer le même
+    // prospect sans conflit, et supprimer son compte emporte sa préférence.
+    await db.query('INSERT INTO contact_preferences (user_id, contact_id) VALUES (2, 1)');
+    const all = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM contact_preferences');
+    expect(all.rows[0].count).toBe(2);
+
+    // Vues : nom unique par utilisateur, mais deux utilisateurs peuvent avoir
+    // la même vue ; les filtres doivent être un objet JSON.
+    await db.query(
+      `INSERT INTO contact_saved_views (user_id, name, filters, is_default)
+       VALUES (1, 'Mes rendez-vous', '{"stage":"rdv"}'::jsonb, TRUE)`,
+    );
+    await expect(
+      db.query(
+        `INSERT INTO contact_saved_views (user_id, name, filters)
+         VALUES (1, 'Mes rendez-vous', '{}'::jsonb)`,
+      ),
+    ).rejects.toThrow(/contact_saved_views_user_name_uq/);
+    await db.query(
+      `INSERT INTO contact_saved_views (user_id, name, filters)
+       VALUES (2, 'Mes rendez-vous', '{"city":"Lausanne"}'::jsonb)`,
+    );
+    await expect(
+      db.query(
+        `INSERT INTO contact_saved_views (user_id, name, filters)
+         VALUES (1, 'Tableau interdit', '[]'::jsonb)`,
+      ),
+    ).rejects.toThrow(/contact_saved_views_filters_object_check/);
+
+    // Au plus UNE vue par défaut par utilisateur (index partiel).
+    await expect(
+      db.query(
+        `INSERT INTO contact_saved_views (user_id, name, filters, is_default)
+         VALUES (1, 'Deuxième défaut', '{}'::jsonb, TRUE)`,
+      ),
+    ).rejects.toThrow(/idx_contact_saved_views_one_default/);
+
+    // Supprimer un compte emporte SES préférences et SES vues — jamais celles
+    // des autres utilisateurs.
+    await db.query('DELETE FROM users WHERE id = 2');
+    const left = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM contact_preferences');
+    expect(left.rows[0].count).toBe(1);
+    const viewsLeft = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM contact_saved_views');
+    expect(viewsLeft.rows[0].count).toBe(1);
+
+    // Rejouer 0014 sur une base déjà migrée reste idempotent.
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0014_contact_preferences',
+    );
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+    const after = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM contact_saved_views');
+    expect(after.rows[0].count).toBe(1);
+  });
+});
+
+describe('V2.3 — référentiel des villes (0019)', () => {
+  it('crée city_aliases, sème les alias historiques et n’affecte aucun prospect', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const columns = await db.query<{ column_name: string }>(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'city_aliases'`,
+    );
+    expect(columns.rows.map((row) => row.column_name).sort()).toEqual([
+      'alias',
+      'alias_key',
+      'canonical',
+      'created_at',
+      'created_by',
+    ]);
+
+    const seeded = await db.query<{ alias_key: string; canonical: string }>(
+      'SELECT alias_key, canonical FROM city_aliases ORDER BY alias_key',
+    );
+    expect(seeded.rows.length).toBeGreaterThanOrEqual(9);
+    expect(seeded.rows.find((row) => row.alias_key === 'neuchatel')?.canonical).toBe('Neuchâtel');
+    expect(seeded.rows.find((row) => row.alias_key === 'chez le bart')?.canonical).toBe('Chez-le-Bart');
+
+    // Un alias ajouté par un admin n'est jamais écrasé par un rejeu.
+    await db.query(
+      `INSERT INTO city_aliases (alias_key, alias, canonical)
+       VALUES ('ville test', 'Ville test', 'Ville Canonique')`,
+    );
+    await db.query(
+      `INSERT INTO contacts (business_name, city) VALUES ('Prospect ville', ' Neuchatel ')`,
+    );
+
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0019_city_aliases',
+    );
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+
+    const contact = await db.query<{ city: string; assigned_to: number | null }>(
+      "SELECT city, assigned_to FROM contacts WHERE business_name = 'Prospect ville'",
+    );
+    expect(contact.rows[0].city).toBe('Neuchâtel');
+    // D14 : aucune règle de couverture — la migration ne choisit pas d'agent.
+    expect(contact.rows[0].assigned_to).toBeNull();
+
+    const custom = await db.query<{ canonical: string }>(
+      "SELECT canonical FROM city_aliases WHERE alias_key = 'ville test'",
+    );
+    expect(custom.rows[0].canonical).toBe('Ville Canonique');
+
+    const count = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM city_aliases',
+    );
+    expect(count.rows[0].count).toBeGreaterThanOrEqual(10);
+  });
+});
+
+describe('V2.3 — tests candidats et cooldowns (0020)', () => {
+  it('crée les tables, un seul test actif par candidat et un seul cooldown actif par prospect', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const testColumns = await db.query<{ column_name: string }>(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'candidate_tests'`,
+    );
+    expect(testColumns.rows.map((row) => row.column_name).sort()).toEqual([
+      'campaign_id',
+      'candidate_user_id',
+      'created_at',
+      'created_by',
+      'decided_at',
+      'decided_by',
+      'decision_note',
+      'id',
+      'prospects_total',
+      'status',
+      'target_prospects',
+    ]);
+
+    const cooldownColumns = await db.query<{ column_name: string }>(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'contact_cooldowns'`,
+    );
+    expect(cooldownColumns.rows.map((row) => row.column_name).sort()).toEqual([
+      'candidate_test_id',
+      'contact_id',
+      'created_at',
+      'id',
+      'reason',
+      'released_at',
+      'released_by',
+      'started_at',
+      'until',
+      'user_id',
+    ]);
+
+    const user = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('Candidat test', 'candidat-0020@test.ch', 'x', 'agent') RETURNING id`,
+    );
+    const candidateId = Number(user.rows[0].id);
+    const contact = await db.query<{ id: number }>(
+      `INSERT INTO contacts (business_name, city) VALUES ('Prospect cooldown', 'Lausanne') RETURNING id`,
+    );
+    const contactId = Number(contact.rows[0].id);
+    const campaignA = await db.query<{ id: number }>(
+      `INSERT INTO campaigns (name, status) VALUES ('Test candidat A', 'active') RETURNING id`,
+    );
+    const campaignB = await db.query<{ id: number }>(
+      `INSERT INTO campaigns (name, status) VALUES ('Test candidat B', 'active') RETURNING id`,
+    );
+
+    await db.query(
+      `INSERT INTO candidate_tests (candidate_user_id, campaign_id, target_prospects)
+       VALUES ($1, $2, 100)`,
+      [candidateId, Number(campaignA.rows[0].id)],
+    );
+    await expect(
+      db.query(
+        `INSERT INTO candidate_tests (candidate_user_id, campaign_id)
+         VALUES ($1, $2)`,
+        [candidateId, Number(campaignB.rows[0].id)],
+      ),
+    ).rejects.toThrow(/candidate_tests_one_active_uq/);
+
+    // Une décision sans date est refusée.
+    await expect(
+      db.query(
+        `INSERT INTO candidate_tests (candidate_user_id, campaign_id, status)
+         VALUES ($1, $2, 'accepted')`,
+        [candidateId, Number(campaignB.rows[0].id)],
+      ),
+    ).rejects.toThrow(/candidate_tests_decision_check/);
+
+    await db.query(
+      `INSERT INTO contact_cooldowns (contact_id, candidate_test_id, user_id)
+       VALUES ($1, 1, $2)`,
+      [contactId, candidateId],
+    );
+    const active = await db.query<{ until: string | null }>(
+      'SELECT until FROM contact_cooldowns WHERE contact_id = $1',
+      [contactId],
+    );
+    // P12/D24 : 30 jours par défaut, pas NULL.
+    expect(active.rows[0].until).not.toBeNull();
+    await expect(
+      db.query(
+        `INSERT INTO contact_cooldowns (contact_id, user_id)
+         VALUES ($1, $2)`,
+        [contactId, candidateId],
+      ),
+    ).rejects.toThrow(/contact_cooldowns_one_active_uq/);
+
+    await db.query(
+      `UPDATE contact_cooldowns
+          SET released_at = NOW(), released_by = $2
+        WHERE contact_id = $1`,
+      [contactId, candidateId],
+    );
+    await db.query(
+      `INSERT INTO contact_cooldowns (contact_id, user_id)
+       VALUES ($1, $2)`,
+      [contactId, candidateId],
+    );
+    const all = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM contact_cooldowns WHERE contact_id = $1',
+      [contactId],
+    );
+    expect(all.rows[0].count).toBe(2);
+  });
+});
+
+describe('V2.3 — modules D20/D21 (0021)', () => {
+  it('crée module_configurations, applique les statuts finaux after_sales actif / commissions désactivé', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const columns = await db.query<{ column_name: string }>(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'module_configurations'`,
+    );
+    expect(columns.rows.map((row) => row.column_name).sort()).toEqual([
+      'config',
+      'module',
+      'status',
+      'updated_at',
+      'updated_by',
+    ]);
+
+    const rows = await db.query<{ module: string; status: string; config: unknown }>(
+      'SELECT module, status, config FROM module_configurations ORDER BY module',
+    );
+    // 0021 sème unconfigured, puis 0027 fixe l'état final décidé.
+    expect(rows.rows).toEqual([
+      { module: 'after_sales', status: 'active', config: {} },
+      { module: 'commissions', status: 'disabled', config: {} },
+    ]);
+
+    // Statut inconnu refusé, config non-objet refusée.
+    await expect(
+      db.query(
+        `UPDATE module_configurations SET status = 'ready' WHERE module = 'after_sales'`,
+      ),
+    ).rejects.toThrow(/module_configurations_status_check/);
+    await expect(
+      db.query(
+        `UPDATE module_configurations SET config = '[]'::jsonb WHERE module = 'after_sales'`,
+      ),
+    ).rejects.toThrow(/module_configurations_config_object_check/);
+
+    // Rejouer la migration ne réinitialise pas un état déjà décidé.
+    await db.query(
+      `UPDATE module_configurations SET status = 'draft' WHERE module = 'commissions'`,
+    );
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0021_module_configurations',
+    );
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+    const commissions = await db.query<{ status: string }>(
+      "SELECT status FROM module_configurations WHERE module = 'commissions'",
+    );
+    expect(commissions.rows[0].status).toBe('draft');
+  });
+});
+
+describe('V2.3 — production, catalogue, paiements, manager (0023-0026)', () => {
+  it('applique les contraintes de workflow, devise, paiement et scope pays', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    await db.query(
+      `INSERT INTO users (name, email, password, role, country)
+       VALUES ('Manager test', 'manager-0026@test.ch', 'x', 'manager', 'CH')`,
+    );
+    await expect(
+      db.query(`UPDATE users SET role = 'superadmin' WHERE email = 'manager-0026@test.ch'`),
+    ).rejects.toThrow(/users_role_check/);
+    await expect(
+      db.query(`UPDATE users SET country = 'XX' WHERE email = 'manager-0026@test.ch'`),
+    ).rejects.toThrow(/users_country_check/);
+
+    const contact = await db.query<{ id: number }>(
+      `INSERT INTO contacts (business_name) VALUES ('Prospect pays') RETURNING id`,
+    );
+    const contactId = contact.rows[0].id;
+    await db.query(`UPDATE contacts SET country = 'FR' WHERE id = $1`, [contactId]);
+    await expect(
+      db.query(`UPDATE contacts SET country = 'XX' WHERE id = $1`, [contactId]),
+    ).rejects.toThrow(/contacts_country_check/);
+
+    await expect(
+      db.query(`INSERT INTO offers (name, unit_price, currency) VALUES ('Offre USD', 10, 'USD')`),
+    ).rejects.toThrow(/offers_currency_check/);
+
+    const user = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role, country)
+       VALUES ('Admin 0026', 'admin-0026@test.ch', 'x', 'admin', 'CH') RETURNING id`,
+    );
+    const deal = await db.query<{ id: number }>(
+      `INSERT INTO deals (contact_id, amount, status) VALUES ($1, 100, 'signe') RETURNING id`,
+      [contactId],
+    );
+    await expect(
+      db.query(
+        `INSERT INTO payments (deal_id, contact_id, amount, status)
+         VALUES ($1, $2, 10, 'unknown')`,
+        [deal.rows[0].id, contactId],
+      ),
+    ).rejects.toThrow(/payments_status_check/);
+    await db.query(
+      `INSERT INTO payments (deal_id, contact_id, amount, status, created_by)
+       VALUES ($1, $2, 10, 'pending', $3)`,
+      [deal.rows[0].id, contactId, user.rows[0].id],
+    );
+
+    await db.query(
+      `INSERT INTO production_cases (deal_id, contact_id, deal_label, status)
+       VALUES ($1, $2, 'Prospect pays', 'a_faire')`,
+      [deal.rows[0].id, contactId],
+    );
+    await expect(
+      db.query(`UPDATE production_cases SET status = 'inventé' WHERE deal_id = $1`, [deal.rows[0].id]),
+    ).rejects.toThrow(/production_cases_status_check/);
   });
 });

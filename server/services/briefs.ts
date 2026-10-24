@@ -1,7 +1,20 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { briefAcks, briefs, notifications, teamMembers, teams, users } from '../db/schema.js';
 import { notify } from '../utils/events.js';
+import {
+  BRIEF_PRIORITIES,
+  composeBriefBody,
+  hasBriefSectionContent,
+  isBriefExpired,
+  normalizeBriefPriority,
+  normalizeBriefSections,
+  resolveBriefSections,
+  type BriefEffectiveSections,
+  type BriefPriority,
+  type BriefSectionValues,
+  type BriefSectionsInput,
+} from './briefCards.js';
 
 /**
  * Briefs 2.0 — ciblage équipe / agents + accusés de lecture.
@@ -48,6 +61,11 @@ export class BriefNotFoundError extends Error {
 /** Erreur d'acquittement d'un brief non destiné à l'utilisateur : 403. */
 export class BriefForbiddenError extends Error {
   readonly status = 403;
+}
+
+/** Contenu de brief invalide (rubriques vides, priorité inconnue…) : 400. */
+export class BriefValidationError extends Error {
+  readonly status = 400;
 }
 
 /** Nettoie une liste d'identifiants : entiers > 0, sans doublon, ordre stable. */
@@ -162,7 +180,14 @@ export async function resolveBriefTargets(input: BriefTargetsInput): Promise<Res
 
 export interface PublishBriefInput {
   title: string;
+  /** Texte libre historique — utilisé seulement quand `sections` est absent. */
   body?: string | null;
+  /** Rubriques structurées (Briefs 2.0). Au moins une des cinq doit être remplie. */
+  sections?: BriefSectionsInput | null;
+  /** Priorité affichée à l'agent. */
+  priority?: BriefPriority | null;
+  /** Expiration ; NULL = pas d'expiration. */
+  expiresAt?: Date | string | null;
   userIds?: number[] | null;
   teamIds?: number[] | null;
   createdBy: number;
@@ -174,19 +199,63 @@ export interface PublishedBrief {
   allAgents: boolean;
 }
 
+/** Valide la priorité reçue (le routeur Zod le fait aussi). */
+function normalizePriorityOrThrow(value: BriefPriority | null | undefined): BriefPriority {
+  if (value === null || value === undefined) return 'normal';
+  if (!BRIEF_PRIORITIES.includes(value)) {
+    throw new BriefValidationError(`Priorité invalide (${BRIEF_PRIORITIES.join('|')})`);
+  }
+  return value;
+}
+
+/** Convertit une expiration en Date, ou NULL. Une date illisible est un 400. */
+function parseExpiryOrThrow(value: Date | string | null | undefined): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new BriefValidationError("Date d'expiration invalide");
+  }
+  return date;
+}
+
 /**
  * Publie un brief : résout les cibles, insère la ligne, puis notifie chaque
  * destinataire. Le lien de notification porte l'identifiant du brief, ce qui
  * permet à l'acquittement de marquer la BONNE notification comme lue.
+ *
+ * Deux formats coexistent volontairement :
+ *   - `sections` (Briefs 2.0) : au moins une des cinq rubriques est requise,
+ *     et le serveur DÉRIVE `body` pour les consommateurs historiques ;
+ *   - `body` seul (legacy/API) : stocké tel quel, `sections` reste NULL.
  */
 export async function publishBrief(input: PublishBriefInput): Promise<PublishedBrief> {
   const { targets, allAgents } = await resolveBriefTargets(input);
+
+  let storedSections: BriefSectionValues | null = null;
+  if (input.sections) {
+    const normalized = normalizeBriefSections(input.sections);
+    if (!hasBriefSectionContent(normalized)) {
+      throw new BriefValidationError(
+        'Renseignez au moins une rubrique du brief (objectif, quoi faire, quand, qui ou action attendue).',
+      );
+    }
+    storedSections = normalized;
+  }
+
+  const derivedBody = storedSections ? composeBriefBody(storedSections) : null;
+  const legacyBody = storedSections ? null : (input.body?.trim() || null);
+  const body = storedSections ? derivedBody : legacyBody;
+  const priority = normalizePriorityOrThrow(input.priority);
+  const expiresAt = parseExpiryOrThrow(input.expiresAt);
 
   const [brief] = await db
     .insert(briefs)
     .values({
       title: input.title,
-      body: input.body || null,
+      body,
+      sections: storedSections,
+      priority,
+      expiresAt,
       targetUserIds: targets,
       createdBy: input.createdBy,
     })
@@ -196,9 +265,9 @@ export async function publishBrief(input: PublishBriefInput): Promise<PublishedB
     await notify({
       userId,
       kind: 'brief.published',
-      severity: 'info',
+      severity: priority === 'urgent' ? 'warn' : 'info',
       title: `Brief : ${input.title}`,
-      body: input.body || null,
+      body,
       link: `/today?brief=${brief.id}`,
       dedupeKey: `brief:${brief.id}:${userId}`,
     });
@@ -218,12 +287,24 @@ export interface BriefListOptions {
 export interface BriefListRow {
   id: number;
   title: string;
+  /** Corps lisible : dérivé pour un brief structuré, legacy sinon. */
   body: string | null;
+  /** Rubriques EFFECTIVES (jamais NULL) — voir `resolveBriefSections`. */
+  sections: BriefEffectiveSections;
+  priority: BriefPriority;
+  expiresAt: Date | null;
+  /** Vrai si expiré : visible dans l'historique, hors « à lire ». */
+  expired: boolean;
   targetUserIds: number[] | null;
   createdAt: Date | null;
   createdByName: string | null;
   targetCount: number;
   acked: boolean;
+  /**
+   * Pour un admin : nombre total d'acquittements.
+   * Pour un agent : 0/1 pour SON propre acquittement — jamais le compteur de
+   * l'équipe (aucun collègue ne doit apprendre qui a lu).
+   */
   ackedBy: number;
 }
 
@@ -247,6 +328,9 @@ export async function listBriefsForUser(options: BriefListOptions): Promise<Brie
       id: briefs.id,
       title: briefs.title,
       body: briefs.body,
+      sections: briefs.sections,
+      priority: briefs.priority,
+      expiresAt: briefs.expiresAt,
       targetUserIds: briefs.targetUserIds,
       createdAt: briefs.createdAt,
       createdByName: users.name,
@@ -278,24 +362,46 @@ export async function listBriefsForUser(options: BriefListOptions): Promise<Brie
 
   const result = visible.map((row) => {
     const rowAcks = acks.filter((ack) => ack.briefId === row.id);
+    const targetCount = row.targetUserIds && row.targetUserIds.length > 0
+      ? row.targetUserIds.length
+      : fallbackTargetCount;
+    const selfAcked = rowAcks.some((ack) => ack.userId === options.userId);
+    const expired = isBriefExpired(row.expiresAt);
     return {
       ...row,
-      targetCount: row.targetUserIds && row.targetUserIds.length > 0
-        ? row.targetUserIds.length
-        : fallbackTargetCount,
-      acked: rowAcks.some((ack) => ack.userId === options.userId),
-      ackedBy: rowAcks.length,
+      sections: resolveBriefSections({
+        title: row.title,
+        body: row.body,
+        sections: row.sections,
+        targetCount,
+      }),
+      priority: normalizeBriefPriority(row.priority),
+      expiresAt: row.expiresAt ?? null,
+      expired,
+      targetCount,
+      acked: selfAcked,
+      ackedBy: options.role === 'admin' ? rowAcks.length : (selfAcked ? 1 : 0),
     };
   });
 
-  return options.pendingOnly ? result.filter((row) => !row.acked) : result;
+  // Un brief expiré reste dans l'historique mais n'est plus « à lire ».
+  return options.pendingOnly
+    ? result.filter((row) => !row.acked && !row.expired)
+    : result;
 }
 
 /** Compteur du badge « briefs non lus » (briefs visibles et non acquittés). */
 export async function unreadBriefCount(userId: number): Promise<number> {
   const rows = await db
-    .select({ id: briefs.id, targetUserIds: briefs.targetUserIds })
-    .from(briefs);
+    .select({
+      id: briefs.id,
+      targetUserIds: briefs.targetUserIds,
+      expiresAt: briefs.expiresAt,
+    })
+    .from(briefs)
+    // Filtre SQL : les NULL (jamais expirés) restent comptés ; l'index sur
+    // `expires_at` sert ce prédicat.
+    .where(or(isNull(briefs.expiresAt), gt(briefs.expiresAt, new Date())));
   const visible = rows.filter((row) => isTargeted(row, userId));
   if (visible.length === 0) return 0;
 
@@ -317,7 +423,16 @@ export interface BriefReceiptTarget {
 }
 
 export interface BriefReceipts {
-  brief: { id: number; title: string; targetCount: number };
+  brief: {
+    id: number;
+    title: string;
+    targetCount: number;
+    /** Rubriques effectives — permet à l'admin de relire ce qui a été publié. */
+    sections: BriefEffectiveSections;
+    priority: BriefPriority;
+    expiresAt: string | null;
+    expired: boolean;
+  };
   targets: BriefReceiptTarget[];
   acked: number;
   pending: number;
@@ -332,7 +447,15 @@ export interface BriefReceipts {
  */
 export async function briefReceipts(briefId: number): Promise<BriefReceipts> {
   const brief = (await db
-    .select({ id: briefs.id, title: briefs.title, targetUserIds: briefs.targetUserIds })
+    .select({
+      id: briefs.id,
+      title: briefs.title,
+      body: briefs.body,
+      sections: briefs.sections,
+      priority: briefs.priority,
+      expiresAt: briefs.expiresAt,
+      targetUserIds: briefs.targetUserIds,
+    })
     .from(briefs)
     .where(eq(briefs.id, briefId)))[0];
   if (!brief) throw new BriefNotFoundError('Brief introuvable');
@@ -369,8 +492,22 @@ export async function briefReceipts(briefId: number): Promise<BriefReceipts> {
     });
 
   const acked = targets.filter((target) => target.ackedAt !== null).length;
+  const expiresAt = brief.expiresAt ? new Date(brief.expiresAt) : null;
   return {
-    brief: { id: brief.id, title: brief.title, targetCount: targets.length },
+    brief: {
+      id: brief.id,
+      title: brief.title,
+      targetCount: targets.length,
+      sections: resolveBriefSections({
+        title: brief.title,
+        body: brief.body,
+        sections: brief.sections,
+        targetCount: targets.length,
+      }),
+      priority: normalizeBriefPriority(brief.priority),
+      expiresAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt.toISOString() : null,
+      expired: isBriefExpired(expiresAt),
+    },
     targets,
     acked,
     pending: targets.length - acked,

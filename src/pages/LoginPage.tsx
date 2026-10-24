@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
 import { ApiError } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { homePathForRole } from '../lib/permissions';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Loader2 } from 'lucide-react';
@@ -29,7 +30,9 @@ function loginErrorMessage(err: unknown): string {
       case 403:
         return err.message || 'Ce compte est désactivé. Contactez votre administrateur.';
       case 429:
-        return 'Trop de tentatives de connexion. Réessayez dans quelques minutes.';
+        return err.retryAfter
+          ? `Trop de tentatives de connexion. Réessayez dans ${Math.ceil(err.retryAfter / 60)} minute${Math.ceil(err.retryAfter / 60) > 1 ? 's' : ''}.`
+          : 'Trop de tentatives de connexion. Réessayez dans quelques minutes.';
       case 400:
         return err.message || 'Email et mot de passe sont requis.';
       default:
@@ -43,7 +46,7 @@ function loginErrorMessage(err: unknown): string {
 }
 
 export function LoginPage() {
-  const { login, status } = useAuth();
+  const { login, status, user } = useAuth();
   const location = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -54,9 +57,9 @@ export function LoginPage() {
   /** Retour à la page demandée (jamais une URL externe). */
   const redirectTo = useMemo(() => {
     const from = (location.state as LocationState | null)?.from;
-    if (!from?.pathname) return '/';
+    if (!from?.pathname) return homePathForRole(user?.role);
     return `${from.pathname}${from.search ?? ''}${from.hash ?? ''}`;
-  }, [location.state]);
+  }, [location.state, user?.role]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

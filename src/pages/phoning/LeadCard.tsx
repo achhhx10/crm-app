@@ -28,6 +28,12 @@ export interface CockpitLead {
   item: Pick<QueueItem, 'id' | 'campaignId' | 'contactId' | 'attempts' | 'lastOutcome'>;
   contact: AgentCallContact;
   campaign: Pick<QueueCampaignBase, 'id' | 'name'>;
+  /**
+   * `portfolio` = prospect du portefeuille sans item de campagne. Les actions
+   * « Passer »/« Libérer » ne s'appliquent pas : il n'y a aucune réservation
+   * de file à rendre. Elles sont donc masquées, pas seulement désactivées.
+   */
+  origin?: 'queue' | 'portfolio';
 }
 
 function isDnc(contact: AgentCallContact): boolean {
@@ -73,6 +79,8 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
   const canDial = Boolean(phoneHref) && !dnc && !callActive;
   const disabled = !online || busy || dnc || callActive;
   const lastOutcome = dispositionMeta(item.lastOutcome)?.label ?? item.lastOutcome ?? null;
+  // `item.id = 0` signale une fiche de portefeuille (aucun item/claim réel).
+  const queueBacked = item.id > 0;
 
   return (
     <Card className="overflow-hidden">
@@ -213,26 +221,34 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           </Link>
 
           <div className="ml-auto flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onSkip}
-              disabled={!online || busy || callActive}
-              title="Passer cette fiche (S)"
-            >
-              <SkipForward className="h-4 w-4" /> Passer <Kbd>S</Kbd>
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onRelease}
-              disabled={!online || busy || callActive}
-              title="Rendre la fiche à la file (R)"
-            >
-              <Undo2 className="h-4 w-4" /> Libérer <Kbd>R</Kbd>
-            </Button>
+            {queueBacked ? (
+              <>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onSkip}
+                  disabled={!online || busy || callActive}
+                  title="Passer cette fiche (S)"
+                >
+                  <SkipForward className="h-4 w-4" /> Passer <Kbd>S</Kbd>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={onRelease}
+                  disabled={!online || busy || callActive}
+                  title="Rendre la fiche à la file (R)"
+                >
+                  <Undo2 className="h-4 w-4" /> Libérer <Kbd>R</Kbd>
+                </Button>
+              </>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                Prospect de votre portefeuille — aucune réservation de file à rendre.
+              </span>
+            )}
           </div>
         </div>
       </CardContent>

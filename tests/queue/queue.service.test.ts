@@ -1,11 +1,32 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import * as queue from '../../server/services/queue.js';
+import * as ownership from '../../server/services/ownership.js';
 import { runQueueMaintenance } from '../../server/workers/queue.js';
+
+/**
+ * E0.1b — `reserveQueueItemForAgent` est enveloppé pour pouvoir simuler une
+ * affectation concurrente AU MOMENT du contrôle d'ownership. L'implémentation
+ * réelle reste utilisée par défaut (spread du module).
+ *
+ * `vi.hoisted` garde une référence à l'implémentation RÉELLE : `mockReset()`
+ * remet l'implémentation à `undefined` en Vitest 3, donc `afterEach` la
+ * réinstalle explicitement pour les tests suivants.
+ */
+const testDoubles = vi.hoisted(() => ({ actualReserve: undefined as any }));
+
+vi.mock('../../server/services/ownership.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../server/services/ownership.js')>();
+  testDoubles.actualReserve = actual.reserveQueueItemForAgent;
+  return {
+    ...actual,
+    reserveQueueItemForAgent: vi.fn(actual.reserveQueueItemForAgent),
+  };
+});
 
 /**
  * P1.1 — file de travail : preuve des invariants métier sur PGlite.
@@ -76,6 +97,8 @@ let contactPreOwned = 0;
 let claimA: any;
 let claimB: any;
 let claimTargetItemId = 0;
+
+const reserveMock = vi.mocked(ownership.reserveQueueItemForAgent);
 
 async function insertUser(name: string, role: string, options: { teamId?: number; disabled?: boolean } = {}) {
   const [row] = await db
@@ -175,6 +198,12 @@ afterAll(async () => {
   await pg?.close();
 });
 
+afterEach(() => {
+  reserveMock.mockReset();
+  // Vitest 3 remet l'implémentation à `undefined` : on réinstalle la vraie.
+  reserveMock.mockImplementation(testDoubles.actualReserve);
+});
+
 describe('P1.1 — ajout et éligibilité', () => {
   it('exclut DNC, archivés et fusionnés, et absorbe un rejeu', async () => {
     const again = await queue.enqueueContacts(claimsCampaign, {
@@ -253,12 +282,18 @@ describe('P1.1 — claim atomique', () => {
   });
 
   it('ne vole pas un contact déjà possédé par un autre agent', async () => {
-    // Le seul item encore non réclamé dont le contact appartient à B ne doit
-    // jamais être attribué à A (qui a par ailleurs atteint son quota).
+    // L'item du contact de B reste à B : A ne l'a jamais reçu. Depuis que
+    // `enqueueContacts` réserve l'item à son propriétaire, B le réclame même
+    // EN PRIORITÉ (la réservation passe avant l'ordre de position).
     const items = await db.select().from(schema.queueItems).where(eq(schema.queueItems.campaignId, claimsCampaign));
     const preOwnedItem = items.find((item: any) => item.contactId === contactPreOwned);
     expect(preOwnedItem).toBeTruthy();
-    expect(preOwnedItem.status).toBe('pending');
+    expect(preOwnedItem.assignedTo).toBe(agentB);
+    expect(preOwnedItem.id).toBe(claimB.item.id);
+    expect(preOwnedItem.id).not.toBe(claimA.item.id);
+
+    const [contact] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contactPreOwned));
+    expect(contact.assignedTo).toBe(agentB);
   });
 });
 
@@ -544,6 +579,63 @@ describe('P1.1 — distribution', () => {
     const claimed = await queue.claimNext(agentR1, { campaignId: manualCampaign });
     expect(claimed.ok, JSON.stringify(claimed)).toBe(true);
   });
+
+  it('ne crédite pas un agent quand une affectation concurrente fait annuler sa réservation', async () => {
+    const [team] = await db.insert(schema.teams).values({ name: 'Équipe Course Distribution' }).returning();
+    const distributor = await insertUser('Agent Course Distribution', 'agent', { teamId: team.id });
+    const concurrentOwner = await insertUser('Agent Course Propriétaire', 'agent');
+
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Course Distribution',
+      status: 'active',
+      createdBy: adminId,
+      teamId: team.id,
+    });
+    const racingContact = await insertContact('Course Distribution A');
+    const normalContact = await insertContact('Course Distribution B');
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [racingContact, normalContact] });
+
+    // Simule la course réelle : le prospect est affecté à quelqu'un d'autre
+    // APRÈS la sélection des items et AVANT le contrôle `requireUnassigned`
+    // de `reserveQueueItemForAgent`. C'est exactement le cas où l'item est
+    // rendu à la file et où l'agent ne doit pas être crédité.
+    const actualReserve = testDoubles.actualReserve;
+    let injected = false;
+    reserveMock.mockImplementation(async (database: any, input: any) => {
+      if (!injected && input.contactId === racingContact) {
+        injected = true;
+        await database
+          .update(schema.contacts)
+          .set({ assignedTo: concurrentOwner })
+          .where(eq(schema.contacts.id, racingContact));
+      }
+      return actualReserve(database, input);
+    });
+
+    const result = await queue.distributeCampaign(campaign.campaign.id, { actorId: adminId });
+    expect(injected).toBe(true);
+    expect(reserveMock).toHaveBeenCalledTimes(2);
+
+    // Une seule réservation a été acceptée : le total ET le compteur par agent
+    // doivent dire la même chose. Avant le correctif, `agents[0].assigned`
+    // valait 2 (l'intention refusée + la réussie).
+    expect(result.assigned).toBe(1);
+    expect(result.agents).toHaveLength(1);
+    expect(result.agents[0].assigned).toBe(1);
+    expect(result.agents.reduce((sum, agent) => sum + agent.assigned, 0)).toBe(result.assigned);
+
+    const [racing] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, racingContact));
+    expect(racing.assignedTo).toBe(concurrentOwner);
+
+    const items = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.campaignId, campaign.campaign.id));
+    const racingItem = items.find((item: any) => item.contactId === racingContact)!;
+    const normalItem = items.find((item: any) => item.contactId === normalContact)!;
+    expect(racingItem.assignedTo).toBeNull();
+    expect(normalItem.assignedTo).toBe(distributor);
+  });
 });
 
 describe('P1.1 — périmètre équipe et pause', () => {
@@ -591,5 +683,203 @@ describe('P1.1 — quotas (admin)', () => {
     );
     expect(quotas).toHaveLength(1);
     expect(quotas[0].dailyRdv).toBe(5);
+  });
+});
+
+/**
+ * RÉGRESSIONS D'OWNERSHIP (visibilité assignée, réservations cohérentes).
+ *
+ * Les tests précédents ont laissé des items pending dans des campagnes
+ * ouvertes. On les neutralise une fois pour toutes : ces scénarios mesurent le
+ * PORTEFEUILLE et les réservations, pas la file historique.
+ */
+describe('P1.1 — ownership et portefeuille', () => {
+  beforeAll(async () => {
+    await db.update(schema.queueItems).set({ status: 'skipped' }).where(eq(schema.queueItems.status, 'pending'));
+  });
+
+  it('sert un prospect assigné sans item de campagne (source portfolio)', async () => {
+    const agent = await insertUser('Agent Portfolio Visible', 'agent');
+    const contact = await insertContact('Portfolio Visible SA', { assignedTo: agent });
+
+    const result = await queue.claimNext(agent);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.source).toBe('portfolio');
+    expect(result.contact.id).toBe(contact);
+    expect(result.item.id).toBe(0);
+    expect(result.campaign.id).toBe(0);
+    expect(result.claim.id).toBe(0);
+    expect(result.item.contactId).toBe(contact);
+  });
+
+  it('réconcilie une préaffectation incohérente : item réservé à B, contact possédé par A', async () => {
+    const ownerA = await insertUser('Agent Cohérence A', 'agent');
+    const ownerB = await insertUser('Agent Cohérence B', 'agent');
+    const campaign = await queue.createCampaign({ name: 'Campagne Cohérence', status: 'active', createdBy: adminId });
+    const contact = await insertContact('Cohérence SA', { assignedTo: ownerA });
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [contact] });
+
+    const [item] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.campaignId, campaign.campaign.id));
+    // L'admin a réservé l'item à B alors que le contact appartient encore à A :
+    // exactement l'état divergent que l'ancien code rendait inréclamable.
+    await db.update(schema.queueItems).set({ assignedTo: ownerB }).where(eq(schema.queueItems.id, item.id));
+
+    const claimed = await queue.claimNext(ownerB);
+    expect(claimed.ok, JSON.stringify(claimed)).toBe(true);
+    if (!claimed.ok) return;
+
+    expect(claimed.source).toBe('queue');
+    expect(claimed.contact.id).toBe(contact);
+    expect(claimed.item.id).toBe(item.id);
+
+    const [reconciled] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact));
+    expect(reconciled.assignedTo).toBe(ownerB);
+
+    const history = await db
+      .select()
+      .from(schema.contactAssignments)
+      .where(eq(schema.contactAssignments.contactId, contact));
+    expect(
+      history.some(
+        (row: any) =>
+          row.fromUserId === ownerA && row.toUserId === ownerB && row.reason === 'queue_claim_transfer',
+      ),
+    ).toBe(true);
+  });
+
+  it('ne distribue que les contacts libres et écrit l’ownership dans la même passe', async () => {
+    const [team] = await db.insert(schema.teams).values({ name: 'Équipe Distribution Portefeuille' }).returning();
+    const distributor = await insertUser('Agent Distribution Portefeuille', 'agent', { teamId: team.id });
+    const owner = await insertUser('Agent Déjà Propriétaire', 'agent');
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Distribution Portefeuille',
+      status: 'active',
+      createdBy: adminId,
+      teamId: team.id,
+    });
+
+    const freeContact = await insertContact('Distribution Libre SA');
+    const ownedContact = await insertContact('Distribution Possédée SA', { assignedTo: owner });
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [freeContact, ownedContact] });
+
+    const result = await queue.distributeCampaign(campaign.campaign.id, { actorId: adminId });
+    expect(result.assigned).toBe(1);
+    expect(result.agents).toHaveLength(1);
+
+    const items = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.campaignId, campaign.campaign.id));
+
+    const freeItem = items.find((item: any) => item.contactId === freeContact)!;
+    const ownedItem = items.find((item: any) => item.contactId === ownedContact)!;
+
+    // Le contact libre est réservé ET possédé par le même agent.
+    expect(freeItem.assignedTo).toBe(distributor);
+    const [freeRow] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, freeContact));
+    expect(freeRow.assignedTo).toBe(distributor);
+
+    // Le contact déjà possédé n'a pas été volé : l'item reste à son
+    // propriétaire depuis l'enqueue, et le contact n'a pas bougé.
+    expect(ownedItem.assignedTo).toBe(owner);
+    const [ownedRow] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, ownedContact));
+    expect(ownedRow.assignedTo).toBe(owner);
+  });
+
+  it('réaffecte l’item ET le contact, puis null ne désassigne pas le contact', async () => {
+    const agent = await insertUser('Agent Réaffectation', 'agent');
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Réaffectation',
+      status: 'active',
+      createdBy: adminId,
+      strategy: 'manual',
+    });
+    const contact = await insertContact('Réaffectation SA');
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [contact] });
+    const [item] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.campaignId, campaign.campaign.id));
+
+    await queue.reassignItem(item.id, agent, adminId);
+    const [assignedContact] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact));
+    expect(assignedContact.assignedTo).toBe(agent);
+
+    await queue.reassignItem(item.id, null, adminId);
+    const [unreservedItem] = await db.select().from(schema.queueItems).where(eq(schema.queueItems.id, item.id));
+    expect(unreservedItem.assignedTo).toBeNull();
+    const [stillOwned] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact));
+    expect(stillOwned.assignedTo).toBe(agent);
+  });
+
+  it('le portefeuille respecte les quotas (maxConcurrent 0)', async () => {
+    const agent = await insertUser('Agent Portefeuille Quota', 'agent');
+    await insertContact('Portefeuille Quota SA', { assignedTo: agent });
+    const quota = await queue.upsertQuota({ userId: agent, maxConcurrent: 0 });
+
+    const blocked = await queue.claimNext(agent);
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.reason).toBe('quota_concurrent');
+
+    await queue.deleteQuota(quota.id);
+    const served = await queue.claimNext(agent);
+    expect(served.ok, JSON.stringify(served)).toBe(true);
+    if (served.ok) expect(served.source).toBe('portfolio');
+  });
+
+  it('exclut du portefeuille DNC, archivés, fusionnés, étapes terminales et déjà appelés aujourd’hui', async () => {
+    const agent = await insertUser('Agent Portefeuille Exclusions', 'agent');
+    const normal = await insertContact('Portefeuille Normal Exclu SA', { assignedTo: agent, stage: 'contacte' });
+    await insertContact('Portefeuille DNC SA', { assignedTo: agent, dnc: 1 });
+    await insertContact('Portefeuille Archivé SA', { assignedTo: agent, archivedAt: new Date() });
+    await insertContact('Portefeuille Fusionné SA', { assignedTo: agent, mergedInto: normal });
+    await insertContact('Portefeuille Signé SA', { assignedTo: agent, stage: 'signe' });
+    await insertContact('Portefeuille Perdu SA', { assignedTo: agent, stage: 'perdu' });
+    await db.insert(schema.calls).values({
+      contactId: normal,
+      userId: agent,
+      result: 'pas_decroche',
+      date: new Date(),
+    });
+
+    const result = await queue.claimNext(agent);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('no_items');
+  });
+});
+
+describe('P1.1 — portefeuille et campagnes', () => {
+  it('ne ressert pas via le portefeuille une fiche déjà traitée dans une campagne ouverte', async () => {
+    const agent = await insertUser('Agent Anti Boucle', 'agent');
+    const campaign = await queue.createCampaign({ name: 'Campagne Anti Boucle', status: 'active', createdBy: adminId });
+    const contact = await insertContact('Anti Boucle SA', { assignedTo: agent });
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [contact] });
+    await db
+      .update(schema.queueItems)
+      .set({ status: 'done' })
+      .where(eq(schema.queueItems.campaignId, campaign.campaign.id));
+
+    const result = await queue.claimNext(agent);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('no_items');
+  });
+
+  it('sert via le portefeuille quand l’unique item est dans une campagne FERMÉE', async () => {
+    const agent = await insertUser('Agent Campagne Fermée', 'agent');
+    const campaign = await queue.createCampaign({ name: 'Campagne Fermée Portefeuille', status: 'active', createdBy: adminId });
+    const contact = await insertContact('Campagne Fermée SA', { assignedTo: agent });
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [contact] });
+    await queue.setCampaignStatus(campaign.campaign.id, 'closed');
+
+    const result = await queue.claimNext(agent);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.source).toBe('portfolio');
+    expect(result.contact.id).toBe(contact);
   });
 });

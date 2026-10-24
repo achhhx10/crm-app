@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgents } from '../helpers/training.js';
 
 /**
  * P1.4 — administration des campagnes et de la file (contrat de
@@ -112,6 +113,9 @@ beforeAll(async () => {
   await insertUser('Admin Campagnes', 'admin-campaigns@test.ch', 'admin');
   agent1Id = await insertUser('Agent Campagnes Un', 'agent1-campaigns@test.ch', 'agent');
   agent2Id = await insertUser('Agent Campagnes Deux', 'agent2-campaigns@test.ch', 'agent');
+  // Gate de formation (V2 lot 2) : la N1 conditionne la prise de fiche et
+  // le démarrage d'appel. Ces agents sont en activité : certification legacy.
+  await certifyLegacyAgents(db, [agent1Id, agent2Id]);
 
   contact1 = await insertContact('Menuiserie Alpha', { source: 'google_maps', googleRating: 4.8 });
   contact2 = await insertContact('Plomberie Beta', { activity: 'plomberie', source: 'google_maps', googleRating: 4.2 });

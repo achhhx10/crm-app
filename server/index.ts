@@ -20,14 +20,27 @@ import meRoutes from './routes/me.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
 import qualityRoutes from './routes/quality.js';
+import candidateTestsRoutes from './routes/candidateTests.js';
+import modulesRoutes from './routes/modules.js';
+import productionRoutes from './routes/production.js';
+import offersRoutes from './routes/offers.js';
+import paymentsRoutes from './routes/payments.js';
+import managerRoutes from './routes/manager.js';
 import fieldRoutes from './routes/field.js';
 import queueRoutes from './routes/queue.js';
-import chatRoutes from './routes/chat.js';
+import chatRoutes, { adminChatRouter } from './routes/chat.js';
 import conversionRoutes from './routes/conversion.js';
 import coachingRoutes from './routes/coaching.js';
 import complianceRoutes from './routes/compliance.js';
 import healthRoutes from './routes/health.js';
 import observabilityRoutes from './routes/observability.js';
+import metricsRoutes from './routes/metrics.js';
+import trainingRoutes, { adminTrainingRoutes } from './routes/training.js';
+import {
+  adminTrainingV2Routes,
+  managerTrainingV2Routes,
+  trainingV2Routes,
+} from './routes/trainingV2.js';
 import { startQueueWorker, stopQueueWorker } from './workers/index.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
 import { initEventBus, stopEventBus } from './utils/events.js';
@@ -166,21 +179,23 @@ app.use(cors({
   // fichier doit venir du serveur.
   // X-Import-Errors-Truncated : l'UI d'import (P4.1) signale que le rapport
   // d'erreurs CSV a été coupé à 100 lignes, sans relire tout le job.
-  exposedHeaders: ['Content-Disposition', 'X-Import-Errors-Truncated'],
+  // X-Queue-Reason : explique un 204 de `/queue/next` (quota, distribution
+  // manuelle, file vide). Sans exposition CORS, le front Vercel ne pouvait pas
+  // lire l'en-tête depuis l'API Railway et affichait toujours « file vide ».
+  exposedHeaders: ['Content-Disposition', 'X-Import-Errors-Truncated', 'X-Queue-Reason', 'Retry-After'],
 }));
 
 // Rate limiting — quotas, clés et messages sont définis dans
 // middleware/rateLimit.ts (UN seul endroit à ajuster) :
-//   - globalLimiter : 300 / 15 min / IP, sur toutes les routes ;
+//   - globalLimiter : 300 / 15 min / IP, sur `/api` HORS login, health, SSE
+//     et pré-vols CORS ;
 //   - loginLimiter  : 20 / 15 min, clé IP + email en minuscules.
-// ORDRE : `globalLimiter` passe avant le parseur JSON (aucune clé de corps),
-// puis `express.json()` alimente `loginLimiter` — sa clé contient l'email, donc
-// le limiteur DOIT être monté APRÈS le parseur. L'ancien ordre montait le
-// limiteur avant le parseur : `req.body` était vide et la clé se réduisait à
-// l'IP, verrouillant tout un bureau après 20 tentatives. F0.2 corrige cet
-// ordre sans changer les quotas.
-app.use(globalLimiter);
+// ORDRE : `express.json()` d'abord (la clé du login contient l'email), puis
+// le limiteur global monté sur `/api`. Le statique et le catch-all SPA ne
+// passent donc plus par le quota global. Le login est exclu du global mais
+// garde son quota dédié, plus strict.
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', globalLimiter);
 app.use('/api/auth/login', loginLimiter);
 
 // Health check (routes publiques par construction).
@@ -214,6 +229,10 @@ app.use('/api/dev', devSeedRoutes);
 app.use('/api/import', importRoutes);
 // Flux temps réel : SSE sur /api/stream, repli polling sur /api/activity.
 app.use('/api', streamRoutes);
+// Contrat de métriques prospects (E0.2) : une seule source pour le
+// portefeuille, le pipeline et les exclusions (terminal/DNC/téléphone).
+// Monté avant le 404 JSON, comme tous les routeurs /api.
+app.use('/api/metrics', metricsRoutes);
 // Poste de commandement admin (équipe live, alertes).
 app.use('/api', adminRoutes);
 // Cockpit d'observabilité admin (santé DB/bus/workers/file/imports/SSE).
@@ -226,6 +245,18 @@ app.use('/api/me', meRoutes);
 app.use('/api', loopRoutes);
 // Pilotage & qualité : console données, prévisionnel, conformité, rétention.
 app.use('/api', qualityRoutes);
+// V2.3 D16/D17 — tests candidats (admin) : lot de prospects, décision manuelle.
+app.use('/api/admin/candidate-tests', candidateTestsRoutes);
+// V2.3 D20/D21 — état des modules après-vente/production et commissions.
+app.use('/api/admin/modules', modulesRoutes);
+// V2.3 D20/P07 — dossiers de production et workflow validé.
+app.use('/api/admin/production', productionRoutes);
+// P06 — catalogue d'offres (lecture agent, écriture admin).
+app.use('/api/offers', offersRoutes);
+// P03 — encaissements saisis puis vérifiés manuellement.
+app.use('/api/admin/payments', paymentsRoutes);
+// D15/P10 — espace manager strictement scopé département + pays.
+app.use('/api/manager', managerRoutes);
 // Terrain : bootstrap hors-ligne, argumentaires, agenda, devis partageables.
 app.use('/api', fieldRoutes);
 // Rendez-vous / notes internes / objectifs (P2) — montés sur /api pour les
@@ -237,6 +268,10 @@ app.use('/api', contactExtrasRoutes);
 app.use('/api/queue', queueRoutes);
 // Chat interne (P2.1) : canaux, messages, mentions, curseurs de lecture.
 app.use('/api/chat', chatRoutes);
+// Administration du chat (V2 lot 4) : canaux de travail custom et métadonnées
+// des messages directs. Le routeur porte `requireRole('admin')` lui-même ; un
+// agent reçoit 403 même en connaissant l'URL.
+app.use('/api/admin/chat', adminChatRouter);
 // Conversion par campagne (P3.1) : admin uniquement. Les objectifs personnels
 // restent sur /api/me/target — aucune donnée financière globale côté agent.
 app.use('/api/admin/conversion', conversionRoutes);
@@ -248,6 +283,24 @@ app.use('/api/coaching', coachingRoutes);
 // Admin uniquement, posé par le routeur lui-même. `optouts.csv` reste dans
 // qualityRoutes (`/api/admin/compliance/optouts.csv`), non revendiqué ici.
 app.use('/api/admin/compliance', complianceRoutes);
+// Académie de formation (V2 lot 2) : le parcours de l'agent (catalogue,
+// progression, quiz, jeux de rôle) et la console de l'encadrant.
+// Le routeur agent est posé sous /api/training ; le routeur admin est posé
+// sous /api/admin/training et porte `requireAdmin` LUI-MÊME : un agent qui
+// appelle /api/admin/training/overview reçoit 403.
+//
+// FORMATION V2 (multi-locale) : contrats ADDITIFS. Les routeurs V2 sont
+// montés AVANT les routeurs legacy pour que `/api/training/v2/...` ne traverse
+// pas d'éventuels middlewares spécifiques ; les routes legacy, elles, restent
+// strictement inchangées (l'UI actuelle continue de les utiliser).
+app.use('/api/training/v2', trainingV2Routes);
+app.use('/api/admin/training/v2', adminTrainingV2Routes);
+app.use('/api/training', trainingRoutes);
+app.use('/api/admin/training', adminTrainingRoutes);
+// Manager (barrières 4 et 5) : approbation nominative + qualification de
+// langue. Monté AVANT `/api/manager` pour que `/training/...` ne dépende pas
+// des routes existantes. Le scope est vérifié par le service.
+app.use('/api/manager/training', managerTrainingV2Routes);
 
 // JSON 404 for unknown API routes — DOIT rester ici, c'est-à-dire APRÈS le
 // montage de TOUS les routeurs ci-dessus et AVANT le repli SPA `app.get('*')`.

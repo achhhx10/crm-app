@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, type ContactMetrics } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Badge } from '../components/ui/badge';
 import { STAGES } from '../lib/utils';
@@ -28,6 +28,12 @@ export function PipelinePage() {
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [includeTerminal, setIncludeTerminal] = useState(false);
   const [total, setTotal] = useState(0);
+  /**
+   * Contrat serveur : totaux complets + raisons d'exclusion. Sert à écrire un
+   * message vrai. Le nombre de cartes chargées n'entre JAMAIS dans un total :
+   * le serveur plafonne à 50 cartes par colonne, pas les compteurs.
+   */
+  const [metrics, setMetrics] = useState<ContactMetrics | null>(null);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -39,12 +45,13 @@ export function PipelinePage() {
     try {
       // Buckets are computed server-side (counts + card sample per column), so
       // the board no longer fetches every contact to regroup them locally.
-      const { buckets, total: matched } = await api.contacts.pipeline(includeTerminal);
+      const { buckets, total: matched, metrics: contract } = await api.contacts.pipeline(includeTerminal);
       const grouped: Record<string, PipelineContact[]> = {};
       stageOrder.forEach((s) => { grouped[s] = buckets[s]?.cards || []; });
       setPipelineData(grouped);
       setColumnTotals(stageOrder.map((s) => buckets[s]?.total || 0));
       setTotal(matched || 0);
+      setMetrics(contract);
     } catch (err) {
       console.error('Pipeline load error:', err);
       toast('Erreur : impossible de charger le pipeline', 'error');
@@ -142,8 +149,12 @@ export function PipelinePage() {
     );
   }
 
+  // Nombre de CARTES chargées, utilisé uniquement pour expliquer le plafond
+  // d'affichage. Les totaux viennent de `metrics` / `columnTotals`, jamais de
+  // `total - visibleCount` : cette soustraction était la cause du faux
+  // « 1805 signés ou perdus sont masqués ».
   const visibleCount = Object.values(pipelineData).reduce((sum, cols) => sum + cols.length, 0);
-  const hiddenTerminal = total - visibleCount;
+  const excluded = metrics?.exclusions.open;
   const hiddenColumns = COLUMNS_SHOWN.filter((s) => (pipelineData[s] || []).length === 0 && total > 0);
 
   return (
@@ -162,16 +173,30 @@ export function PipelinePage() {
           {visibleCount} affiché{visibleCount > 1 ? 's' : ''} sur {total} prospect{total > 1 ? 's' : ''}
         </p>
       </div>
-      {!includeTerminal && hiddenTerminal > 0 && (
+      {!includeTerminal && excluded && (excluded.terminal + excluded.dnc + excluded.missingPhone) > 0 && (
         <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-          {hiddenTerminal} prospect{hiddenTerminal > 1 ? 's' : ''} signé{hiddenTerminal > 1 ? 's' : ''} ou perdu{hiddenTerminal > 1 ? 's' : ''}
-          {hiddenTerminal > 1 ? ' sont' : ' est'} masqué{hiddenTerminal > 1 ? 's' : ''} — cochez la case ci-dessus pour les inclure.
+          Le tableau affiche {total.toLocaleString('fr-CH')} prospect{total > 1 ? 's' : ''} joignable
+          {total > 1 ? 's' : ''} et hors DNC, sur les cinq étapes ouvertes. Exclus du tableau :{' '}
+          {excluded.terminal.toLocaleString('fr-CH')} signé{excluded.terminal > 1 ? 's' : ''} ou perdu
+          {excluded.terminal > 1 ? 's' : ''}, {excluded.dnc.toLocaleString('fr-CH')} DNC et{' '}
+          {excluded.missingPhone.toLocaleString('fr-CH')} sans téléphone. Le portefeuille complet compte{' '}
+          {(metrics?.totals.portfolio ?? 0).toLocaleString('fr-CH')} prospect
+          {(metrics?.totals.portfolio ?? 0) > 1 ? 's' : ''}.
         </p>
       )}
-      {total > visibleCount && includeTerminal && (
+      {includeTerminal && metrics && (metrics.totals.dnc > 0 || metrics.totals.missingPhone > 0) && (
         <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-          Seuls les {visibleCount} premiers prospects sont chargés par ce tableau. Pour travailler sur une
-          liste précise, utilisez la page Prospects avec des filtres.
+          Étapes terminales incluses. Restent hors du tableau :{' '}
+          {metrics.totals.dnc.toLocaleString('fr-CH')} prospect{metrics.totals.dnc > 1 ? 's' : ''} DNC et{' '}
+          {metrics.totals.missingPhone.toLocaleString('fr-CH')} sans téléphone (toutes étapes confondues).
+        </p>
+      )}
+      {total > visibleCount && (
+        <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          {visibleCount.toLocaleString('fr-CH')} carte{visibleCount > 1 ? 's' : ''} chargée
+          {visibleCount > 1 ? 's' : ''} sur {total.toLocaleString('fr-CH')} prospect{total > 1 ? 's' : ''}
+          {' '}(au plus 50 par colonne). Les badges de colonne affichent le total complet ; la page
+          Prospects permet de parcourir la liste entière.
         </p>
       )}
       {loading ? (

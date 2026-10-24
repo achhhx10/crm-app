@@ -1,11 +1,33 @@
 import { Router, Response } from 'express';
 import { db } from '../db/index.js';
-import { contacts, calls, deals, referrals, users } from '../db/schema.js';
-import { eq, sql, count, desc, and, isNull } from 'drizzle-orm';
+import { contacts, calls, deals, referrals, scripts, users } from '../db/schema.js';
+import { eq, sql, count, desc, and, isNull, gte } from 'drizzle-orm';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { resolveRange } from '../utils/dateRange.js';
+import {
+  CONTACT_STAGES,
+  activeContactCondition,
+  contactScopeCondition,
+  getContactMetrics,
+} from '../services/metrics.js';
+import { getPersonalKpiSummary, type PersonalKpis } from '../services/kpis.js';
+import { getCampaignConversion } from '../services/conversion.js';
+import { agentRolePredicate } from '../utils/ownership.js';
+import {
+  buildTrainingPerformance,
+  emptyTrainingPerformance,
+  type TrainingPerformance,
+} from '../services/pilotage.js';
 
 const router = Router();
+
+/**
+ * Fenêtre du compteur « archivés récemment » (E1.2).
+ *
+ * Un compteur d'archivage n'a de sens que sur une fenêtre : « archivés
+ * récemment » sans fenêtre serait un nombre sans date, donc illisible.
+ */
+const RECENT_ARCHIVE_DAYS = 30;
 
 function isAdmin(req: AuthRequest): boolean {
   return req.user?.role === 'admin';
@@ -16,6 +38,94 @@ function scoped(conditions: any[], req: AuthRequest, userColumn: any, userId: nu
   return isAdmin(req) ? conditions : [...conditions, eq(userColumn, userId)];
 }
 
+/**
+ * PERFORMANCE PAR AGENT — les KPI PERSONNELS de chaque commercial.
+ *
+ * Ces chiffres ne sont PAS un agrégat recalculé par le dashboard : ce sont
+ * exactement ceux que le commercial voit sur SON accueil, parce qu'ils sortent
+ * du même service (`getPersonalKpiSummary`, celui de `/api/me/summary` et de la
+ * vue lecture seule `/admin/agents/:id`). Un total d'appels recompté à la
+ * main ici pourrait diverger de l'écran de l'agent — c'est précisément le
+ * malentendu que cette table doit éviter.
+ *
+ * Le roster passe par `agentRolePredicate` (`agent` + alias historique
+ * `demarcheur`) : un compte `demarcheur` est un commercial, pas un trou dans
+ * l'équipe.
+ */
+export interface AgentPerformanceRow {
+  userId: number;
+  name: string;
+  /** Compte désactivé : ses chiffres sont gelés, il n'est plus dans l'équipe. */
+  disabled: boolean;
+  /** Chemin de la vue lecture seule SEULE voie vers le détail d'un agent. */
+  workspacePath: string;
+  kpis: Record<'today' | 'week' | 'month', PersonalKpis>;
+}
+
+async function buildAgentPerformance(): Promise<AgentPerformanceRow[]> {
+  const roster = await db
+    .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+    .from(users)
+    .where(agentRolePredicate(users.role));
+
+  const rows = await Promise.all(
+    roster.map(async (user): Promise<AgentPerformanceRow> => ({
+      userId: user.id,
+      name: user.name,
+      disabled: user.disabledAt !== null && user.disabledAt !== undefined,
+      workspacePath: `/admin/agents/${user.id}`,
+      kpis: await getPersonalKpiSummary(user.id),
+    })),
+  );
+
+  // Classement par la décision : qui a obtenu des RDV ce mois-ci, puis qui
+  // a le plus travaillé. Le tri est une LECTURE, pas une mesure : il ne
+  // modifie aucun chiffre.
+  rows.sort(
+    (a, b) =>
+      b.kpis.month.rdv - a.kpis.month.rdv ||
+      b.kpis.month.calls - a.kpis.month.calls ||
+      a.name.localeCompare(b.name),
+  );
+  return rows;
+}
+
+/**
+ * CATALOGUE DES SCRIPTS — ce qui est réellement mesurable.
+ *
+ * AUCUNE « performance par script » n'est calculée ici, et c'est délibéré :
+ * `calls` n'a pas de colonne `script_id`, donc aucun appel ne dit quel script a
+ * été lu. Une conversion par script serait donc INVENTÉE. Ce que la base sait
+ * dire, c'est l'état du catalogue : combien de scripts existent, combien sont
+ * actifs, répartis par type. Le reste est déclaré impossible, pas estimé.
+ */
+async function buildScriptStats() {
+  const rows = await db
+    .select({
+      kind: scripts.kind,
+      total: sql<number>`count(*)::int`,
+      active: sql<number>`count(*) FILTER (WHERE ${scripts.active})::int`,
+    })
+    .from(scripts)
+    .groupBy(scripts.kind);
+
+  const byKind = rows.map((row) => ({
+    kind: row.kind ?? 'inconnu',
+    total: Number(row.total ?? 0),
+    active: Number(row.active ?? 0),
+  }));
+
+  return {
+    total: byKind.reduce((sum, row) => sum + row.total, 0),
+    active: byKind.reduce((sum, row) => sum + row.active, 0),
+    byKind,
+    // Ce que le pilotage affiche, et ce qu'il refuse d'afficher.
+    performanceMeasurable: false,
+    reason:
+      "Aucun appel ne référence le script utilisé (la table `calls` n'a pas de colonne `script_id`) : une « performance par script » serait inventée. Seul l'état du catalogue est mesuré.",
+  };
+}
+
 router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const range = resolveRange(req.query as Record<string, unknown>);
@@ -23,11 +133,13 @@ router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) =
     const inRange = sql`${calls.date} >= ${range.from} AND ${calls.date} <= ${range.to}`;
 
     // Contacts are a stock, never a flow: not filtered by period.
-    const totalContacts = isAdmin(req)
-      // Keep the legacy aggregate aligned with ownedContacts(): the mobile
-      // prospect counter must not include rows the web table hides.
-      ? (await db.select({ value: count() }).from(contacts).where(isNull(contacts.archivedAt)))[0]?.value ?? 0
-      : (await db.select({ value: count() }).from(contacts).where(and(eq(contacts.assignedTo, userId), isNull(contacts.archivedAt))))[0]?.value ?? 0;
+    //
+    // E0.2 : le compteur historique `contacts.total` est désormais le
+    // portefeuille canonique du contrat de métriques (actif, non DNC,
+    // téléphone présent). Le mobile et le web lisent donc le même nombre.
+    // `active` reste exposé pour les consommateurs qui veulent le stock brut.
+    const contactMetrics = await getContactMetrics(req.user!);
+    const totalContacts = contactMetrics.totals.portfolio;
 
     const totalCalls = (await db.select({ value: count() }).from(calls)
       .where(and(...scoped([inRange], req, calls.userId, userId))))[0]?.value ?? 0;
@@ -76,9 +188,169 @@ router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) =
     const signedReferrals = (await db.select({ value: count() }).from(referrals)
       .where(and(...referralScope, SIGNED_REFERRAL)))[0]?.value ?? 0;
 
+    // ---------------------------------------------------------------- //
+    // ENTONNOIR GLOBAL (E1.2)                                          //
+    //                                                                  //
+    // Prospects → appels → RDV → contrats.                            //
+    //                                                                  //
+    // Le premier étage est le portefeuille du CONTRAT de métriques :  //
+    // c'est littéralement le même nombre que Prospects, Pipeline et    //
+    // `GET /api/metrics/contacts`. Les trois autres étages sont des   //
+    // FLUX de la période (des appels, des rendez-vous, des deals) —  //
+    // pas un stock.                                                    //
+    //                                                                  //
+    // `rates` sont des RATIOS dans [0, 1] (même convention que le     //
+    // `conversionRate` du service KPI) : le client les formate, il ne  //
+    // les recalcule jamais.                                            //
+    // ---------------------------------------------------------------- //
+    const funnel = {
+      prospects: totalContacts,
+      calls: totalCalls,
+      rdv: meetings,
+      deals: signedDeals,
+      rates: {
+        callsToRdv: totalCalls > 0 ? meetings / totalCalls : 0,
+        rdvToDeals: meetings > 0 ? signedDeals / meetings : 0,
+        prospectsToDeals: totalContacts > 0 ? signedDeals / totalContacts : 0,
+      },
+      scope: isAdmin(req) ? ('admin' as const) : ('agent' as const),
+      // Étapes nommées + base de mesure. `basis` dit explicitement que le
+      // premier étage est un STOCK et les suivants des FLUX : sans cette
+      // mention, un admin comparerait 39 000 prospects à 20 appels et
+      // conclurait à une erreur de saisie.
+      stages: [
+        { key: 'prospects', label: 'Prospects', value: totalContacts, basis: 'stock' as const },
+        { key: 'calls', label: 'Appels', value: totalCalls, basis: 'flux' as const },
+        { key: 'rdv', label: 'RDV', value: meetings, basis: 'flux' as const },
+        { key: 'deals', label: 'Contrats signés', value: signedDeals, basis: 'flux' as const },
+      ],
+      period: { from: range.fromISO, to: range.toISO, label: range.label },
+      note:
+        "Premier étage = portefeuille actionnable (actifs, non DNC, avec téléphone), le même chiffre que Prospects et `GET /api/metrics/contacts`. Les trois suivants = flux de la période.",
+    };
+
+    // ---------------------------------------------------------------- //
+    // QUALITÉ DES DONNÉES (E1.2)                                       //
+    //                                                                  //
+    // DNC et téléphone manquant sont repris du CONTRAT de métriques :  //
+    // ils ont déjà une définition unique, on ne la redéfinit pas.      //
+    //                                                                  //
+    // Les trois compteurs qui n'existent pas dans le contrat sont     //
+    // calculés ICI, dans le MÊME périmètre de rôle que le contrat     //
+    // (`contactScopeCondition`) :                                     //
+    //                                                                  //
+    //   unassigned         — prospects actifs sans propriétaire : ils  //
+    //                        attendent une répartition.                //
+    //   ownershipConflicts — prospects actifs dont le propriétaire est //
+    //                        DÉSACTIVÉ ou absent : plus personne ne   //
+    //                        peut les travailler, l'admin doit les     //
+    //                        réaffecter.                               //
+    //   recentlyArchived   — prospects archivés dans les 30 derniers  //
+    //                        jours (fenêtre explicite).                //
+    //                                                                  //
+    // Un agent ne reçoit que SES chiffres : son périmètre ne contient //
+    // par construction aucune fiche sans propriétaire et aucun        //
+    // propriétaire désactivé.                                          //
+    // ---------------------------------------------------------------- //
+    const recentArchiveThreshold = new Date(Date.now() - RECENT_ARCHIVE_DAYS * 86_400_000);
+    const [qualityRows, recentlyArchivedRows] = await Promise.all([
+      db
+        .select({
+          unassigned: sql<number>`count(*) FILTER (WHERE ${contacts.assignedTo} IS NULL)::int`,
+          ownershipConflicts: sql<number>`count(*) FILTER (WHERE ${contacts.assignedTo} IS NOT NULL AND (${users.id} IS NULL OR ${users.disabledAt} IS NOT NULL))::int`,
+        })
+        .from(contacts)
+        .leftJoin(users, eq(contacts.assignedTo, users.id))
+        .where(and(contactScopeCondition(req.user!), activeContactCondition())),
+      db
+        .select({ value: count() })
+        .from(contacts)
+        .where(
+          and(
+            contactScopeCondition(req.user!),
+            gte(contacts.archivedAt, recentArchiveThreshold),
+          ),
+        ),
+    ]);
+
+    const dataQuality = {
+      dnc: contactMetrics.totals.dnc,
+      missingPhone: contactMetrics.totals.missingPhone,
+      unassigned: Number(qualityRows[0]?.unassigned ?? 0),
+      ownershipConflicts: Number(qualityRows[0]?.ownershipConflicts ?? 0),
+      recentlyArchived: Number(recentlyArchivedRows[0]?.value ?? 0),
+      recentlyArchivedDays: RECENT_ARCHIVE_DAYS,
+      archived: contactMetrics.totals.archived,
+      merged: contactMetrics.totals.merged,
+      active: contactMetrics.totals.active,
+      portfolio: contactMetrics.totals.portfolio,
+      scope: isAdmin(req) ? ('admin' as const) : ('agent' as const),
+    };
+
+    // ---------------------------------------------------------------- //
+    // FORMATION × PERFORMANCE (V2 — Lot 5)                              //
+    //                                                                  //
+    // Le résumé ne porte PLUS de bloc `training` : la formation a sa   //
+    // propre source (`GET /api/admin/training/overview`), lue par le    //
+    // bloc « Formation » du pilotage. Dupliquer ici un agrégat de       //
+    // certification créerait deux sources de vérité qui pourraient      //
+    // diverger.                                                         //
+    //                                                                  //
+    // Le bloc ci-dessous ne duplique PAS l'état de formation : il le    //
+    // lit dans `getAdminOverview` (la console) et y accole les KPI      //
+    // personnels de la MÊME période que l'entonnoir. Un agent reçoit    //
+    // une structure vide : les cohortes sont de l'information d'équipe. //
+    // ---------------------------------------------------------------- //
+    const trainingPerformance: TrainingPerformance | null = isAdmin(req)
+      ? await buildTrainingPerformance(range).catch((error) => {
+          // La panne d'un agrégat ne doit pas emporter tout le pilotage :
+          // l'écran masque le bloc au lieu d'inventer des zéros.
+          console.error('Dashboard training performance error:', error);
+          return null;
+        })
+      : emptyTrainingPerformance(range);
+
+    // ---------------------------------------------------------------- //
+    // PERFORMANCE PAR AGENT + CAMPAGNES (E1.2)                          //
+    //                                                                  //
+    // Ces deux blocs sont de l'INFORMATION D'ÉQUIPE : ils n'existent  //
+    // que pour l'admin. Un agent qui interroge le même endpoint       //
+    // reçoit une liste VIDE et un rapport de campagnes VIDE : il ne    //
+    // peut donc pas reconstituer la performance de ses collègues,     //
+    // même en devinant.                                                //
+    //                                                                  //
+    // Les KPI par agent sortent de `getPersonalKpiSummary`, le service //
+    // des KPI PERSONNELS : c'est le même chiffres que celui que le   //
+    // commercial voit sur son accueil et que la vue lecture seule     //
+    // `/admin/agents/:id` affiche. Jamais un agrégat recompté ici.    //
+    // ---------------------------------------------------------------- //
+    const [agentPerformance, campaignReport, scriptStats] = await Promise.all([
+      isAdmin(req) ? buildAgentPerformance() : Promise.resolve([] as AgentPerformanceRow[]),
+      isAdmin(req)
+        ? getCampaignConversion(range.from, range.to).catch((error) => {
+            console.error('Dashboard campaign conversion error:', error);
+            return null;
+          })
+        : Promise.resolve(null),
+      buildScriptStats(),
+    ]);
+
     res.json({
       range,
-      contacts: { total: totalContacts },
+      contacts: {
+        // Champs ajoutés, jamais retirés : les anciens consommateurs gardent
+        // `total`, les nouveaux obtiennent la ventilation du contrat.
+        total: totalContacts,
+        active: contactMetrics.totals.active,
+        portfolio: contactMetrics.totals.portfolio,
+        pipeline: contactMetrics.totals.pipeline,
+        terminal: contactMetrics.totals.terminal,
+        hiddenTerminal: contactMetrics.totals.hiddenTerminal,
+        dnc: contactMetrics.totals.dnc,
+        missingPhone: contactMetrics.totals.missingPhone,
+        archived: contactMetrics.totals.archived,
+        merged: contactMetrics.totals.merged,
+      },
       calls: {
         total: totalCalls,
         today: callsToday,
@@ -98,6 +370,36 @@ router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) =
         total: totalReferrals,
         signed: signedReferrals,
       },
+      // Champs additifs (E1.2) : le pilotage admin lit sa décision dans la
+      // MÊME réponse, sans appel supplémentaire et sans nouvelle méthode
+      // côté client. Aucun champ existant n'est supprimé ni renommé.
+      funnel,
+      dataQuality,
+      /**
+       * Formation × performance — admin uniquement. Un agent reçoit une
+       * structure vide (`scope: 'agent'`, `cohorts: []`) : jamais les
+       * chiffres d'un pair, jamais de réponse de quiz ni de message privé.
+       */
+      trainingPerformance,
+      /**
+       * KPI personnels par agent — VIDE pour un agent (information d'équipe).
+       * `workspacePath` est le chemin de la vue lecture seule : l'admin clique
+       * dessus pour ouvrir `/admin/agents/:id`, sans jamais quitter le
+       * pilotage.
+       */
+      agents: agentPerformance,
+      /**
+       * Performance des campagnes sur la période — VIDE pour un agent.
+       * `null` signifie « non calculable » (échec technique), `period` et
+       * `totals` décrivent exactement la période couverte.
+       */
+      campaigns: campaignReport,
+      /**
+       * Catalogue des scripts. `performanceMeasurable: false` est une
+       * information en soi : la base ne permet pas de mesurer une conversion
+       * par script, et l'écran ne l'invente pas.
+       */
+      scripts: scriptStats,
     });
   } catch (error) {
     console.error('Dashboard summary error:', error);
@@ -149,19 +451,16 @@ router.get('/objections', authMiddleware, async (req: AuthRequest, res: Response
  */
 router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const stages = ['identifie', 'contacte', 'interesse', 'rdv_programme', 'proposition_envoyee', 'signe', 'perdu'];
-    const userId = req.user!.userId;
-
-    const rows = await db
-      .select({ stage: contacts.stage, n: count() })
-      .from(contacts)
-      .where(isAdmin(req) ? undefined : eq(contacts.assignedTo, userId))
-      .groupBy(contacts.stage);
+    // E0.2 : mêmes prédicats que Prospects et Pipeline via le contrat unique.
+    // `pipeline` garde ses 7 clés (contrat historique du mobile), mais les
+    // valeurs sont le portefeuille actionnable par étape — plus le stock brut
+    // « non archivé » qui incluait DNC et fiches sans téléphone.
+    const metrics = await getContactMetrics(req.user!);
+    const stages = [...CONTACT_STAGES];
 
     const byStage: Record<string, number> = Object.fromEntries(stages.map(s => [s, 0]));
-    for (const row of rows) {
-      const key = (row.stage as string) || 'identifie';
-      if (key in byStage) byStage[key] = row.n;
+    for (const stage of stages) {
+      byStage[stage] = metrics.byStage[stage]?.portfolio ?? 0;
     }
 
     const funnel = stages.map((stage, index) => {
@@ -184,6 +483,10 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
       funnel,
       closed,
       winRate: closed > 0 ? Math.round((won / closed) * 100) : null,
+      // Champs additifs : le front peut afficher le portefeuille et les
+      // exclusions sans recalculer un total à partir des barres.
+      metrics,
+      totals: metrics.totals,
     });
   } catch (error) {
     console.error('Dashboard pipeline error:', error);

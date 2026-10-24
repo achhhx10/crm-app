@@ -1,4 +1,5 @@
-import { integer, pgTable, real, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, index, integer, jsonb, pgTable, real, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { users } from './users';
 
 /**
@@ -13,6 +14,8 @@ export const contacts = pgTable('contacts', {
   email: text('email'),
   activity: text('activity'),
   city: text('city'),
+  /** Pays du prospect : CH, FR ou DE (P01). */
+  country: text('country').default('CH').notNull(),
   googleRating: real('google_rating'),
   googleReviews: integer('google_reviews'),
   hasSite: text('has_site').default('non'),
@@ -52,6 +55,29 @@ export const contacts = pgTable('contacts', {
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+/**
+ * Référentiel des villes (D14).
+ *
+ * `contacts.city` reste le texte affiché et stocké, mais il est TOUJOURS
+ * normalisé avant écriture : espaces compactés, puis résolution d'alias via
+ * cette table. Le couple `alias_key` (clé insensible à la casse, aux accents
+ * et à la ponctuation) → `canonical` permet de fusionner « Neuchatel »,
+ * « NEUCHÂTEL » et « Neuchâtel » sans imposer une règle de couverture : la
+ * couverture géographique reste une décision humaine.
+ *
+ * Aucune règle automatique d'affectation ne lit cette table. Elle ne sert
+ * qu'à l'orthographe et aux filtres.
+ */
+export const cityAliases = pgTable('city_aliases', {
+  aliasKey: text('alias_key').primaryKey(),
+  alias: text('alias').notNull(),
+  canonical: text('canonical').notNull(),
+  createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+  canonical: index('idx_city_aliases_canonical').on(table.canonical),
+}));
 
 /**
  * Historique d'assignation d'un prospect (F0.3).
@@ -102,3 +128,71 @@ export const referrals = pgTable('referrals', {
   status: text('status').default('contacte'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+/**
+ * PRÉFÉRENCES D'AFFICHAGE D'UN PROSPECT, PAR UTILISATEUR (Lot 3).
+ *
+ * « Masquer » un prospect est une préférence de VUE, pas une propriété de la
+ * donnée : la table porte donc le couple (utilisateur, prospect), jamais le
+ * prospect seul. Masquer un prospect pour moi ne le masque ni pour l'admin ni
+ * pour mes pairs, et ne change AUCUN chiffre (métriques, KPI, pipeline,
+ * portefeuille).
+ *
+ * UNE LIGNE PAR COUPLE : la contrainte unique (user_id, contact_id) rend le
+ * masquage idempotent — masquer deux fois le même prospect met à jour la
+ * ligne au lieu d'en créer une seconde.
+ *
+ * `hiddenAt` est TOUJOURS renseigné : l'audit doit pouvoir dire QUAND le
+ * prospect a été masqué, pas seulement par qui.
+ */
+export const contactPreferences = pgTable(
+  'contact_preferences',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    contactId: integer('contact_id')
+      .notNull()
+      .references(() => contacts.id, { onDelete: 'cascade' }),
+    hiddenAt: timestamp('hidden_at').defaultNow().notNull(),
+  },
+  (table) => ({
+    userContact: uniqueIndex('contact_preferences_user_contact_uq').on(table.userId, table.contactId),
+    contact: index('idx_contact_preferences_contact').on(table.contactId),
+  }),
+);
+
+/**
+ * VUES ENREGISTRÉES DE L'ÉCRAN PROSPECTS, PAR UTILISATEUR (Lot 3).
+ *
+ * Une vue est un jeu de filtres nommé (« à appeler aujourd'hui », « premium
+ * Lausanne »). Elle vit côté serveur : elle survit au navigateur, au poste et
+ * au téléphone, et elle n'est jamais partagée entre reps.
+ *
+ * `filters` est un JSONB : la forme des filtres évolue sans DDL. L'index
+ * partiel `oneDefault` garantit AU PLUS une vue par défaut par utilisateur.
+ */
+export const contactSavedViews = pgTable(
+  'contact_saved_views',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    filters: jsonb('filters').$type<Record<string, string>>().notNull().default({}),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => ({
+    userName: uniqueIndex('contact_saved_views_user_name_uq').on(table.userId, table.name),
+    user: index('idx_contact_saved_views_user').on(table.userId),
+    // Même index partiel que la migration : sans lui, `db:generate` verrait un
+    // index présent en base mais absent du schéma et proposerait de le DROP.
+    oneDefault: uniqueIndex('idx_contact_saved_views_one_default')
+      .on(table.userId)
+      .where(sql`is_default = TRUE`),
+  }),
+);

@@ -40,7 +40,54 @@ vi.mock('../../server/db/index.js', () => {
 });
 
 const PASSWORD = 'coaching-routes-password';
-const PERIOD = 'from=2026-10-01&to=2026-10-20';
+
+/* ------------------------------------------------------------------ *
+ * Période et dates de fixture — ancrées sur « aujourd'hui ».
+ *
+ * POURQUOI CE N'EST PLUS UNE DATE FIGÉE
+ *
+ * La liste des revues (`GET /api/coaching/reviews`) filtre sur la DATE DE
+ * CRÉATION de la revue (`cr.created_at::date`), et le résumé d'un agent
+ * (`GET /api/coaching/summary`) fait de même ; le résumé d'un admin, lui,
+ * filtre sur la date de l'APPEL. Une revue est créée PENDANT le test : sa
+ * date de création est donc « aujourd'hui ».
+ *
+ * La suite utilisait une période figée `from=2026-10-01&to=2026-10-20`. Elle
+ * fonctionnait tant que le jour de l'exécution était ≤ 2026-10-20 ; à partir du
+ * 21 octobre 2026, les revues créées par le test tombaient HORS de la période
+ * et six assertions échouaient (liste vide, `publishedCount` à 0) — un échec de
+ * FIXTURE, pas une régression du service.
+ *
+ * La période est donc une fenêtre glissante de 30 jours qui contient à la fois
+ * « aujourd'hui » (date de création des revues) et les appels de fixture
+ * (toujours dans la fenêtre, donc toujours listés). Les assertions, elles, ne
+ * sont pas relâchées : elles comptent exactement les mêmes éléments.
+ * ------------------------------------------------------------------ */
+
+/** Aujourd'hui à 00:00, heure locale (le serveur raisonne en jours civils locaux). */
+function todayAtMidnight(): Date {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+}
+
+/** Une date décalée de `days` jours par rapport à aujourd'hui, à l'heure locale. */
+function daysAgoAt(days: number, hours: number, minutes = 0): Date {
+  const base = todayAtMidnight();
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() - days, hours, minutes);
+}
+
+/** Format `YYYY-MM-DD` en heure locale (même convention que `toLocalISODate`). */
+function localISODate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Fenêtre de la période demandée : 30 derniers jours, aujourd'hui inclus. */
+const PERIOD_FROM = localISODate(daysAgoAt(30, 0));
+const PERIOD_TO = localISODate(todayAtMidnight());
+const PERIOD = `from=${PERIOD_FROM}&to=${PERIOD_TO}`;
 
 let app: any;
 let pg: PGlite;
@@ -145,7 +192,7 @@ beforeAll(async () => {
   earlyCallId = await insertCall({
     contactId: contact,
     userId: agentId,
-    date: new Date(2026, 9, 10, 9, 0),
+    date: daysAgoAt(11, 9, 0),
     result: 'rdv_obtenu',
     duration: 120,
     notes: 'Note privée de l’agent évalué',
@@ -154,7 +201,7 @@ beforeAll(async () => {
   secondCallId = await insertCall({
     contactId: contact,
     userId: agentId,
-    date: new Date(2026, 9, 12, 15, 30),
+    date: daysAgoAt(9, 15, 30),
     result: 'interesse',
     duration: 60,
     notes: 'Deuxième note',
@@ -162,7 +209,7 @@ beforeAll(async () => {
   otherAgentCallId = await insertCall({
     contactId: otherContact,
     userId: otherAgentId,
-    date: new Date(2026, 9, 14, 11, 0),
+    date: daysAgoAt(7, 11, 0),
     result: 'pas_decroche',
     duration: null,
     notes: 'Note du pair — ne doit jamais fuir',
@@ -171,7 +218,7 @@ beforeAll(async () => {
   oldCallId = await insertCall({
     contactId: contact,
     userId: agentId,
-    date: new Date(2026, 7, 1, 9, 0),
+    date: daysAgoAt(60, 9, 0),
     result: 'messagerie',
     duration: 10,
     notes: 'Appel ancien',
@@ -194,7 +241,7 @@ describe('Coaching — appels récents (admin)', () => {
     const res = await auth(request(app).get(`/api/coaching/calls?${PERIOD}`));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
 
-    expect(res.body.period).toEqual({ from: '2026-10-01', to: '2026-10-20' });
+    expect(res.body.period).toEqual({ from: PERIOD_FROM, to: PERIOD_TO });
     expect(res.body.calls).toHaveLength(3);
 
     // Tri date desc : 14, 12, 10 octobre.

@@ -32,6 +32,7 @@ import {
   type ContactFilters,
 } from '../services/queue.js';
 import { authMiddleware, requireAdmin, requireRole, type AuthRequest } from '../middleware/auth.js';
+import { trainingGateMiddleware, checkTrainingGate } from '../middleware/trainingGate.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
 import { db } from '../db/index.js';
@@ -133,6 +134,9 @@ const updateCampaignSchema = createCampaignSchema.partial();
 function sendClaim(req: AuthRequest, res: Response, result: ClaimResult): void {
   if (result.ok) {
     res.json({
+      // ADDITIF : `queue` = item de campagne réel, `portfolio` = prospect
+      // assigné servi hors campagne (item/campagne/claim synthétiques id 0).
+      source: result.source,
       item: result.item,
       contact: projectContact(result.contact as unknown as Record<string, unknown>, req.user),
       campaign: result.campaign,
@@ -170,28 +174,240 @@ function sendItemFailure(res: Response, reason: string | undefined): void {
 // ---------------------------------------------------------------------------
 
 /**
- * `GET /api/queue/next?campaignId=` — tire la prochaine fiche.
+ * `GET /api/queue/next?campaignId=&contactId=` — tire la prochaine fiche.
  *
- * 200 : fiche prise (item + contact + campaign + claim).
+ * 200 : fiche prise (source + item + contact + campaign + claim).
  * 204 : rien à prendre (`X-Queue-Reason` : no_items | manual | quota_*).
- * 403 : compte désactivé.
+ * 403 : compte désactivé, OU agent sans certification N1 (voir `trainingGate`).
+ *
+ * `contactId` est le deep link `/phoning?contact=<id>` : le service renvoie le
+ * claim actif sur CE prospect s'il existe, sinon tente de le claim, sinon le
+ * sert depuis le portefeuille de l'agent. Un id inaccessible répond 204
+ * (`no_items`) — jamais une erreur qui confirmerait son existence.
  *
  * ATOMIQUE : deux appels concurrents ne peuvent pas renvoyer le même item.
+ *
+ * GATE DE FORMATION : le contrôle de certification est posé AVANT `claimNext`,
+ * donc un agent non certifié ne crée aucun claim, ne réserve aucune fiche et
+ * ne déplace aucun ownership. Le refus est un 403 structuré
+ * (`training_required`), pas une erreur serveur.
  */
 router.get(
   '/next',
   requireRole('agent'),
+  trainingGateMiddleware(),
   handle(async (req, res) => {
     const campaignId = req.query.campaignId === undefined ? null : parseId(req.query.campaignId);
     if (req.query.campaignId !== undefined && campaignId === null) {
       throw new QueueError(400, 'invalid_campaign', 'campaignId invalide');
     }
+    const contactId = req.query.contactId === undefined ? null : parseId(req.query.contactId);
+    if (req.query.contactId !== undefined && contactId === null) {
+      throw new QueueError(400, 'invalid_contact', 'contactId invalide');
+    }
     const ttl = req.query.ttlSeconds === undefined ? undefined : Number(req.query.ttlSeconds);
     const result = await claimNext(req.user!.userId, {
       campaignId,
+      contactId,
       ttlSeconds: Number.isFinite(ttl) ? ttl : undefined,
     });
     sendClaim(req, res, result);
+  }),
+);
+
+/**
+ * `GET /api/queue/preview` — APERÇU EN LECTURE SEULE DE LA FILE.
+ *
+ * POURQUOI CETTE ROUTE EXISTE : un agent en formation doit VOIR ce qui
+ * l'attend — la file lui fait comprendre l'enjeu de la certification — sans
+ * pouvoir le prendre. Le cockpit appelle donc cette route quand le gate
+ * refuse `/next`, et affiche « ce qui vous attend » en lecture seule.
+ *
+ * AUCUNE ÉCRITURE : la requête est un `SELECT` pur, jamais un `UPDATE`, jamais
+ * un `INSERT`, jamais un verrou. Aucun claim n'est créé, aucune fiche n'est
+ * réservée, aucun ownership ne bouge, le compteur `attempts` ne change pas.
+ * Un agent bloqué qui rafraîchit cette route cent fois ne modifie rien — et
+ * les tests le vérifient ligne par ligne.
+ *
+ * LA SÉLECTION EST LA MÊME QUE `/next`, SANS LA PRISE EN CHARGE : mêmes
+ * prédicats d'éligibilité (campagne active, contact non archivé/DNC/fusionné,
+ * affectation, équipe, absence de claim actif), même ordre de priorité
+ * (affectation prioritaire, priorité de campagne, `priority_score` en
+ * stratégie `scoring`, position, échéance, id). Ce qui diffère, c'est le
+ * verrou : `/next` verrouille la ligne (`FOR UPDATE SKIP LOCKED`) et la mute ;
+ * l'aperçu la lit et la rend.
+ *
+ * LE PORTEFEUILLE EST FILTRÉ COMME `/next` LUI-MÊME : un prospect attribué à
+ * l'agent mais actuellement pris en charge par UN PAIR est exclu de
+ * l'aperçu, exactement comme `claimPortfolioLead` l'exclut de la prise en
+ * charge. Un aperçu qui montrerait une fiche impossible à prendre serait un
+ * mensonge — et un agent en formation ne peut pas vérifier le mensonge, il
+ * n'a pas le droit de tirer la file.
+ *
+ * L'aperçu est accessible à l'agent qu'il soit certifié ou non : c'est un
+ * droit de LECTURE sur son propre périmètre, pas une récompense.
+ *
+ * LES CHAMPS SONT PROJETÉS COMME PARTOUT AILLEURS : l'aperçu passe par
+ * `projectContact` (liste blanche agent). Un aperçu n'est pas une voie de
+ * contournement de la politique de champs.
+ *
+ * LES QUOTAS NE SONT PAS ÉVALUÉS ICI, ET C'EST VOLONTAIRE : l'aperçu montre
+ * le CONTENU DE LA FILE, pas une promesse de prise en charge. Un agent
+ * certifié dont le quota est atteint peut voir des fiches qu'il ne prendra
+ * pas — la file est la même pour tout le monde, seule la prise en charge est
+ * bornée.
+ */
+router.get(
+  '/preview',
+  requireRole('agent'),
+  handle(async (req, res) => {
+    const userId = req.user!.userId;
+    const limit = Math.min(Math.max(Number(req.query.limit ?? 20) || 20, 1), 100);
+    // Équipe principale de l'agent : elle est lue dans la session
+    // (`authMiddleware`), jamais dans la requête — un agent ne doit pas
+    // pouvoir élargir son périmètre de file.
+    const teamId = req.user!.teamId ?? null;
+
+    // L'état de formation accompagne l'aperçu : le cockpit peut ainsi afficher
+    // le bandeau « Formation requise » même s'il n'a pas (ou plus) la réponse
+    // 403 du gate. On passe par la MÊME décision que les routes gardées :
+    // aperçu et refus ne peuvent pas se contredire (mode V2 ou repli legacy).
+    const decision = await checkTrainingGate(userId, req.user!.role);
+    const gate = decision.payload;
+
+    const queueRows = (await db.execute(sql`
+      SELECT qi.id, qi.campaign_id, qi.contact_id, qi.attempts, qi.last_outcome,
+             c.name AS campaign_name,
+             ct.business_name, ct.city, ct.phone, ct.activity
+        FROM queue_items qi
+        JOIN campaigns c ON c.id = qi.campaign_id
+        JOIN contacts ct ON ct.id = qi.contact_id
+        LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+       WHERE qi.status = 'pending'
+         AND c.status = 'active'
+         AND (c.start_at IS NULL OR c.start_at <= NOW())
+         AND (c.end_at IS NULL OR c.end_at >= NOW())
+         AND COALESCE(ct.dnc, 0) = 0
+         AND ct.archived_at IS NULL
+         AND ct.merged_into IS NULL
+         AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId} OR qi.assigned_to = ${userId})
+         AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
+         AND (c.team_id IS NULL
+              OR (${teamId}::int IS NOT NULL AND c.team_id = ${teamId}::int)
+              OR EXISTS (
+                   SELECT 1 FROM team_members tm
+                    WHERE tm.user_id = ${userId} AND tm.team_id = c.team_id
+                 ))
+         AND (COALESCE(ar.strategy, 'round_robin') <> 'manual' OR qi.assigned_to = ${userId})
+         AND NOT EXISTS (
+               SELECT 1 FROM queue_claims qc
+                WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+             )
+       ORDER BY
+         CASE WHEN qi.assigned_to = ${userId} THEN 0 ELSE 1 END,
+         c.priority DESC,
+         CASE WHEN COALESCE(ar.strategy, 'round_robin') = 'scoring'
+              THEN qi.priority_score ELSE 0 END DESC,
+         qi.position ASC,
+         qi.due_at ASC NULLS LAST,
+         qi.id ASC
+       LIMIT ${limit}
+    `)) as { rows?: unknown } | null;
+
+    const queueList = Array.isArray(queueRows?.rows)
+      ? (queueRows!.rows as Array<Record<string, unknown>>)
+      : [];
+
+    const portfolioRows = (await db.execute(sql`
+      SELECT ct.id, ct.business_name, ct.city, ct.phone, ct.activity
+        FROM contacts ct
+       WHERE ct.assigned_to = ${userId}
+         AND COALESCE(ct.dnc, 0) = 0
+         AND ct.archived_at IS NULL
+         AND ct.merged_into IS NULL
+         AND COALESCE(ct.stage, 'identifie') NOT IN ('signe', 'perdu')
+         AND NOT EXISTS (
+               SELECT 1
+                 FROM queue_items qi
+                 JOIN campaigns cp ON cp.id = qi.campaign_id
+                WHERE qi.contact_id = ct.id
+                  AND cp.status <> 'closed'
+             )
+         AND NOT EXISTS (
+               SELECT 1
+                 FROM calls cl
+                WHERE cl.contact_id = ct.id
+                  AND cl.user_id = ${userId}
+                  AND cl.date >= date_trunc('day', NOW())
+             )
+         AND NOT EXISTS (
+               SELECT 1
+                 FROM queue_claims qc
+                 JOIN queue_items qi2 ON qi2.id = qc.queue_item_id
+                WHERE qi2.contact_id = ct.id
+                  AND qc.released_at IS NULL
+                  AND qc.expires_at > NOW()
+                  AND qc.user_id IS DISTINCT FROM ${userId}
+             )
+       ORDER BY ct.updated_at DESC, ct.id DESC
+       LIMIT ${limit}
+    `)) as { rows?: unknown } | null;
+
+    const portfolioList = Array.isArray(portfolioRows?.rows)
+      ? (portfolioRows!.rows as Array<Record<string, unknown>>)
+      : [];
+
+    res.json({
+      readOnly: true,
+      certified: decision.certified,
+      level: gate?.level ?? 'N1',
+      missing: gate?.missing ?? { modules: [], quizzes: [], roleplays: 0 },
+      resumeUrl: gate?.resumeUrl ?? '/training',
+      blockReason: gate?.blockReason ?? null,
+      details: gate?.details ?? [],
+      barriers: gate?.barriers ?? [],
+      programKey: gate?.programKey ?? null,
+      locale: gate?.locale ?? null,
+      counts: { queue: queueList.length, portfolio: portfolioList.length },
+      queue: queueList.map((row) => ({
+        item: {
+          id: Number(row.id),
+          campaignId: Number(row.campaign_id),
+          contactId: Number(row.contact_id),
+          attempts: Number(row.attempts ?? 0),
+          lastOutcome: (row.last_outcome as string | null) ?? null,
+        },
+        // MÊME PROJECTION QUE LES AUTRES RÉPONSES AGENT : l'aperçu ne doit
+        // pas devenir une voie de contournement de la politique de champs.
+        // `projectContact` ne garde que la liste blanche agent.
+        contact: projectContact(
+          {
+            id: Number(row.contact_id),
+            businessName: (row.business_name as string | null) ?? null,
+            city: (row.city as string | null) ?? null,
+            phone: (row.phone as string | null) ?? null,
+            activity: (row.activity as string | null) ?? null,
+          },
+          req.user,
+        ),
+        campaign: {
+          id: Number(row.campaign_id),
+          name: (row.campaign_name as string | null) ?? '',
+        },
+      })),
+      portfolio: portfolioList.map((row) =>
+        projectContact(
+          {
+            id: Number(row.id),
+            businessName: (row.business_name as string | null) ?? null,
+            city: (row.city as string | null) ?? null,
+            phone: (row.phone as string | null) ?? null,
+            activity: (row.activity as string | null) ?? null,
+          },
+          req.user,
+        ),
+      ),
+    });
   }),
 );
 
@@ -199,6 +415,9 @@ router.get(
 router.post(
   '/:id/claim',
   requireRole('agent'),
+  // Le contact de la fiche est résolu AVANT le claim : la barrière « prospect
+  // éligible » (DNC, archivage, périmètre, cooldown) refuse sans écrire.
+  trainingGateMiddleware({ queueItemParam: 'id' }),
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
@@ -498,7 +717,10 @@ router.post(
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
     const limit = req.body?.limit === undefined ? undefined : Number(req.body.limit);
-    const result = await distributeCampaign(id, { limit: Number.isFinite(limit) ? limit : undefined });
+    const result = await distributeCampaign(id, {
+      limit: Number.isFinite(limit) ? limit : undefined,
+      actorId: req.user!.userId,
+    });
     res.json(result);
   }),
 );

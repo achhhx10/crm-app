@@ -1,10 +1,10 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
-  scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL, SHARED_QUEUE_TERM,
+  scopeSuffix, SHARED_QUEUE_FILTER_VALUE,
   PLAFOND_AFFECTATION,
-  type BulkAssignPreview, type FiltreSite, type TeamUser,
+  type BulkAssignPreview, type ContactMetrics, type ContactSavedView, type FiltreSite, type TeamUser,
 } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -15,14 +15,16 @@ import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/u
 import { Badge } from '../components/ui/badge';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
 import { PortfolioEmptyNotice } from '../components/contacts/portfolio-empty-notice';
+import { ProspectDrawer, ProspectNameButton, type ProspectDrawerTab } from '../components/contacts/ProspectDrawer';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
   MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert, Hash,
+  Bookmark, Save, Trash2, Upload,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
-import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, opportunityScore, opportunityMeta, cn } from '../lib/utils';
+import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, cn } from '../lib/utils';
 import { StageBadge, DncBadge } from '../components/ui/status-badges';
 import type { Contact } from '../types';
 
@@ -37,21 +39,23 @@ const PRESETS: { id: string; label: string; icon: React.ElementType; hint: strin
 
 // Sum of defaultColWidths: keeps `fixed` layout from crushing columns when the
 // viewport is narrower than the table.
-const TABLE_MIN_WIDTH = 1540;
+//
+// Lot 3 — la table est VOLONTAIREMENT courte : nom, téléphone, ville, étape,
+// dernier appel, prochaine action, actions. Tout le reste (note, site,
+// opportunité, activité…) vit dans le panneau latéral, pas dans la ligne.
+const TABLE_MIN_WIDTH = 1190;
 
 const defaultColWidths: Record<string, number> = {
-  checkbox: 40,
-  businessName: 220,
-  contactName: 150,
+  businessName: 260,
   phone: 140,
-  activity: 150,
   city: 120,
-  rating: 80,
-  opportunity: 110,
-  stage: 130,
-  site: 84,
-  lastCall: 200,
-  actions: 72,
+  stage: 120,
+  // Admin uniquement : le propriétaire du prospect. Un agent n'a pas besoin
+  // de cette colonne — il ne voit que SON portefeuille.
+  assignedTo: 150,
+  lastCall: 160,
+  nextStep: 210,
+  actions: 64,
 };
 
 function useColumnWidths() {
@@ -196,10 +200,10 @@ function RowActionsMenu({
       </Button>
       {open && (
         <div className="absolute right-0 top-8 z-20 w-52 rounded-md border bg-card py-1 shadow-lg">
-          {item('Voir le prospect', <Eye className="h-4 w-4" />, onView)}
+          {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, onView)}
           {item('Modifier le prospect', <Edit className="h-4 w-4" />, onEdit)}
           {item(
-            isHidden ? 'Afficher le prospect' : 'Masquer le prospect',
+            isHidden ? 'Rétablir le prospect' : 'Masquer le prospect',
             isHidden ? <Eye className="h-4 w-4 text-success" /> : <EyeOff className="h-4 w-4" />,
             onHide,
           )}
@@ -481,7 +485,7 @@ function bulkAssignErrorMessage(err: unknown): string {
       case 400:
         return serverMessage
           ? `Villes refusées par le serveur : ${serverMessage}`
-          : 'Une ou plusieurs villes sont inconnues de la base. Refermez le sélecteur et escolha à nouveau.';
+          : 'Une ou plusieurs villes sont inconnues de la base. Refermez le sélecteur et choisissez à nouveau.';
       case 403:
         return 'Vos droits ne permettent pas cette affectation en masse (désactivation insuffisante).';
       case 409:
@@ -1182,6 +1186,7 @@ export function ContactsPage() {
   const minRating = urlStr('minRating', '');
   const hasSiteFilter = urlStr('hasSite', 'all');
   const cityFilter = urlStr('city', 'all');
+  const countryFilter = urlStr('country', 'all');
   const languageFilter = urlStr('language', 'all');
   const reachFilter = urlStr('reach', defaultReach) as 'all' | 'true' | 'false';
   const hasReviewsFilter = urlStr('hasReviews', 'all');
@@ -1190,6 +1195,10 @@ export function ContactsPage() {
   const dncFilterUrl = urlStr('dnc', 'exclude');
   const calledFilter = urlStr('called', 'all');
   const archivedFilter = urlStr('archived', 'exclude');
+  // Lot 3 — la vue par défaut est « à appeler aujourd'hui », et « masqués »
+  // est une vue à part qui ignore ce filtre pour permettre de tout rétablir.
+  const hiddenView = searchParams.get('hidden') === 'only';
+  const dueTodayFilter = hiddenView ? 'all' : urlStr('dueToday', 'today');
   // `?assignedTo=` vit dans l'URL : un lien copié, un signet ou une session
   // vieille peut le laisser à `unassigned` pour un rep qui n'a plus le droit de
   // le choisir. On le neutralise ICI, avant qu'il n'atteigne la requête — sinon
@@ -1207,19 +1216,26 @@ export function ContactsPage() {
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingContact, setEditingContact] = useState<Contact | null>(null);
-  const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
+  // Panneau latéral « Vue prospect » (Lot 3) : ouvert par le NOM de la ligne.
+  const [drawerContact, setDrawerContact] = useState<Contact | null>(null);
+  const [drawerTab, setDrawerTab] = useState<ProspectDrawerTab>('overview');
+  const [drawerRefresh, setDrawerRefresh] = useState(0);
   const [archiveTarget, setArchiveTarget] = useState<number | null>(null);
   const [confirmBulkArchive, setConfirmBulkArchive] = useState(false);
   const sortField = urlStr('sortBy', 'opportunity');
   const sortDir = urlStr('sortDir', 'desc') as 'asc' | 'desc';
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [hiddenIds, setHiddenIds] = useState<Set<number>>(() => {
-    try {
-      const saved = localStorage.getItem('crm_hidden_contacts');
-      return saved ? new Set(JSON.parse(saved)) : new Set();
-    } catch { return new Set(); }
-  });
-  const [showHidden, setShowHidden] = useState(false);
+  // Masquage : préférence SERVEUR par utilisateur (Lot 3), plus jamais le
+  // localStorage. `hiddenIds` ne sert qu'à savoir quel libellé afficher
+  // (« Masquer » / « Rétablir ») ; l'exclusion réelle est faite par l'API.
+  const [hiddenIds, setHiddenIds] = useState<Set<number>>(new Set());
+  const [hiddenCount, setHiddenCount] = useState(0);
+  const [savedViews, setSavedViews] = useState<ContactSavedView[]>([]);
+  const [viewsPanelOpen, setViewsPanelOpen] = useState(false);
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [saveViewName, setSaveViewName] = useState('');
+  const [saveViewDefault, setSaveViewDefault] = useState(false);
+  const [savingView, setSavingView] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [bulkStage, setBulkStage] = useState('');
   const dncFilter = dncFilterUrl;
@@ -1229,9 +1245,9 @@ export function ContactsPage() {
   // Effectifs par ville, alimentés par les aperçus : le sélecteur de villes
   // affiche le nombre quand il est connu et refuse une ville vide.
   const [cityCounts, setCityCounts] = useState<Record<string, number>>({});
-  // Taille du portefeuille SANS AUCUN filtre, sondée uniquement quand la liste
-  // affichée est vide. `null` = pas encore sondé.
-  const [portfolioSize, setPortfolioSize] = useState<number | null>(null);
+  // Contrat de métriques unique : le chiffre « portefeuille » vient du serveur.
+  // Plus de sonde `?limit=1` qui recalculait le même total avec d'autres règles.
+  const [metrics, setMetrics] = useState<ContactMetrics | null>(null);
   const { widths, save: saveWidths } = useColumnWidths();
 
   // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
@@ -1240,6 +1256,19 @@ export function ContactsPage() {
   // qui s'en sépare. Le filtre vit dans `assignableReps()` — pas ici.
   const activeTeam = useMemo(() => assignableReps(team), [team]);
   const disabledTeamCount = team.length - activeTeam.length;
+
+  /**
+   * Nom d'agent pour la colonne « Agent assigné ».
+   *
+   * La liste des prospects ne renvoie que `assignedTo` (id). Le roster `team`
+   * est déjà chargé pour les filtres et l'affectation : on le réutilise au
+   * lieu d'ajouter un appel réseau par ligne. Un compte supprimé ou hors
+   * roster reste lisible (« Compte #id »), jamais un id brut.
+   */
+  const teamNameById = useMemo(
+    () => new Map(team.map((member) => [member.id, repLabel(member)])),
+    [team],
+  );
 
   const handlePreviewParVille = useCallback((parVille: BulkAssignPreview['parVille']) => {
     if (!parVille?.length) return;
@@ -1250,9 +1279,31 @@ export function ContactsPage() {
     });
   }, []);
 
+  const loadHiddenPreferences = useCallback(async () => {
+    try {
+      const res = await api.contacts.hidden();
+      setHiddenIds(new Set(res.contactIds ?? []));
+      setHiddenCount(Number(res.total ?? 0));
+    } catch {
+      // Une préférence illisible ne doit pas vider la liste : on laisse
+      // simplement l'état précédent.
+    }
+  }, []);
+
+  const loadSavedViews = useCallback(async (): Promise<ContactSavedView[]> => {
+    try {
+      const res = await api.contacts.savedViews();
+      const views = res.views ?? [];
+      setSavedViews(views);
+      return views;
+    } catch {
+      return [];
+    }
+  }, []);
+
   useEffect(() => {
     loadContacts();
-  }, [page, stageFilter, activityFilter, minRating, hasSiteFilter, cityFilter, reachFilter, hasReviewsFilter, minReviews, languageFilter, dncFilter, calledFilter, archivedFilter, assigneeFilter, sortField, sortDir]);
+  }, [page, stageFilter, activityFilter, minRating, hasSiteFilter, cityFilter, countryFilter, reachFilter, hasReviewsFilter, minReviews, languageFilter, dncFilter, calledFilter, archivedFilter, assigneeFilter, sortField, sortDir, dueTodayFilter, hiddenView]);
 
   // Le paramètre neutralisé plus haut est aussi retiré de la barre d'adresse :
   // le laisser affiché laisserait croire qu'un filtre de portefeuille est actif
@@ -1263,33 +1314,6 @@ export function ContactsPage() {
     if (isAdmin || !searchParams.has('assignedTo')) return;
     patch({ assignedTo: null });
   }, [isAdmin, searchParams, patch]);
-
-  /**
-   * Sonde du portefeuille — UNIQUEMENT quand la liste rendue est vide.
-   *
-   * C'est ce qui permet de distinguer deux situations que l'écran confondrait
-   * sinon : « ce rep n'a encore rien reçu » et « ses filtres ne rendent rien ».
-   * La première se règle auprès de l'administrateur, la seconde en retirant un
-   * filtre — proposer la mauvaise consigne envoie le rep travailler sur le
-   * mauvais problème.
-   *
-   * Elle ne part que sur une liste vide et n'est pas relancée tant que la
-   * réponse n'a pas été consommée : un appel par épisode de vide, pas un appel
-   * par rendu.
-   */
-  useEffect(() => {
-    if (loading) return;
-    if (contacts.length > 0) {
-      if (portfolioSize !== null) setPortfolioSize(null);
-      return;
-    }
-    if (portfolioSize !== null) return;
-    let cancelled = false;
-    api.contacts.portfolioSize()
-      .then(r => { if (!cancelled) setPortfolioSize(Number(r.total) || 0); })
-      .catch(() => { if (!cancelled) setPortfolioSize(null); });
-    return () => { cancelled = true; };
-  }, [loading, contacts.length, portfolioSize]);
 
   useEffect(() => {
     api.contacts.activities().then(setActivities).catch(() => {});
@@ -1307,9 +1331,22 @@ export function ContactsPage() {
     api.contacts.cities().then(setCities).catch(() => {});
   }, []);
 
+  // Préférences et vues vivent AU SERVEUR (Lot 3). Le localStorage ne porte
+  // plus le masquage : il ne survivrait ni au poste ni au téléphone.
   useEffect(() => {
-    localStorage.setItem('crm_hidden_contacts', JSON.stringify([...hiddenIds]));
-  }, [hiddenIds]);
+    void loadHiddenPreferences();
+    void loadSavedViews().then((views) => {
+      const defaultView = views.find((view) => view.isDefault);
+      // Une vue par défaut ne s'applique QUE sur une URL vierge : un lien
+      // partagé ou un retour arrière doit garder ses propres filtres.
+      if (defaultView && searchParams.toString() === '') {
+        setSearchParams(new URLSearchParams(defaultView.filters), { replace: true });
+      }
+    });
+    // Volontairement au montage uniquement : rejouer à chaque rendu écraserait
+    // les filtres que l'utilisateur vient de choisir.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadContacts = async () => {
     setLoading(true);
@@ -1320,11 +1357,16 @@ export function ContactsPage() {
       if (minRating) params.minRating = minRating;
       if (hasSiteFilter !== 'all') params.hasSite = hasSiteFilter;
       if (cityFilter !== 'all') params.city = cityFilter;
+    if (countryFilter !== 'all') params.country = countryFilter;
+      if (countryFilter !== 'all') params.country = countryFilter;
       if (languageFilter !== 'all') params.language = languageFilter;
       params.dnc = dncFilter;
       params.archived = archivedFilter;
-      params.archived = archivedFilter;
-    if (calledFilter === 'never') params.excludeCalled = 'true';
+      // « À appeler aujourd'hui » est le défaut de l'écran ; la vue
+      // « masqués » le neutralise pour montrer TOUS les prospects masqués.
+      if (dueTodayFilter === 'today') params.dueToday = 'true';
+      if (hiddenView) params.hidden = 'only';
+      if (calledFilter === 'never') params.excludeCalled = 'true';
       else if (calledFilter === 'already') params.called = 'only';
       if (assigneeFilter !== 'all') params.assignedTo = assigneeFilter;
       if (reachFilter !== 'all') params.reach = reachFilter;
@@ -1333,9 +1375,15 @@ export function ContactsPage() {
       if (search) params.search = search;
       params.sortBy = sortField;
       params.sortDir = sortDir;
-      const result = await api.contacts.list(params);
+      // Les deux requêtes partent ensemble : la liste filtrée et le contrat de
+      // métriques. Une erreur du contrat ne doit pas vider la liste.
+      const [result, contract] = await Promise.all([
+        api.contacts.list(params),
+        api.metrics.contacts().catch(() => null),
+      ]);
       setContacts(result.contacts);
       setTotal(result.total);
+      if (contract) setMetrics(contract);
     } catch (err) {
       console.error(err);
     } finally {
@@ -1354,7 +1402,7 @@ export function ContactsPage() {
       ? {
           preset: null, page: null,
           hasSite: null, reach: defaultReach === 'all' ? null : defaultReach,
-          minRating: null, city: null, hasReviews: null, minReviews: null,
+          minRating: null, city: null, country: null, hasReviews: null, minReviews: null,
           stage: null, activity: null, language: null,
         }
       : {
@@ -1362,6 +1410,7 @@ export function ContactsPage() {
           hasSite: p?.filters.hasSite || null,
           minRating: p?.filters.minRating || null,
           city: p?.filters.city || null,
+          country: null,
           hasReviews: p?.filters.hasReviews || null,
           minReviews: p?.filters.minReviews || null,
           reach: p?.filters.reach || null,
@@ -1393,20 +1442,49 @@ export function ContactsPage() {
   };
 
   const toggleSelectAll = () => {
-    const visible = getVisibleContacts();
-    if (selectedIds.size === visible.length) {
+    if (selectedIds.size === contacts.length) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(visible.map(c => c.id)));
+      setSelectedIds(new Set(contacts.map(c => c.id)));
     }
   };
 
-  const toggleHide = (id: number) => {
-    setHiddenIds(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
+  /**
+   * Masque / rétablit un prospect POUR MOI, côté serveur.
+   *
+   * Aucun chiffre ne bouge : la route n'écrit que `contact_preferences` et
+   * `audit_log`. La liste est simplement rechargée pour refléter la nouvelle
+   * vue ; les métriques restent le contrat `GET /api/metrics/contacts`.
+   */
+  const toggleHiddenPreference = async (contact: Contact, currentlyHidden: boolean) => {
+    try {
+      if (currentlyHidden) await api.contacts.unhide(contact.id);
+      else await api.contacts.hide(contact.id);
+      await loadHiddenPreferences();
+      if (drawerContact?.id === contact.id) setDrawerRefresh((value) => value + 1);
+      await loadContacts();
+      toast(
+        currentlyHidden
+          ? `« ${contact.businessName} » est de nouveau visible.`
+          : `« ${contact.businessName} » est masqué pour vous. Aucun chiffre ne change.`,
+        'success',
+      );
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Impossible de modifier la préférence de masquage',
+        'error',
+      );
+    }
+  };
+
+  const handleHideFromRow = (contact: Contact) => {
+    const currentlyHidden = hiddenView || hiddenIds.has(contact.id);
+    void toggleHiddenPreference(contact, currentlyHidden);
+  };
+
+  const openDrawer = (contact: Contact, tab: ProspectDrawerTab = 'overview') => {
+    setDrawerContact(contact);
+    setDrawerTab(tab);
   };
 
   const handleBulkStage = async () => {
@@ -1464,6 +1542,7 @@ export function ContactsPage() {
     if (minRating) params.minRating = minRating;
     if (hasSiteFilter !== 'all') params.hasSite = hasSiteFilter;
     if (cityFilter !== 'all') params.city = cityFilter;
+    if (countryFilter !== 'all') params.country = countryFilter;
     if (languageFilter !== 'all') params.language = languageFilter;
     params.dnc = dncFilter;
     params.archived = archivedFilter;
@@ -1505,6 +1584,7 @@ export function ContactsPage() {
     const wasEditing = Boolean(editingContact);
     setShowForm(false);
     setEditingContact(null);
+    if (drawerContact) setDrawerRefresh((value) => value + 1);
     loadContacts();
     toast(wasEditing ? 'Prospect modifié' : 'Prospect ajouté', 'success');
   };
@@ -1540,21 +1620,105 @@ export function ContactsPage() {
     }
   };
 
-  const getVisibleContacts = () => {
-    return contacts.filter(c => showHidden || !hiddenIds.has(c.id));
-  };
-
-  const visibleContacts = getVisibleContacts();
+  // Le serveur a déjà retiré les prospects masqués de la requête par défaut :
+  // la liste reçue EST la vue. Aucun filtre local, donc aucun risque de
+  // contredire le compteur renvoyé par l'API.
+  const visibleContacts = contacts;
   const totalPages = Math.ceil(total / 100);
-  const hiddenCount = contacts.filter(c => hiddenIds.has(c.id)).length;
   const advancedCount = [
     calledFilter !== 'all',
     dncFilter !== 'exclude',
     activityFilter !== 'all',
     hasSiteFilter !== 'all',
     cityFilter !== 'all',
+    countryFilter !== 'all',
     hasReviewsFilter !== 'all' || minReviews !== '',
   ].filter(Boolean).length;
+
+  /* --- Vues enregistrées (serveur, par utilisateur) ------------------ */
+
+  const setDueTodayView = useCallback((value: string) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      next.delete('hidden');
+      if (value === 'today') next.delete('dueToday');
+      else next.set('dueToday', 'all');
+      next.delete('page');
+      next.delete('preset');
+      return next;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  const openHiddenView = () => {
+    // Vue « masqués » : on repart de zéro pour que TOUS les prospects masqués
+    // soient visibles, sans qu'un filtre oublié en cache la moitié.
+    setSearchParams(new URLSearchParams({ hidden: 'only' }), { replace: true });
+  };
+
+  const leaveHiddenView = () => {
+    setSearchParams(new URLSearchParams(), { replace: true });
+  };
+
+  const applySavedView = (view: ContactSavedView) => {
+    const next = new URLSearchParams(view.filters);
+    next.delete('page');
+    next.delete('hidden');
+    setSearchParams(next, { replace: true });
+    setViewsPanelOpen(false);
+  };
+
+  /** Filtres actuels, prêts à être stockés côté serveur. */
+  const currentFilters = (): Record<string, string> => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('page');
+    // Le masquage est une vue personnelle temporaire, pas un filtre de vue
+    // enregistrée : une vue « mes rendez-vous » ne doit pas masquer les autres.
+    next.delete('hidden');
+    return Object.fromEntries(next.entries());
+  };
+
+  const saveCurrentView = async () => {
+    const name = saveViewName.trim();
+    if (!name || savingView) return;
+    setSavingView(true);
+    try {
+      await api.contacts.createSavedView({
+        name,
+        filters: currentFilters(),
+        isDefault: saveViewDefault,
+      });
+      await loadSavedViews();
+      setSaveViewName('');
+      setSaveViewDefault(false);
+      setSaveViewOpen(false);
+      setViewsPanelOpen(false);
+      toast(`Vue « ${name} » enregistrée`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Impossible d’enregistrer la vue', 'error');
+    } finally {
+      setSavingView(false);
+    }
+  };
+
+  const makeViewDefault = async (view: ContactSavedView) => {
+    try {
+      await api.contacts.updateSavedView(view.id, { isDefault: !view.isDefault });
+      await loadSavedViews();
+      toast(view.isDefault ? 'Vue par défaut retirée' : `« ${view.name} » sera ouverte par défaut`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Impossible de modifier la vue', 'error');
+    }
+  };
+
+  const deleteSavedView = async (view: ContactSavedView) => {
+    try {
+      await api.contacts.deleteSavedView(view.id);
+      await loadSavedViews();
+      toast(`Vue « ${view.name} » supprimée`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Impossible de supprimer la vue', 'error');
+    }
+  };
 
   // Un filtre est-il réellement en train de restreindre la liste ? La question
   // décide entre deux messages très différents : « vous n'avez rien » (le
@@ -1564,36 +1728,37 @@ export function ContactsPage() {
   const hasActiveFilter = Boolean(
     search || activePreset
     || stageFilter !== 'all' || activityFilter !== 'all' || hasSiteFilter !== 'all'
-    || cityFilter !== 'all' || languageFilter !== 'all' || calledFilter !== 'all'
+    || cityFilter !== 'all' || countryFilter !== 'all' || languageFilter !== 'all' || calledFilter !== 'all'
     || archivedFilter !== 'exclude' || dncFilter !== 'exclude'
     || hasReviewsFilter !== 'all' || minRating !== '' || minReviews !== ''
     || reachFilter !== defaultReach
+    || dueTodayFilter === 'today' || hiddenView
     || (isAdmin && assigneeFilter !== 'all'),
   );
-
-  // Le portefeuille vide se juge sur `total`, PAS sur `visibleContacts` : un
-  // rep qui a 12 prospects mais qui en a masqué 3 n'a pas un portefeuille vide,
-  // il a une liste localement filtrée.
-  const portfolioIsEmpty = total === 0 && contacts.length === 0;
 
   /**
    * Deux vides, deux messages — et il faut les distinguer pour de vrai.
    *
-   * `portfolioSize` est la taille du portefeuille SANS filtre. Quand la liste
-   * rendue est vide :
+   * `metrics.totals.portfolio` est la taille du portefeuille canonique (actif,
+   * non DNC, téléphone présent), sans filtre d'écran. Quand la liste rendue est
+   * vide :
    * - `0`  → le rep n'a effectivement rien reçu. C'est un cas de départ normal,
    *          qui se règle auprès de l'administrateur, pas dans les filtres ;
    * - `> 0` → il a des prospects, ce sont les filtres qui les cachent. Proposer
    *          « retirez les filtres » a alors un sens.
    *
-   * Si la sonde n'a pas encore répondu (ou a échoué), on retombe sur la
-   * présence d'un filtre actif : c'est une approximation, mais elle ne peut pas
-   * annoncer « vous n'avez rien » à quelqu'un qui a quelque chose.
+   * Si le contrat n'a pas répondu (ou a échoué), on retombe sur la présence
+   * d'un filtre actif : c'est une approximation, mais elle ne peut pas annoncer
+   * « vous n'avez rien » à quelqu'un qui a quelque chose.
    */
+  const portfolioSize = metrics?.totals.portfolio ?? null;
   const emptyBecauseFiltered = portfolioSize === null ? hasActiveFilter : portfolioSize > 0;
 
   const resetAllFilters = useCallback(() => {
-    setSearchParams(new URLSearchParams(), { replace: true });
+    // « Retirer tous les filtres » doit réellement montrer le portefeuille.
+    // Revenir à une URL vide réactiverait le défaut « à appeler aujourd'hui »,
+    // donc le même vide — le bouton mentirait sur ce qu'il fait.
+    setSearchParams(new URLSearchParams({ dueToday: 'all' }), { replace: true });
   }, [setSearchParams]);
 
   if (loading && contacts.length === 0) {
@@ -1607,18 +1772,35 @@ export function ContactsPage() {
         <div>
           <h1 className="text-2xl font-bold">Prospects</h1>
           <p className="text-sm text-muted-foreground">
-            {total.toLocaleString('fr-CH')} prospect{total > 1 ? 's' : ''}
+            {/* Chiffre de référence = contrat de métriques, pas le total de la
+                page filtrée. Les deux sont affichés quand ils diffèrent, pour
+                qu'un filtre ne fasse jamais passer le portefeuille pour plus
+                petit qu'il n'est. */}
+            {(metrics?.totals.portfolio ?? total).toLocaleString('fr-CH')} prospect
+            {(metrics?.totals.portfolio ?? total) > 1 ? 's' : ''}
             {/* Le périmètre est écrit à côté du chiffre : sans lui, « 15
                 prospects » se lit comme les 15 premiers d'une liste de 28 000.
                 C'est exactement la promesse que l'écran ne peut plus tenir.
                 La formulation dépend du rôle et n'existe qu'ici, dans
                 `scopeSuffix`, pour que les deux écrans ne divergent pas. */}
             {scopeSuffix(isAdmin)}
+            {metrics && total !== metrics.totals.portfolio && (
+              <span> · {total.toLocaleString('fr-CH')} dans la vue filtrée</span>
+            )}
           </p>
         </div>
-        <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
-          <Plus className="h-4 w-4 mr-1" /> Ajouter
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <Button asChild variant="outline">
+              <Link to="/import">
+                <Upload className="h-4 w-4 mr-1" aria-hidden="true" /> Importer
+              </Link>
+            </Button>
+          )}
+          <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
+            <Plus className="h-4 w-4 mr-1" /> Ajouter
+          </Button>
+        </div>
       </div>
 
       {/* Smart views (presets) */}
@@ -1636,7 +1818,119 @@ export function ContactsPage() {
             <p.icon className="h-3.5 w-3.5 mr-1" /> {p.label}
           </Button>
         ))}
+
+        {/* Vues enregistrées : stockées côté serveur, donc identiques sur
+            chaque poste et chaque navigateur. */}
+        <div className="relative">
+          <Button
+            size="sm"
+            variant={viewsPanelOpen ? 'default' : 'outline'}
+            onClick={() => setViewsPanelOpen((open) => !open)}
+            aria-expanded={viewsPanelOpen}
+            aria-haspopup="dialog"
+          >
+            <Bookmark className="h-3.5 w-3.5 mr-1" />
+            Vues{savedViews.length > 0 ? ` (${savedViews.length})` : ''}
+          </Button>
+          {viewsPanelOpen && (
+            <div role="dialog" aria-label="Vues enregistrées" className="absolute left-0 top-9 z-20 w-80 rounded-md border bg-card p-2 shadow-lg">
+              {savedViews.length === 0 ? (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">Aucune vue enregistrée pour le moment.</p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {savedViews.map((view) => (
+                    <li key={view.id} className="flex items-center gap-1 rounded hover:bg-muted/50">
+                      <button
+                        type="button"
+                        onClick={() => applySavedView(view)}
+                        className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
+                        title={`Appliquer « ${view.name} »`}
+                      >
+                        {view.name}
+                        {view.isDefault && <Badge variant="secondary" className="ml-1.5">défaut</Badge>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void makeViewDefault(view)}
+                        aria-label={view.isDefault ? `Retirer « ${view.name} » comme vue par défaut` : `Définir « ${view.name} » comme vue par défaut`}
+                        title={view.isDefault ? 'Retirer la vue par défaut' : 'Ouvrir cette vue par défaut'}
+                        className={`rounded p-1.5 hover:bg-accent ${view.isDefault ? 'text-warning' : 'text-muted-foreground'}`}
+                      >
+                        <Star className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteSavedView(view)}
+                        aria-label={`Supprimer la vue « ${view.name} »`}
+                        title="Supprimer la vue"
+                        className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-2 border-t pt-2">
+                {saveViewOpen ? (
+                  <div className="space-y-2 px-1">
+                    <Input
+                      autoFocus
+                      value={saveViewName}
+                      onChange={(e) => setSaveViewName(e.target.value)}
+                      placeholder="Nom de la vue (ex. À rappeler demain)"
+                      maxLength={60}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void saveCurrentView(); }}
+                    />
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input type="checkbox" checked={saveViewDefault} onChange={(e) => setSaveViewDefault(e.target.checked)} />
+                      Ouvrir cette vue par défaut
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button type="button" size="sm" variant="ghost" onClick={() => setSaveViewOpen(false)}>Annuler</Button>
+                      <Button type="button" size="sm" onClick={() => void saveCurrentView()} disabled={!saveViewName.trim() || savingView}>
+                        <Save className="h-3.5 w-3.5 mr-1" /> {savingView ? 'Enregistrement…' : 'Enregistrer'}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => setSaveViewOpen(true)}
+                  >
+                    <Save className="h-3.5 w-3.5 mr-1" /> Enregistrer la vue actuelle
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {(hiddenCount > 0 || hiddenView) && (
+          <Button
+            size="sm"
+            variant={hiddenView ? 'default' : 'outline'}
+            onClick={hiddenView ? leaveHiddenView : openHiddenView}
+            title="Prospects masqués pour vous uniquement"
+          >
+            <EyeOff className="h-3.5 w-3.5 mr-1" />
+            {hiddenView ? 'Quitter les masqués' : `Masqués (${hiddenCount})`}
+          </Button>
+        )}
+
         <div className="flex-1" />
+        <Segmented
+          ariaLabel="À appeler aujourd'hui ou tout le portefeuille"
+          value={dueTodayFilter}
+          onChange={setDueTodayView}
+          options={[
+            { value: 'today', label: "Aujourd'hui", title: 'À appeler aujourd’hui' },
+            { value: 'all', label: 'Tous', title: 'Tout le portefeuille' },
+          ]}
+        />
         <Segmented
           ariaLabel="Joignabilité"
           value={reachFilter}
@@ -1676,9 +1970,9 @@ export function ContactsPage() {
             </Select>
             {isAdmin ? (
               <Select className="w-auto min-w-[10rem]" value={assigneeFilter} onChange={(e) => patch({ preset: null, assignedTo: e.target.value, page: null })}
-                aria-label="Filtrer par commercial">
-                <option value="all">Tous les commerciaux</option>
-                <option value={SHARED_QUEUE_FILTER_VALUE}>{SHARED_QUEUE_LABEL}</option>
+                aria-label="Filtrer par agent assigné">
+                <option value="all">Tous les agents</option>
+                <option value={SHARED_QUEUE_FILTER_VALUE}>Non assignés (file partagée)</option>
                 {/* Un rep désactivé garde son historique : il reste filtrable, mais
                     le mot « désactivé » est écrit — pas de brut dans l'interface.
                     `repLabel()` est la source unique de cette formulation. */}
@@ -1746,6 +2040,15 @@ export function ContactsPage() {
                   <option value="all">Toutes villes</option>
                   <option value="__empty__">Sans ville</option>
                   {cities.map(c => <option key={c} value={c}>{c}</option>)}
+                </Select>
+              </div>
+              <div>
+                <span className="mb-1 block text-xs font-medium text-muted-foreground">Pays</span>
+                <Select value={countryFilter} onChange={(e) => patch({ preset: null, country: e.target.value, page: null })}>
+                  <option value="all">Tous pays</option>
+                  <option value="CH">Suisse</option>
+                  <option value="FR">France</option>
+                  <option value="DE">Allemagne</option>
                 </Select>
               </div>
               <div>
@@ -1829,12 +2132,6 @@ export function ContactsPage() {
             <MapPin className="h-3 w-3 mr-1" /> Affecter par ville
           </Button>
         )}
-        {hiddenCount > 0 && (
-          <Button size="sm" variant="outline" onClick={() => setShowHidden(!showHidden)}>
-            {showHidden ? <EyeOff className="h-3 w-3 mr-1" /> : <Eye className="h-3 w-3 mr-1" />}
-            {showHidden ? 'Masquer' : `Afficher ${hiddenCount} masqué(s)`}
-          </Button>
-        )}
         <div className="flex-1" />
         {/* Export = outil de pilotage, réservé à l'admin. Masqué entièrement
             côté terrain (pas de bouton désactivé qui laisserait croire à un
@@ -1877,86 +2174,106 @@ export function ContactsPage() {
           >
             <thead>
               <tr className="border-b">
-                <th className="h-10 px-2 text-left" style={{ width: widths.checkbox }}>
-                  <input
-                    type="checkbox"
-                    checked={selectedIds.size === visibleContacts.length && visibleContacts.length > 0}
-                    onChange={toggleSelectAll}
-                    aria-label="Sélectionner tous les prospects"
-                    className="rounded"
-                  />
+                {/*
+                  La case de sélection vit DANS la colonne du nom : la table
+                  garde sept colonnes utiles au lieu d'en ajouter une huitième
+                  pour une case à cocher. En admin, une huitième colonne
+                  « Agent assigné » s'ajoute : c'est l'information qui manquait
+                  pour affecter un prospect sans ouvrir sa fiche.
+                */}
+                <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.businessName }}>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.size === visibleContacts.length && visibleContacts.length > 0}
+                      onChange={toggleSelectAll}
+                      aria-label="Sélectionner tous les prospects"
+                      className="rounded"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSort('businessName')}
+                      className="flex min-w-0 items-center gap-1 text-left"
+                    >
+                      <span className="truncate">Prospect</span>
+                      {sortField === 'businessName' ? (
+                        sortDir === 'asc' ? <ChevronUp className="h-3 w-3 flex-shrink-0" /> : <ChevronDown className="h-3 w-3 flex-shrink-0" />
+                      ) : (
+                        <ArrowUpDown className="h-3 w-3 flex-shrink-0 opacity-30" />
+                      )}
+                    </button>
+                  </div>
                 </th>
-                <ResizableTh label="Entreprise" field="businessName" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Contact" field="contactName" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Activité" field="activity" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Note" field="rating" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Opportunité" field="opportunity" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Stage" field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Site" field="hasSite" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label="Étape" field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                {isAdmin && (
+                  <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
+                    Agent assigné
+                  </th>
+                )}
                 <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
+                  Prochaine action
+                </th>
                 <th className="h-10 px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {visibleContacts.map((contact) => {
-                const isHidden = hiddenIds.has(contact.id);
-                const oppScore = opportunityScore(contact);
-                const oppMeta = opportunityMeta(oppScore);
+                const isHidden = hiddenView || hiddenIds.has(contact.id);
                 return (
-                  <tr key={contact.id} className={`border-b transition-colors hover:bg-muted/50 ${isHidden ? 'opacity-40' : ''}`}>
-                    <td className="px-2 py-2">
-                      <input
-                        type="checkbox"
-                        checked={selectedIds.has(contact.id)}
-                        onChange={() => toggleSelect(contact.id)}
-                        className="rounded"
-                      />
+                  <tr key={contact.id} className="border-b transition-colors hover:bg-muted/50">
+                    <td className="min-w-0 px-3 py-2" style={{ width: widths.businessName }}>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(contact.id)}
+                          onChange={() => toggleSelect(contact.id)}
+                          aria-label={`Sélectionner ${contact.businessName}`}
+                          className="flex-shrink-0 rounded"
+                        />
+                        <div className="min-w-0">
+                          <ProspectNameButton contact={contact} onOpen={(item) => openDrawer(item)} />
+                          {contact.contactName && (
+                            <p className="truncate text-xs text-muted-foreground">{contact.contactName}</p>
+                          )}
+                        </div>
+                        {contact.dnc === 1 && (
+                          <DncBadge reason={contact.dncReason} className="flex-shrink-0 align-middle" />
+                        )}
+                      </div>
                     </td>
-                    <td className="px-3 py-2 font-medium truncate" style={{ width: widths.businessName }}>
-                      <span className="truncate">{contact.businessName}</span>
-                      {contact.dnc === 1 && (
-                        <DncBadge reason={contact.dncReason} className="ml-1.5 align-middle" />
+                    <td className="px-3 py-2" style={{ width: widths.phone }}>
+                      {contact.phone ? (
+                        <a href={`tel:${contact.phone}`} className="text-primary hover:underline">
+                          {contact.phone}
+                        </a>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Aucun numéro</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 truncate" style={{ width: widths.contactName }}>{contact.contactName || '-'}</td>
-                    <td className="px-3 py-2 truncate" style={{ width: widths.phone }}>{contact.phone || '-'}</td>
-                    <td className="px-3 py-2 truncate text-muted-foreground" style={{ width: widths.activity }}>{contact.activity || '-'}</td>
-                    <td className="px-3 py-2 truncate" style={{ width: widths.city }}>{contact.city || '-'}</td>
-                    <td className="px-3 py-2" style={{ width: widths.rating }}>
-                      {contact.googleRating ? (
-                        <span className="flex items-center gap-1">
-                          <span className="text-yellow-500">★</span>
-                          {contact.googleRating}
-                          {contact.googleReviews && <span className="text-muted-foreground text-xs">({contact.googleReviews})</span>}
-                        </span>
-                      ) : '-'}
-                    </td>
-                    <td className="px-3 py-2" style={{ width: widths.opportunity }}>
-                      <Badge variant={oppMeta.variant} className="whitespace-nowrap" title={`Score opportunité ${oppScore}/6`}>{oppMeta.label}</Badge>
-                    </td>
+                    <td className="truncate px-3 py-2" style={{ width: widths.city }}>{contact.city || '-'}</td>
                     <td className="px-3 py-2" style={{ width: widths.stage }}>
                       <StageBadge stage={contact.stage} />
                     </td>
-                    <td className="px-3 py-2" style={{ width: widths.site }}>
-                      {contact.hasSite === 'pas_de_site' && (
-                        <span className="inline-flex text-destructive" title="Pas de site"><Globe className="h-4 w-4" /><span className="sr-only">Pas de site</span></span>
-                      )}
-                      {contact.hasSite === 'site_vetuste' && (
-                        <span className="inline-flex text-warning" title="Site vétuste (refonte)"><Globe className="h-4 w-4" /><span className="sr-only">Site vétuste</span></span>
-                      )}
-                      {contact.hasSite === 'site_fonctionnel' && (
-                        <span className="inline-flex text-success" title="Site fonctionnel"><Globe className="h-4 w-4" /><span className="sr-only">Site fonctionnel</span></span>
-                      )}
-                      {!contact.hasSite && '-'}
-                    </td>
+                    {isAdmin && (
+                      <td className="truncate px-3 py-2 text-xs" style={{ width: widths.assignedTo }}>
+                        {contact.assignedTo ? (
+                          <span title={teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}>
+                            {teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">Non assigné</span>
+                        )}
+                      </td>
+                    )}
                     <td className="px-3 py-2" style={{ width: widths.lastCall }}>
                       {contact.lastCallAt ? (
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs font-medium">{formatDate(contact.lastCallAt)}</span>
                           <span className="text-xs text-muted-foreground">
-                            {CALL_RESULTS[contact.lastCallResult || ''] || contact.lastCallResult || '-'}
+                            {CALL_RESULTS[contact.lastCallResult || ''] || contact.lastCallResult || 'Appelé'}
                             {contact.callCount ? ` · ${contact.callCount}×` : ''}
                           </span>
                         </div>
@@ -1964,14 +2281,30 @@ export function ContactsPage() {
                         <span className="text-xs text-muted-foreground">Jamais appelé</span>
                       )}
                     </td>
+                    <td className="px-3 py-2" style={{ width: widths.nextStep }}>
+                      {contact.nextStepAt || contact.nextStep ? (
+                        <div className="flex flex-col gap-0.5">
+                          {contact.nextStepAt && (
+                            <span className="text-xs font-medium">{formatDate(contact.nextStepAt)}</span>
+                          )}
+                          {contact.nextStep && (
+                            <span className="truncate text-xs text-muted-foreground" title={contact.nextStep}>
+                              {contact.nextStep}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">Aucune relance</span>
+                      )}
+                    </td>
                     <td className="px-2 py-2 text-right">
                       <RowActionsMenu
                         contact={contact}
                         isHidden={isHidden}
                         isAdmin={isAdmin}
-                        onView={() => setSelectedContact(contact)}
+                        onView={() => openDrawer(contact)}
                         onEdit={() => handleEdit(contact)}
-                        onHide={() => toggleHide(contact.id)}
+                        onHide={() => handleHideFromRow(contact)}
                         onArchive={() => handleArchive(contact.id)}
                         onRestore={() => handleRestore(contact.id)}
                       />
@@ -2025,31 +2358,24 @@ export function ContactsPage() {
         onSaved={handleSaved}
       />
 
-      {/* View Dialog */}
-      <Dialog open={!!selectedContact} onClose={() => setSelectedContact(null)}>
-        <DialogHeader><DialogTitle>{selectedContact?.businessName}</DialogTitle></DialogHeader>
-        {selectedContact && (
-          <div className="space-y-3 mt-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
-              <div><span className="text-muted-foreground">Contact:</span> {selectedContact.contactName || '-'}</div>
-              <div><span className="text-muted-foreground">Téléphone:</span> {selectedContact.phone || '-'}</div>
-              <div><span className="text-muted-foreground">Email:</span> {selectedContact.email || '-'}</div>
-              <div><span className="text-muted-foreground">Activité:</span> {selectedContact.activity || '-'}</div>
-              <div><span className="text-muted-foreground">Ville:</span> {selectedContact.city || '-'}</div>
-              <div><span className="text-muted-foreground">Note:</span> {selectedContact.googleRating ? `★ ${selectedContact.googleRating} (${selectedContact.googleReviews} avis)` : '-'}</div>
-              <div><span className="text-muted-foreground">Source:</span> {selectedContact.source || '-'}</div>
-              <div><span className="text-muted-foreground">Site:</span> {selectedContact.siteUrl ? <a href={selectedContact.siteUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">{selectedContact.siteUrl}</a> : '-'}</div>
-              <div>
-                <span className="text-muted-foreground">Stage:</span>{' '}
-                <StageBadge stage={selectedContact.stage} />
-              </div>
-            </div>
-            {selectedContact.notes && (
-              <div className="p-3 rounded-lg bg-muted text-sm"><span className="text-muted-foreground">Notes:</span> {selectedContact.notes}</div>
-            )}
-          </div>
-        )}
-      </Dialog>
+      {/* Panneau latéral « Vue prospect » (Lot 3) : ouvert par le nom de la ligne. */}
+      <ProspectDrawer
+        open={!!drawerContact}
+        contact={drawerContact}
+        isAdmin={isAdmin}
+        initialTab={drawerTab}
+        refreshToken={drawerRefresh}
+        onClose={() => setDrawerContact(null)}
+        onEdit={(contact) => {
+          setDrawerContact(contact);
+          handleEdit(contact);
+        }}
+        onToggleHidden={(contact, hidden) => toggleHiddenPreference(contact, hidden)}
+        onArchive={(contact) => {
+          setDrawerContact(null);
+          handleArchive(contact.id);
+        }}
+      />
 
       <ConfirmDialog
         open={archiveTarget !== null}

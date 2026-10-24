@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, BellRing, CheckCircle2, RefreshCw, Radio, Users, TrendingUp,
-  MessageCircleQuestion, Megaphone, ChevronDown, ChevronRight,
+  MessageCircleQuestion, Megaphone, ChevronDown, ChevronRight, Eye,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -11,8 +11,18 @@ import { Select } from '../components/ui/select';
 import { Input } from '../components/ui/input';
 import { TeamLiveTable, TeamLiveTotals } from '../components/supervision/TeamLiveTable';
 import { BriefReceiptList } from '../components/collab/BriefBanner';
+import { BriefCardView } from '../components/collab/BriefCard';
+import {
+  buildBriefCard,
+  hasBriefSectionContent,
+  normalizeBriefSections,
+  type BriefSectionKey,
+} from '../../server/services/briefCards';
 import { useLiveEvents } from '../hooks/useLiveEvents';
-import { api, isRepActive, type AlertRow, type BriefReceipts, type BriefRow, type Team, type TeamUser } from '../lib/api';
+import {
+  api, isRepActive,
+  type AlertRow, type BriefPriority, type BriefReceipts, type BriefRow, type Team, type TeamUser,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
 
 /**
@@ -33,6 +43,32 @@ const KIND_FILTERS: Array<{ value: string; label: string }> = [
 
 const timeFmt = new Intl.DateTimeFormat('fr-CH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+/**
+ * Les cinq rubriques du formulaire, dans l'ordre de la carte agent.
+ * `buildBriefCard` est la MÊME projection que celle consommée par
+ * « Aujourd'hui » : l'aperçu ne peut pas diverger du rendu final.
+ */
+const BRIEF_FORM_SECTIONS: Array<{
+  key: BriefSectionKey;
+  label: string;
+  placeholder: string;
+  multiline: boolean;
+}> = [
+  { key: 'objective', label: 'Objectif', placeholder: 'But de la journée / de la semaine', multiline: true },
+  { key: 'action', label: 'Quoi faire', placeholder: 'La consigne concrète, étape par étape', multiline: true },
+  { key: 'timing', label: 'Quand', placeholder: 'Ex. avant 11 h, chaque jour', multiline: false },
+  { key: 'audience', label: 'Qui', placeholder: 'Ex. équipe terrain, secteur DE', multiline: false },
+  { key: 'expected', label: 'Action attendue', placeholder: 'Ex. confirmer la lecture et appliquer', multiline: false },
+];
+
+const EMPTY_BRIEF_SECTIONS: Record<BriefSectionKey, string> = {
+  objective: '',
+  action: '',
+  timing: '',
+  audience: '',
+  expected: '',
+};
+
 export function AdminLivePage() {
   const { isAdmin } = useAuth();
   const navigate = useNavigate();
@@ -46,7 +82,11 @@ export function AdminLivePage() {
   const [replyFor, setReplyFor] = useState<number | null>(null);
   const [replyText, setReplyText] = useState('');
   const [briefTitle, setBriefTitle] = useState('');
-  const [briefBody, setBriefBody] = useState('');
+  const [briefSections, setBriefSections] = useState<Record<BriefSectionKey, string>>({ ...EMPTY_BRIEF_SECTIONS });
+  const [briefNote, setBriefNote] = useState('');
+  const [briefPriority, setBriefPriority] = useState<BriefPriority>('normal');
+  /** Valeur d'un `<input type="datetime-local">` (heure locale, sans fuseau). */
+  const [briefExpiresAt, setBriefExpiresAt] = useState('');
   const [briefMode, setBriefMode] = useState<'all' | 'teams' | 'users'>('all');
   const [teams, setTeams] = useState<Team[]>([]);
   const [agents, setAgents] = useState<TeamUser[]>([]);
@@ -143,24 +183,75 @@ export function AdminLivePage() {
       ? selectedUserIds.length
       : agents.length;
 
+  /** Rubriques normalisées : trimées, vides → null. */
+  const normalizedSections = useMemo(
+    () => normalizeBriefSections({ ...briefSections, note: briefNote }),
+    [briefSections, briefNote],
+  );
+
+  const expiresAtIso = useMemo(() => {
+    if (!briefExpiresAt) return null;
+    const date = new Date(briefExpiresAt);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }, [briefExpiresAt]);
+
+  const hasPreviewContent = Boolean(
+    briefTitle.trim() || briefNote.trim() || hasBriefSectionContent(normalizedSections),
+  );
+
+  /**
+   * APERÇU LIVE — construit par le même `buildBriefCard` que le serveur.
+   *
+   * L'admin voit donc exactement les rubriques, la priorité, l'expiration et
+   * la note que le commercial lira, avant de publier.
+   */
+  const previewCard = useMemo(() => buildBriefCard({
+    id: 0,
+    title: briefTitle.trim() || 'Titre du brief',
+    body: null,
+    sections: normalizedSections,
+    priority: briefPriority,
+    expiresAt: expiresAtIso,
+    publishedAt: new Date().toISOString(),
+    publishedBy: 'Aperçu admin',
+    acked: false,
+    ackedAt: null,
+    targetCount: Math.max(targetCount, 1),
+  }), [briefTitle, normalizedSections, briefPriority, expiresAtIso, targetCount]);
+
   const publishBrief = async () => {
-    if (!briefTitle.trim()) return;
+    if (!briefTitle.trim()) {
+      setBriefError('Le titre du brief est requis.');
+      return;
+    }
     if (briefMode !== 'all' && targetCount === 0) {
       setBriefError(briefMode === 'teams' ? 'Sélectionnez au moins une équipe.' : 'Sélectionnez au moins un agent.');
+      return;
+    }
+    if (!hasBriefSectionContent(normalizedSections)) {
+      setBriefError('Renseignez au moins une rubrique : objectif, quoi faire, quand, qui ou action attendue.');
       return;
     }
     setBriefError(null);
     try {
       await api.publishBrief({
         title: briefTitle.trim(),
-        body: briefBody.trim() || null,
+        // Briefs 2.0 : le formulaire est STRUCTURÉ. `body` n'est plus envoyé ;
+        // le serveur dérive un corps lisible depuis les rubriques pour les
+        // consommateurs historiques.
+        sections: normalizedSections,
+        priority: briefPriority,
+        expiresAt: expiresAtIso,
         // Un seul mode à la fois ; le serveur combine malgré tout userIds et
         // teamIds en union (contrat Briefs 2.0).
         ...(briefMode === 'teams' ? { teamIds: selectedTeamIds } : {}),
         ...(briefMode === 'users' ? { userIds: selectedUserIds } : {}),
       });
       setBriefTitle('');
-      setBriefBody('');
+      setBriefSections({ ...EMPTY_BRIEF_SECTIONS });
+      setBriefNote('');
+      setBriefPriority('normal');
+      setBriefExpiresAt('');
       await loadBriefs();
     } catch (error: any) {
       setBriefError(error?.message || 'Publication impossible.');
@@ -297,10 +388,10 @@ export function AdminLivePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Poste de commandement</h1>
+          <h1 className="text-2xl font-bold">Supervision</h1>
           <p className="text-sm text-muted-foreground">
             {members.length} commercial{members.length > 1 ? 's' : ''} · {totals.calls} appel{totals.calls > 1 ? 's' : ''} aujourd'hui ·{' '}
-            {totals.rdv} RDV · {totals.revenue.toLocaleString('fr-CH')} CHF signés ce mois
+            {totals.rdv} RDV · {totals.revenue.toLocaleString('fr-CH')} EUR signés ce mois
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -463,13 +554,75 @@ export function AdminLivePage() {
           <CardContent className="space-y-4">
             <div className="space-y-2">
               <Input placeholder="Titre du brief" value={briefTitle} onChange={(e) => setBriefTitle(e.target.value)} aria-label="Titre du brief" />
-              <textarea
-                className="min-h-[70px] w-full rounded-md border border-input bg-background p-2 text-sm"
-                placeholder="Instruction à l'équipe (ex. Semaine pro DE : script allemand en priorité)"
-                value={briefBody}
-                onChange={(e) => setBriefBody(e.target.value)}
-                aria-label="Corps du brief"
-              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label htmlFor="brief-priority" className="text-xs font-medium text-muted-foreground">Priorité</label>
+                  <Select
+                    id="brief-priority"
+                    className="w-full"
+                    value={briefPriority}
+                    onChange={(e) => setBriefPriority(e.target.value as BriefPriority)}
+                  >
+                    <option value="normal">Normale</option>
+                    <option value="important">Importante</option>
+                    <option value="urgent">Urgente</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="brief-expiry" className="text-xs font-medium text-muted-foreground">Expiration</label>
+                  <Input
+                    id="brief-expiry"
+                    type="datetime-local"
+                    value={briefExpiresAt}
+                    onChange={(e) => setBriefExpiresAt(e.target.value)}
+                    aria-label="Date d'expiration du brief"
+                  />
+                </div>
+              </div>
+
+              {/* Les cinq rubriques : le brief est une fiche, pas un pavé. */}
+              <fieldset className="space-y-2 rounded-md border border-border p-2">
+                <legend className="px-1 text-xs font-medium text-muted-foreground">Rubriques du brief</legend>
+                {BRIEF_FORM_SECTIONS.map((section) => (
+                  <div key={section.key} className="space-y-0.5">
+                    <label htmlFor={`brief-section-${section.key}`} className="text-xs font-medium text-muted-foreground">
+                      {section.label}
+                    </label>
+                    {section.multiline ? (
+                      <textarea
+                        id={`brief-section-${section.key}`}
+                        className="min-h-[52px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                        placeholder={section.placeholder}
+                        value={briefSections[section.key]}
+                        onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
+                        aria-label={section.label}
+                      />
+                    ) : (
+                      <Input
+                        id={`brief-section-${section.key}`}
+                        placeholder={section.placeholder}
+                        value={briefSections[section.key]}
+                        onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
+                        aria-label={section.label}
+                      />
+                    )}
+                  </div>
+                ))}
+                <div className="space-y-0.5">
+                  <label htmlFor="brief-note" className="text-xs font-medium text-muted-foreground">
+                    Note complémentaire (optionnelle)
+                  </label>
+                  <textarea
+                    id="brief-note"
+                    className="min-h-[44px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                    placeholder="Précision libre, affichée à part sur la carte"
+                    value={briefNote}
+                    onChange={(e) => setBriefNote(e.target.value)}
+                    aria-label="Note complémentaire"
+                  />
+                </div>
+              </fieldset>
 
               {/* Ciblage Briefs 2.0 : toute l'équipe, des équipes, ou des agents. */}
               <div className="space-y-1.5">
@@ -487,7 +640,7 @@ export function AdminLivePage() {
                 >
                   <option value="all">Toute l&apos;équipe</option>
                   <option value="teams">Équipes</option>
-                  <option value="agents">Agents</option>
+                  <option value="users">Agents</option>
                 </Select>
 
                 {briefMode === 'teams' && (
@@ -557,6 +710,14 @@ export function AdminLivePage() {
               >
                 Publier le brief
               </Button>
+
+              {/* Aperçu live : MÊME projection et MÊME composant que l'agent. */}
+              {hasPreviewContent && (
+                <div className="space-y-1.5 border-t border-border pt-3" data-testid="brief-live-preview">
+                  <p className="text-xs font-medium text-muted-foreground">Aperçu — ce que le commercial lira</p>
+                  <BriefCardView brief={previewCard} preview />
+                </div>
+              )}
             </div>
 
             {/* Briefs 2.0 — accusés de lecture des derniers briefs. */}
@@ -572,7 +733,12 @@ export function AdminLivePage() {
                       <li key={brief.id} className="py-2">
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="truncate text-sm font-medium">{brief.title}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate text-sm font-medium">{brief.title}</p>
+                              {brief.priority === 'urgent' && <Badge variant="destructive">Urgent</Badge>}
+                              {brief.priority === 'important' && <Badge variant="default">Important</Badge>}
+                              {brief.expired && <Badge variant="outline">Expiré</Badge>}
+                            </div>
                             <p className="text-xs text-muted-foreground">
                               {brief.ackedBy}/{brief.targetCount} ont lu
                               {brief.targetCount > brief.ackedBy ? ` · ${brief.targetCount - brief.ackedBy} en attente` : ''}
@@ -634,7 +800,22 @@ export function AdminLivePage() {
           <TeamLiveTotals members={members} />
         </CardHeader>
         <CardContent className="p-0">
-          <TeamLiveTable members={members} />
+          <TeamLiveTable
+            members={members}
+            renderAction={(member) => (
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  to={`/admin/agents/${member.userId}`}
+                  title={`Voir ${member.name} en lecture seule`}
+                  aria-label={`Voir ${member.name} en lecture seule`}
+                  className="whitespace-nowrap"
+                >
+                  <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Vue agent
+                </Link>
+              </Button>
+            )}
+          />
         </CardContent>
       </Card>
 

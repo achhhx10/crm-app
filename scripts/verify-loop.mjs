@@ -13,12 +13,24 @@
  *   7. digest : aperçu HTML non vide, envoi mis en outbox (idempotent par jour) ;
  *   8. le rep ne peut ni répondre, ni clôturer, ni publier de brief, ni envoyer
  *      le digest (403 partout).
- *   Nettoyage : prospects archivés, rep temporaire supprimé (asserté).
+ *   Nettoyage : brief de test + acquittements + notifications liées supprimés
+ *   par identifiant (titre et corps vérifiés), notifications de la demande
+ *   supprimées, prospect archivé, rep temporaire supprimé (asserté). Le
+ *   nettoyage est dans un `finally` : il tourne même si une assertion échoue.
+ *
+ * La suppression du brief passe par Postgres, pas par l'API (il n'existe pas de
+ * route de suppression). `DATABASE_URL` doit donc pointer vers la base LOCALE du
+ * serveur vérifié ; le script ne lit jamais `.env` et refuse tout hôte non local
+ * (voir scripts/lib/test-briefs.mjs). Sans base locale, la gate échoue
+ * explicitement au lieu de laisser le brief revenir dans « Ma journée ».
  *
  * Usage :
- *   CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api node scripts/verify-loop.mjs
+ *   DATABASE_URL=postgresql://postgres:postgres@localhost:5433/crm \
+ *     CRM_EMAIL=... CRM_PASSWORD=... API_URL=http://localhost:3001/api \
+ *     node scripts/verify-loop.mjs
  */
 import { purgerComptesDeTest } from './lib/test-users.mjs';
+import { purgerBriefsDeTestParIds, purgerNotificationsDeRequeteParIds } from './lib/test-briefs.mjs';
 
 const API = (process.env.API_URL || 'http://localhost:3001/api').replace(/\/$/, '');
 const ADMIN = { email: process.env.CRM_EMAIL || 'admin@crm.com', password: process.env.CRM_PASSWORD || 'admin123' };
@@ -117,6 +129,12 @@ async function main() {
   const stamp = Date.now();
   const contactName = `Vérif boucle ${stamp}`;
   let contactId = null;
+  // Artefacts identifiables créés par CE run. Le nettoyage du finally ne cible
+  // que ces identifiants : jamais « tous les briefs de test », jamais un brief
+  // réel qui ressemblerait au motif.
+  let requestId = null;
+  let briefId = null;
+  let briefCreated = false;
 
   try {
     // flux ouverts AVANT l'action : on prouve la latence
@@ -137,7 +155,7 @@ async function main() {
       contactId, reasonCode: 'recherche_technique', message: 'Quel hébergeur性价比 ? Besoin d’un avis.',
     });
     ok('rep ouvre une demande', opened.status === 201, `requestId=${opened.json?.id}`);
-    const requestId = opened.json?.id;
+    requestId = opened.json?.id ?? null;
 
     // 2. file admin + notification admin en temps réel
     const adminQueue = await req(adminToken, 'GET', '/requests?status=open');
@@ -168,16 +186,26 @@ async function main() {
     ok('admin clôture la demande', closed.status === 200 && closed.json?.status === 'closed');
 
     // 6. brief → rep acquitte
-    const brief = await req(adminToken, 'POST', '/briefs', { title: `Semaine pro DE ${stamp}`, body: 'Script allemand en priorité.' });
-    ok('admin publie un brief', brief.status === 201, `briefId=${brief.json?.id}`);
+    //
+    // Ciblage nominatif : le brief de test ne doit pas notifier les vrais
+    // agents. Le rep (réel ou temporaire) est le seul destinataire, ce qui
+    // réduit la surface du nettoyage aux notifications de CE brief.
+    const brief = await req(adminToken, 'POST', '/briefs', {
+      title: `Semaine pro DE ${stamp}`,
+      body: 'Script allemand en priorité.',
+      ...(repId ? { userIds: [repId] } : {}),
+    });
+    briefId = brief.json?.id ?? null;
+    briefCreated = brief.status === 201;
+    ok('admin publie un brief', briefCreated && Number.isInteger(briefId), `briefId=${briefId}`);
     const briefsForRep = await req(repToken, 'GET', '/briefs');
-    const pending = (briefsForRep.json?.briefs || []).find((b) => b.id === brief.json?.id);
+    const pending = (briefsForRep.json?.briefs || []).find((b) => b.id === briefId);
     ok('rep voit le brief (non acquitté)', !!pending && !pending.acked);
-    const ack = await req(repToken, 'POST', `/briefs/${brief.json?.id}/ack`);
+    const ack = await req(repToken, 'POST', `/briefs/${briefId}/ack`);
     ok('rep acquitte le brief', ack.status === 200 && ack.json?.acked === true);
     const afterAck = await req(repToken, 'GET', '/briefs');
     ok('brief acquitté = plus en attente',
-      (afterAck.json?.briefs || []).find((b) => b.id === brief.json?.id)?.acked === true);
+      (afterAck.json?.briefs || []).find((b) => b.id === briefId)?.acked === true);
 
     // 7. digest : aperçu + envoi (outbox, idempotent par jour)
     const preview = await req(adminToken, 'POST', '/admin/digest/preview');
@@ -207,8 +235,28 @@ async function main() {
 
     adminStream.close();
     repStream.close();
-    void repId;
   } finally {
+    // Artefacts d'abord : le brief et ses notifications sont supprimés par
+    // identifiant exact, avec vérification titre + corps. Ce bloc tourne même
+    // si une assertion du scénario a échoué ou si une requête a levé.
+    try {
+      const purgeBrief = briefCreated && !briefId
+        ? {
+          ok: false,
+          detail: 'brief annoncé créé sans identifiant retourné — lancer node scripts/cleanup-test-data.mjs --yes',
+        }
+        : await purgerBriefsDeTestParIds(briefId ? [briefId] : []);
+      if (!purgeBrief.ok) console.warn(`  ! ${purgeBrief.detail}`);
+      ok('brief de test supprimé (brief + acquittements + notifications)', purgeBrief.ok, purgeBrief.detail);
+
+      const purgeDemande = await purgerNotificationsDeRequeteParIds(requestId ? [requestId] : []);
+      if (!purgeDemande.ok) console.warn(`  ! ${purgeDemande.detail}`);
+      ok('notifications de la demande de test supprimées', purgeDemande.ok, purgeDemande.detail);
+    } catch (error) {
+      console.warn(`  ! nettoyage des artefacts de test : ${error.message}`);
+      ok('artefacts de test nettoyés', false, error.message);
+    }
+
     if (contactId) await req(adminToken, 'POST', `/contacts/${contactId}/archive`);
     if (tempRepId) {
       // La route DELETE ne SUPPRIME plus : elle DÉSACTIVE (décision de

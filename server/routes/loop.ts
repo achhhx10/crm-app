@@ -17,11 +17,13 @@ import {
   BriefForbiddenError,
   BriefNotFoundError,
   BriefTargetError,
+  BriefValidationError,
   briefReceipts,
   listBriefsForUser,
   publishBrief,
   unreadBriefCount,
 } from '../services/briefs.js';
+import { BRIEF_PRIORITIES } from '../services/briefCards.js';
 
 /**
  * Boucle de communication (cahier des charges §5, P3) :
@@ -189,9 +191,40 @@ router.post('/requests/:id/close', authMiddleware, requireRole('admin'), async (
 
 // ---------- Briefs admin → rep(s) ----------
 
+/** Une rubrique : texte libre, trimmé et borné ; vide = non renseignée. */
+const briefSectionText = z.string().max(2000).optional().nullable();
+
+const briefSectionsSchema = z.object({
+  objective: briefSectionText,
+  action: briefSectionText,
+  timing: briefSectionText,
+  audience: briefSectionText,
+  expected: briefSectionText,
+  /** Note complémentaire optionnelle, rendue À PART des cinq rubriques. */
+  note: briefSectionText,
+});
+
 const briefSchema = z.object({
   title: z.string().min(1, 'Titre requis').max(120),
+  /** Texte libre historique — utilisé seulement si `sections` est absent. */
   body: z.string().max(2000).optional().nullable(),
+  /**
+   * Rubriques structurées (Briefs 2.0). Les cinq clés sont acceptées vides,
+   * mais le service exige qu'au moins une soit renseignée : c'est une règle
+   * métier (400), pas un simple typage.
+   */
+  sections: briefSectionsSchema.optional().nullable(),
+  priority: z.enum(BRIEF_PRIORITIES).optional(),
+  expiresAt: z
+    .string()
+    .trim()
+    .max(64)
+    .optional()
+    .nullable()
+    .refine(
+      (value) => value === null || value === undefined || value === '' || !Number.isNaN(Date.parse(value)),
+      "Date d'expiration invalide",
+    ),
   /**
    * Ciblage (Briefs 2.0) :
    *  - `userIds` : destinataires nominatifs ;
@@ -206,9 +239,19 @@ const briefSchema = z.object({
 
 router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const { title, body, userIds, teamIds } = req.body as {
+    const { title, body, sections, priority, expiresAt, userIds, teamIds } = req.body as {
       title: string;
       body?: string | null;
+      sections?: {
+        objective?: string | null;
+        action?: string | null;
+        timing?: string | null;
+        audience?: string | null;
+        expected?: string | null;
+        note?: string | null;
+      } | null;
+      priority?: 'normal' | 'important' | 'urgent';
+      expiresAt?: string | null;
       userIds?: number[] | null;
       teamIds?: number[] | null;
     };
@@ -216,6 +259,9 @@ router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchem
     const { brief, targets } = await publishBrief({
       title,
       body: body || null,
+      sections: sections ?? null,
+      priority: priority ?? null,
+      expiresAt: expiresAt ?? null,
       userIds,
       teamIds,
       createdBy: req.user!.userId,
@@ -229,7 +275,7 @@ router.post('/briefs', authMiddleware, requireRole('admin'), validate(briefSchem
     });
     res.status(201).json(brief);
   } catch (error) {
-    if (error instanceof BriefTargetError) {
+    if (error instanceof BriefTargetError || error instanceof BriefValidationError) {
       res.status(400).json({ error: error.message });
       return;
     }

@@ -20,3 +20,7 @@ export * from './scripts';
 export * from './qa';
 export * from './chat';
 export * from './imports';
+export * from './training';
+export * from './candidates';
+export * from './modules';
+export * from './production';

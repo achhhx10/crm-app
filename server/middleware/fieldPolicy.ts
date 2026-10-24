@@ -29,6 +29,13 @@ import { isAdminUser, type PolicyUser } from './policy.js';
  * sont enrichis par les routes de liste/détail à partir des appels DU MÊME
  * AGENT (jamais de ceux d'un pair). Ils sont présents ici pour que le
  * consommateur reçoive toujours la même forme, à `null` près.
+ *
+ * `nextStep` est le TEXTE de la prochaine action décidée par l'agent lors de
+ * son dernier appel (« Relancer mardi », « Envoyer le devis »). C'est ce que
+ * l'écran Prospects affiche dans la colonne « prochaine action » : sans le
+ * texte, la colonne ne peut montrer qu'une date, et le rep doit ouvrir la
+ * fiche pour savoir ce qu'il a promis. Comme `nextStepAt`, il vient des
+ * appels de l'AGENT lui-même, jamais de ceux d'un pair.
  */
 export const AGENT_CONTACT_FIELDS = [
   'id',
@@ -36,6 +43,7 @@ export const AGENT_CONTACT_FIELDS = [
   'phone',
   'email',
   'city',
+  'country',
   'activity',
   'googleRating',
   'googleReviews',
@@ -45,6 +53,7 @@ export const AGENT_CONTACT_FIELDS = [
   'assignedTo',
   'lastCallAt',
   'nextStepAt',
+  'nextStep',
   'dnc',
 ] as const;
 

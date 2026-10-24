@@ -308,4 +308,23 @@ describe('P2 admin live — rendu du tableau (api.teamsLive mocké)', () => {
     expect(html).toContain('data-testid="team-live-card-42"');
     expect(html).toContain('data-testid="team-live-row-42"');
   });
+
+  it('expose un lien vers la vue agent en lecture seule dans les deux formats', async () => {
+    const { api } = await import('../../src/lib/api.js');
+    const snapshot = await api.teamsLive();
+
+    const { TeamLiveTable } = await import('../../src/components/supervision/TeamLiveTable.js');
+    const html = renderToStaticMarkup(
+      React.createElement(TeamLiveTable as any, {
+        members: snapshot.members,
+        renderAction: (member: any) => (
+          React.createElement('a', { href: `/admin/agents/${member.userId}` }, 'Voir en lecture seule')
+        ),
+      }),
+    );
+
+    // Une occurrence mobile + une occurrence desktop.
+    expect(html.match(/\/admin\/agents\/42/g)).toHaveLength(2);
+    expect(html).toContain('Voir en lecture seule');
+  });
 });

@@ -2,17 +2,23 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { meetings, repPresence, repTargets, contacts, calls, deals, users } from '../db/schema.js';
+import { meetings, repPresence, repTargets, contacts, calls, deals, users, briefAcks } from '../db/schema.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { buildToday } from '../utils/today.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
-import { getPersonalKpiSummary, getPersonalKpis, isKpiPeriod, KPI_PERIODS } from '../services/kpis.js';
+import { getPersonalKpiSummary, getPersonalKpis, getPersonalTracking, isKpiPeriod, isTrackingDays, KPI_PERIODS, TRACKING_DAYS } from '../services/kpis.js';
+import { listBriefsForUser } from '../services/briefs.js';
+import { buildBriefCard, type BriefCard } from '../services/briefCards.js';
 
 /**
- * « Ma journée » (cahier des charges §3, P2) — espace du rep :
- * file de priorité, présence, rendez-vous, objectif du mois.
+ * « Aujourd'hui » — L'ESPACE AGENT (E1.1).
+ *
+ * Tout ce que l'agent voit de lui-même est servi ici : KPI personnels
+ * (fenêtre Zurich), file de priorité, présence, rendez-vous, objectif du mois
+ * et SES briefs. Aucun de ces endpoints ne renvoie d'agrégat d'équipe, ni le
+ * chiffre d'un pair.
  */
 const router = Router();
 router.use(authMiddleware);
@@ -73,6 +79,53 @@ router.get('/kpis', async (req: AuthRequest, res: Response) => {
 });
 
 /**
+ * GET /api/me/tracking?days=7|14|30
+ *
+ * « Mon suivi » — l'HISTORIQUE personnel : série journalière, totaux de la
+ * fenêtre, comparaison avec la fenêtre précédente, relances dues et axes de
+ * coaching. C'est le passé de l'agent, pas un second accueil : « Aujourd'hui »
+ * reste le seul écran du jour.
+ *
+ * PÉRIMÈTRE : `req.user.userId`, toujours. Contrairement aux autres routes
+ * `/api/me/*`, aucun `userId` n'est accepté ici — même égal au sien. Le schéma
+ * de requête est `.strict()` : `?userId=` ou `?agentId=` est une ERREUR 400,
+ * pas un paramètre ignoré. C'est volontaire : un client qui croit pouvoir
+ * demander le suivi d'un pair doit le savoir immédiatement, et un admin qui
+ * appelle cette route ne doit jamais obtenir un agrégat d'équipe.
+ */
+const trackingQuerySchema = z.object({
+  days: z.coerce.number().int().optional(),
+}).strict();
+
+router.get('/tracking', async (req: AuthRequest, res: Response) => {
+  try {
+    const parsed = trackingQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      const unknown = parsed.error.errors
+        .filter((issue) => issue.code === 'unrecognized_keys')
+        .flatMap((issue) => (issue as z.ZodIssue & { keys?: string[] }).keys ?? []);
+      res.status(400).json({
+        error: unknown.length > 0
+          ? `Paramètre non autorisé : ${unknown.join(', ')} (le suivi est strictement personnel)`
+          : 'Paramètres de suivi invalides',
+      });
+      return;
+    }
+
+    const days = parsed.data.days ?? 14;
+    if (!isTrackingDays(days)) {
+      res.status(400).json({ error: `days invalide (${TRACKING_DAYS.join('|')})` });
+      return;
+    }
+
+    res.json(await getPersonalTracking(req.user!.userId, days));
+  } catch (error) {
+    console.error('Personal tracking error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
  * GET /api/me/summary — en-tête du poste agent.
  *
  * Résumé strictement personnel : identité, présence et les trois périodes de
@@ -113,6 +166,82 @@ router.get('/summary', async (req: AuthRequest, res: Response) => {
     });
   } catch (error) {
     console.error('Personal summary error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * GET /api/me/briefs — les briefs de l'agent, en CARTE lisible.
+ *
+ * L'agent ne lit pas un texte libre : l'écran « Aujourd'hui » a besoin de
+ * rubriques (objectif, quoi faire, quand, qui, action attendue, accusé de
+ * lecture) et d'un lien profond vers le brief. La traduction se fait ICI, côté
+ * serveur, à partir du texte publié par l'admin (voir `services/briefCards.ts`).
+ *
+ * PÉRIMÈTRE — le plus strict du module :
+ *   - un agent ne reçoit QUE les briefs qui le ciblent (règle du service
+ *     `briefs`), jamais ceux d'un autre agent ;
+ *   - `targetCount` et `ackedBy` ne sont PAS renvoyés : ce sont des chiffres
+ *     d'ÉQUIPE (« 3 agents ont lu »), interdits dans l'espace agent ;
+ *   - seul l'accusé de lecture DU LECTEUR est exposé (`acked`, `ackedAt`) ;
+ *   - un admin n'est jamais destinataire d'un brief : il les publie et les
+ *     suit dans l'espace d'administration. La réponse est donc vide pour lui.
+ *
+ * La forme `{ briefs: [...] }` est conservée, comme sur `GET /briefs` : le
+ * front lit le même nom de champ, mais des cartes au lieu d'une liste brute.
+ */
+router.get('/briefs', async (req: AuthRequest, res: Response) => {
+  try {
+    const userId = req.user!.userId;
+    const generatedAt = new Date().toISOString();
+
+    // Un admin ne reçoit aucun brief : il n'en est jamais la cible. On ne lui
+    // renvoie surtout pas la liste complète (elle contient les accusés de
+    // lecture de toute l'équipe).
+    if (req.user!.role === 'admin') {
+      res.json({ briefs: [], pending: 0, generatedAt });
+      return;
+    }
+
+    const rows = await listBriefsForUser({ userId, role: req.user!.role });
+
+    // Date de l'accusé de lecture DU LECTEUR : `listBriefsForUser` ne renvoie
+    // que le booléen, et la carte doit dire « lu le … ».
+    const briefIds = rows.map((row) => row.id);
+    const acks = briefIds.length > 0
+      ? await db
+          .select({ briefId: briefAcks.briefId, ackedAt: briefAcks.ackedAt })
+          .from(briefAcks)
+          .where(and(
+            inArray(briefAcks.briefId, briefIds),
+            eq(briefAcks.userId, userId),
+          ))
+      : [];
+    const ackedAtByBrief = new Map(acks.map((ack) => [ack.briefId, ack.ackedAt]));
+
+    const briefs: BriefCard[] = rows.map((row) => buildBriefCard({
+      id: row.id,
+      title: row.title,
+      body: row.body,
+      sections: row.sections,
+      priority: row.priority,
+      expiresAt: row.expiresAt,
+      publishedAt: row.createdAt,
+      publishedBy: row.createdByName,
+      acked: row.acked,
+      ackedAt: ackedAtByBrief.get(row.id) ?? null,
+      targetCount: row.targetCount,
+    }));
+
+    res.json({
+      briefs,
+      // Un brief expiré reste dans l'historique (et acquittable) mais ne
+      // compte plus comme « à lire ».
+      pending: briefs.filter((brief) => !brief.acked && !brief.expired).length,
+      generatedAt,
+    });
+  } catch (error) {
+    console.error('Me briefs error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

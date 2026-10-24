@@ -210,7 +210,7 @@ export function TerrainPage() {
               {quotes.map((q) => (
                 <li key={q.id} className="flex flex-wrap items-center gap-2 px-6 py-2">
                   <span className="font-medium">{q.businessName ?? q.label}</span>
-                  {q.amount != null && <span className="text-muted-foreground">{q.amount} CHF</span>}
+                  {q.amount != null && <span className="text-muted-foreground">{q.amount} EUR</span>}
                   <Badge variant={q.views > 0 ? 'default' : 'outline'}>{q.views} vue{q.views > 1 ? 's' : ''}</Badge>
                   <code className="truncate text-xs text-muted-foreground">/q/{q.token}</code>
                   <Button

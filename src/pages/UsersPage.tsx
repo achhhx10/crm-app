@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, type Team, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
@@ -11,6 +12,7 @@ import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/u
 import { Badge } from '../components/ui/badge';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { useToast } from '../components/ui/toast';
+import { CandidateTestsPanel } from '../components/admin/CandidateTestsPanel';
 import {
   Plus,
   Pencil,
@@ -21,12 +23,14 @@ import {
   AlertTriangle,
   KeyRound,
   ShieldOff,
+  Eye,
   Copy,
   Check,
   Shield,
   User,
   UsersRound,
   X,
+  UserCog,
 } from 'lucide-react';
 
 /**
@@ -90,6 +94,15 @@ function CanonicalRoleBadge({ role }: { role: string | null | undefined }) {
       </Badge>
     );
   }
+  if (canonical === 'manager') {
+    return (
+      <Badge variant="warning" className="whitespace-nowrap">
+        <span className="flex items-center gap-1">
+          <UserCog className="h-3 w-3" /> Manager
+        </span>
+      </Badge>
+    );
+  }
   return (
     <Badge variant="secondary" className="whitespace-nowrap">
       <span className="flex items-center gap-1">
@@ -103,11 +116,17 @@ type FormState = {
   name: string;
   email: string;
   password: string;
-  role: 'admin' | 'agent';
+  role: 'admin' | 'agent' | 'manager';
   teamId: string;
+  departmentId: string;
+  country: string;
+  /** Droit de conclure (flag administratif, distinct de la certification). */
+  canClose: boolean;
 };
 
-const EMPTY_FORM: FormState = { name: '', email: '', password: '', role: 'agent', teamId: '' };
+const EMPTY_FORM: FormState = {
+  name: '', email: '', password: '', role: 'agent', teamId: '', departmentId: '', country: 'CH', canClose: false,
+};
 
 function formFromUser(user: TeamUser): FormState {
   return {
@@ -116,6 +135,9 @@ function formFromUser(user: TeamUser): FormState {
     role: normalizeRole(user.role),
     password: '',
     teamId: user.teamId ? String(user.teamId) : '',
+    departmentId: user.departmentId ? String(user.departmentId) : '',
+    country: user.country ?? 'CH',
+    canClose: user.canClose === true,
   };
 }
 
@@ -126,6 +148,7 @@ export function UsersPage() {
 
   const [users, setUsers] = useState<TeamUser[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [departments, setDepartments] = useState<Array<{ id: number; name: string }>>([]);
   const [loading, setLoading] = useState(true);
 
   const [disableTarget, setDisableTarget] = useState<TeamUser | null>(null);
@@ -163,6 +186,10 @@ export function UsersPage() {
 
   // --- Équipes -----------------------------------------------------------
   const [teamsOpen, setTeamsOpen] = useState(false);
+  const [departmentsOpen, setDepartmentsOpen] = useState(false);
+  const [departmentName, setDepartmentName] = useState('');
+  const [departmentError, setDepartmentError] = useState<string | null>(null);
+  const [departmentBusy, setDepartmentBusy] = useState(false);
   const [newTeamName, setNewTeamName] = useState('');
   const [teamBusy, setTeamBusy] = useState(false);
   const [teamError, setTeamError] = useState<string | null>(null);
@@ -184,10 +211,15 @@ export function UsersPage() {
     setTeams(Array.isArray(data) ? data : []);
   };
 
+  const fetchDepartments = async () => {
+    const data = await api.auth.departments();
+    setDepartments(Array.isArray(data) ? data : []);
+  };
+
   const loadPage = async () => {
     setLoading(true);
     try {
-      await Promise.all([fetchUsers(), fetchTeams()]);
+      await Promise.all([fetchUsers(), fetchTeams(), fetchDepartments()]);
     } catch (err) {
       console.error(err);
     } finally {
@@ -218,6 +250,38 @@ export function UsersPage() {
     }
   };
 
+  const createDepartment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (departmentBusy) return;
+    const name = departmentName.trim();
+    if (!name) {
+      setDepartmentError('Le nom du département est requis.');
+      return;
+    }
+    setDepartmentBusy(true);
+    setDepartmentError(null);
+    try {
+      await api.auth.createDepartment(name);
+      setDepartmentName('');
+      await fetchDepartments();
+      toast('Département créé.', 'success');
+    } catch (err: any) {
+      setDepartmentError(err?.message || 'Création impossible');
+    } finally {
+      setDepartmentBusy(false);
+    }
+  };
+
+  const deleteDepartment = async (id: number) => {
+    try {
+      await api.auth.deleteDepartment(id);
+      await fetchDepartments();
+      toast('Département supprimé.', 'success');
+    } catch (err: any) {
+      setDepartmentError(err?.message || 'Suppression impossible');
+    }
+  };
+
   const activeCount = useMemo(
     () => users.filter((u) => !u.disabledAt).length,
     [users],
@@ -238,6 +302,8 @@ export function UsersPage() {
         password: form.password,
         role: form.role,
         teamId: form.teamId ? Number(form.teamId) : null,
+        departmentId: form.departmentId ? Number(form.departmentId) : null,
+        country: form.country,
       });
       setShowForm(false);
       setForm(EMPTY_FORM);
@@ -262,14 +328,20 @@ export function UsersPage() {
     const payload: {
       name: string;
       email: string;
-      role: 'admin' | 'agent';
+      role: 'admin' | 'agent' | 'manager';
       password?: string;
       teamId: number | null;
+      departmentId: number | null;
+      country: string;
+      canClose: boolean;
     } = {
       name: editForm.name,
       email: editForm.email,
       role: editForm.role,
       teamId: editForm.teamId ? Number(editForm.teamId) : null,
+      departmentId: editForm.departmentId ? Number(editForm.departmentId) : null,
+      country: editForm.country,
+      canClose: editForm.canClose,
     };
     if (editForm.password) payload.password = editForm.password;
     try {
@@ -485,6 +557,9 @@ export function UsersPage() {
           <Button variant="outline" onClick={() => { setTeamsOpen(true); setTeamError(null); }}>
             <UsersRound className="h-4 w-4 mr-1" /> Équipes
           </Button>
+          <Button variant="outline" onClick={() => { setDepartmentsOpen(true); setDepartmentError(null); }}>
+            <UserCog className="h-4 w-4 mr-1" /> Départements
+          </Button>
           <Button onClick={() => { setFormError(''); setShowForm(true); }}>
             <Plus className="h-4 w-4 mr-1" /> Ajouter un utilisateur
           </Button>
@@ -515,6 +590,11 @@ export function UsersPage() {
                     <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
                     <td className="px-4 py-3">
                       <CanonicalRoleBadge role={u.role} />
+                      {u.canClose && (
+                        <Badge variant="outline" className="ml-1 text-[11px] font-normal">
+                          Droit de conclure
+                        </Badge>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">
                       {teamName ?? <span className="text-muted-foreground/60">Aucune</span>}
@@ -526,6 +606,14 @@ export function UsersPage() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {normalizeRole(u.role) === 'agent' && (
+                          <Button asChild variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                            title={`Voir ${u.name} en lecture seule`}>
+                            <Link to={`/admin/agents/${u.id}`}>
+                              <Eye className="h-3 w-3" />
+                            </Link>
+                          </Button>
+                        )}
                         <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title={`Modifier ${u.name}`}
                           onClick={() => openEdit(u)}>
                           <Pencil className="h-3 w-3" />
@@ -590,6 +678,61 @@ export function UsersPage() {
         </CardContent>
       </Card>
 
+      <Dialog open={departmentsOpen} onClose={() => { if (!departmentBusy) setDepartmentsOpen(false); }}>
+        <DialogHeader>
+          <DialogTitle>Départements</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            Les départements servent au périmètre des managers. Un département encore utilisé par
+            un compte ne peut pas être supprimé.
+          </p>
+          {departmentError && (
+            <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {departmentError}
+            </p>
+          )}
+          <ul className="divide-y rounded-lg border">
+            {departments.length === 0 ? (
+              <li className="px-3 py-3 text-sm text-muted-foreground">Aucun département.</li>
+            ) : departments.map((department) => (
+              <li key={department.id} className="flex items-center gap-3 px-3 py-2">
+                <span className="min-w-0 flex-1 truncate text-sm">{department.name}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void deleteDepartment(department.id)}
+                  disabled={departmentBusy}
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <form onSubmit={(event) => void createDepartment(event)} className="flex gap-2">
+            <Input
+              value={departmentName}
+              onChange={(event) => setDepartmentName(event.target.value)}
+              placeholder="Nom du département"
+              maxLength={120}
+              disabled={departmentBusy}
+            />
+            <Button type="submit" disabled={departmentBusy || !departmentName.trim()}>
+              Ajouter
+            </Button>
+          </form>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setDepartmentsOpen(false)} disabled={departmentBusy}>
+              Fermer
+            </Button>
+          </DialogFooter>
+        </div>
+      </Dialog>
+
+      {/* --- Tests candidats (D16/D17) ------------------------------------- */}
+      <CandidateTestsPanel users={users} onChanged={refreshUsers} />
+
       {/* --- Création ------------------------------------------------------ */}
       <Dialog open={showForm} onClose={() => { setShowForm(false); setFormError(''); }}>
         <DialogHeader>
@@ -616,8 +759,9 @@ export function UsersPage() {
           </div>
           <div>
             <label className="text-sm font-medium">Rôle</label>
-            <Select value={form.role} onChange={e => setForm({ ...form, role: e.target.value as 'admin' | 'agent' })} className="mt-1">
+            <Select value={form.role} onChange={e => setForm({ ...form, role: e.target.value as 'admin' | 'agent' | 'manager' })} className="mt-1">
               <option value="agent">Agent</option>
+              <option value="manager">Manager</option>
               <option value="admin">Admin</option>
             </Select>
           </div>
@@ -725,11 +869,12 @@ export function UsersPage() {
             <label className="text-sm font-medium">Rôle</label>
             <Select
               value={editForm.role}
-              onChange={e => setEditForm({ ...editForm, role: e.target.value as 'admin' | 'agent' })}
+              onChange={e => setEditForm({ ...editForm, role: e.target.value as 'admin' | 'agent' | 'manager' })}
               disabled={editingUser?.id === currentUserId}
               className="mt-1"
             >
               <option value="agent">Agent</option>
+              <option value="manager">Manager</option>
               <option value="admin">Admin</option>
             </Select>
             {editingUser?.id === currentUserId && (
@@ -749,6 +894,40 @@ export function UsersPage() {
               ))}
             </Select>
           </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="text-sm font-medium">Département</label>
+              <Select value={editForm.departmentId} onChange={e => setEditForm({ ...editForm, departmentId: e.target.value })} className="mt-1">
+                <option value="">Aucun département</option>
+                {departments.map((department) => (
+                  <option key={department.id} value={department.id}>{department.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Pays</label>
+              <Select value={editForm.country} onChange={e => setEditForm({ ...editForm, country: e.target.value })} className="mt-1">
+                <option value="CH">Suisse</option>
+                <option value="FR">France</option>
+                <option value="DE">Allemagne</option>
+              </Select>
+            </div>
+          </div>
+          <label className="flex items-start gap-2 rounded-md border border-border p-3 text-sm">
+            <input
+              type="checkbox"
+              checked={editForm.canClose}
+              onChange={e => setEditForm({ ...editForm, canClose: e.target.checked })}
+              className="mt-0.5 h-4 w-4 rounded border-input"
+            />
+            <span>
+              <span className="font-medium">Droit de conclure</span>
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Autorise la conclusion d&apos;un deal si la certification couvre aussi
+                « Conclure un deal ». Sans cette case, le serveur refuse la signature.
+              </span>
+            </span>
+          </label>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditingUser(null)}>Annuler</Button>
             <Button type="submit">Enregistrer</Button>

@@ -13,6 +13,10 @@ import * as scriptsModule from '../../server/db/schema/scripts.js';
 import * as qaModule from '../../server/db/schema/qa.js';
 import * as chatModule from '../../server/db/schema/chat.js';
 import * as importsModule from '../../server/db/schema/imports.js';
+import * as trainingModule from '../../server/db/schema/training.js';
+import * as candidatesModule from '../../server/db/schema/candidates.js';
+import * as modulesModule from '../../server/db/schema/modules.js';
+import * as productionModule from '../../server/db/schema/production.js';
 
 const MODULES = {
   users: usersModule,
@@ -26,6 +30,10 @@ const MODULES = {
   qa: qaModule,
   chat: chatModule,
   imports: importsModule,
+  training: trainingModule,
+  candidates: candidatesModule,
+  modules: modulesModule,
+  production: productionModule,
 } as const;
 
 function tablesOf(module: Record<string, unknown>): string[] {
@@ -35,7 +43,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 23 tables historiques + les 13 tables F0.2/F0.3/P1.1/P1.2/P2.1/P3.3 via schema.ts', () => {
+  it('conserve les 71 tables (historiques + V2.3 + Formation V2) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -55,19 +63,32 @@ describe('schéma modulaire', () => {
         'call_sessions',
         'call_reviews',
         'calls',
+        'candidate_tests',
         'campaigns',
         'chat_channels',
+        'chat_channel_members',
         'chat_messages',
         'chat_reads',
+        'city_aliases',
         'contact_assignments',
+        'contact_cooldowns',
         'contact_notes',
+        'contact_preferences',
+        'contact_saved_views',
         'contact_stage_history',
         'contacts',
+        'deal_line_items',
         'deals',
+        'departments',
         'email_outbox',
         'import_jobs',
         'meetings',
+        'module_configurations',
         'notifications',
+        'offers',
+        'payments',
+        'production_cases',
+        'production_transitions',
         'queue_claims',
         'queue_items',
         'quote_links',
@@ -79,6 +100,27 @@ describe('schéma modulaire', () => {
         'stage_probabilities',
         'team_members',
         'teams',
+        'training_attempts',
+        'training_agent_approvals',
+        'training_certifications',
+        'training_competency_map',
+        'training_decision_cases',
+        'training_exam_variants',
+        'training_language_qualifications',
+        'training_lesson_progress',
+        'training_lessons',
+        'training_market_approvals',
+        'training_module_progress',
+        'training_modules',
+        'training_open_answers',
+        'training_programs',
+        'training_publications',
+        'training_questions',
+        'training_quizzes',
+        'training_review_queue',
+        'training_roleplays',
+        'training_scoring_keys',
+        'training_simulations',
         'users',
       ].sort(),
     );
@@ -138,6 +180,102 @@ describe('schéma modulaire', () => {
     expect(columns.anonymizedAt.notNull).toBe(false);
   });
 
+  it('expose les préférences de vue Lot 3 (masquage personnel et vues serveur)', () => {
+    const prefColumns = getTableColumns(contactsModule.contactPreferences);
+    expect(Object.keys(prefColumns).sort()).toEqual(['contactId', 'hiddenAt', 'id', 'userId']);
+    expect(prefColumns.userId.notNull).toBe(true);
+    expect(prefColumns.contactId.notNull).toBe(true);
+    expect(prefColumns.hiddenAt.notNull).toBe(true);
+
+    const viewColumns = getTableColumns(contactsModule.contactSavedViews);
+    expect(Object.keys(viewColumns).sort()).toEqual([
+      'createdAt',
+      'filters',
+      'id',
+      'isDefault',
+      'name',
+      'updatedAt',
+      'userId',
+    ]);
+    expect(viewColumns.filters.columnType).toBe('PgJsonb');
+    expect(viewColumns.isDefault.columnType).toBe('PgBoolean');
+    expect(viewColumns.isDefault.default).toBe(false);
+  });
+
+  it('expose le référentiel des villes et ses alias (D14)', () => {
+    const columns = getTableColumns(contactsModule.cityAliases);
+    expect(Object.keys(columns).sort()).toEqual([
+      'alias',
+      'aliasKey',
+      'canonical',
+      'createdAt',
+      'createdBy',
+    ]);
+    expect(columns.aliasKey.primary).toBe(true);
+    expect(columns.alias.notNull).toBe(true);
+    expect(columns.canonical.notNull).toBe(true);
+    expect(columns.createdAt.notNull).toBe(true);
+    // Aucun lien automatique ville → agent n'est encodé ici : la couverture
+    // reste une décision humaine (D14).
+    expect(Object.keys(columns)).not.toContain('assignedTo');
+  });
+
+  it('expose les tests candidats et les cooldowns (D16/D17)', () => {
+    const testColumns = getTableColumns(candidatesModule.candidateTests);
+    expect(Object.keys(testColumns).sort()).toEqual([
+      'campaignId',
+      'candidateUserId',
+      'createdAt',
+      'createdBy',
+      'decidedAt',
+      'decidedBy',
+      'decisionNote',
+      'id',
+      'prospectsTotal',
+      'status',
+      'targetProspects',
+    ]);
+    expect(testColumns.targetProspects.default).toBe(100);
+    expect(testColumns.status.default).toBe('active');
+    expect(testColumns.candidateUserId.notNull).toBe(true);
+    expect(testColumns.campaignId.notNull).toBe(true);
+
+    const cooldownColumns = getTableColumns(candidatesModule.contactCooldowns);
+    expect(Object.keys(cooldownColumns).sort()).toEqual([
+      'candidateTestId',
+      'contactId',
+      'createdAt',
+      'id',
+      'reason',
+      'releasedAt',
+      'releasedBy',
+      'startedAt',
+      'until',
+      'userId',
+    ]);
+    expect(cooldownColumns.reason.default).toBe('candidate_rejected');
+    // Durée non configurée (P12) : la colonne est nullable.
+    expect(cooldownColumns.until.notNull).toBe(false);
+  });
+
+  it('expose l’état des modules D20/D21 sans règle métier embarquée', () => {
+    const columns = getTableColumns(modulesModule.moduleConfigurations);
+    expect(Object.keys(columns).sort()).toEqual([
+      'config',
+      'module',
+      'status',
+      'updatedAt',
+      'updatedBy',
+    ]);
+    expect(columns.module.primary).toBe(true);
+    expect(columns.status.default).toBe('unconfigured');
+    expect(columns.config.columnType).toBe('PgJsonb');
+    // Aucun taux, devise, montant ou workflow n'est encodé dans le schéma.
+    expect(Object.keys(columns)).not.toEqual(
+      expect.arrayContaining(['rate', 'currency', 'amount', 'workflow']),
+    );
+  });
+
   it('répartit chaque table dans un seul module de domaine', () => {
     const seen = new Map<string, string>();
     for (const [moduleName, module] of Object.entries(MODULES)) {
@@ -147,14 +285,123 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(37);
+    expect(seen.size).toBe(71);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
+    // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
+    // module séparé — mais elles sont bien réparties une seule fois.
+    expect(seen.get('contact_preferences')).toBe('contacts');
+    expect(seen.get('contact_saved_views')).toBe('contacts');
+    expect(seen.get('city_aliases')).toBe('contacts');
+    expect(seen.get('candidate_tests')).toBe('candidates');
+    expect(seen.get('contact_cooldowns')).toBe('candidates');
+    expect(seen.get('module_configurations')).toBe('modules');
+    expect(seen.get('production_cases')).toBe('production');
+    expect(seen.get('production_transitions')).toBe('production');
+    expect(seen.get('offers')).toBe('deals');
+    expect(seen.get('deal_line_items')).toBe('deals');
+    expect(seen.get('payments')).toBe('deals');
+    expect(seen.get('departments')).toBe('users');
     expect(seen.get('import_jobs')).toBe('imports');
     expect(seen.get('teams')).toBe('users');
     expect(seen.get('team_members')).toBe('users');
     expect(seen.get('chat_channels')).toBe('chat');
+    expect(seen.get('chat_channel_members')).toBe('chat');
     expect(seen.get('chat_messages')).toBe('chat');
     expect(seen.get('chat_reads')).toBe('chat');
+    expect(seen.get('training_modules')).toBe('training');
+    expect(seen.get('training_certifications')).toBe('training');
+  });
+
+  it('expose le chat Lot 4 (archivage, paire directe, membres explicites)', () => {
+    const channels = getTableColumns(chatModule.chatChannels);
+    expect(Object.keys(channels).sort()).toEqual(
+      expect.arrayContaining(['createdBy', 'isArchived', 'directKey', 'kind', 'teamId']),
+    );
+    expect(channels.isArchived.columnType).toBe('PgBoolean');
+    expect(channels.isArchived.notNull).toBe(true);
+    expect(channels.directKey.columnType).toBe('PgText');
+    // La clé de paire est nullable : les canaux dérivés/custom n'en portent pas.
+    expect(channels.directKey.notNull).toBe(false);
+    expect(channels.createdBy.notNull).toBe(false);
+
+    const members = getTableColumns(chatModule.chatChannelMembers);
+    expect(Object.keys(members).sort()).toEqual(['addedAt', 'channelId', 'userId']);
+    expect(members.channelId.notNull).toBe(true);
+    expect(members.userId.notNull).toBe(true);
+    expect(members.addedAt.notNull).toBe(true);
+
+    // V2.3 — tombstone et édition : le corps n'est plus immuable.
+    const messages = getTableColumns(chatModule.chatMessages);
+    expect(Object.keys(messages).sort()).toEqual(
+      expect.arrayContaining(['editedAt', 'deletedAt', 'deletedBy']),
+    );
+    expect(messages.editedAt.notNull).toBe(false);
+    expect(messages.deletedAt.notNull).toBe(false);
+    expect(messages.deletedBy.notNull).toBe(false);
+  });
+
+  it('expose le domaine formation (contenu, parcours, certification)', () => {
+    const names = Object.values(trainingModule)
+      .filter((value) => isTable(value))
+      .map((table) => getTableName(table as never))
+      .sort();
+
+    expect(names).toEqual([
+      'training_agent_approvals',
+      'training_attempts',
+      'training_certifications',
+      'training_competency_map',
+      'training_decision_cases',
+      'training_exam_variants',
+      'training_language_qualifications',
+      'training_lesson_progress',
+      'training_lessons',
+      'training_market_approvals',
+      'training_module_progress',
+      'training_modules',
+      'training_open_answers',
+      'training_programs',
+      'training_publications',
+      'training_questions',
+      'training_quizzes',
+      'training_review_queue',
+      'training_roleplays',
+      'training_scoring_keys',
+      'training_simulations',
+    ]);
+
+    // Le contenu est versionné et la clé métier est l'upsert du contenu.
+    const modules = getTableColumns(trainingModule.trainingModules);
+    expect(modules.key.columnType).toBe('PgText');
+    expect(modules.key.notNull).toBe(true);
+    expect(modules.contentVersion.columnType).toBe('PgText');
+    expect(modules.isRequired.columnType).toBe('PgBoolean');
+    expect(modules.isPublished.columnType).toBe('PgBoolean');
+
+    // Les questions portent leurs propositions en JSONB et la bonne réponse
+    // hors JSON (contrôlable par une contrainte SQL).
+    const questions = getTableColumns(trainingModule.trainingQuestions);
+    expect(questions.options.columnType).toBe('PgJsonb');
+    expect(questions.correctIndex.columnType).toBe('PgInteger');
+    expect(questions.explanation.notNull).toBe(true);
+
+    // La certification distingue bien la source (legacy / assessment /
+    // admin_override) et la révocation est datée.
+    const certifications = getTableColumns(trainingModule.trainingCertifications);
+    expect(certifications.source.notNull).toBe(true);
+    expect(certifications.status.notNull).toBe(true);
+    expect(certifications.revokedAt.notNull).toBe(false);
+    expect(certifications.contentVersion.notNull).toBe(false);
+    // V2.3 — capacités partielles, tableau JSON non nul.
+    expect(certifications.capabilities.columnType).toBe('PgJsonb');
+    expect(certifications.capabilities.notNull).toBe(true);
+  });
+
+  it('expose le flag administratif can_close', () => {
+    const columns = getTableColumns(usersModule.users);
+    expect(columns.canClose.columnType).toBe('PgBoolean');
+    expect(columns.canClose.notNull).toBe(true);
+    expect(columns.canClose.default).toBe(false);
   });
 });

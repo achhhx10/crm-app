@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(13);
+    expect(migrations).toHaveLength(30);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(13);
+    expect(migrations).toHaveLength(30);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -145,13 +145,13 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 
-  it('livre 0012_contact_anonymization en dernière position, additive et idempotente', async () => {
+  it('livre 0012_contact_anonymization, additive et idempotente', async () => {
     const migrations = await loadMigrations();
-    const last = migrations[migrations.length - 1];
-    expect(last.version).toBe('0012_contact_anonymization');
-    expect(migrations).toHaveLength(13);
+    const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(30);
 
-    const statements = last.sql
+    const statements = migration!.sql
       .split('\n')
       .filter((line) => !line.trim().startsWith('--'))
       .join('\n');
@@ -173,5 +173,377 @@ describe('runner de migrations — fonctions pures', () => {
     // Les colonnes ajoutées restent nullables : une base existante migre sans
     // backfill ni valeur inventée.
     expect(statements).not.toMatch(/anonymized_at\s+TIMESTAMP\s+NOT\s+NULL/i);
+  });
+
+  it('livre 0013_training, additive et idempotente', async () => {
+    const migrations = await loadMigrations();
+    const training = migrations.find((migration) => migration.version === '0013_training');
+    expect(training).toBeDefined();
+    expect(migrations).toHaveLength(30);
+
+    const statements = training!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Les neuf tables du domaine formation, toutes créées de façon additive.
+    for (const table of [
+      'training_modules',
+      'training_lessons',
+      'training_quizzes',
+      'training_questions',
+      'training_lesson_progress',
+      'training_module_progress',
+      'training_attempts',
+      'training_roleplays',
+      'training_certifications',
+    ]) {
+      expect(statements, table).toContain(`CREATE TABLE IF NOT EXISTS ${table}`);
+    }
+    // Les clés métier sont uniques : ce sont les cibles de l'upsert du contenu.
+    expect(statements).toContain('CONSTRAINT training_modules_key_uq UNIQUE (key)');
+    expect(statements).toContain('CONSTRAINT training_lessons_key_uq UNIQUE (key)');
+    expect(statements).toContain('CONSTRAINT training_quizzes_key_uq UNIQUE (key)');
+    expect(statements).toContain('CONSTRAINT training_questions_key_uq UNIQUE (key)');
+    // Un seul quiz par module, et une progression par (agent, module/leçon).
+    expect(statements).toContain('CONSTRAINT training_quizzes_module_uq UNIQUE (module_id)');
+    expect(statements).toContain(
+      'CONSTRAINT training_lesson_progress_user_lesson_uq UNIQUE (user_id, lesson_id)',
+    );
+    expect(statements).toContain(
+      'CONSTRAINT training_module_progress_user_module_uq UNIQUE (user_id, module_id)',
+    );
+    // Les vocabulaires fermés sont garantis par la base.
+    expect(statements).toContain('training_modules_language_check');
+    expect(statements).toContain('training_lessons_kind_check');
+    expect(statements).toContain('training_certifications_source_check');
+    expect(statements).toContain('training_certifications_status_check');
+    expect(statements).toContain('training_certifications_revoked_at_check');
+
+    // Le backfill legacy : N1, source 'legacy', actif, sans expiration, sans
+    // note — et jamais pour un compte créé après la migration.
+    expect(statements).toContain('INSERT INTO training_certifications');
+    expect(statements).toContain("'legacy'");
+    expect(statements).toContain("'active'");
+    expect(statements).toContain('WITH boundary AS');
+    expect(statements).toContain('COALESCE(u.created_at, b.ts) <= b.ts');
+    expect(statements).toContain('AND NOT EXISTS');
+
+    // Additif uniquement : aucune table/colonne/index supprimé, aucune donnée
+    // effacée, aucun UPDATE destructif sur les tables existantes.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bALTER\s+TABLE\s+users\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+  });
+
+  it('livre 0014_contact_preferences, additive et idempotente', async () => {
+    const migrations = await loadMigrations();
+    const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
+    expect(last).toBeDefined();
+    expect(migrations).toHaveLength(30);
+
+    const statements = last.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Deux tables NEUVES : le masquage est une préférence par utilisateur et
+    // les vues sont enregistrées côté serveur. Aucune colonne n'est ajoutée à
+    // `contacts`, donc aucune migration de données ni verrou long.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS contact_preferences');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS contact_saved_views');
+    expect(statements).toContain('CONSTRAINT contact_preferences_user_contact_uq UNIQUE (user_id, contact_id)');
+    expect(statements).toContain('CONSTRAINT contact_saved_views_user_name_uq UNIQUE (user_id, name)');
+    expect(statements).toContain("CONSTRAINT contact_saved_views_filters_object_check CHECK (jsonb_typeof(filters) = 'object')");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_contact_preferences_contact');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_contact_saved_views_user');
+    // Au plus UNE vue par défaut par utilisateur : index partiel unique.
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS idx_contact_saved_views_one_default');
+    expect(statements).toContain('WHERE is_default = TRUE');
+    // Le masquage n'écrit jamais dans `contacts` : masquer ne change aucun
+    // chiffre, aucun KPI, et aucun autre utilisateur ne le subit.
+    expect(statements).not.toMatch(/\bALTER\s+TABLE\s+contacts\b/i);
+    expect(statements).not.toMatch(/\bUPDATE\s+contacts\b/i);
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+  });
+
+  it('livre 0015_chat_direct, additive et idempotente', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0015_chat_direct');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(30);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Colonnes additives : aucune ligne existante n'est réécrite.
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS created_by');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS direct_key TEXT');
+
+    // Le vocabulaire est ÉLARGI, jamais réduit : les trois kinds historiques
+    // restent acceptés, custom/direct s'ajoutent.
+    expect(statements).toContain("CHECK (kind IN ('general', 'team', 'admin', 'custom', 'direct'))");
+    expect(statements).toContain('chat_channels_direct_key_check');
+    expect(statements).toContain('chat_channels_explicit_no_team_check');
+
+    // Table neuve des membres explicites : clé primaire = UNIQUE(channel,user).
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_channel_members');
+    expect(statements).toContain('PRIMARY KEY (channel_id, user_id)');
+    expect(statements).toContain('REFERENCES chat_channels(id) ON DELETE CASCADE');
+    expect(statements).toContain('REFERENCES users(id) ON DELETE CASCADE');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_channel_members_user');
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS chat_channels_direct_key_uq');
+    expect(statements).toContain('ON chat_channels (direct_key)');
+
+    // Additif : aucune table/colonne/index supprimé, aucune donnée effacée.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bUPDATE\s+chat_channels\b/i);
+    // Le runner exécute chaque fichier dans une transaction : CONCURRENTLY y
+    // est interdit et ferait échouer le démarrage.
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('livre 0016_brief_sections, additive et idempotente', async () => {
+    const migrations = await loadMigrations();
+    const last = migrations.find((migration) => migration.version === '0016_brief_sections');
+    expect(last).toBeDefined();
+    expect(migrations).toHaveLength(30);
+
+    const statements = last!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Colonnes additives : NULL pour les briefs existants (sections), défaut
+    // 'normal' sans réécriture (priority), NULL = jamais d'expiration.
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS sections JSONB');
+    expect(statements).toContain("ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal'");
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP');
+    expect(statements).toContain('briefs_priority_check');
+    expect(statements).toContain("priority IN ('normal', 'important', 'urgent')");
+    expect(statements).toContain('briefs_sections_object_check');
+    expect(statements).toContain("jsonb_typeof(sections) = 'object'");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_briefs_expires_at');
+
+    // Additif : aucune table/colonne/index supprimé, aucune donnée effacée.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bUPDATE\s+briefs\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+});
+
+describe('V2.3 — migrations 0017 et 0018', () => {
+  it('0017 ajoute les capacités et le flag can_close sans écraser l’existant', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0017_partial_certification');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS can_close BOOLEAN NOT NULL DEFAULT FALSE');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS capabilities JSONB');
+    expect(statements).toMatch(/UPDATE training_certifications[\s\S]*WHERE capabilities IS NULL/);
+    expect(statements).toContain("ALTER COLUMN capabilities SET DEFAULT '[\"call\",\"book_meeting\",\"close_deal\",\"view_amounts\"]'::jsonb");
+    expect(statements).toContain('ALTER COLUMN capabilities SET NOT NULL');
+    expect(statements).toContain('training_certifications_capabilities_array_check');
+    expect(statements).toContain("jsonb_typeof(capabilities) = 'array'");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_users_can_close');
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0018 remplace la contrainte de corps pour autoriser le tombstone', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0018_chat_message_lifecycle');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_deleted_at');
+    expect(statements).toContain('DROP CONSTRAINT IF EXISTS chat_messages_body_check');
+    expect(statements).toContain('ADD CONSTRAINT chat_messages_body_check');
+    expect(statements).toContain('deleted_at IS NOT NULL AND char_length(btrim(body)) = 0');
+    expect(statements).toContain('deleted_at IS NULL AND char_length(btrim(body)) BETWEEN 1 AND 2000');
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0019 crée les alias de villes et ne touche pas à l’affectation', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0019_city_aliases');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS city_aliases');
+    expect(statements).toContain('alias_key TEXT PRIMARY KEY');
+    expect(statements).toContain('alias TEXT NOT NULL');
+    expect(statements).toContain('canonical TEXT NOT NULL');
+    expect(statements).toContain('created_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_city_aliases_canonical');
+    expect(statements).toContain('INSERT INTO city_aliases');
+    expect(statements).toContain('ON CONFLICT (alias_key) DO NOTHING');
+    expect(statements).toContain("btrim(regexp_replace(city, '\\s+', ' ', 'g'))");
+    expect(statements).toContain('SET city = a.canonical');
+    // Aucune règle de couverture : la migration ne touche jamais assigned_to.
+    expect(statements).not.toMatch(/assigned_to/i);
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0020 crée les tests candidats et les cooldowns sans durée arbitraire', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0020_candidate_tests');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS candidate_tests');
+    expect(statements).toContain('candidate_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT');
+    expect(statements).toContain('campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE RESTRICT');
+    expect(statements).toContain("status IN ('active', 'accepted', 'rejected')");
+    expect(statements).toContain('target_prospects INTEGER NOT NULL DEFAULT 100');
+    expect(statements).toContain('candidate_tests_decision_check');
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS candidate_tests_one_active_uq');
+    expect(statements).toContain("WHERE status = 'active'");
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS contact_cooldowns');
+    expect(statements).toContain('until TIMESTAMP');
+    expect(statements).toContain('released_at TIMESTAMP');
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS contact_cooldowns_one_active_uq');
+    expect(statements).toContain('WHERE released_at IS NULL');
+    // Aucune durée inventée : aucun DEFAULT ni UPDATE ne pose une date de fin.
+    expect(statements).not.toMatch(/until\s+TIMESTAMP\s+(NOT NULL\s+)?DEFAULT/i);
+    expect(statements).not.toMatch(/UPDATE\s+contact_cooldowns/i);
+    expect(statements).not.toMatch(/UPDATE\s+contacts/i);
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0021 crée les modules D20/D21 en unconfigured sans règle inventée', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0021_module_configurations');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS module_configurations');
+    expect(statements).toContain("status TEXT NOT NULL DEFAULT 'unconfigured'");
+    expect(statements).toContain("config JSONB NOT NULL DEFAULT '{}'::jsonb");
+    expect(statements).toContain('module_configurations_status_check');
+    expect(statements).toContain("status IN ('unconfigured', 'draft', 'active', 'disabled')");
+    expect(statements).toContain('module_configurations_config_object_check');
+    expect(statements).toContain("jsonb_typeof(config) = 'object'");
+    expect(statements).toContain("('after_sales', 'unconfigured', '{}'::jsonb)");
+    expect(statements).toContain("('commissions', 'unconfigured', '{}'::jsonb)");
+    expect(statements).toContain('ON CONFLICT (module) DO NOTHING');
+
+    // Aucun taux, montant, devise ou workflow n'est encodé.
+    expect(statements).not.toMatch(/\b(rate|taux|commission_amount|currency|devise|workflow)\b/i);
+    expect(statements).not.toMatch(/\bINSERT\s+INTO\s+(production_cases|commissions|commission_entries)\b/i);
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0022 pose un cooldown candidat de 30 jours', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0022_cooldown_30_days');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain("started_at + INTERVAL '30 days'");
+    expect(statements).toContain('WHERE until IS NULL');
+    expect(statements).toContain('released_at IS NULL');
+    expect(statements).toContain("ALTER COLUMN until SET DEFAULT (NOW() + INTERVAL '30 days')");
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0023-0027 livrent production, catalogue, paiements, scopes manager et statuts finaux', async () => {
+    const migrations = await loadMigrations();
+    expect(migrations[migrations.length - 1].version).toBe('0029_training_v2_seed_legacy');
+
+    const statementsOf = (version: string) =>
+      migrations.find((item) => item.version === version)!.sql
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('--'))
+        .join('\n');
+
+    const production = statementsOf('0023_production_cases');
+    expect(production).toContain('CREATE TABLE IF NOT EXISTS production_cases');
+    expect(production).toContain("CHECK (status IN ('a_faire', 'en_cours', 'livre', 'maintenance'))");
+    expect(production).toContain('CREATE TABLE IF NOT EXISTS production_transitions');
+
+    const catalog = statementsOf('0024_catalog_offers');
+    expect(catalog).toContain('CREATE TABLE IF NOT EXISTS offers');
+    expect(catalog).toContain('CREATE TABLE IF NOT EXISTS deal_line_items');
+    expect(catalog).toContain("CHECK (currency = 'EUR')");
+
+    const payments = statementsOf('0025_payments');
+    expect(payments).toContain('CREATE TABLE IF NOT EXISTS payments');
+    expect(payments).toContain("CHECK (status IN ('pending', 'verified', 'rejected'))");
+    expect(payments).toContain("CHECK (currency = 'EUR')");
+
+    const scopes = statementsOf('0026_manager_scopes');
+    expect(scopes).toContain('CREATE TABLE IF NOT EXISTS departments');
+    expect(scopes).toContain('ADD COLUMN IF NOT EXISTS department_id INTEGER REFERENCES departments(id)');
+    expect(scopes).toContain("ADD COLUMN IF NOT EXISTS country TEXT NOT NULL DEFAULT 'CH'");
+    expect(scopes).toContain("role IN ('admin', 'agent', 'demarcheur', 'manager')");
+    expect(scopes).toContain("CHECK (country IN ('CH', 'FR', 'DE'))");
+
+    const statuses = statementsOf('0027_module_statuses');
+    expect(statuses).toContain("SET status = 'active'");
+    expect(statuses).toContain("module = 'after_sales'");
+    expect(statuses).toContain("SET status = 'disabled'");
+    expect(statuses).toContain("module = 'commissions'");
   });
 });

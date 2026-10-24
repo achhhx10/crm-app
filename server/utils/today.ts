@@ -171,7 +171,7 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
       city: r.city,
       phone: r.phone,
       priority: 60,
-      label: `Devis sans réponse${r.amount != null ? ` (${r.amount} CHF)` : ''}`,
+      label: `Devis sans réponse${r.amount != null ? ` (${r.amount} EUR)` : ''}`,
       ageDays: age(r.created_at),
       link: `/contacts/${r.contact_id}`,
     });

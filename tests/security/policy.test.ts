@@ -46,9 +46,10 @@ const admin = { userId: 1, role: 'admin', teamId: null };
 
 describe('F0.2 — rôles', () => {
   it('normalise le rôle historique « demarcheur » vers « agent »', () => {
-    expect(ROLES).toEqual(['admin', 'agent']);
+    expect(ROLES).toEqual(['admin', 'agent', 'manager']);
     expect(normalizeRole('demarcheur')).toBe('agent');
     expect(normalizeRole('agent')).toBe('agent');
+    expect(normalizeRole('manager')).toBe('manager');
     expect(normalizeRole('admin')).toBe('admin');
     expect(normalizeRole(undefined)).toBe('agent');
     expect(normalizeRole('valeur-inconnue')).toBe('agent');

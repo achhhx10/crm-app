@@ -1,4 +1,4 @@
-import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { users } from './users';
 import { contacts } from './contacts';
 
@@ -30,11 +30,38 @@ export const contactNotes = pgTable('contact_notes', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+/** Priorité d'un brief — vocabulaire fermé, contrôlé aussi par la base. */
+export type BriefPriority = 'normal' | 'important' | 'urgent';
+
+/**
+ * Document `briefs.sections`.
+ *
+ * `null` sur une rubrique signifie « non renseignée » : la carte applique alors
+ * son repli habituel (objectif = titre, action attendue = confirmation de
+ * lecture…). `note` est le texte libre résiduel — il n'est jamais rendu comme
+ * un second corps de brief, seulement comme note complémentaire.
+ */
+export interface BriefSectionsDocument {
+  objective: string | null;
+  action: string | null;
+  timing: string | null;
+  audience: string | null;
+  expected: string | null;
+  note?: string | null;
+}
+
 // P3 — briefs admin → rep(s) + acquittements individuels.
 export const briefs = pgTable('briefs', {
   id: serial('id').primaryKey(),
   title: text('title').notNull(),
+  /** Corps lisible : dérivé des rubriques pour un brief structuré, legacy sinon. */
   body: text('body'),
+  /** Rubriques structurées (Briefs 2.0) — NULL = brief historique en texte libre. */
+  sections: jsonb('sections').$type<BriefSectionsDocument>(),
+  /** Priorité affichée à l'agent : normal (défaut), important ou urgent. */
+  priority: text('priority').$type<BriefPriority>().notNull().default('normal'),
+  /** Expiration : au-delà, le brief reste lisible mais n'est plus « à lire ». */
+  expiresAt: timestamp('expires_at'),
   targetUserIds: integer('target_user_ids').array(),
   createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow(),

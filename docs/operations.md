@@ -176,7 +176,7 @@ migration hors pointe ; le verrou d'index est bref mais réel.
 ## 7. Migrations
 
 ```bash
-export DATABASE_URL="postgresql://postgres@localhost:5432/crm"
+export DATABASE_URL="postgresql://postgres:postgres@localhost:5433/crm"
 
 npm run migrate:status
 npm run migrate -- --dry-run
@@ -288,3 +288,318 @@ décompte des statuts, erreurs et timeouts. Aucun jeton n'est imprimé.
 Ne jamais désactiver l'authentification globale, les sondes ne lisent aucune
 donnée métier, et aucun secret ne doit être copié dans un ticket ou un chat
 d'incident.
+
+---
+
+## 11. Formation : certifier ou révoquer une N1
+
+La console **`/admin/formation`** donne l'état de certification, ce qui manque
+et les actions. Elle porte aussi l'onglet **Formation V2** (revue, marchés,
+publication) décrit en §19. Le gate de phoning protège `GET /api/queue/next`,
+`POST /api/queue/:id/claim` et `POST /api/calls/sessions/start`.
+
+| Action | Requête | Effet |
+|---|---|---|
+| Accorder par dérogation | `POST /api/admin/training/certifications` avec `{action:"grant",userId,level:"N1",source:"admin_override",capabilities:[...]}` | crée une N1, toujours auditée ; sans `capabilities`, la liste complète est accordée |
+| Accorder après parcours | même route avec `source:"assessment"` | 409 si le parcours N1 n'est pas validé |
+| Révoquer | même route avec `{action:"revoke",userId,reason:"..."}` | pose la date de révocation ; le motif est obligatoire |
+| Droit de conclure | `PUT /api/auth/users/:id` avec `{canClose:true}` | flag de gouvernance audité ; ne remplace pas la capacité `close_deal` |
+
+- Une **révocation est un veto immédiat** : le gate refuse les trois routes
+  protégées tant qu'une nouvelle certification n'a pas été accordée.
+- Une **certification partielle** peut n'accorder que `call`, `book_meeting`,
+  `close_deal` ou `view_amounts`. Le phoning lit `canCall`, pas le booléen
+  global `certified` : une capacité `call` suffit donc à ouvrir le poste, sans
+  prétendre que la N1 est complète.
+- **Conclure une affaire** exige le flag `can_close` **et** une certification
+  complète ou la capacité `close_deal`. Le gate est serveur sur
+  `PUT /api/deals/:id` ; les admins en sont exemptés pour corriger une affaire.
+  Retirer le flag referme immédiatement la porte.
+- Le refus est un `403 { error: 'training_required', ... }` stable. Il
+  n'écrit qu'une ligne d'audit : aucune donnée métier n'est créée ou modifiée.
+- Un **503** signifie que le gate n'a pas pu lire l'état de formation ; ce
+  n'est pas une révocation. Vérifier la base avant toute action.
+- Les admins ne sont jamais bloqués. Ne pas modifier `training_certifications`
+  à la main : passer par la console ou l'API, qui tracent l'auteur et le motif.
+
+---
+
+## 12. Chat : confidentialité des messages directs
+
+- Un canal `direct` n'a que **deux membres explicites**. Un admin qui ne
+  participe pas reçoit **403** sur le contenu du canal ; les métadonnées
+  restent visibles via `GET /api/admin/chat/directs`.
+- Cet endpoint ne renvoie **jamais** le corps ni un aperçu : uniquement les
+  participants, le nombre de messages, la dernière activité et l'état
+  d'archivage. Ne pas lire les messages privés en SQL pour du support.
+- Un canal `custom` a une liste de membres explicite ; les admins peuvent
+  l'administrer. Un canal `direct` ne se renomme pas et ne s'archive pas.
+- Archiver un canal `custom` le retire de la liste et refuse les nouvelles
+  écritures (`409 channel_archived`), sans supprimer l'historique. L'archivage
+  est réversible via **Canaux archivés** (`GET /api/admin/chat/channels/archived`
+  puis `PATCH /api/admin/chat/channels/:id` avec `{archived:false}`).
+- Créer, renommer, archiver, restaurer et changer les membres d'un canal sont
+  audités (`audit_log.entity = 'chat_channel'`).
+- **Modifier** un message est réservé à son auteur : `PATCH
+  /api/chat/messages/:id`. Le message porte `edited_at` et la mention
+  « modifié ».
+- **Supprimer** un message est un tombstone, jamais un `DELETE` de ligne :
+  l'auteur ou un admin appelle `DELETE /api/chat/messages/:id`. Le corps et les
+  mentions sont effacés, `deleted_at`/`deleted_by` sont renseignés, la ligne
+  reste dans le fil et l'action est auditée. Un message supprimé ne peut plus
+  être édité (`409 message_deleted`).
+- La **fenêtre d'édition** et la **rétention** des tombstones restent PENDING
+  (P08) : aucune purge automatique n'est configurée. Ne pas supprimer de lignes
+  en SQL pour « nettoyer » un fil ; cela casserait l'historique et l'audit.
+
+---
+
+## 13. Briefs structurés et expiration
+
+- Un brief publié via `POST /api/briefs` (admin) peut porter des rubriques
+  (`sections`), une priorité `normal|important|urgent` et une `expiresAt`.
+  `body` reste accepté pour les briefs historiques ; `sections = NULL` signifie
+  « brief legacy », lu depuis `body`.
+- Le ciblage `userIds` / `teamIds` est une union ; sans ciblage, tous les
+  agents actifs sont destinataires. Admins et comptes désactivés sont exclus.
+- Un brief expiré **reste dans l'historique** et reste acquittable, mais il ne
+  compte plus dans le badge « à lire » ni dans `?pending=1`. Pour arrêter un
+  rappel sans perdre la trace, poser une expiration — ne pas supprimer le
+  brief.
+- Les acquittements sont consultables par l'admin via
+  `GET /api/briefs/:id/receipts`.
+
+---
+
+## 14. Préférences prospect et vues enregistrées
+
+- Masquer un prospect est une **préférence par utilisateur**, réversible
+  (`POST /api/contacts/:id/hide`, `POST /api/contacts/:id/unhide`). Les
+  changements sont audités.
+- Le masquage ne modifie ni la fiche, ni les appels, ni les deals, ni les
+  métriques, le pipeline ou l'export. L'admin continue de tout voir ; la vue
+  « Masqués » (`?hidden=only`) ne montre que les préférences de l'appelant.
+- Les vues enregistrées sont stockées côté serveur, par utilisateur. Une seule
+  vue peut être par défaut (index partiel unique). Ne pas les recréer en SQL :
+  passer par `/api/contacts/saved-views`.
+
+---
+
+## 15. Villes, alias et couverture
+
+- `contacts.city` est un **attribut normalisé** : espaces compactés, puis
+  résolution d'alias. Toute création, modification, import Excel, import batch
+  ou affectation par ville passe par cette normalisation.
+- Les alias vivent dans `city_aliases` (`alias_key` → `canonical`). La clé
+  ignore casse, accents et ponctuation, mais ne fusionne jamais deux communes
+  par heuristique. Une ambiguïté (Brugg/Brügg) reste une décision humaine.
+- Console : `/admin/pilotage` → onglet **Qualité des données** → carte
+  **Villes et couverture**.
+  - `GET /api/admin/city-aliases` : liste.
+  - `POST /api/admin/city-aliases` avec `{alias, canonical}` : crée ou met à
+    jour l'alias, réaligne les fiches existantes, audite l'action.
+  - `DELETE /api/admin/city-aliases/:aliasKey` : supprime l'alias. Les fiches
+    déjà renommées restent canoniques (aucune réversion automatique).
+- Ajouter un alias ne modifie **jamais** `assigned_to`, `queue_items`,
+  `queue_claims` ni les deals. C'est une correction d'orthographe, pas une
+  affectation.
+- L'indicateur **« villes sans agent actif »** est calculé à la lecture :
+  une ville remonte si aucun compte `agent`/`demarcheur` actif n'est
+  propriétaire d'au moins un prospect actif de cette ville. Il est **non
+  bloquant** : aucune règle automatique, aucune réaffectation, aucun refus
+  d'action. Les villes sans agent restent travaillables via la file partagée.
+- Pour changer une orthographe historique : créer l'alias, vérifier le nombre
+  de fiches réalignées, puis contrôler la liste Prospects. Ne pas faire de
+  `UPDATE contacts SET city` manuel : l'audit et l'alias seraient contournés.
+
+---
+
+## 16. Tests candidats et cooldowns
+
+- Un **test candidat** est un lot de vrais prospects réservé à un compte agent,
+  **100 par défaut** (configurable), sans date de fin. La décision est
+  **manuelle** : aucun worker ni délai ne clôt le test.
+- Console : `/users` → carte **Tests candidats**. Le candidat travaille ensuite
+  dans le phoning normal (`/queue/next`, prise en charge, appels).
+- Sélection des prospects : premiers prospects éligibles de la file partagée
+  par `id` croissant, **non assignés**, actifs, non DNC, non archivés, hors
+  cooldown et absents de toute campagne active. Aucune copie n'est créée.
+- Le lot vit dans une campagne dédiée, en stratégie `manual`, avec tous ses
+  items réservés au candidat. Le contact ne lui est attribué qu'au claim.
+- **Acceptation** : le compte reste actif, le test passe à `accepted` et la
+  campagne reste active ; l'admin peut la fermer ensuite.
+- **Refus** :
+  - le compte est **désactivé** (`users.disabled_at` + révocation de session),
+    jamais supprimé ;
+  - les prospects **non travaillés** retournent au pool partagé ;
+  - les prospects **travaillés** (au moins un appel du candidat pendant le
+    test) restent attachés au compte désactivé et passent en **cooldown** ;
+  - la campagne est fermée, les claims actifs sont libérés ;
+  - appels, notes, deals, historique d'affectation et audit sont conservés.
+- Un **cooldown actif** exclut le prospect de `enqueueContacts`, de
+  `/queue/next`, du portefeuille et des campagnes. Les travailleurs et les
+  imports ne peuvent pas le réinsérer silencieusement.
+- **Durée du cooldown** : 30 jours (P12/D24). `contact_cooldowns.until` est
+  posé à `NOW() + INTERVAL '30 days'`. Le worker de file libère les cooldowns
+  échus ; l'admin peut aussi libérer avant terme via **Libérer les cooldowns**.
+  La libération rend le prospect au pool et laisse une trace dans
+  `contact_assignments`.
+- Routes admin :
+  - `GET /api/admin/candidate-tests`
+  - `POST /api/admin/candidate-tests` `{candidateUserId, targetProspects?}`
+  - `POST /api/admin/candidate-tests/:id/decision` `{decision:"accepted"|"rejected", note?}`
+  - `POST /api/admin/candidate-tests/:id/release-cooldowns`
+- Chaque création, décision et libération est auditée
+  (`audit_log.entity = 'candidate_test'`). Ne pas modifier `candidate_tests` ou
+  `contact_cooldowns` à la main : cela contournerait l'audit et les transitions.
+
+---
+
+## 17. Production, catalogue, paiements et commissions
+
+- **Production / après-vente (D20/P07)** : page `/admin/production`, onglet
+  **Production**. Un dossier naît uniquement d'une affaire **signée**.
+  Workflow strict et validé :
+  `à faire → en cours → livré → maintenance`. Chaque transition est admin,
+  tracée dans `production_transitions` et auditée. Aucune transition inverse.
+  Supprimer l'affaire met `deal_id` à NULL mais conserve les snapshots et
+  l'historique.
+- **Catalogue (P06)** : page `/admin/catalogue`. Offres simples (nom,
+  description, prix EUR HT, actif) utilisables dans les lignes de devis.
+  `deal_line_items` accepte aussi des lignes libres. Le montant du deal est
+  recalculé côté serveur à partir des lignes ; une offre référencée n'est jamais
+  supprimée, elle est désactivée.
+- **Encaissements (P03/D30)** : onglet **Encaissements** de
+  `/admin/production`. Saisie admin, statut `pending`, puis **vérification ou
+  rejet manuel** auditée. Devise EUR uniquement. Aucune commission n'est
+  calculée.
+- **Commissions (D31)** : module laissé **désactivé** à la demande. Aucun taux,
+  split ou montant de commission n'est publié. La règle D21 reste la référence
+  si le module est réactivé : **CA encaissé et vérifié**, jamais un montant
+  signé non encaissé.
+- API lecture : `GET /api/admin/modules/readiness` (admin), en lecture seule.
+
+---
+
+## 18. Manager P2 — périmètre département + pays
+
+- Rôle canonique **`manager`**. Un manager est rattaché à un **pays** (CH/FR/DE)
+  et éventuellement à un **département** créé par l'admin.
+- Périmètre : **intersection** département + pays lorsque les deux sont
+  renseignés ; le pays seul si aucun département n'est affecté. Un scope vide
+  ne donne accès à personne.
+- Page `/manager` → **Mon équipe**, trois onglets :
+  - **Équipe** : agents du périmètre, certification, octroi/révocation avec
+    capacités et motif ;
+  - **Prospects** : uniquement les prospects attribués aux agents du périmètre ;
+    réassignation dans le périmètre ou retour à la file partagée ;
+  - **Coaching** : appels récents du périmètre, création/publication d'une revue.
+- Le manager n'accède **jamais** aux routes admin globales : pilotage global,
+  production, catalogue, paiements, conformité, paramètres, imports,
+  campagnes. Les tests `tests/manager` le vérifient.
+- Départements : page `/users` → bouton **Départements**. Un département encore
+  utilisé par un compte ne peut pas être supprimé.
+- Le rôle manager est stocké en base et accepté par `users_role_check` depuis
+  la migration 0026.
+
+---
+
+## 19. Formation V2 — import, revue, publication
+
+La vue d'ensemble (modèle, API, gate, rollback) est dans
+`docs/training-v2.md`. Cette section ne décrit que les gestes d'exploitation.
+
+### 19.1 Import du pack
+
+```bash
+# Vérification sans base
+node scripts/import-academy-pack.mjs \
+  --zip /Users/devops/Desktop/prospection-academy-v1.0.0.zip \
+  --locale all --dry-run
+
+# Import réel (transaction par locale, jamais .env)
+node scripts/import-academy-pack.mjs \
+  --zip /Users/devops/Desktop/prospection-academy-v1.0.0.zip \
+  --locale all \
+  --database "postgresql://postgres:postgres@localhost:5433/crm"
+```
+
+- Réimport **idempotent** : aucun doublon, volumes inchangés.
+- Après import, les **programmes du pack** sont `draft` et tous leurs contenus
+  `is_published = FALSE`. **L'import ne publie pas, ne révoque aucune N1.**
+  Le programme legacy `crm-n1` et son contenu restent `published`.
+- Contrôle rapide après import :
+
+```sql
+SELECT locale, status FROM training_programs ORDER BY locale;
+SELECT p.locale, COUNT(m.id) AS modules
+  FROM training_programs p
+  LEFT JOIN training_modules m ON m.program_id = p.id
+ GROUP BY p.locale
+ ORDER BY p.locale;
+```
+
+### 19.2 Revue éditoriale et marchés
+
+- Console : `/admin/formation` (onglet V2). 27 revues par locale, toutes
+  `pending` après import.
+- `POST /api/admin/training/v2/review/:id/decision` (`approve` | `reject`) avec
+  notes ; une décision est datée et auditée.
+- Une revue **rejetée** bloque la publication.
+- Les 9 couples marché × locale sont visibles dans la matrice. Seul le couple
+  du programme (`CH/fr-CH`, `FR/fr-FR`, `DE/de-DE`) porte une approbation ;
+  elle est `needs_review` et doit être passée à `approved` explicitement.
+- `POST /api/admin/training/v2/markets/:market/approval` avec `status` et
+  `evidence` ; aucune approbation automatique.
+
+### 19.3 Publication — conséquences
+
+Publier est un acte **manuel et irréversible sans nouveau geste admin**. La
+publication exige `confirm=true`, un motif, la revue complète (aucune
+`pending`/`rejected`) et le marché `approved`.
+
+Effets, dans une seule transaction :
+
+1. l'ancien programme publié pour la même locale passe `archived` ;
+2. tous les contenus du programme passent `is_published = TRUE` ;
+3. le programme passe `published` ;
+4. un instantané est écrit dans `training_publications` ;
+5. **toutes les certifications N1 actives sont révoquées**
+   (`revoke_reason = 'program_replaced'`).
+
+Le point 5 est la **réinitialisation à la publication** : les agents perdent
+immédiatement le phoning et doivent repasser les 10 barrières. Prévenir les
+équipes avant toute publication. La révocation est globale (toutes locales),
+pas seulement celle du programme publié.
+
+### 19.4 Dépublication
+
+`POST /api/admin/training/v2/publications/:id/unpublish` archive le programme
+et remet ses contenus à `is_published = FALSE`. **Elle ne restaure pas les
+certifications révoquées** : prévoir une dérogation admin ou une nouvelle
+publication.
+
+### 19.5 Gate après publication
+
+- Mode `v2` dès qu'un programme est publié pour la locale : les 10 barrières
+  deviennent la règle (voir `docs/training-v2-gate.md`).
+- En l'absence de publication, le mode `legacy` reste actif : les 3 agents
+  certifiés continuent de phoner.
+- `GET /api/training/status` montre les barrières V2 ; `GET /api/training/me →
+  status.canCall` reste la lecture opérante du droit d'appeler en mode legacy.
+- En cas de doute, vérifier `training_programs.status` et
+  `training_certifications.status` **avant** d'annoncer un blocage.
+
+### 19.6 Rollback
+
+Procédure testée : `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
+Deux points utiles :
+
+| Dump | État |
+|---|---|
+| `crm_pre_academy.dump` | avant académie (0027, 7/48/7/42) |
+| `crm_pre_multilocale.dump` | 0029 + `crm-n1` + `fr-CH` (annule `fr-FR`/`de-DE`) |
+
+Toujours arrêter le serveur (3002), vérifier l'hôte local et faire un dump de
+sécurité avant un `dropdb`/`pg_restore`. Le dump ne contient **jamais** la
+production.

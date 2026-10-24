@@ -5,7 +5,8 @@ import { contacts, calls, deals } from '../db/schema.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { resolveRange, previousRange, trend } from '../utils/dateRange.js';
 import { dueActions, HOT_PHONE_AFTER_DAYS, STALE_QUOTE_AFTER_DAYS } from '../utils/actions.js';
-import { isAdmin, ownedContacts } from '../utils/ownership.js';
+import { isAdmin } from '../utils/ownership.js';
+import { getContactMetrics, portfolioContactCondition } from '../services/metrics.js';
 
 /**
  * Reporting endpoints for the dashboard.
@@ -117,13 +118,25 @@ router.get('/funnel', authMiddleware, async (req: AuthRequest, res: Response) =>
     const range = resolveRange(req.query as Record<string, unknown>);
     const userId = req.user!.userId;
 
-    const [prospectsRow, contactedRow, qualifiedRow, quotesRow, signedRow] = await Promise.all([
-      db.select({ value: count() }).from(contacts).where(ownedContacts(req.user, userId)),
-      db.select({ value: countDistinct(calls.contactId) }).from(calls).where(
-        isAdmin(req.user) ? sql`1=1` : eq(calls.userId, userId),
-      ),
+    // E0.2 : le premier étage de l'entonnoir est le portefeuille canonique
+    // (actif, non DNC, téléphone présent), pas le stock brut non archivé.
+    // Les clients du dashboard retrouvent donc exactement le chiffre de
+    // Prospects et du Pipeline.
+    const contactMetrics = await getContactMetrics(req.user!);
+    const portfolio = portfolioContactCondition(req.user!);
+
+    const [contactedRow, qualifiedRow, quotesRow, signedRow] = await Promise.all([
+      // Contactés : appels du périmètre ET prospects du portefeuille. Sans la
+      // jointure contacts, un appel sur une fiche archivée/DNC gonflait
+      // l'entonnoir au-dessus du premier étage.
+      db.select({ value: countDistinct(calls.contactId) }).from(calls)
+        .innerJoin(contacts, eq(calls.contactId, contacts.id))
+        .where(and(
+          portfolio,
+          isAdmin(req.user) ? sql`1=1` : eq(calls.userId, userId),
+        )),
       db.select({ value: count() }).from(contacts).where(and(
-        ownedContacts(req.user, userId),
+        portfolio,
         inArray(contacts.stage, QUALIFIED_STAGES),
       )),
       db.select({ value: count() }).from(deals).where(and(
@@ -139,7 +152,7 @@ router.get('/funnel', authMiddleware, async (req: AuthRequest, res: Response) =>
 
     const value = (r: any) => Number(r?.value ?? 0);
     const stages = [
-      { key: 'prospects', label: 'Prospects', value: value(prospectsRow[0]) },
+      { key: 'prospects', label: 'Prospects', value: contactMetrics.totals.portfolio },
       { key: 'contactes', label: 'Contactés', value: value(contactedRow[0]) },
       { key: 'qualifies', label: 'Qualifiés', value: value(qualifiedRow[0]) },
       { key: 'devis', label: 'Devis envoyés', value: value(quotesRow[0]) },
@@ -180,7 +193,10 @@ router.get('/funnel', authMiddleware, async (req: AuthRequest, res: Response) =>
       range,
       steps,
       friction,
-      note: 'Les visites et demandes entrantes ne sont pas suivies par ce CRM.',
+      // Champ additif : le front affiche le portefeuille et ses exclusions sans
+      // jamais les déduire des barres de l'entonnoir.
+      metrics: contactMetrics,
+      note: 'Les visites et demandes entrantes ne sont pas suivies par ce CRM. Portefeuille : actifs, non DNC, avec téléphone.',
     });
   } catch (error) {
     console.error('Dashboard funnel error:', error);
@@ -199,7 +215,10 @@ router.get('/sources', authMiddleware, async (req: AuthRequest, res: Response) =
   try {
     const range = resolveRange(req.query as Record<string, unknown>);
     const userId = req.user!.userId;
-    const scope = ownedContacts(req.user, userId);
+    // E0.2 : la colonne « Prospects » de ce tableau est le portefeuille
+    // canonique (actif, non DNC, avec téléphone), le même que Prospects et le
+    // Pipeline. Sinon la ligne affichait un total différent des autres écrans.
+    const scope = portfolioContactCondition(req.user!);
 
     const contactRows = await db
       .select({

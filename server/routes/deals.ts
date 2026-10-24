@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { deals, contacts } from '../db/schema.js';
+import { deals, contacts, dealLineItems, offers } from '../db/schema.js';
 import { eq, desc, sql, count, and } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -14,6 +14,8 @@ import {
   type ContactOwnershipRow,
   type ContactWriteBlock,
 } from '../utils/ownership.js';
+import { evaluateCloseDeal } from '../services/training.js';
+import { audit } from '../utils/audit.js';
 
 // Même vocabulaire que la contrainte CHECK deals_status_check (0004) : un
 // statut inconnu est refusé en 400 par la validation, pas en 500 par PostgreSQL.
@@ -85,6 +87,86 @@ function allowDealWrite(req: AuthRequest, contact: ContactOwnershipRow, res: Res
   denyDealWrite(res, decision.reason);
   return false;
 }
+
+/**
+ * DROIT DE CONCLURE — `can_close` + capacité `close_deal`.
+ *
+ * L'admin reste un superutilisateur pour les opérations de gestion, mais un
+ * agent doit réunir les deux conditions. Le refus est un 403 métier lisible,
+ * pas une panne : l'UI peut afficher la marche à suivre.
+ */
+async function allowDealClose(req: AuthRequest, res: Response): Promise<boolean> {
+  if (isAdmin(req)) return true;
+  const decision = await evaluateCloseDeal(req.user!.userId);
+  if (decision.allowed) return true;
+  const failed = decision.barriers.filter((barrier) => !barrier.ok);
+  res.status(403).json({
+    error: 'Droit de conclure non accordé. Une certification couvrant « close_deal », le flag can_close et (si un programme V2 est publié) les examens finaux sont requis.',
+    code: 'close_deal_required',
+    // Détail additif : la console et les tests peuvent afficher la barrière
+    // exacte qui manque, sans lire un message libre.
+    barriers: failed,
+    blockReason: failed.map((barrier) => barrier.label).join(' · '),
+  });
+  return false;
+}
+
+/**
+ * Charge une affaire et applique l'ownership : admin = tout, agent = seulement
+ * ses affaires. Un id inaccessible reste un 404 pour ne pas révéler l'existence.
+ */
+async function loadDealForUser(
+  id: number,
+  req: AuthRequest,
+  res: Response,
+): Promise<typeof deals.$inferSelect | null> {
+  const [deal] = await db.select().from(deals).where(eq(deals.id, id)).limit(1);
+  if (!deal) {
+    res.status(404).json({ error: 'Deal non trouvé' });
+    return null;
+  }
+  if (!isAdmin(req) && deal.assignedTo !== null && deal.assignedTo !== req.user!.userId) {
+    res.status(404).json({ error: 'Deal non trouvé' });
+    return null;
+  }
+  return deal;
+}
+
+/** Recalcule le montant de l'affaire à partir de ses lignes. */
+async function recomputeDealLines(tx: any, dealId: number) {
+  const rows = await tx
+    .select({ quantity: dealLineItems.quantity, unitPrice: dealLineItems.unitPrice })
+    .from(dealLineItems)
+    .where(eq(dealLineItems.dealId, dealId));
+  const total = rows.reduce(
+    (sum: number, row: { quantity: number; unitPrice: number }) =>
+      sum + Number(row.quantity) * Number(row.unitPrice),
+    0,
+  );
+  const amount = rows.length === 0 ? null : Math.round(total * 100) / 100;
+  await tx.update(deals).set({ amount }).where(eq(deals.id, dealId));
+  const lines = await tx
+    .select()
+    .from(dealLineItems)
+    .where(eq(dealLineItems.dealId, dealId))
+    .orderBy(dealLineItems.position, dealLineItems.id);
+  return { amount, lines };
+}
+
+const lineCreateSchema = z.object({
+  offerId: z.number().int().positive().optional().nullable(),
+  label: z.string().trim().max(200).optional(),
+  description: z.string().max(2_000).optional().nullable(),
+  quantity: z.number().positive().max(100_000).optional(),
+  unitPrice: z.number().min(0).max(10_000_000).optional(),
+});
+
+const lineUpdateSchema = z.object({
+  label: z.string().trim().min(1).max(200).optional(),
+  description: z.string().max(2_000).optional().nullable(),
+  quantity: z.number().positive().max(100_000).optional(),
+  unitPrice: z.number().min(0).max(10_000_000).optional(),
+});
 
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
@@ -210,6 +292,9 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
     }
     if (!allowDealWrite(req, contact, res)) return;
 
+    // Un deal créé directement « signé » est une conclusion : même droit.
+    if (status === 'signe' && !(await allowDealClose(req, res))) return;
+
     const [deal] = await db.insert(deals).values({
       contactId: Number(contactId),
       amount: amount ?? null,
@@ -219,7 +304,7 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
     }).returning();
     const c = (await db.select({ businessName: contacts.businessName })
       .from(contacts).where(eq(contacts.id, deal.contactId!)))[0];
-    const money = deal.amount != null ? ` · ${deal.amount} CHF` : '';
+    const money = deal.amount != null ? ` · ${deal.amount} EUR` : '';
     await emitEvent({
       req,
       kind: deal.status === 'signe' ? 'deal.signed' : 'deal.created',
@@ -295,6 +380,7 @@ router.put('/:id', authMiddleware, validate(dealUpdateSchema), async (req: AuthR
     }
 
     if (updates.status === 'signe' && existing.status !== 'signe') {
+      if (!(await allowDealClose(req, res))) return;
       updates.signedAt = new Date();
     }
 
@@ -309,13 +395,202 @@ router.put('/:id', authMiddleware, validate(dealUpdateSchema), async (req: AuthR
         contactIds: [deal.contactId],
         dealId: deal.id,
         summary: justSigned
-          ? `Contrat signé — « ${c?.businessName ?? `#${deal.contactId}`} »${deal.amount != null ? ` · ${deal.amount} CHF` : ''}`
+          ? `Contrat signé — « ${c?.businessName ?? `#${deal.contactId}`} »${deal.amount != null ? ` · ${deal.amount} EUR` : ''}`
           : `Deal mis à jour — « ${c?.businessName ?? `#${deal.contactId}`} »`,
         payload: { amount: deal.amount ?? null, status: deal.status ?? null },
       });
     }
     res.json(deal);
   } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// LIGNES DE DEVIS / CATALOGUE (P06)
+// ---------------------------------------------------------------------------
+
+router.get('/:id/lines', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Deal non trouvé' });
+      return;
+    }
+    const deal = await loadDealForUser(id, req, res);
+    if (!deal) return;
+    const lines = await db
+      .select()
+      .from(dealLineItems)
+      .where(eq(dealLineItems.dealId, id))
+      .orderBy(dealLineItems.position, dealLineItems.id);
+    res.json({ lines, amount: deal.amount });
+  } catch (error) {
+    console.error('Deal lines list error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/:id/lines', authMiddleware, validate(lineCreateSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Deal non trouvé' });
+      return;
+    }
+    const deal = await loadDealForUser(id, req, res);
+    if (!deal) return;
+
+    const body = req.body as z.infer<typeof lineCreateSchema>;
+    let label = body.label?.trim();
+    let description = body.description ?? null;
+    let unitPrice = body.unitPrice;
+    if (body.offerId != null) {
+      const [offer] = await db
+        .select()
+        .from(offers)
+        .where(and(eq(offers.id, body.offerId), eq(offers.active, true)))
+        .limit(1);
+      if (!offer) {
+        res.status(400).json({ error: 'Offre introuvable ou inactive', code: 'offer_not_found' });
+        return;
+      }
+      label = label || offer.name;
+      description = description ?? offer.description;
+      unitPrice = unitPrice ?? offer.unitPrice;
+    }
+    if (!label) {
+      res.status(400).json({ error: 'Le libellé de la ligne est requis', code: 'line_label_required' });
+      return;
+    }
+    if (unitPrice === undefined) {
+      res.status(400).json({ error: 'Le prix unitaire est requis pour une ligne libre', code: 'line_price_required' });
+      return;
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const [maxRow] = await tx
+        .select({ maxPosition: sql<number>`COALESCE(MAX(${dealLineItems.position}), 0)` })
+        .from(dealLineItems)
+        .where(eq(dealLineItems.dealId, id));
+      const [created] = await tx
+        .insert(dealLineItems)
+        .values({
+          dealId: id,
+          offerId: body.offerId ?? null,
+          label,
+          description,
+          quantity: body.quantity ?? 1,
+          unitPrice,
+          position: Number(maxRow?.maxPosition ?? 0) + 1,
+          updatedAt: new Date(),
+        })
+        .returning();
+      const computed = await recomputeDealLines(tx, id);
+      return { created, ...computed };
+    });
+
+    await audit({
+      entity: 'deal',
+      entityId: id,
+      action: 'line_add',
+      actorUserId: req.user!.userId,
+      before: null,
+      after: { line: result.created, amount: result.amount },
+    });
+    res.status(201).json({ lines: result.lines, amount: result.amount, line: result.created });
+  } catch (error) {
+    console.error('Deal line create error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.put('/:id/lines/:lineId', authMiddleware, validate(lineUpdateSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    const lineId = parseId(req.params.lineId);
+    if (id === null || lineId === null) {
+      res.status(404).json({ error: 'Ligne introuvable' });
+      return;
+    }
+    const deal = await loadDealForUser(id, req, res);
+    if (!deal) return;
+    const [before] = await db
+      .select()
+      .from(dealLineItems)
+      .where(and(eq(dealLineItems.id, lineId), eq(dealLineItems.dealId, id)))
+      .limit(1);
+    if (!before) {
+      res.status(404).json({ error: 'Ligne introuvable' });
+      return;
+    }
+    const body = req.body as z.infer<typeof lineUpdateSchema>;
+    const result = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(dealLineItems)
+        .set({
+          ...(body.label !== undefined ? { label: body.label } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.quantity !== undefined ? { quantity: body.quantity } : {}),
+          ...(body.unitPrice !== undefined ? { unitPrice: body.unitPrice } : {}),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(dealLineItems.id, lineId), eq(dealLineItems.dealId, id)))
+        .returning();
+      const computed = await recomputeDealLines(tx, id);
+      return { updated, ...computed };
+    });
+    await audit({
+      entity: 'deal',
+      entityId: id,
+      action: 'line_update',
+      actorUserId: req.user!.userId,
+      before: before,
+      after: { line: result.updated, amount: result.amount },
+    });
+    res.json({ lines: result.lines, amount: result.amount, line: result.updated });
+  } catch (error) {
+    console.error('Deal line update error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/:id/lines/:lineId', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    const lineId = parseId(req.params.lineId);
+    if (id === null || lineId === null) {
+      res.status(404).json({ error: 'Ligne introuvable' });
+      return;
+    }
+    const deal = await loadDealForUser(id, req, res);
+    if (!deal) return;
+    const [before] = await db
+      .select()
+      .from(dealLineItems)
+      .where(and(eq(dealLineItems.id, lineId), eq(dealLineItems.dealId, id)))
+      .limit(1);
+    if (!before) {
+      res.status(404).json({ error: 'Ligne introuvable' });
+      return;
+    }
+    const result = await db.transaction(async (tx) => {
+      await tx
+        .delete(dealLineItems)
+        .where(and(eq(dealLineItems.id, lineId), eq(dealLineItems.dealId, id)));
+      return recomputeDealLines(tx, id);
+    });
+    await audit({
+      entity: 'deal',
+      entityId: id,
+      action: 'line_remove',
+      actorUserId: req.user!.userId,
+      before: before,
+      after: { amount: result.amount },
+    });
+    res.json({ lines: result.lines, amount: result.amount });
+  } catch (error) {
+    console.error('Deal line delete error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

@@ -11,6 +11,12 @@ import {
 } from '../db/schema.js';
 import { emitEvent, notify } from '../utils/events.js';
 import { normalizeEmail, normalizePhone } from '../utils/ownership.js';
+import {
+  applyCityAlias,
+  canonicalizeCity,
+  loadCityAliasMap,
+  type CityAliasMap,
+} from './city.js';
 
 /**
  * IMPORT ASYNCHRONE — service (P4.1)
@@ -52,6 +58,7 @@ export interface MappedImportContact {
   email: string | null;
   activity: string | null;
   city: string | null;
+  country: string;
   googleRating: number | null;
   googleReviews: number | null;
   hasSite: string;
@@ -181,6 +188,12 @@ export function mapExcelRow(
       safeImportString(
         firstValue(row, [mapping.city || 'city', mapping.city || 'Ville', 'city', 'Ville']),
       ) || null,
+    country: (() => {
+      const raw = safeImportString(
+        firstValue(row, [mapping.country || 'country', mapping.country || 'Pays', 'country', 'Pays']),
+      )?.toUpperCase();
+      return raw === 'FR' || raw === 'DE' ? raw : 'CH';
+    })(),
     googleRating: row[mapping.googleRating || 'google_rating']
       ? Number(row[mapping.googleRating || 'google_rating'])
       : null,
@@ -225,7 +238,12 @@ export async function insertMappedContact(
   tx: any,
   mapped: MappedImportContact,
   userId: number | null,
+  /** Chargé une fois par lot pour éviter une requête par ligne. */
+  cityAliases?: CityAliasMap,
 ): Promise<boolean> {
+  const city = cityAliases
+    ? applyCityAlias(mapped.city, cityAliases)
+    : await canonicalizeCity(mapped.city, tx);
   const inserted = await tx
     .insert(contacts)
     .values({
@@ -234,7 +252,8 @@ export async function insertMappedContact(
       phone: mapped.phone,
       email: mapped.email,
       activity: mapped.activity,
-      city: mapped.city,
+      city,
+      country: mapped.country ?? 'CH',
       googleRating: mapped.googleRating,
       googleReviews: mapped.googleReviews,
       hasSite: mapped.hasSite,
@@ -528,6 +547,10 @@ export async function processImportJob(
     }
 
     const totalRows = rows.length;
+    // D14 — une seule lecture d'alias pour tout le job (les lots suivants
+    // gardent la même table ; un alias ajouté entre deux lots s'appliquera au
+    // redémarrage suivant, pas au milieu d'un job).
+    const cityAliases = await loadCityAliasMap();
     let processed = Math.min(Math.max(0, current.processedRows), totalRows);
     let imported = current.imported;
     let skipped = current.skipped;
@@ -586,7 +609,7 @@ export async function processImportJob(
           }
 
           try {
-            const inserted = await insertMappedContact(tx, mapped, current.userId);
+            const inserted = await insertMappedContact(tx, mapped, current.userId, cityAliases);
             if (!inserted) {
               chunkSkipped += 1;
               chunkErrors.push({ line, businessName: mapped.businessName, reason: 'doublon' });

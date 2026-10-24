@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgent } from '../helpers/training.js';
 import {
   AGENT_CONTACT_FIELDS,
   AGENT_FORBIDDEN_CONTACT_FIELDS,
@@ -180,6 +181,10 @@ beforeAll(async () => {
 
   adminId = await insertUser('Admin Projection', 'admin-projection@privacy.test', 'admin');
   agentId = await insertUser('Agent Projection', 'agent-projection@privacy.test', 'agent');
+  // Gate de formation (V2 lot 2) : la N1 conditionne la prise de fiche et
+  // le démarrage d'appel. Cet agent est un commercial en activité : il
+  // reçoit la certification legacy. Le gate n'est pas affaibli ici.
+  await certifyLegacyAgent(db, agentId);
 
   const [campaign] = await db
     .insert(schema.campaigns)

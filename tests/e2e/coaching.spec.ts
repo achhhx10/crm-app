@@ -44,7 +44,34 @@ vi.mock('../../server/db/index.js', () => {
 });
 
 const PASSWORD = 'coaching-e2e-password';
-const PERIOD = 'from=2026-10-01&to=2026-10-20';
+
+/**
+ * Fenêtre GLISSANTE, jamais une date figée.
+ *
+ * `GET /api/coaching/reviews` filtre sur `call_reviews.created_at` (le jour où
+ * la revue a été créée), pas sur la date de l'appel. Une revue créée
+ * aujourd'hui doit donc tomber dans la période interrogée. Une constante
+ * `2026-10-01..2026-10-20` rendait le test vert le jour de son écriture puis
+ * rouge dès le lendemain — exactement le pourrissement de test qu'on veut
+ * éviter. On dérive la période et les dates d'appel de `Date.now()`.
+ */
+function localISODate(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function daysAgo(days: number, hour: number): Date {
+  const date = new Date();
+  date.setDate(date.getDate() - days);
+  date.setHours(hour, 0, 0, 0);
+  return date;
+}
+
+const PERIOD_FROM = daysAgo(30, 0);
+const PERIOD_TO = daysAgo(0, 0);
+const PERIOD = `from=${localISODate(PERIOD_FROM)}&to=${localISODate(PERIOD_TO)}`;
 
 let app: any;
 let pg: PGlite;
@@ -104,7 +131,7 @@ beforeAll(async () => {
   const [firstCall] = await db.insert(schema.calls).values({
     contactId: contact.id,
     userId: agentId,
-    date: new Date(2026, 9, 10, 9, 0),
+    date: daysAgo(10, 9),
     result: 'rdv_obtenu',
     duration: 120,
     notes: 'Très bon accueil',
@@ -114,7 +141,7 @@ beforeAll(async () => {
   const [secondCall] = await db.insert(schema.calls).values({
     contactId: contact.id,
     userId: agentId,
-    date: new Date(2026, 9, 12, 10, 0),
+    date: daysAgo(8, 10),
     result: 'interesse',
     duration: 90,
     notes: 'À rappeler',

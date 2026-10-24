@@ -1,24 +1,43 @@
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { chatChannels, chatMessages, chatReads, teamMembers, teams, users } from '../db/schema.js';
+import {
+  chatChannelMembers,
+  chatChannels,
+  chatMessages,
+  chatReads,
+  teamMembers,
+  teams,
+  users,
+} from '../db/schema.js';
 import { emitEvent, notify } from '../utils/events.js';
+import { audit } from '../utils/audit.js';
 
 /**
- * CHAT INTERNE (P2.1) — service.
+ * CHAT INTERNE (P2.1, étendu V2 Lot 4) — service.
  *
  * RÈGLE D'ACCÈS, appliquée AVANT toute lecture de message :
  *   - `general` : tout utilisateur authentifié ;
  *   - `team`    : membres de l'équipe (`users.team_id` OU `team_members`) + admins ;
  *   - `admin`   : administrateurs uniquement ;
- *   - un admin voit tous les canaux.
+ *   - `custom`  : membres explicites + admins ;
+ *   - `direct`  : les DEUX membres explicites, PERSONNE d'autre — y compris un
+ *                 admin non participant, qui reçoit 403 sur les messages et ne
+ *                 voit que les métadonnées via `/api/admin/chat/directs`.
  *
- * Un agent ne peut donc jamais atteindre le canal d'une autre équipe : le
- * prédicat est porté par `canAccessChannel`, appelé par `getChannelForUser`
- * avant la requête de messages. Une route oubliée ne peut pas élargir l'accès,
- * car elle n'a pas d'autre porte d'entrée que ce service.
+ * Un agent ne peut donc jamais atteindre le canal d'une autre équipe ni le
+ * message direct d'un collègue : le prédicat est porté par `canAccessChannel`,
+ * appelé par `getChannelForUser` avant la requête de messages. Une route
+ * oubliée ne peut pas élargir l'accès, car elle n'a pas d'autre porte d'entrée
+ * que ce service.
+ *
+ * ARCHIVAGE : `is_archived = TRUE` retire le canal de la liste et refuse les
+ * nouvelles écritures (409), mais ne supprime rien. L'historique reste lisible
+ * par les membres via un lien profond (`GET /channels/:id/messages` ne filtre
+ * pas les archives) et l'archivage est réversible.
  */
 
-export type ChatChannelKind = 'general' | 'team' | 'admin';
+export type ChatChannelKind = 'general' | 'team' | 'admin' | 'custom' | 'direct';
 
 export interface ChatActor {
   userId: number;
@@ -39,11 +58,23 @@ export interface ChatChannelRow {
   name: string;
   kind: ChatChannelKind;
   teamId: number | null;
+  createdBy: number | null;
+  isArchived: boolean;
+  directKey: string | null;
   createdAt: string;
   unread: number;
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   members: ChatMember[];
+}
+
+/** Référence minimale renvoyée après une création/modification. */
+export interface ChatChannelRef {
+  id: number;
+  slug: string;
+  name: string;
+  kind: ChatChannelKind;
+  isArchived: boolean;
 }
 
 export interface ChatMessageRow {
@@ -54,6 +85,29 @@ export interface ChatMessageRow {
   body: string;
   mentions: number[];
   createdAt: string;
+  /** Dernière modification par l'auteur, null si jamais modifié. */
+  editedAt: string | null;
+  /** Tombstone : le corps n'est plus exposé, la ligne reste. */
+  deletedAt: string | null;
+  deletedBy: number | null;
+}
+
+/** Personne proposée dans le sélecteur « Nouveau message ». */
+export interface ChatPerson {
+  id: number;
+  name: string;
+  role: string;
+}
+
+/** Métadonnées admin d'un fil direct — JAMAIS le corps d'un message. */
+export interface AdminDirectMetadata {
+  channelId: number;
+  slug: string;
+  createdAt: string;
+  isArchived: boolean;
+  participants: ChatMember[];
+  messageCount: number;
+  lastMessageAt: string | null;
 }
 
 /** Erreur métier : le routeur la traduit en statut + code stable. */
@@ -73,6 +127,8 @@ const PREVIEW_MAX = 140;
 const MENTIONS_MAX = 50;
 const MESSAGE_LIMIT_DEFAULT = 50;
 const MESSAGE_LIMIT_MAX = 100;
+const NAME_MAX = 80;
+const MEMBERS_MAX = 200;
 
 export const CHAT_BODY_MAX = BODY_MAX;
 
@@ -109,8 +165,27 @@ async function teamIdsOf(user: ChatActor): Promise<number[]> {
   return [...ids];
 }
 
-async function scopeOf(user: ChatActor): Promise<{ admin: boolean; teamIds: number[] }> {
-  return { admin: isAdmin(user), teamIds: await teamIdsOf(user) };
+/** Canaux custom/direct dont l'utilisateur est membre EXPLICITE. */
+async function explicitChannelIdsOf(user: ChatActor): Promise<Set<number>> {
+  const rows = await db
+    .select({ channelId: chatChannelMembers.channelId })
+    .from(chatChannelMembers)
+    .where(eq(chatChannelMembers.userId, user.userId));
+  return new Set(rows.map((row) => row.channelId));
+}
+
+interface ChatScope {
+  admin: boolean;
+  teamIds: number[];
+  explicitChannelIds: Set<number>;
+}
+
+async function scopeOf(user: ChatActor): Promise<ChatScope> {
+  return {
+    admin: isAdmin(user),
+    teamIds: await teamIdsOf(user),
+    explicitChannelIds: await explicitChannelIdsOf(user),
+  };
 }
 
 /**
@@ -175,17 +250,25 @@ export async function ensureChannelsFor(user: ChatActor): Promise<void> {
   }
 }
 
-/** Un canal est-il dans le périmètre de l'utilisateur ? */
+/**
+ * Un canal est-il dans le périmètre de l'utilisateur ?
+ *
+ * `direct` est volontairement testé AVANT la branche admin : un admin non
+ * participant n'a aucun accès au contenu d'une conversation privée. Il ne voit
+ * que les métadonnées du fil (participants, volume, dernière activité).
+ */
 export function canAccessChannel(
-  channel: { kind: string; teamId: number | null },
-  scope: { admin: boolean; teamIds: number[] },
+  channel: { id: number; kind: string; teamId: number | null },
+  scope: ChatScope,
 ): boolean {
+  if (channel.kind === 'direct') return scope.explicitChannelIds.has(channel.id);
   if (scope.admin) return true;
   if (channel.kind === 'general') return true;
   if (channel.kind === 'admin') return false;
   if (channel.kind === 'team') {
     return channel.teamId !== null && scope.teamIds.includes(channel.teamId);
   }
+  if (channel.kind === 'custom') return scope.explicitChannelIds.has(channel.id);
   // Type inconnu : refus par défaut. Une valeur ajoutée demain en base ne doit
   // pas devenir accessible parce que le code ne la connaît pas.
   return false;
@@ -195,6 +278,10 @@ export function canAccessChannel(
  * Charge un canal ET vérifie l'accès. À appeler avant toute lecture/écriture.
  * 404 si le canal n'existe pas, 403 s'il existe mais sort du périmètre : le
  * message d'erreur ne révèle jamais le contenu, seulement l'existence.
+ *
+ * Les canaux archivés restent accessibles ici : c'est ce qui permet à un
+ * membre de relire l'historique via un lien profond. L'écriture est refusée
+ * séparément par `sendMessage`.
  */
 export async function getChannelForUser(user: ChatActor, channelId: number) {
   const [channel] = await db
@@ -214,6 +301,7 @@ export async function getChannelForUser(user: ChatActor, channelId: number) {
 
 /** Utilisateurs actifs d'un canal — sert aussi de liste blanche des mentions. */
 export async function channelMembers(channel: {
+  id: number;
   kind: string;
   teamId: number | null;
 }): Promise<ChatMember[]> {
@@ -233,28 +321,56 @@ export async function channelMembers(channel: {
       .orderBy(asc(users.name));
   }
 
-  if (channel.kind !== 'team' || channel.teamId === null) return [];
+  if (channel.kind === 'team') {
+    if (channel.teamId === null) return [];
 
-  // Deux sources d'appartenance, plus les admins qui accèdent à tout canal.
-  const direct = await db
-    .select({ id: users.id, name: users.name, role: users.role })
-    .from(users)
-    .where(
-      and(
-        isNull(users.disabledAt),
-        or(eq(users.role, 'admin'), eq(users.teamId, channel.teamId)),
-      ),
-    );
+    // Deux sources d'appartenance, plus les admins qui accèdent à tout canal.
+    const direct = await db
+      .select({ id: users.id, name: users.name, role: users.role })
+      .from(users)
+      .where(
+        and(
+          isNull(users.disabledAt),
+          or(eq(users.role, 'admin'), eq(users.teamId, channel.teamId)),
+        ),
+      );
 
-  const viaMembership = await db
-    .select({ id: users.id, name: users.name, role: users.role })
-    .from(teamMembers)
-    .innerJoin(users, eq(teamMembers.userId, users.id))
-    .where(and(eq(teamMembers.teamId, channel.teamId), isNull(users.disabledAt)));
+    const viaMembership = await db
+      .select({ id: users.id, name: users.name, role: users.role })
+      .from(teamMembers)
+      .innerJoin(users, eq(teamMembers.userId, users.id))
+      .where(and(eq(teamMembers.teamId, channel.teamId), isNull(users.disabledAt)));
 
-  const byId = new Map<number, ChatMember>();
-  for (const row of [...direct, ...viaMembership]) byId.set(row.id, row);
-  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+    const byId = new Map<number, ChatMember>();
+    for (const row of [...direct, ...viaMembership]) byId.set(row.id, row);
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  }
+
+  if (channel.kind === 'custom' || channel.kind === 'direct') {
+    const explicit = await db
+      .select({ id: users.id, name: users.name, role: users.role })
+      .from(chatChannelMembers)
+      .innerJoin(users, eq(chatChannelMembers.userId, users.id))
+      .where(and(eq(chatChannelMembers.channelId, channel.id), isNull(users.disabledAt)))
+      .orderBy(asc(users.name));
+
+    // Un canal custom est administrable par tout admin, même non listé : il
+    // doit donc pouvoir lire ET être mentionné. Un direct, lui, reste STRICTEMENT
+    // limité à ses deux membres : aucun admin n'est ajouté ici.
+    if (channel.kind === 'custom') {
+      const admins = await db
+        .select({ id: users.id, name: users.name, role: users.role })
+        .from(users)
+        .where(and(isNull(users.disabledAt), eq(users.role, 'admin')));
+      const byId = new Map<number, ChatMember>();
+      for (const row of [...explicit, ...admins]) byId.set(row.id, row);
+      return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+    }
+
+    return explicit;
+  }
+
+  return [];
 }
 
 function iso(value: Date | string | null | undefined): string | null {
@@ -303,6 +419,58 @@ export function normalizeMentions(raw: unknown): number[] {
   return [...ids];
 }
 
+/** Nom d'un canal custom : une ligne, bornée, jamais vide. */
+export function normalizeChannelName(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new ChatError(400, 'invalid_name', 'Le nom du canal est obligatoire');
+  }
+  const name = raw.replace(/\s+/g, ' ').trim();
+  if (name.length === 0) {
+    throw new ChatError(400, 'invalid_name', 'Le nom du canal ne peut pas être vide');
+  }
+  if (name.length > NAME_MAX) {
+    throw new ChatError(400, 'invalid_name', `Le nom du canal dépasse ${NAME_MAX} caractères`);
+  }
+  return name;
+}
+
+/** Liste d'identifiants de membres : unique, entiers positifs, bornée. */
+export function normalizeMemberIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) {
+    throw new ChatError(400, 'invalid_members', 'Les membres doivent être une liste d’identifiants');
+  }
+  if (raw.length > MEMBERS_MAX) {
+    throw new ChatError(400, 'invalid_members', `Trop de membres (${MEMBERS_MAX} maximum)`);
+  }
+  const ids = new Set<number>();
+  for (const value of raw) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new ChatError(400, 'invalid_members', 'Identifiant de membre invalide');
+    }
+    ids.add(n);
+  }
+  return [...ids];
+}
+
+/** Vérifie que tous les ids existent et sont actifs ; renvoie les lignes. */
+async function activeUsersByIds(ids: number[]): Promise<Map<number, ChatPerson>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({ id: users.id, name: users.name, role: users.role })
+    .from(users)
+    .where(and(inArray(users.id, ids), isNull(users.disabledAt)));
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+async function assertActiveUserIds(ids: number[]): Promise<void> {
+  const found = await activeUsersByIds(ids);
+  const unknown = ids.filter((id) => !found.has(id));
+  if (unknown.length > 0) {
+    throw new ChatError(400, 'invalid_members', 'Un ou plusieurs membres sont inconnus ou désactivés');
+  }
+}
+
 function messageRow(row: {
   id: number;
   channelId: number;
@@ -311,15 +479,40 @@ function messageRow(row: {
   body: string;
   mentions: number[] | null;
   createdAt: Date | string | null;
+  editedAt?: Date | string | null;
+  deletedAt?: Date | string | null;
+  deletedBy?: number | null;
 }): ChatMessageRow {
+  const deletedAt = iso(row.deletedAt);
   return {
     id: row.id,
     channelId: row.channelId,
     authorId: row.authorId,
     authorName: row.authorName,
-    body: row.body,
-    mentions: row.mentions ?? [],
+    // Le corps d'un message supprimé ne sort JAMAIS de l'API. La ligne et
+    // l'auteur restent pour que le fil garde son contexte.
+    body: deletedAt ? '' : row.body,
+    mentions: deletedAt ? [] : (row.mentions ?? []),
     createdAt: iso(row.createdAt) ?? new Date().toISOString(),
+    editedAt: iso(row.editedAt),
+    deletedAt,
+    deletedBy: row.deletedBy ?? null,
+  };
+}
+
+function channelRef(row: {
+  id: number;
+  slug: string;
+  name: string;
+  kind: string;
+  isArchived: boolean;
+}): ChatChannelRef {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    kind: row.kind as ChatChannelKind,
+    isArchived: row.isArchived,
   };
 }
 
@@ -328,20 +521,33 @@ function messageRow(row: {
  *
  * Les sous-requêtes corrélées valent mieux qu'un agrégat global : chaque canal
  * a son propre curseur de lecture, et la liste reste bornée par le nombre de
- * canaux de l'utilisateur (général + ses équipes + admin), jamais par le
- * nombre de messages.
+ * canaux de l'utilisateur, jamais par le nombre de messages.
+ *
+ * `direct` n'apparaît QUE pour ses deux membres. Un admin non participant ne
+ * reçoit donc ni le fil ni son aperçu : il passe par la route de métadonnées.
  */
 export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
   await ensureChannelsFor(user);
   const scope = await scopeOf(user);
 
+  const isExplicitMember = sql`EXISTS (
+    SELECT 1 FROM chat_channel_members ccm
+     WHERE ccm.channel_id = chat_channels.id AND ccm.user_id = ${user.userId}
+  )`;
+
   const access = scope.admin
-    ? undefined
-    : or(
-        eq(chatChannels.kind, 'general'),
-        scope.teamIds.length > 0
-          ? and(eq(chatChannels.kind, 'team'), inArray(chatChannels.teamId, scope.teamIds))
-          : sql`false`,
+    ? and(eq(chatChannels.isArchived, false), or(ne(chatChannels.kind, 'direct'), isExplicitMember))
+    : and(
+        eq(chatChannels.isArchived, false),
+        or(
+          eq(chatChannels.kind, 'general'),
+          scope.teamIds.length > 0
+            ? and(eq(chatChannels.kind, 'team'), inArray(chatChannels.teamId, scope.teamIds))
+            : sql`false`,
+          // Couvre custom ET direct : dans les deux cas, l'appartenance est la
+          // liste explicite. Un agent ne voit jamais le direct d'un collègue.
+          isExplicitMember,
+        ),
       );
 
   // La référence à la table extérieure est écrite en dur (`chat_channels.id`),
@@ -366,7 +572,11 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
   )`;
 
   const lastMessagePreview = sql<string | null>`(
-    SELECT left(replace(m.body, E'\n', ' '), ${PREVIEW_MAX}) FROM chat_messages m
+    SELECT CASE
+             WHEN m.deleted_at IS NOT NULL THEN 'Message supprimé'
+             ELSE left(replace(m.body, E'\n', ' '), ${PREVIEW_MAX})
+           END
+      FROM chat_messages m
      WHERE m.channel_id = chat_channels.id
      ORDER BY m.id DESC LIMIT 1
   )`;
@@ -378,6 +588,9 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
       name: chatChannels.name,
       kind: chatChannels.kind,
       teamId: chatChannels.teamId,
+      createdBy: chatChannels.createdBy,
+      isArchived: chatChannels.isArchived,
+      directKey: chatChannels.directKey,
       createdAt: chatChannels.createdAt,
       unread,
       lastMessageAt,
@@ -386,37 +599,48 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
     .from(chatChannels)
     .where(access)
     .orderBy(
-      // Général d'abord (point d'entrée), puis les équipes, puis l'admin.
-      sql`CASE ${chatChannels.kind} WHEN 'general' THEN 0 WHEN 'team' THEN 1 ELSE 2 END`,
+      // Général d'abord (point d'entrée), puis les équipes, les canaux de
+      // travail, l'admin, et enfin les messages directs (rendus dans leur
+      // propre section par l'interface).
+      sql`CASE ${chatChannels.kind}
+            WHEN 'general' THEN 0
+            WHEN 'team' THEN 1
+            WHEN 'custom' THEN 2
+            WHEN 'admin' THEN 3
+            ELSE 4
+          END`,
       asc(chatChannels.name),
     );
 
   const rows = await query;
 
-  const membersByKey = await membersForChannels(rows);
+  const membersById = await membersForChannels(rows);
   return rows.map((row) => ({
     id: row.id,
     slug: row.slug,
     name: row.name,
     kind: row.kind as ChatChannelKind,
     teamId: row.teamId,
+    createdBy: row.createdBy,
+    isArchived: row.isArchived,
+    directKey: row.directKey,
     createdAt: iso(row.createdAt) ?? new Date().toISOString(),
     unread: Number(row.unread ?? 0),
     lastMessageAt: iso(row.lastMessageAt),
     lastMessagePreview: row.lastMessagePreview ?? null,
-    members: membersByKey.get(row.kind === 'team' && row.teamId !== null ? `team-${row.teamId}` : row.kind) ?? [],
+    members: membersById.get(row.id) ?? [],
   }));
 }
 
 /**
  * Charge les membres par canal sans N+1 : une requête pour `general`, une pour
- * `admin`, une paire par équipe distincte. Le résultat est indexé par clé de
- * canal (`general`, `admin`, `team-<id>`).
+ * `admin`, une paire par équipe distincte, une requête groupée pour les
+ * canaux custom/direct. Le résultat est indexé par identifiant de canal.
  */
 async function membersForChannels(
-  rows: Array<{ kind: string; teamId: number | null }>,
-): Promise<Map<string, ChatMember[]>> {
-  const result = new Map<string, ChatMember[]>();
+  rows: Array<{ id: number; kind: string; teamId: number | null }>,
+): Promise<Map<number, ChatMember[]>> {
+  const result = new Map<number, ChatMember[]>();
   const needsGeneral = rows.some((row) => row.kind === 'general');
   const needsAdmin = rows.some((row) => row.kind === 'admin');
   const teamIds = [
@@ -426,6 +650,7 @@ async function membersForChannels(
         .map((row) => row.teamId as number),
     ),
   ];
+  const explicitRows = rows.filter((row) => row.kind === 'custom' || row.kind === 'direct');
 
   if (needsGeneral) {
     const all = await db
@@ -433,7 +658,9 @@ async function membersForChannels(
       .from(users)
       .where(isNull(users.disabledAt))
       .orderBy(asc(users.name));
-    result.set('general', all);
+    for (const row of rows.filter((entry) => entry.kind === 'general')) {
+      result.set(row.id, all);
+    }
   }
 
   if (needsAdmin) {
@@ -442,12 +669,55 @@ async function membersForChannels(
       .from(users)
       .where(and(isNull(users.disabledAt), eq(users.role, 'admin')))
       .orderBy(asc(users.name));
-    result.set('admin', admins);
+    for (const row of rows.filter((entry) => entry.kind === 'admin')) {
+      result.set(row.id, admins);
+    }
   }
 
   for (const teamId of teamIds) {
-    const members = await channelMembers({ kind: 'team', teamId });
-    result.set(`team-${teamId}`, members);
+    const members = await channelMembers({ id: 0, kind: 'team', teamId });
+    for (const row of rows.filter((entry) => entry.kind === 'team' && entry.teamId === teamId)) {
+      result.set(row.id, members);
+    }
+  }
+
+  if (explicitRows.length > 0) {
+    const channelIds = explicitRows.map((row) => row.id);
+    const explicit = await db
+      .select({
+        channelId: chatChannelMembers.channelId,
+        id: users.id,
+        name: users.name,
+        role: users.role,
+      })
+      .from(chatChannelMembers)
+      .innerJoin(users, eq(chatChannelMembers.userId, users.id))
+      .where(and(inArray(chatChannelMembers.channelId, channelIds), isNull(users.disabledAt)))
+      .orderBy(asc(users.name));
+
+    const customRows = explicitRows.filter((row) => row.kind === 'custom');
+    const admins = customRows.length > 0
+      ? await db
+          .select({ id: users.id, name: users.name, role: users.role })
+          .from(users)
+          .where(and(isNull(users.disabledAt), eq(users.role, 'admin')))
+      : [];
+
+    for (const row of explicitRows) {
+      const byId = new Map<number, ChatMember>();
+      for (const member of explicit) {
+        if (member.channelId === row.id) byId.set(member.id, member);
+      }
+      // Les admins sont administrateurs de tout canal custom, jamais d'un
+      // message direct dont ils ne sont pas participants.
+      if (row.kind === 'custom') {
+        for (const admin of admins) byId.set(admin.id, admin);
+      }
+      result.set(
+        row.id,
+        [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr')),
+      );
+    }
   }
 
   return result;
@@ -492,6 +762,9 @@ export async function listMessages(
       body: chatMessages.body,
       mentions: chatMessages.mentions,
       createdAt: chatMessages.createdAt,
+      editedAt: chatMessages.editedAt,
+      deletedAt: chatMessages.deletedAt,
+      deletedBy: chatMessages.deletedBy,
     })
     .from(chatMessages)
     .leftJoin(users, eq(chatMessages.authorId, users.id))
@@ -513,14 +786,17 @@ export interface SendMessageInput {
  * Écrit un message, avance le curseur de SON auteur, puis diffuse.
  *
  * L'ordre est délibéré :
- *   1. accès ;
+ *   1. accès (403/404) et archivage (409) ;
  *   2. mentions validées contre les membres RÉELS du canal — une mention vers
  *      un agent d'une autre équipe est un 400, pas une notification ;
  *   3. insertion ;
  *   4. curseur de l'auteur (sinon son propre message compterait comme non lu) ;
- *   5. événement `chat.message` visible des membres + admins ;
+ *   5. événement `chat.message` visible des seuls membres ;
  *   6. notifications de mention, après l'événement, pour que le badge et la
  *      cloche ne se contredisent pas si l'un des deux échoue.
+ *
+ * Pour un direct, `channelMembers` ne renvoie QUE les deux participants :
+ * l'événement et les notifications ne fuient donc jamais vers un admin.
  */
 export async function sendMessage(
   user: ChatActor,
@@ -528,6 +804,9 @@ export async function sendMessage(
   input: SendMessageInput,
 ): Promise<ChatMessageRow> {
   const channel = await getChannelForUser(user, channelId);
+  if (channel.isArchived) {
+    throw new ChatError(409, 'channel_archived', 'Ce canal est archivé et ne reçoit plus de messages');
+  }
   const body = normalizeMessageBody(input.body);
   const mentions = normalizeMentions(input.mentions);
 
@@ -566,8 +845,9 @@ export async function sendMessage(
     .limit(1);
   const authorName = author?.name ?? null;
 
-  // `members` inclut déjà les admins (ils accèdent à tout canal) : c'est
-  // exactement la liste de visibilité demandée.
+  // `members` est exactement la liste de visibilité : tous les actifs pour
+  // `general`, équipe+admins pour `team`, admins pour `admin`, explicites+admins
+  // pour `custom`, et STRICTEMENT les deux participants pour `direct`.
   const visibleUserIds = members.map((member) => member.id);
   await emitEvent({
     kind: 'chat.message',
@@ -603,6 +883,161 @@ export async function sendMessage(
     body: inserted.body,
     mentions: inserted.mentions,
     createdAt: inserted.createdAt,
+  });
+}
+
+async function loadMessageForUser(user: ChatActor, messageId: number) {
+  const [message] = await db
+    .select()
+    .from(chatMessages)
+    .where(eq(chatMessages.id, messageId))
+    .limit(1);
+  if (!message) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+  const channel = await getChannelForUser(user, message.channelId);
+  return { message, channel };
+}
+
+async function authorNameOf(userId: number | null): Promise<string | null> {
+  if (userId === null) return null;
+  const [row] = await db
+    .select({ name: users.name })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return row?.name ?? null;
+}
+
+/**
+ * MODIFIER UN MESSAGE — auteur uniquement, tant qu'il n'est pas supprimé.
+ *
+ * La fenêtre d'édition est PENDING : aucune borne arbitraire n'est posée ici.
+ * Un admin ne réécrit jamais les mots d'un agent ; il peut en revanche
+ * supprimer un message (modération), ce qui est une action distincte et
+ * auditée. Le corps est normalisé comme à l'envoi (1..2000 caractères).
+ */
+export async function editMessage(
+  user: ChatActor,
+  messageId: number,
+  rawBody: unknown,
+): Promise<ChatMessageRow> {
+  const { message, channel } = await loadMessageForUser(user, messageId);
+  if (message.authorId !== user.userId) {
+    throw new ChatError(403, 'not_message_author', 'Seul l’auteur peut modifier ce message');
+  }
+  if (message.deletedAt) {
+    throw new ChatError(409, 'message_deleted', 'Ce message a été supprimé');
+  }
+  if (channel.isArchived) {
+    throw new ChatError(409, 'channel_archived', 'Ce canal est archivé');
+  }
+  const body = normalizeMessageBody(rawBody);
+
+  const [updated] = await db
+    .update(chatMessages)
+    .set({ body, editedAt: sql`NOW()` })
+    .where(eq(chatMessages.id, messageId))
+    .returning();
+
+  await audit({
+    entity: 'chat_message',
+    entityId: messageId,
+    action: 'edit',
+    actorUserId: user.userId,
+    before: { body: message.body },
+    after: { body },
+  });
+
+  const members = await channelMembers(channel);
+  await emitEvent({
+    kind: 'chat.message.updated',
+    actor: { userId: user.userId, role: user.role },
+    summary: `Message modifié dans #${channel.slug}`,
+    payload: {
+      channelId: channel.id,
+      messageId,
+      authorId: message.authorId,
+      editedAt: iso(updated.editedAt),
+    },
+    visibleUserIds: members.map((member) => member.id),
+    dedupeKey: `chat-message-edit:${messageId}:${updated.editedAt?.getTime?.() ?? Date.now()}`,
+  });
+
+  return messageRow({
+    ...updated,
+    authorName: await authorNameOf(updated.authorId),
+  });
+}
+
+/**
+ * SUPPRIMER UN MESSAGE — tombstone, jamais de DELETE physique.
+ *
+ * L'auteur peut retirer son propre message ; un admin peut modérer n'importe
+ * quel message. Le corps et les mentions sont effacés, `deleted_at` et
+ * `deleted_by` restent : le fil garde la place du message, l'audit garde la
+ * trace de l'action. Rejouer la suppression est idempotent.
+ */
+export async function deleteMessage(
+  user: ChatActor,
+  messageId: number,
+): Promise<ChatMessageRow> {
+  const { message, channel } = await loadMessageForUser(user, messageId);
+  const isAuthor = message.authorId === user.userId;
+  if (!isAuthor && !isAdmin(user)) {
+    throw new ChatError(403, 'not_message_author', 'Seul l’auteur ou un administrateur peut supprimer ce message');
+  }
+
+  if (!message.deletedAt) {
+    const [updated] = await db
+      .update(chatMessages)
+      .set({
+        body: '',
+        mentions: sql`'{}'::integer[]`,
+        deletedAt: sql`NOW()`,
+        deletedBy: user.userId,
+      })
+      .where(eq(chatMessages.id, messageId))
+      .returning();
+
+    await audit({
+      entity: 'chat_message',
+      entityId: messageId,
+      action: 'delete',
+      actorUserId: user.userId,
+      before: {
+        channelId: message.channelId,
+        authorId: message.authorId,
+        body: message.body,
+        mentions: message.mentions ?? [],
+      },
+      after: { deletedAt: iso(updated.deletedAt), deletedBy: user.userId },
+    });
+
+    const members = await channelMembers(channel);
+    await emitEvent({
+      kind: 'chat.message.deleted',
+      actor: { userId: user.userId, role: user.role },
+      summary: `Message supprimé dans #${channel.slug}`,
+      payload: {
+        channelId: channel.id,
+        messageId,
+        authorId: message.authorId,
+        deletedBy: user.userId,
+      },
+      visibleUserIds: members.map((member) => member.id),
+      dedupeKey: `chat-message-delete:${messageId}`,
+    });
+
+    return messageRow({
+      ...updated,
+      authorName: await authorNameOf(updated.authorId),
+    });
+  }
+
+  return messageRow({
+    ...message,
+    authorName: await authorNameOf(message.authorId),
   });
 }
 
@@ -645,4 +1080,338 @@ export async function unreadSummary(user: ChatActor): Promise<UnreadSummary> {
     total: scoped.reduce((sum, channel) => sum + channel.unread, 0),
     channels: scoped,
   };
+}
+
+// ---------------------------------------------------------------------------
+// V2 Lot 4 — messages directs
+// ---------------------------------------------------------------------------
+
+/**
+ * Ouvre (ou retrouve) le fil direct entre l'utilisateur et `targetUserId`.
+ *
+ * IDEMPOTENT DANS LES DEUX SENS : la clé est la paire ORDONNÉE
+ * `min:max`, donc A→B et B→A retombent sur la même ligne. L'insertion utilise
+ * `ON CONFLICT (direct_key) DO NOTHING` — deux requêtes concurrentes ne créent
+ * jamais deux fils. Les deux lignes de `chat_channel_members` sont posées avec
+ * `ON CONFLICT DO NOTHING`, ce qui répare aussi un fil créé sans ses membres.
+ */
+export async function getOrCreateDirect(
+  user: ChatActor,
+  targetUserId: number,
+): Promise<ChatChannelRef> {
+  if (targetUserId === user.userId) {
+    throw new ChatError(400, 'self_direct_forbidden', 'Vous ne pouvez pas vous écrire à vous-même');
+  }
+
+  const rows = await db
+    .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+    .from(users)
+    .where(inArray(users.id, [user.userId, targetUserId]));
+  const self = rows.find((row) => row.id === user.userId);
+  const target = rows.find((row) => row.id === targetUserId);
+  if (!self) throw new ChatError(403, 'actor_not_found', 'Compte introuvable');
+  if (!target || target.disabledAt) {
+    // Même refus pour « inconnu » et « désactivé » : inutile de distinguer.
+    throw new ChatError(400, 'invalid_user', 'Ce destinataire est inconnu ou désactivé');
+  }
+
+  const low = Math.min(user.userId, targetUserId);
+  const high = Math.max(user.userId, targetUserId);
+  const directKey = `${low}:${high}`;
+  const slug = `dm-${low}-${high}`;
+  const name = `${self.name} et ${target.name}`;
+
+  const [inserted] = await db
+    .insert(chatChannels)
+    .values({
+      slug,
+      name,
+      kind: 'direct',
+      teamId: null,
+      createdBy: user.userId,
+      isArchived: false,
+      directKey,
+    })
+    .onConflictDoNothing({ target: chatChannels.directKey })
+    .returning();
+
+  let channel = inserted;
+  if (!channel) {
+    const [existing] = await db
+      .select()
+      .from(chatChannels)
+      .where(eq(chatChannels.directKey, directKey))
+      .limit(1);
+    channel = existing;
+  }
+  if (!channel) {
+    throw new ChatError(500, 'direct_unavailable', 'Impossible d’ouvrir la conversation');
+  }
+
+  await db
+    .insert(chatChannelMembers)
+    .values([
+      { channelId: channel.id, userId: low },
+      { channelId: channel.id, userId: high },
+    ])
+    .onConflictDoNothing();
+
+  return channelRef(channel);
+}
+
+/** Personnes actives avec qui l'utilisateur peut ouvrir un message direct. */
+export async function listPeople(user: ChatActor): Promise<ChatPerson[]> {
+  return db
+    .select({ id: users.id, name: users.name, role: users.role })
+    .from(users)
+    .where(and(isNull(users.disabledAt), ne(users.id, user.userId)))
+    .orderBy(asc(users.name));
+}
+
+// ---------------------------------------------------------------------------
+// V2 Lot 4 — administration des canaux de travail
+// ---------------------------------------------------------------------------
+
+async function requireAdmin(user: ChatActor): Promise<void> {
+  if (!isAdmin(user)) {
+    throw new ChatError(403, 'admin_required', 'Réservé aux administrateurs');
+  }
+}
+
+async function loadChannel(channelId: number) {
+  const [channel] = await db
+    .select()
+    .from(chatChannels)
+    .where(eq(chatChannels.id, channelId))
+    .limit(1);
+  if (!channel) throw new ChatError(404, 'channel_not_found', 'Canal introuvable');
+  return channel;
+}
+
+/**
+ * Crée un canal de travail `custom`.
+ *
+ * Les admins sont administrateurs de tout canal custom même s'ils ne figurent
+ * pas dans `memberIds` (règle d'accès), mais ils ne sont pas stockés dans la
+ * liste explicite : celle-ci représente les personnes ajoutées par l'admin.
+ */
+export async function createCustomChannel(
+  user: ChatActor,
+  input: { name: string; memberIds: number[] },
+): Promise<ChatChannelRef> {
+  await requireAdmin(user);
+  const name = normalizeChannelName(input.name);
+  const memberIds = normalizeMemberIds(input.memberIds);
+  await assertActiveUserIds(memberIds);
+
+  const [channel] = await db
+    .insert(chatChannels)
+    .values({
+      slug: `custom-${randomUUID()}`,
+      name,
+      kind: 'custom',
+      teamId: null,
+      createdBy: user.userId,
+      isArchived: false,
+      directKey: null,
+    })
+    .returning();
+
+  if (memberIds.length > 0) {
+    await db
+      .insert(chatChannelMembers)
+      .values(memberIds.map((userId) => ({ channelId: channel.id, userId })))
+      .onConflictDoNothing();
+  }
+
+  await audit({
+    entity: 'chat_channel',
+    entityId: channel.id,
+    action: 'create',
+    actorUserId: user.userId,
+    after: { name, kind: 'custom', memberIds },
+  });
+
+  return channelRef(channel);
+}
+
+/**
+ * Canaux custom archivés, pour que l'admin puisse les restaurer.
+ *
+ * Ils sont volontairement absents de `listChannels` (un canal archivé ne doit
+ * pas réapparaître dans la navigation). Cette vue admin est la seule porte de
+ * retour ; elle ne renvoie que les métadonnées du canal, jamais les messages.
+ */
+export async function listArchivedCustomChannels(user: ChatActor): Promise<ChatChannelRef[]> {
+  await requireAdmin(user);
+  const rows = await db
+    .select({
+      id: chatChannels.id,
+      slug: chatChannels.slug,
+      name: chatChannels.name,
+      kind: chatChannels.kind,
+      isArchived: chatChannels.isArchived,
+    })
+    .from(chatChannels)
+    .where(and(eq(chatChannels.kind, 'custom'), eq(chatChannels.isArchived, true)))
+    .orderBy(asc(chatChannels.name));
+  return rows.map(channelRef);
+}
+
+/**
+ * Renomme et/ou archive un canal `custom`.
+ *
+ * Seuls les canaux custom sont gérés ici : `general`, `team` et `admin` ont un
+ * nom dérivé (équipe, rôle) qu'une écriture manuelle rendrait incohérent, et un
+ * direct est privé — un admin n'a pas à le renommer ni l'archiver.
+ */
+export async function updateCustomChannel(
+  user: ChatActor,
+  channelId: number,
+  patch: { name?: string; archived?: boolean },
+): Promise<ChatChannelRef> {
+  await requireAdmin(user);
+  const channel = await loadChannel(channelId);
+  if (channel.kind !== 'custom') {
+    throw new ChatError(400, 'channel_not_manageable', 'Seuls les canaux personnalisés sont modifiables');
+  }
+
+  const values: { name?: string; isArchived?: boolean } = {};
+  if (patch.name !== undefined) values.name = normalizeChannelName(patch.name);
+  if (patch.archived !== undefined) values.isArchived = patch.archived;
+  if (values.name === undefined && values.isArchived === undefined) {
+    throw new ChatError(400, 'empty_patch', 'Aucune modification demandée');
+  }
+
+  const [updated] = await db
+    .update(chatChannels)
+    .set(values)
+    .where(eq(chatChannels.id, channelId))
+    .returning();
+
+  await audit({
+    entity: 'chat_channel',
+    entityId: channelId,
+    action: values.isArchived !== undefined
+      ? (values.isArchived ? 'archive' : 'restore')
+      : 'rename',
+    actorUserId: user.userId,
+    before: { name: channel.name, isArchived: channel.isArchived },
+    after: { name: updated.name, isArchived: updated.isArchived },
+  });
+
+  return channelRef(updated);
+}
+
+/**
+ * Remplace la liste explicite des membres d'un canal `custom`.
+ *
+ * Remplacement total (PUT) : l'admin envoie l'état voulu, pas un delta. Les
+ * admins restent implicitement administrateurs et ne sont pas ajoutés à la
+ * table. Un membre retiré perd immédiatement l'accès (le prochain
+ * `getChannelForUser` le refuse), mais ses messages passés restent dans le fil.
+ */
+export async function replaceCustomChannelMembers(
+  user: ChatActor,
+  channelId: number,
+  memberIdsRaw: number[],
+): Promise<ChatMember[]> {
+  await requireAdmin(user);
+  const channel = await loadChannel(channelId);
+  if (channel.kind !== 'custom') {
+    throw new ChatError(400, 'channel_not_manageable', 'Seuls les canaux personnalisés ont des membres explicites');
+  }
+  const memberIds = normalizeMemberIds(memberIdsRaw);
+  await assertActiveUserIds(memberIds);
+
+  const previous = await db
+    .select({ userId: chatChannelMembers.userId })
+    .from(chatChannelMembers)
+    .where(eq(chatChannelMembers.channelId, channelId));
+
+  await db.transaction(async (tx) => {
+    await tx.delete(chatChannelMembers).where(eq(chatChannelMembers.channelId, channelId));
+    if (memberIds.length > 0) {
+      await tx
+        .insert(chatChannelMembers)
+        .values(memberIds.map((userId) => ({ channelId, userId })));
+    }
+  });
+
+  await audit({
+    entity: 'chat_channel',
+    entityId: channelId,
+    action: 'members',
+    actorUserId: user.userId,
+    before: { memberIds: previous.map((row) => row.userId).sort((a, b) => a - b) },
+    after: { memberIds: [...memberIds].sort((a, b) => a - b) },
+  });
+
+  return channelMembers(channel);
+}
+
+/**
+ * Métadonnées des fils directs, pour l'admin.
+ *
+ * CONTRAT DE CONFIDENTIALITÉ : cette fonction ne sélectionne JAMAIS
+ * `chat_messages.body` ni un aperçu. Elle expose uniquement les participants,
+ * le nombre de messages et la dernière activité. Un admin non participant peut
+ * donc superviser l'USAGE du chat privé sans en lire le CONTENU.
+ */
+export async function listDirectMetadata(): Promise<AdminDirectMetadata[]> {
+  const channels = await db
+    .select({
+      id: chatChannels.id,
+      slug: chatChannels.slug,
+      createdAt: chatChannels.createdAt,
+      isArchived: chatChannels.isArchived,
+    })
+    .from(chatChannels)
+    .where(eq(chatChannels.kind, 'direct'))
+    .orderBy(desc(chatChannels.id));
+
+  if (channels.length === 0) return [];
+
+  const channelIds = channels.map((channel) => channel.id);
+  const participants = await db
+    .select({
+      channelId: chatChannelMembers.channelId,
+      id: users.id,
+      name: users.name,
+      role: users.role,
+    })
+    .from(chatChannelMembers)
+    .innerJoin(users, eq(chatChannelMembers.userId, users.id))
+    .where(inArray(chatChannelMembers.channelId, channelIds))
+    .orderBy(asc(users.name));
+
+  // Agrégat volontairement limité à COUNT et MAX(created_at). Aucune colonne
+  // de contenu n'entre dans cette requête.
+  const aggregates = await db
+    .select({
+      channelId: chatMessages.channelId,
+      messageCount: sql<number>`COUNT(*)::int`,
+      lastMessageAt: sql<Date | null>`MAX(chat_messages.created_at)`,
+    })
+    .from(chatMessages)
+    .innerJoin(chatChannels, eq(chatMessages.channelId, chatChannels.id))
+    .where(eq(chatChannels.kind, 'direct'))
+    .groupBy(chatMessages.channelId);
+
+  const byChannel = new Map(aggregates.map((row) => [row.channelId, row]));
+
+  return channels.map((channel) => {
+    const aggregate = byChannel.get(channel.id);
+    return {
+      channelId: channel.id,
+      slug: channel.slug,
+      createdAt: iso(channel.createdAt) ?? new Date().toISOString(),
+      isArchived: channel.isArchived,
+      participants: participants
+        .filter((participant) => participant.channelId === channel.id)
+        .map(({ id, name, role }) => ({ id, name, role })),
+      messageCount: Number(aggregate?.messageCount ?? 0),
+      lastMessageAt: iso(aggregate?.lastMessageAt ?? null),
+    };
+  });
 }

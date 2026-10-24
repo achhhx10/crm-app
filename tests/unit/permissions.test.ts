@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  NAV_MATRIX,
   canAccessAdmin,
   canAccessAgent,
+  canAccessManager,
+  canAccessWorkspace,
   isAdmin,
+  navigationForRole,
   normalizeRole,
   roleLabel,
   roleOf,
@@ -31,6 +35,14 @@ describe('rôles canoniques', () => {
     expect(canAccessAdmin({ role: 'demarcheur' })).toBe(false);
   });
 
+  it('manager est un rôle scopé, jamais admin ni agent', () => {
+    expect(normalizeRole('manager')).toBe('manager');
+    expect(isAdmin({ role: 'manager' })).toBe(false);
+    expect(canAccessAdmin({ role: 'manager' })).toBe(false);
+    expect(canAccessManager({ role: 'manager' })).toBe(true);
+    expect(canAccessManager({ role: 'agent' })).toBe(false);
+  });
+
   it('une valeur inconnue ne donne jamais l’administration', () => {
     expect(normalizeRole('superadmin')).toBe('agent');
     expect(normalizeRole(null)).toBe('agent');
@@ -40,20 +52,121 @@ describe('rôles canoniques', () => {
     expect(isAdmin(undefined)).toBe(false);
   });
 
-  it('l’espace agent exige un utilisateur, pas un rôle particulier', () => {
-    // L'admin n'est pas exclu de l'espace de travail : il voit simplement plus.
-    expect(canAccessAgent({ role: 'admin' })).toBe(true);
+  it('le cockpit agent est strictement réservé au rôle agent', () => {
+    // E0.3 : l'admin ne prend jamais le poste d'appel. Il consulte la vue
+    // lecture seule `/admin/agents/:id`.
+    expect(canAccessAgent({ role: 'admin' })).toBe(false);
     expect(canAccessAgent({ role: 'agent' })).toBe(true);
     expect(canAccessAgent({ role: 'demarcheur' })).toBe(true);
     expect(canAccessAgent(null)).toBe(false);
     expect(canAccessAgent(undefined)).toBe(false);
     expect(roleOf(null)).toBeNull();
+    // Les écrans partagés (prospects, pipeline, chat…) restent ouverts à tous.
+    expect(canAccessWorkspace({ role: 'admin' })).toBe(true);
+    expect(canAccessWorkspace({ role: 'agent' })).toBe(true);
+    expect(canAccessWorkspace(null)).toBe(false);
   });
 
   it('les libellés sont Admin / Agent', () => {
     expect(roleLabel('admin')).toBe('Admin');
     expect(roleLabel('agent')).toBe('Agent');
     expect(roleLabel('demarcheur')).toBe('Agent');
+  });
+});
+
+describe('E0.3 — matrice de navigation par rôle', () => {
+  const labelsOf = (role: 'agent' | 'admin') =>
+    navigationForRole({ role }).map((entry) => entry.label);
+
+  it('l’agent voit exactement son espace de travail', () => {
+    // V2 lot 2 : « Formation » mène à l'académie (`/training`) ; les revues
+    // d'appels publications par l'encadrant ont leur propre entrée.
+    expect(labelsOf('agent')).toEqual([
+      'Ma journée',
+      'Mon poste',
+      'Mes prospects',
+      'Relances & suivi',
+      'Revues d’appels',
+      'Formation',
+      'Messagerie',
+    ]);
+  });
+
+  it('l’entrée Formation pointe sur l’académie, pas sur les revues d’appels', () => {
+    const agentEntries = navigationForRole({ role: 'agent' });
+    const training = agentEntries.find((entry) => entry.key === 'agent-training');
+    const coaching = agentEntries.find((entry) => entry.key === 'agent-coaching');
+    expect(training?.to).toBe('/training');
+    expect(coaching?.to).toBe('/coaching');
+  });
+
+  it('l’admin voit le tableau de bord, sa journée, le pilotage et la supervision', () => {
+    expect(labelsOf('admin')).toEqual([
+      'Tableau de bord',
+      'Ma journée',
+      'Pilotage',
+      'Supervision',
+      'Prospects',
+      'Import',
+      'Pipeline',
+      'Catalogue',
+      'Campagnes & scripts',
+      'Équipe',
+      'Formation',
+      'Production & commissions',
+      'Messagerie',
+      'Conformité',
+    ]);
+  });
+
+  it('« Équipe » et « Formation » sont deux entrées distinctes', () => {
+    // V2 lot 2 : la gestion des comptes et la console de certification N1
+    // sont deux écrans différents. « Équipe & Formation » n'en était qu'un.
+    const adminEntries = navigationForRole({ role: 'admin' });
+    const team = adminEntries.find((entry) => entry.key === 'admin-team');
+    const training = adminEntries.find((entry) => entry.key === 'admin-training');
+    expect(team?.to).toBe('/users');
+    expect(training?.to).toBe('/admin/formation');
+    expect(team?.label).not.toBe(training?.label);
+  });
+
+  it('aucune entrée agent (cockpit, suivi) ne fuit vers l’admin', () => {
+    const adminEntries = navigationForRole({ role: 'admin' });
+    expect(adminEntries.some((entry) => entry.to === '/phoning')).toBe(false);
+    expect(adminEntries.some((entry) => entry.to === '/followups')).toBe(false);
+    // `/today` est partagé par la route, mais chaque rôle a SA propre entrée
+    // et son propre contenu : « Ma journée » admin n'est pas l'accueil agent.
+    const adminToday = adminEntries.find((entry) => entry.to === '/today');
+    expect(adminToday?.role).toBe('admin');
+    expect(adminEntries.some((entry) => entry.to === '/coaching')).toBe(false);
+  });
+
+  it('aucune entrée admin ne fuit vers l’agent', () => {
+    const agentEntries = navigationForRole({ role: 'agent' });
+    expect(agentEntries.some((entry) => entry.to.startsWith('/admin'))).toBe(false);
+    expect(agentEntries.some((entry) => entry.to === '/users')).toBe(false);
+  });
+
+  it('la supervision admin est une consultation, pas une action agent', () => {
+    const supervision = navigationForRole({ role: 'admin' }).find(
+      (entry) => entry.label === 'Supervision',
+    );
+    expect(supervision?.to).toBe('/admin/live');
+  });
+
+  it('le manager voit uniquement son espace scopé', () => {
+    expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
+      'Mon équipe',
+      'Messagerie',
+    ]);
+  });
+
+  it('la matrice contient les trois rôles canoniques', () => {
+    expect(new Set(NAV_MATRIX.map((entry) => entry.role))).toEqual(new Set(['agent', 'admin', 'manager']));
+    expect(navigationForRole(null)).toEqual([]);
+    expect(navigationForRole({ role: 'superadmin' }).map((entry) => entry.role)).toEqual(
+      Array(navigationForRole({ role: 'agent' }).length).fill('agent'),
+    );
   });
 });
 

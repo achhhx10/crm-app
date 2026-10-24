@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  GraduationCap,
   Loader2,
+  Lock,
   Megaphone,
   Phone,
   PhoneCall,
@@ -31,6 +33,7 @@ import {
   type KpiPeriod,
   type PersonalKpis,
   type QueueNextResult,
+  type QueueReason,
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { KpiStrip } from './KpiStrip';
@@ -39,11 +42,15 @@ import { LeadCard, Kbd, type CockpitLead } from './LeadCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
+  classifyLeadError,
+  trainingMissingLines,
+  type QueuePreview,
+  type TrainingGatePayload,
+} from './trainingGate';
+import {
   EMPTY_DRAFT,
-  defaultNextStepFor,
+  defaultFollowUpFor,
   localDateInput,
-  requiresNextStep,
-  requiresNextStepAt,
   toEndPayload,
   validateDispositionDraft,
   type DispositionDraft,
@@ -52,7 +59,15 @@ import {
 import { formatElapsed, timerLabel } from './timer';
 import { resolveShortcut, type CockpitPhase, type KeyTargetLike } from './keyboard';
 
-type LeadStatus = 'loading' | 'ready' | 'empty' | 'error' | 'forbidden';
+/**
+ * États de la fiche affichée au centre du poste.
+ *
+ * `training` est un état à part entière : le gate a refusé l'accès au
+ * phoning faute de certification N1. Ce n'est ni une erreur (l'agent n'a rien
+ * mal fait), ni un écran vide (il y a des fiches à voir, en lecture seule),
+ * ni une panne : c'est un parcours à reprendre.
+ */
+type LeadStatus = 'loading' | 'ready' | 'empty' | 'error' | 'forbidden' | 'training';
 
 const ACTIVE_STATES = new Set(['dialing', 'in_call', 'wrap_up']);
 
@@ -72,7 +87,72 @@ function toLead(source: QueueNextResult | AgentClaim): CockpitLead {
     item: source.item,
     contact: source.contact,
     campaign: source.campaign,
+    origin: 'source' in source && source.source === 'portfolio' ? 'portfolio' : undefined,
   };
+}
+
+/** Message et prochaine action associés au motif d'un 204. */
+function queueReasonCopy(reason: QueueReason | null): {
+  title: string;
+  description: string;
+  action: string;
+} {
+  switch (reason) {
+    case 'manual':
+      return {
+        title: 'Distribution manuelle en attente',
+        description:
+          'Des fiches sont prêtes, mais cette campagne est en distribution manuelle : un administrateur doit vous les affecter.',
+        action:
+          'Demandez à un administrateur d’affecter les fiches depuis Campagnes → Affectation, puis rechargez la file.',
+      };
+    case 'quota_concurrent':
+      return {
+        title: 'Nombre maximum de fiches en cours atteint',
+        description:
+          'Vous avez atteint votre plafond de fiches simultanées. Terminez ou libérez une fiche pour en recevoir une autre.',
+        action:
+          'Traitez une fiche de « Vos fiches déjà réservées » ci-dessous, puis rechargez la file.',
+      };
+    case 'quota_daily_calls':
+      return {
+        title: 'Quota d’appels du jour atteint',
+        description:
+          'Votre quota quotidien d’appels est épuisé. La file se rouvrira demain, ou après ajustement de votre quota par un administrateur.',
+        action:
+          'Reprenez la prospection demain, ou demandez à un administrateur d’augmenter votre quota du jour.',
+      };
+    case 'quota_daily_rdv':
+      return {
+        title: 'Quota de rendez-vous du jour atteint',
+        description:
+          'Votre quota quotidien de rendez-vous obtenus est épuisé : le serveur ne vous sert plus de nouvelle fiche aujourd’hui.',
+        action:
+          'Reprenez la prospection demain, ou demandez à un administrateur d’ajuster votre quota.',
+      };
+    case 'disabled':
+      return {
+        title: 'Compte désactivé',
+        description: 'Votre compte commercial est désactivé : la file est inaccessible.',
+        action: 'Contactez un administrateur pour réactiver votre compte.',
+      };
+    case 'not_available':
+      return {
+        title: 'Cette fiche vient d’être prise',
+        description:
+          'Un autre agent a réclamé cette fiche entre-temps. Aucun doublon n’a été créé.',
+        action: 'Cliquez sur Recharger la file pour obtenir le prochain prospect disponible.',
+      };
+    case 'no_items':
+    default:
+      return {
+        title: 'Aucun lead à appeler pour le moment',
+        description:
+          'Votre file et votre portefeuille sont vides pour l’instant : aucun prospect ne vous est assigné et aucune campagne active ne vous en destine.',
+        action:
+          'Attendez qu’un administrateur vous affecte des prospects, puis cliquez sur Recharger la file.',
+      };
+  }
 }
 
 /** Contact minimal pour reprendre une session sans claim (cas rare). */
@@ -99,8 +179,10 @@ function toAgentContact(raw: any): AgentCallContact {
 function draftPatchClearsErrors(patch: Partial<DispositionDraft>): Array<keyof DraftErrors> {
   const cleared: Array<keyof DraftErrors> = [];
   if ('disposition' in patch) cleared.push('disposition');
+  if ('nextStepMode' in patch) cleared.push('nextStepMode');
   if ('nextStep' in patch) cleared.push('nextStep');
   if ('nextStepAt' in patch) cleared.push('nextStepAt');
+  if ('nextStepReason' in patch) cleared.push('nextStepReason');
   return cleared;
 }
 
@@ -115,6 +197,7 @@ function draftPatchClearsErrors(patch: Partial<DispositionDraft>): Array<keyof D
 export function AgentWorkspacePage() {
   const { isAdmin } = useAuth();
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const call = useCallSession();
   const {
     phase: callPhase,
@@ -138,6 +221,17 @@ export function AgentWorkspacePage() {
   const [leadStatus, setLeadStatus] = useState<LeadStatus>('loading');
   const [leadError, setLeadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Gate de formation : payload 403 `training_required` (ce qui manque) et
+  // aperçu en lecture seule de la file. Tant qu'ils sont là, le poste est
+  // fermé : aucune prise de fiche, aucun appel.
+  const [trainingBlock, setTrainingBlock] = useState<TrainingGatePayload | null>(null);
+  const [preview, setPreview] = useState<QueuePreview | null>(null);
+  // Motif du dernier 204 : distingue « file vide » d'un quota ou d'une
+  // distribution manuelle. `null` = pas de 204 récent.
+  const [queueReason, setQueueReason] = useState<QueueReason | null>(null);
+  // Rechargement en arrière-plan : l'état vide reste affiché avec un spinner,
+  // au lieu de clignoter vers le squelette.
+  const [nextLoading, setNextLoading] = useState(false);
   const [mine, setMine] = useState<AgentClaim[]>([]);
   const [pendingAction, setPendingAction] = useState<'skip' | 'release' | null>(null);
 
@@ -191,36 +285,134 @@ export function AgentWorkspacePage() {
     }
   }, []);
 
-  const loadNext = useCallback(async () => {
-    if (isAdmin) {
-      setLeadStatus('forbidden');
-      setLeadError("Le poste d'appel est réservé aux commerciaux.");
-      setLead(null);
-      return;
-    }
-    setLeadStatus('loading');
-    setLeadError(null);
-    setNotice(null);
-    setLead(null);
+  /**
+   * Charge l'aperçu en LECTURE SEULE de la file.
+   *
+   * C'est ce qui permet à un agent en formation de VOIR ce qui l'attend sans
+   * le prendre : l'endpoint ne crée aucun claim, ne réserve aucune fiche et
+   * n'écrit rien. Son échec est sans conséquence : l'écran affiche alors
+   * simplement « file non consultable », pas une erreur.
+   *
+   * L'appel passe par le CLIENT D'API (`api.queue.preview()`) : le poste
+   * d'appel ne parle plus au serveur en dehors du contrat partagé.
+   */
+  const loadPreview = useCallback(async () => {
     try {
-      const result = await api.queue.next();
-      if (!result) {
-        setLeadStatus('empty');
-        void loadMine();
+      setPreview(await api.queue.preview());
+    } catch {
+      setPreview(null);
+    }
+  }, []);
+
+  /** Deep link `/phoning?contact=<id>` (navigation depuis « Aujourd'hui »). */
+  const requestedContactId = useMemo(() => {
+    const raw = searchParams.get('contact');
+    if (!raw) return null;
+    const id = Number(raw);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }, [searchParams]);
+
+  /**
+   * Charge le prochain lead.
+   *
+   * `contactId` = deep link : le serveur renvoie le claim actif sur ce prospect,
+   * le claime, ou le sert depuis le portefeuille. Si la route ne peut rien
+   * renvoyer (déjà appelé aujourd'hui, quota, claim expiré non encore purgé…),
+   * on retombe sur `GET /contacts/:id`, qui applique lui-même le contrôle
+   * d'accès : un prospect d'un pair reste un 404, jamais une fuite.
+   *
+   * `background` conserve l'état vide affiché pendant un « Recharger la file ».
+   */
+  const loadNext = useCallback(
+    async (options: { contactId?: number; background?: boolean } = {}) => {
+      if (isAdmin) {
+        setLeadStatus('forbidden');
+        setLeadError("Le poste d'appel est réservé aux commerciaux.");
+        setLead(null);
         return;
       }
-      setLead(toLead(result));
-      setLeadStatus('ready');
-      setMine([]);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 403) {
-        setLeadStatus('forbidden');
-      } else {
-        setLeadStatus('error');
+      if (!options.background) {
+        setLeadStatus('loading');
+        setLead(null);
       }
-      setLeadError(errorMessage(error));
-    }
-  }, [isAdmin, loadMine]);
+      setLeadError(null);
+      setNotice(null);
+      setQueueReason(null);
+      setNextLoading(true);
+      try {
+        const { result, reason } = await api.queue.nextDetailed({
+          contactId: options.contactId,
+        });
+        if (!result) {
+          if (options.contactId) {
+            try {
+              const raw = await api.contacts.get(options.contactId);
+              setLead({
+                item: {
+                  id: 0,
+                  campaignId: 0,
+                  contactId: options.contactId,
+                  attempts: 0,
+                  lastOutcome: null,
+                },
+                contact: toAgentContact(raw),
+                campaign: { id: 0, name: 'Mon portefeuille' },
+                origin: 'portfolio',
+              });
+              setLeadStatus('ready');
+              setMine([]);
+              return;
+            } catch (error) {
+              setLeadStatus('error');
+              setLeadError(
+                error instanceof ApiError && error.status === 404
+                  ? "Ce prospect n'existe pas ou ne vous est pas attribué."
+                  : errorMessage(error),
+              );
+              return;
+            }
+          }
+          setQueueReason(reason);
+          setLeadStatus('empty');
+          void loadMine();
+          return;
+        }
+        setLead(toLead(result));
+        setLeadStatus('ready');
+        setLeadError(null);
+        setTrainingBlock(null);
+        setMine([]);
+      } catch (error) {
+        // GATE DE FORMATION — cas le plus important du poste d'appel.
+        //
+        // Le serveur a refusé `/queue/next` faute de certification N1. Ce
+        // n'est PAS une panne : le cockpit affiche donc « Formation requise »,
+        // la liste de ce qui manque, un lien vers le parcours, et l'aperçu en
+        // lecture seule de la file. Jamais un écran rouge, jamais une erreur
+        // générique : l'agent doit comprendre ce qu'il a à faire.
+        const decision = classifyLeadError(error);
+        if (decision.outcome === 'training' && decision.payload) {
+          setTrainingBlock(decision.payload);
+          setLead(null);
+          setLeadStatus('training');
+          setLeadError(null);
+          setQueueReason(null);
+          setNotice(null);
+          void loadPreview();
+          return;
+        }
+        if (decision.outcome === 'forbidden') {
+          setLeadStatus('forbidden');
+        } else {
+          setLeadStatus('error');
+        }
+        setLeadError(errorMessage(error));
+      } finally {
+        setNextLoading(false);
+      }
+    },
+    [isAdmin, loadMine, loadPreview],
+  );
 
   /**
    * Reprend une session laissée ouverte par un rechargement.
@@ -291,8 +483,20 @@ export function AgentWorkspacePage() {
     void loadKpis();
     const resumed = await resumeActiveSession();
     if (resumed) return;
-    await loadNext();
-  }, [isAdmin, loadKpis, resumeActiveSession, loadNext]);
+    // Deep link d'abord : c'est une demande explicite d'ouvrir CE prospect.
+    await loadNext(requestedContactId ? { contactId: requestedContactId } : {});
+    if (requestedContactId) {
+      // L'URL redevient propre : un rechargement ne doit pas rejouer le lien.
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          next.delete('contact');
+          return next;
+        },
+        { replace: true },
+      );
+    }
+  }, [isAdmin, loadKpis, resumeActiveSession, loadNext, requestedContactId, setSearchParams]);
 
   useEffect(() => {
     // StrictMode rejoue les effets en développement. Sans ce verrou, deux
@@ -325,6 +529,12 @@ export function AgentWorkspacePage() {
 
   const handleStart = useCallback(async () => {
     if (!lead) return;
+    // Garde locale du gate : le serveur refuse déjà (403 `training_required`),
+    // mais le poste ne doit pas proposer une action qu'il sait impossible.
+    if (trainingBlock) {
+      toast('Formation requise : le poste d’appel est fermé tant que la N1 n’est pas validée.', 'error');
+      return;
+    }
     if (!online) {
       toast('Hors ligne : impossible de démarrer un appel.', 'error');
       return;
@@ -337,8 +547,22 @@ export function AgentWorkspacePage() {
       queueItemId: lead.item.id > 0 ? lead.item.id : null,
       campaignId: lead.campaign.id > 0 ? lead.campaign.id : null,
     });
-    if (!result.ok) toast(result.error ?? 'Démarrage impossible.', 'error');
-  }, [lead, online, clearCallError, startCall, toast]);
+    if (!result.ok) {
+      toast(result.error ?? 'Démarrage impossible.', 'error');
+      // Le gate peut avoir changé entre-temps (certification révoquée,
+      // expiration). Le poste bascule alors en LECTURE SEULE « Formation
+      // requise » au lieu d'afficher une erreur qui fait croire à une panne.
+      const decision = classifyLeadError({ status: result.status, payload: result.payload });
+      if (decision.outcome === 'training' && decision.payload) {
+        setTrainingBlock(decision.payload);
+        setLead(null);
+        setLeadStatus('training');
+        setLeadError(null);
+        setQueueReason(null);
+        void loadPreview();
+      }
+    }
+  }, [lead, trainingBlock, online, clearCallError, startCall, toast, loadPreview]);
 
   const handleConnect = useCallback(async () => {
     if (!online) {
@@ -410,7 +634,13 @@ export function AgentWorkspacePage() {
   const interactionBusy = callBusy || submitting || pendingAction !== null;
 
   const skipLead = useCallback(async () => {
-    if (!lead || interactionBusy || callPhase !== 'idle') return;
+    // Une fiche de portefeuille n'a pas d'item de file : « passer » n'aurait
+    // aucun sens (et enverrait /queue/0/skip).
+    if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    if (trainingBlock) {
+      toast('Formation requise : la prise en charge est fermée.', 'error');
+      return;
+    }
     if (!online) {
       toast('Hors ligne : action désactivée.', 'error');
       return;
@@ -425,10 +655,15 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, online, toast, loadNext]);
+  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadNext]);
 
   const releaseLead = useCallback(async () => {
-    if (!lead || interactionBusy || callPhase !== 'idle') return;
+    // Idem : le portefeuille n'est pas une réservation de file.
+    if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    if (trainingBlock) {
+      toast('Formation requise : la prise en charge est fermée.', 'error');
+      return;
+    }
     if (!online) {
       toast('Hors ligne : action désactivée.', 'error');
       return;
@@ -441,6 +676,7 @@ export function AgentWorkspacePage() {
       // rien. L'agent décide quand recharger.
       setLead(null);
       setLeadStatus('empty');
+      setQueueReason(null);
       setNotice('Fiche libérée. Elle est de nouveau disponible pour la file.');
       void loadMine();
     } catch (error) {
@@ -448,7 +684,7 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, online, toast, loadMine]);
+  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadMine]);
 
   const loadClaim = useCallback((claim: AgentClaim) => {
     setLead(toLead(claim));
@@ -462,25 +698,23 @@ export function AgentWorkspacePage() {
    * ------------------------------------------------------------------ */
 
   const selectDisposition = useCallback((disposition: CallDisposition) => {
-    setDraft((previous) => {
-      const needsStep = requiresNextStep(disposition);
-      const needsDate = requiresNextStepAt(disposition);
-      return {
-        ...previous,
-        disposition,
-        nextStep: needsStep ? previous.nextStep || defaultNextStepFor(disposition) : '',
-        nextStepAt: needsDate
-          ? previous.nextStepAt || localDateInput(1)
-          : needsStep
-            ? previous.nextStepAt
-            : '',
-      };
-    });
+    setDraft((previous) => ({
+      ...previous,
+      disposition,
+      // La SUITE est pré-remplie comme dans le flux « À rappeler » : texte
+      // cohérent avec l'issue, date par défaut demain. La DÉCISION (date /
+      // plus tard / pas de relance) reste à prendre — elle n'est jamais
+      // présélectionnée, et « pas de relance » ne l'est jamais par défaut.
+      nextStep: previous.nextStep || defaultFollowUpFor(disposition),
+      nextStepAt: previous.nextStepAt || localDateInput(1),
+    }));
     setDraftErrors((previous) => {
       const next = { ...previous };
       delete next.disposition;
+      delete next.nextStepMode;
       delete next.nextStep;
       delete next.nextStepAt;
+      delete next.nextStepReason;
       return next;
     });
   }, []);
@@ -503,7 +737,14 @@ export function AgentWorkspacePage() {
    * ------------------------------------------------------------------ */
 
   const cockpitPhase: CockpitPhase = useMemo(() => {
-    if (leadStatus === 'loading' || leadStatus === 'forbidden' || leadStatus === 'error') return 'loading';
+    if (
+      leadStatus === 'loading' ||
+      leadStatus === 'forbidden' ||
+      leadStatus === 'training' ||
+      leadStatus === 'error'
+    ) {
+      return 'loading';
+    }
     if (submitting || callPhase === 'ending' || callPhase === 'starting') return 'submitting';
     if (callPhase === 'wrap_up') return 'wrap_up';
     if (callPhase === 'dialing') return 'dialing';
@@ -560,6 +801,29 @@ export function AgentWorkspacePage() {
    * Rendu
    * ------------------------------------------------------------------ */
 
+  // Garde locale, en plus de `AgentRoute` et des contrôles serveur : si la
+  // page est montée directement (test, SSR, futur shell), un admin ne voit
+  // jamais les commandes d'appel. Il est orienté vers la supervision en
+  // lecture seule, qui est le seul mode autorisé pour lui.
+  if (isAdmin) {
+    return (
+      <div className="mx-auto max-w-3xl py-10">
+        <StateCard
+          icon={ShieldAlert}
+          title="Poste agent — réservé aux commerciaux"
+          description="Le cockpit agent est un espace d'action (prise de fiche, appel, compte rendu). Un administrateur ne peut pas l'utiliser, même en lecture. Pour observer un agent sans modifier ses données, ouvrez Supervision puis « Voir en lecture seule »."
+          action={
+            <Button asChild variant="outline">
+              <Link to="/admin/live">
+                <ShieldAlert className="h-4 w-4" /> Ouvrir Supervision
+              </Link>
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
   const wrapUpVisible = callPhase === 'wrap_up' || callPhase === 'ending';
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
   const statusLabel =
@@ -597,19 +861,20 @@ export function AgentWorkspacePage() {
           </Badge>
         )}
         <div className="ml-auto flex items-center gap-2">
-          {!callActive && (leadStatus === 'empty' || leadStatus === 'error') && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void loadNext()}
-              disabled={isAdmin}
-              title="Charger le prochain lead"
-            >
-              <RefreshCw className="h-4 w-4" />
-              Prochain lead
-            </Button>
-          )}
+          {!callActive &&
+            (leadStatus === 'empty' || leadStatus === 'error' || leadStatus === 'training') && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void loadNext()}
+                disabled={isAdmin}
+                title="Charger le prochain lead"
+              >
+                <RefreshCw className="h-4 w-4" />
+                Prochain lead
+              </Button>
+            )}
           {lead && !callActive && (
             <Button
               type="button"
@@ -695,6 +960,10 @@ export function AgentWorkspacePage() {
             />
           )}
 
+          {leadStatus === 'training' && (
+            <TrainingRequiredCard payload={trainingBlock} preview={preview} />
+          )}
+
           {leadStatus === 'error' && (
             <StateCard
               icon={AlertCircle}
@@ -717,9 +986,11 @@ export function AgentWorkspacePage() {
           {leadStatus === 'empty' && (
             <EmptyQueue
               notice={notice}
+              reason={queueReason}
+              loading={nextLoading}
               mine={mine}
               online={online}
-              onRetry={() => void loadNext()}
+              onRetry={() => void loadNext({ background: true })}
               onLoadClaim={loadClaim}
             />
           )}
@@ -728,7 +999,9 @@ export function AgentWorkspacePage() {
             <LeadCard
               lead={lead}
               callPhase={callPhase}
-              busy={interactionBusy}
+              // Bloqué par le gate : les boutons de prise en charge et d'appel
+              // sont désactivés, pas seulement inaccessibles.
+              busy={interactionBusy || Boolean(trainingBlock)}
               online={online}
               onStart={() => void handleStart()}
               onSkip={() => void skipLead()}
@@ -939,35 +1212,162 @@ function StateCard({
   );
 }
 
+/**
+ * ÉTAT « FORMATION REQUISE » — le poste est fermé, la file reste visible.
+ *
+ * Ce n'est ni une erreur ni un écran vide : c'est un parcours à reprendre.
+ * L'agent doit donc voir, sans ambiguïté :
+ *   - QU'IL lui manque (les `labels` du serveur, rédigés en français) ;
+ *   - OÙ aller (le parcours `/training`) ;
+ *   - CE QUI L'ATTEND (l'aperçu de la file, EN LECTURE SEULE).
+ *
+ * L'aperçu est un simple `GET /api/queue/preview` : aucune fiche n'est
+ * réservée, aucun claim n'est créé. Les fiches y sont marquées « lecture
+ * seule » pour que l'agent ne croie pas les avoir prises.
+ */
+export function TrainingRequiredCard({
+  payload,
+  preview,
+}: {
+  payload: TrainingGatePayload | null;
+  preview: QueuePreview | null;
+}) {
+  const missing = trainingMissingLines(payload);
+  const resumeUrl = payload?.resumeUrl ?? '/training';
+  const leads = preview?.queue ?? [];
+  const portfolio = preview?.portfolio ?? [];
+
+  return (
+    <Card className="border-warning/40">
+      <CardHeader className="border-b bg-muted/20">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <GraduationCap className="h-4 w-4 text-warning" />
+          Formation requise — certification {payload?.level ?? 'N1'}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Votre certification {payload?.level ?? 'N1'} n’est pas encore valide : le poste d’appel est
+          fermé. Vous pouvez voir ce qui vous attend dans la file, mais aucune fiche ne peut être
+          prise en charge et aucun appel ne peut être démarré tant que la formation n’est pas
+          validée.
+        </p>
+
+        {missing.length > 0 && (
+          <div>
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Ce qui manque
+            </p>
+            <ul className="space-y-1.5 text-sm">
+              {missing.map((line) => (
+                <li key={line} className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild>
+            <Link to={resumeUrl}>
+              <GraduationCap className="h-4 w-4" /> Poursuivre ma formation
+            </Link>
+          </Button>
+          <Badge variant="outline" className="gap-1">
+            <Lock className="h-3 w-3" /> Prise en charge désactivée
+          </Badge>
+        </div>
+
+        {preview && (
+          <div className="border-t pt-4">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Ce qui vous attend ({preview.counts.queue + preview.counts.portfolio} fiches · lecture
+              seule)
+            </p>
+            {leads.length === 0 && portfolio.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                La file est vide pour le moment : vous n’avez rien à regretter de ne pas avoir
+                commencé.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {leads.slice(0, 6).map((lead) => (
+                  <li
+                    key={`q-${lead.item.id}`}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {lead.contact.businessName ?? `Prospect #${lead.contact.id}`}
+                    </span>
+                    <span className="text-muted-foreground">{lead.contact.city || '—'}</span>
+                    <span className="text-xs text-muted-foreground">{lead.campaign.name}</span>
+                    <Badge variant="secondary">Lecture seule</Badge>
+                  </li>
+                ))}
+                {portfolio.slice(0, 4).map((contact) => (
+                  <li
+                    key={`p-${contact.id}`}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {contact.businessName ?? `Prospect #${contact.id}`}
+                    </span>
+                    <span className="text-muted-foreground">{contact.city || '—'}</span>
+                    <Badge variant="secondary">Mon portefeuille</Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function EmptyQueue({
   notice,
+  reason,
+  loading,
   mine,
   online,
   onRetry,
   onLoadClaim,
 }: {
   notice: string | null;
+  reason: QueueReason | null;
+  loading: boolean;
   mine: AgentClaim[];
   online: boolean;
   onRetry: () => void;
   onLoadClaim: (claim: AgentClaim) => void;
 }) {
+  const copy = queueReasonCopy(reason);
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <CheckCircle2 className="h-4 w-4 text-success" />
-          Aucun lead à appeler pour le moment
+          {reason && reason !== 'no_items' ? (
+            <AlertCircle className="h-4 w-4 text-warning" />
+          ) : (
+            <CheckCircle2 className="h-4 w-4 text-success" />
+          )}
+          {copy.title}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <p className="text-sm text-muted-foreground">
-          {notice ??
-            "La file est vide, votre quota du jour est atteint, ou la campagne est en distribution manuelle. Rien n'a été écrit localement."}
-        </p>
+        <p className="text-sm text-muted-foreground">{notice ?? copy.description}</p>
+        <p className="text-xs text-muted-foreground">{copy.action}</p>
 
-        <Button type="button" onClick={onRetry} disabled={!online}>
-          <RefreshCw className="h-4 w-4" /> Recharger la file
+        <Button type="button" onClick={onRetry} disabled={!online || loading}>
+          {loading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RefreshCw className="h-4 w-4" />
+          )}
+          {loading ? 'Rechargement…' : 'Recharger la file'}
         </Button>
 
         {mine.length > 0 && (

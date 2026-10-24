@@ -13,6 +13,7 @@ export interface Contact {
   email: string | null;
   activity: string | null;
   city: string | null;
+  country?: string | null;
   googleRating: number | null;
   googleReviews: number | null;
   hasSite: string | null;
@@ -41,6 +42,13 @@ export interface Contact {
   lastCallAt?: string | number | Date | null;
   lastCallResult?: string | null;
   callCount?: number;
+  /**
+   * Prochaine action promise au prospect, issue du dernier appel DU LECTEUR
+   * (jamais de celui d'un pair). `nextStepAt` porte l'échéance, `nextStep` le
+   * texte (« Relancer mardi », « Envoyer le devis »).
+   */
+  nextStepAt?: string | number | Date | null;
+  nextStep?: string | null;
   notes: string | null;
   /** 'de' | 'fr' | 'it' | 'en' | null. Detected, not declared by the business. */
   language?: string | null;

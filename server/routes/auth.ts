@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
-import { users, contacts, auditLog, contactNotes, teams, teamMembers } from '../db/schema.js';
+import { users, contacts, auditLog, contactNotes, teams, teamMembers, departments } from '../db/schema.js';
 import { eq, and, ne, isNull, isNotNull, count, sql } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
@@ -34,6 +34,7 @@ type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Ce qu'on expose d'un compte : jamais le hash du mot de passe. */
 function accountSnapshot(user: {
   id: number; name: string; email: string; role: string; disabledAt: Date | null;
+  departmentId?: number | null; country?: string | null;
 }) {
   return {
     id: user.id,
@@ -41,6 +42,8 @@ function accountSnapshot(user: {
     email: user.email,
     role: user.role,
     disabledAt: user.disabledAt,
+    departmentId: user.departmentId ?? null,
+    country: user.country ?? null,
   };
 }
 
@@ -98,7 +101,7 @@ async function endsDisabledSession(userId: number, res: Response): Promise<boole
 
 router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { name, email, password, role, departmentId, country } = req.body;
 
     if (!name || !email || !password) {
       res.status(400).json({ error: 'Nom, email et mot de passe requis' });
@@ -124,9 +127,32 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
-    // F0.2 — rôles canoniques admin/agent. `demarcheur` reste accepté en entrée
-    // pour le front actuel (F0.4 le renommera), mais il est stocké `agent`.
-    const userRole = role === 'admin' ? 'admin' : 'agent';
+    // Rôles canoniques : admin, manager, agent. `demarcheur` reste un alias
+    // d'entrée stocké `agent`.
+    const userRole = role === 'admin' ? 'admin' : role === 'manager' ? 'manager' : 'agent';
+    const normalizedCountry = country === undefined || country === null || country === '' ? 'CH' : String(country);
+    if (!['CH', 'FR', 'DE'].includes(normalizedCountry)) {
+      res.status(400).json({ error: 'Pays invalide (CH, FR ou DE)' });
+      return;
+    }
+    let resolvedDepartmentId: number | null = null;
+    if (departmentId !== undefined && departmentId !== null && departmentId !== '') {
+      const wanted = Number(departmentId);
+      if (!Number.isInteger(wanted) || wanted <= 0) {
+        res.status(400).json({ error: 'Département invalide' });
+        return;
+      }
+      const [dept] = await db.select({ id: departments.id }).from(departments).where(eq(departments.id, wanted));
+      if (!dept) {
+        res.status(400).json({ error: 'Département inconnu' });
+        return;
+      }
+      resolvedDepartmentId = wanted;
+    }
+    if (userRole === 'manager' && (country === undefined || country === null || country === '')) {
+      res.status(400).json({ error: 'Un manager doit avoir un pays de périmètre explicite (CH, FR ou DE)' });
+      return;
+    }
 
     const hashedPassword = await hashPassword(password);
     const [user] = await db.insert(users).values({
@@ -134,7 +160,9 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       email: normalizedEmail,
       password: hashedPassword,
       role: userRole,
-    }).returning({ id: users.id, name: users.name, email: users.email, role: users.role });
+      departmentId: resolvedDepartmentId,
+      country: normalizedCountry,
+    }).returning({ id: users.id, name: users.name, email: users.email, role: users.role, departmentId: users.departmentId, country: users.country });
 
     res.json(user);
   } catch (error) {
@@ -187,7 +215,15 @@ router.post('/login', async (req, res) => {
       // `role` est canonique (admin/agent). Les clients historiques qui
       // comparaient à 'demarcheur' ne le faisaient pas pour les décisions
       // d'accès (le front ne teste que 'admin') ; F0.4 aligne les libellés.
-      user: { id: user.id, name: user.name, email: user.email, role, teamId: user.teamId ?? null },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role,
+        teamId: user.teamId ?? null,
+        departmentId: user.departmentId ?? null,
+        country: user.country ?? 'CH',
+      },
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -240,6 +276,8 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
       email: user.email,
       role: normalizeRole(user.role),
       teamId: user.teamId ?? null,
+      departmentId: user.departmentId ?? null,
+      country: user.country ?? 'CH',
     });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
@@ -265,7 +303,8 @@ router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => 
     const [allUsers, portefeuilles] = await Promise.all([
       db.select({
         id: users.id, name: users.name, email: users.email, role: users.role,
-        teamId: users.teamId, disabledAt: users.disabledAt,
+        teamId: users.teamId, departmentId: users.departmentId, country: users.country,
+        disabledAt: users.disabledAt, canClose: users.canClose,
       }).from(users),
       db.select({ userId: contacts.assignedTo, n: count() })
         .from(contacts)
@@ -402,6 +441,7 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
 
   const target = (await db.select({
     id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    departmentId: users.departmentId, country: users.country,
   }).from(users).where(eq(users.id, id)))[0];
 
   if (!target) {
@@ -439,6 +479,7 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
       .where(and(eq(users.id, id), isNull(users.disabledAt)))
       .returning({
         id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+        departmentId: users.departmentId, country: users.country,
       });
     return { lastAdmin: false as const, rows };
   });
@@ -482,6 +523,7 @@ async function handleEnable(req: AuthRequest, res: Response, id: number): Promis
 
   const target = (await db.select({
     id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+    departmentId: users.departmentId, country: users.country,
   }).from(users).where(eq(users.id, id)))[0];
 
   if (!target) {
@@ -499,6 +541,7 @@ async function handleEnable(req: AuthRequest, res: Response, id: number): Promis
     .where(and(eq(users.id, id), isNotNull(users.disabledAt)))
     .returning({
       id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      departmentId: users.departmentId, country: users.country,
     });
 
   if (!reactivated) {
@@ -635,6 +678,7 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
 
     const target = (await db.select({
       id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
+      departmentId: users.departmentId, country: users.country,
     }).from(users).where(eq(users.id, id)))[0];
 
     if (!target) {
@@ -745,7 +789,7 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
-    const { name, email, role, password, teamId } = req.body ?? {};
+    const { name, email, role, password, teamId, canClose, departmentId, country } = req.body ?? {};
     const patch: Partial<typeof users.$inferInsert> = {};
     // Retrograder un admin pose les mêmes contraintes qu'en désactiver un : on
     // le signale ici, on l'applique sous verrou dans la transaction finale.
@@ -793,10 +837,37 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       }
     }
 
+    if (departmentId !== undefined) {
+      if (departmentId === null || departmentId === '') {
+        patch.departmentId = null;
+      } else {
+        const wanted = Number(departmentId);
+        if (!Number.isInteger(wanted) || wanted <= 0) {
+          res.status(400).json({ error: 'Département invalide' });
+          return;
+        }
+        const [dept] = await db.select({ id: departments.id }).from(departments).where(eq(departments.id, wanted));
+        if (!dept) {
+          res.status(400).json({ error: 'Département inconnu' });
+          return;
+        }
+        patch.departmentId = wanted;
+      }
+    }
+
+    if (country !== undefined) {
+      const normalizedCountry = country === null || country === '' ? null : String(country);
+      if (normalizedCountry === null || !['CH', 'FR', 'DE'].includes(normalizedCountry)) {
+        res.status(400).json({ error: 'Pays invalide (CH, FR ou DE)' });
+        return;
+      }
+      patch.country = normalizedCountry;
+    }
+
     if (role !== undefined) {
       // F0.2 — canonique admin/agent ; « demarcheur » reste un alias d'entrée
       // pour le front actuel, il n'est jamais réécrit en base.
-      const normalizedRole = role === 'admin' ? 'admin' : role === 'agent' || role === 'demarcheur' ? 'agent' : null;
+      const normalizedRole = role === 'admin' ? 'admin' : role === 'manager' ? 'manager' : role === 'agent' || role === 'demarcheur' ? 'agent' : null;
       if (!normalizedRole) {
         res.status(400).json({ error: 'Rôle invalide' });
         return;
@@ -818,6 +889,14 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
         lastAdminGuard = true;
       }
       patch.role = normalizedRole;
+    }
+
+    if (canClose !== undefined) {
+      if (typeof canClose !== 'boolean') {
+        res.status(400).json({ error: 'canClose doit être un booléen' });
+        return;
+      }
+      patch.canClose = canClose;
     }
 
     if (password !== undefined && password !== '') {
@@ -843,6 +922,7 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return tx.update(users).set(patch).where(eq(users.id, id))
         .returning({
           id: users.id, name: users.name, email: users.email, role: users.role, teamId: users.teamId,
+          canClose: users.canClose,
         });
     });
     const [updated] = rows;
@@ -850,6 +930,19 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
     if (rows.length === 0) {
       res.status(400).json({ error: 'Impossible : il doit rester au moins un administrateur actif' });
       return;
+    }
+
+    // Le flag can_close est une décision de gouvernance : on la trace même
+    // quand le reste de la fiche n'a pas changé.
+    if (canClose !== undefined && Boolean(canClose) !== Boolean(target.canClose)) {
+      await audit({
+        entity: 'users',
+        entityId: id,
+        action: 'can_close_change',
+        actorUserId: req.user!.userId,
+        before: { canClose: Boolean(target.canClose) },
+        after: { canClose: Boolean(canClose) },
+      });
     }
 
     res.json(updated);
@@ -868,6 +961,119 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
 // liste complète. Toutes ces routes sont admin-only : un agent ne peut ni
 // créer, ni renommer, ni supprimer une équipe, ni s'y ajouter lui-même.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// DÉPARTEMENTS (P10)
+// ---------------------------------------------------------------------------
+
+router.get('/departments', authMiddleware, requireAdmin, async (_req: AuthRequest, res: Response) => {
+  try {
+    const rows = await db.select().from(departments).orderBy(departments.name);
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/departments', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const name = String(req.body?.name ?? '').trim();
+    if (!name || name.length > 120) {
+      res.status(400).json({ error: 'Nom de département requis (120 caractères maximum)' });
+      return;
+    }
+    const [created] = await db.insert(departments).values({ name, updatedAt: new Date() }).returning();
+    await audit({
+      entity: 'department',
+      entityId: created.id,
+      action: 'create',
+      actorUserId: req.user!.userId,
+      before: null,
+      after: { name: created.name },
+    });
+    res.status(201).json(created);
+  } catch (error: any) {
+    if (error?.code === '23505') {
+      res.status(409).json({ error: 'Un département porte déjà ce nom' });
+      return;
+    }
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.put('/departments/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Département introuvable' });
+      return;
+    }
+    const name = String(req.body?.name ?? '').trim();
+    if (!name || name.length > 120) {
+      res.status(400).json({ error: 'Nom de département requis (120 caractères maximum)' });
+      return;
+    }
+    const [before] = await db.select().from(departments).where(eq(departments.id, id));
+    if (!before) {
+      res.status(404).json({ error: 'Département introuvable' });
+      return;
+    }
+    const [updated] = await db
+      .update(departments)
+      .set({ name, updatedAt: new Date() })
+      .where(eq(departments.id, id))
+      .returning();
+    await audit({
+      entity: 'department',
+      entityId: id,
+      action: 'update',
+      actorUserId: req.user!.userId,
+      before: { name: before.name },
+      after: { name: updated.name },
+    });
+    res.json(updated);
+  } catch (error: any) {
+    if (error?.code === '23505') {
+      res.status(409).json({ error: 'Un département porte déjà ce nom' });
+      return;
+    }
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/departments/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Département introuvable' });
+      return;
+    }
+    const [used] = await db
+      .select({ n: count() })
+      .from(users)
+      .where(eq(users.departmentId, id));
+    if (Number(used?.n ?? 0) > 0) {
+      res.status(409).json({ error: 'Ce département est encore utilisé par un compte' });
+      return;
+    }
+    const [deleted] = await db.delete(departments).where(eq(departments.id, id)).returning();
+    if (!deleted) {
+      res.status(404).json({ error: 'Département introuvable' });
+      return;
+    }
+    await audit({
+      entity: 'department',
+      entityId: id,
+      action: 'delete',
+      actorUserId: req.user!.userId,
+      before: { name: deleted.name },
+      after: null,
+    });
+    res.json({ deleted: true, id });
+  } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
 
 router.get('/teams', authMiddleware, requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {

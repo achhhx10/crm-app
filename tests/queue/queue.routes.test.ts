@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgent, certifyLegacyAgents } from '../helpers/training.js';
 
 /**
  * P1.1 — API /api/queue exercée sur l'application Express RÉELLE, avec PGlite.
@@ -111,6 +112,12 @@ beforeAll(async () => {
   agent1Id = await insertUser('Agent Un', 'agent1@routes.test', 'agent');
   agent2Id = await insertUser('Agent Deux', 'agent2@routes.test', 'agent');
   agent3Id = await insertUser('Agent Trois', 'agent3@routes.test', 'agent');
+
+  // Gate de formation (V2 lot 2) : la N1 est OBLIGATOIRE pour phoner. Ces
+  // agents sont des commerciaux « déjà en activité » : ils reçoivent la
+  // certification legacy, exactement comme la migration 0013 l'a faite pour
+  // les comptes existants. Le gate n'est JAMAIS affaibli pour un test.
+  await certifyLegacyAgents(db, [agent1Id, agent2Id, agent3Id]);
 
   contact1 = await insertContact('Routage Alpha', { city: 'Lausanne', activity: 'menuiserie', googleRating: 4.9 });
   contact2 = await insertContact('Routage Beta', { city: 'lausanne', activity: 'plomberie', googleRating: 4.1 });
@@ -396,5 +403,76 @@ describe('P1.1 API — distribution, pause, quotas', () => {
 
     const activeDelete = await auth(request(app).delete(`/api/queue/campaigns/${campaignId}`));
     expect(activeDelete.status).toBe(409);
+  });
+});
+
+describe('P1.1 API — visibilité assignée et deep link', () => {
+  it('sert le prospect exact via ?contactId= même sans item de campagne', async () => {
+    // Gate de formation : cet agent est un commercial en activité, il reçoit
+    // donc la certification legacy. Sans elle, le gate refuserait la prise
+    // de fiche — ce qui n'est pas ce que ce test vérifie.
+    const agentId = await insertUser('Agent Deep Link', 'agent-deeplink@routes.test', 'agent');
+    await certifyLegacyAgent(db, agentId);
+    const contactId = await insertContact('Deep Link SA', { assignedTo: agentId });
+    const token = await login('agent-deeplink@routes.test');
+
+    const res = await auth(request(app).get('/api/queue/next').query({ contactId }), token);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.source).toBe('portfolio');
+    expect(res.body.contact.id).toBe(contactId);
+    expect(res.body.item.id).toBe(0);
+    expect(res.body.campaign.id).toBe(0);
+  });
+
+  it('ne confirme pas l’existence du prospect d’un pair et valide contactId', async () => {
+    // Gate de formation : cet agent est un commercial en activité, il reçoit
+    // donc la certification legacy. Sans elle, le gate refuserait la prise
+    // de fiche — ce qui n'est pas ce que ce test vérifie.
+    const ownerId = await insertUser('Agent Deep Link Pair', 'agent-deeplink-owner@routes.test', 'agent');
+    await certifyLegacyAgent(db, ownerId);
+    const otherContact = await insertContact('Deep Link Pair SA', { assignedTo: ownerId });
+
+    const agentId = await insertUser('Agent Deep Link Autre', 'agent-deeplink-other@routes.test', 'agent');
+    await certifyLegacyAgent(db, agentId);
+    const token = await login('agent-deeplink-other@routes.test');
+    await insertContact('Deep Link Autre SA', { assignedTo: agentId });
+
+    const foreign = await auth(request(app).get('/api/queue/next').query({ contactId: otherContact }), token);
+    expect(foreign.status).toBe(204);
+    expect(foreign.headers['x-queue-reason']).toBe('no_items');
+
+    const invalid = await auth(request(app).get('/api/queue/next').query({ contactId: 'abc' }), token);
+    expect(invalid.status).toBe(400);
+  });
+
+  it('marque source=queue pour un claim de campagne réel', async () => {
+    // Le premier tirage de la suite a déjà exercé ce chemin, mais on fige le
+    // champ additif dans le contrat HTTP : un client antérieur l'ignore.
+    expect(claimedIds.first).toBeGreaterThan(0);
+    // Gate de formation : cet agent est un commercial en activité, il reçoit
+    // donc la certification legacy. Sans elle, le gate refuserait la prise
+    // de fiche — ce qui n'est pas ce que ce test vérifie.
+    const agentId = await insertUser('Agent Source Queue', 'agent-source-queue@routes.test', 'agent');
+    await certifyLegacyAgent(db, agentId);
+    const campaign = await auth(request(app).post('/api/queue/campaigns')).send({
+      name: 'Campagne Source Queue',
+      status: 'active',
+    });
+    const campaignId2 = campaign.body.campaign.id;
+    const contactId = await insertContact('Source Queue SA');
+    await auth(request(app).post(`/api/queue/campaigns/${campaignId2}/contacts`)).send({
+      contactIds: [contactId],
+    });
+    const token = await login('agent-source-queue@routes.test');
+
+    const res = await auth(
+      request(app).get('/api/queue/next').query({ contactId }),
+      token,
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.source).toBe('queue');
+    expect(res.body.contact.id).toBe(contactId);
+    expect(res.body.item.id).toBeGreaterThan(0);
+    expect(res.body.contact.assignedTo).toBe(agentId);
   });
 });

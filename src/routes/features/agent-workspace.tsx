@@ -14,5 +14,7 @@ const AgentWorkspacePage = lazyRetry(() =>
 );
 
 export const routes: AppRoute[] = [
-  { path: '/phoning', element: <AgentWorkspacePage /> },
+  // `agentOnly` : l'admin est redirigé vers Supervision, pas laissé devant un
+  // cockpit qui refuserait chacune de ses actions (garde + API strictes).
+  { path: '/phoning', element: <AgentWorkspacePage />, agentOnly: true },
 ];

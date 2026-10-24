@@ -11,7 +11,7 @@
  * corrompu. Les composants passent l'utilisateur courant en argument.
  */
 
-export type CanonicalRole = 'admin' | 'agent';
+export type CanonicalRole = 'admin' | 'agent' | 'manager';
 
 /** Forme minimale nécessaire pour décider d'un rôle. */
 export interface RoleBearer {
@@ -22,6 +22,7 @@ export interface RoleBearer {
 export const ROLE_LABELS: Record<CanonicalRole, string> = {
   admin: 'Admin',
   agent: 'Agent',
+  manager: 'Manager',
 };
 
 /**
@@ -32,7 +33,9 @@ export const ROLE_LABELS: Record<CanonicalRole, string> = {
  * fonction à d'autres rôles sans modifier le contrat serveur en même temps.
  */
 export function normalizeRole(role: string | null | undefined): CanonicalRole {
-  return role === 'admin' ? 'admin' : 'agent';
+  if (role === 'admin') return 'admin';
+  if (role === 'manager') return 'manager';
+  return 'agent';
 }
 
 /** Rôle canonique d'un utilisateur, ou `null` s'il n'y a pas d'utilisateur. */
@@ -43,6 +46,11 @@ export function roleOf(user: RoleBearer | null | undefined): CanonicalRole | nul
 /** L'admin est le seul rôle global. */
 export function isAdmin(user: RoleBearer | null | undefined): boolean {
   return roleOf(user) === 'admin';
+}
+
+/** Manager métier : espace scopé, jamais l'administration globale. */
+export function isManager(user: RoleBearer | null | undefined): boolean {
+  return roleOf(user) === 'manager';
 }
 
 /**
@@ -57,15 +65,165 @@ export function canAccessAdmin(user: RoleBearer | null | undefined): boolean {
 }
 
 /**
- * Accès à l'espace de travail (prospects, pipeline, appels…).
+ * Accès au poste d'appel agent (`/phoning`, file de travail).
  *
- * Tout utilisateur authentifié y a accès : l'admin n'est pas privé des écrans
- * de terrain, il voit simplement un périmètre plus large. Cette fonction
- * répond donc « existe-t-il une session avec un rôle exploitable ? », pas
- * « le rôle est-il exactement agent ».
+ * Le cockpit agent est un espace de TRAVAIL : il claim des fiches, démarre des
+ * appels et écrit des comptes rendus. Un admin n'y entre donc jamais, même en
+ * lecture : il dispose de `/admin/agents/:id` (supervision en lecture seule,
+ * auditée). Cette fonction est volontairement STRICTE — l'ancienne règle
+ * « tout utilisateur authentifié » laissait l'admin ouvrir un cockpit qui
+ * refusait ensuite chaque action, ce qui donnait une navigation incohérente.
+ *
+ * Les pages de consultation partagées (prospects, pipeline, messagerie…)
+ * restent accessibles à l'admin : elles ne sont pas l'espace de travail agent.
  */
 export function canAccessAgent(user: RoleBearer | null | undefined): boolean {
+  return roleOf(user) === 'agent';
+}
+
+/** Accès à l'espace manager (`/manager`). */
+export function canAccessManager(user: RoleBearer | null | undefined): boolean {
+  return isManager(user);
+}
+
+/** Chemin d'accueil d'un rôle. */
+export function homePathForRole(role: string | null | undefined): string {
+  const canonical = normalizeRole(role);
+  if (canonical === 'admin') return '/';
+  if (canonical === 'manager') return MANAGER_HOME_PATH;
+  return '/today';
+}
+
+/** Tout utilisateur authentifié, quel que soit son rôle canonique. */
+export function canAccessWorkspace(user: RoleBearer | null | undefined): boolean {
   return roleOf(user) !== null;
+}
+
+/**
+ * MATRICE DE NAVIGATION — SOURCE UNIQUE.
+ *
+ * Une seule liste décrit ce que chaque rôle voit dans la barre latérale. Les
+ * routes elles-mêmes gardent leurs propres protections serveur (`requireAdmin`,
+ * `requireRole('agent')`) : cette matrice est un contrat d'AFFICHAGE, pas une
+ * autorisation. La faire vivre ici évite le scénario historique où l'admin
+ * voyait « Mon poste » alors que la page et l'API le refusaient.
+ *
+ * Règles :
+ *   - un agent ne voit AUCUNE entrée `/admin/*` ni `/users` ;
+ *   - un admin ne voit AUCUNE action agent (phoning, suivi, formation
+ *     opérationnelle) ; il voit en revanche la supervision en lecture seule,
+ *     qui pointe vers `/admin/live` puis `/admin/agents/:id`.
+ */
+export interface NavEntry {
+  /** Identifiant stable, utilisé par la Sidebar pour choisir l'icône. */
+  key: string;
+  /** Rôle qui voit cette entrée. */
+  role: CanonicalRole;
+  to: string;
+  label: string;
+  /** `NavLink.end` : n'activer l'entrée que sur le chemin exact. */
+  end?: boolean;
+}
+
+/**
+ * CHEMINS PARTAGÉS — une seule source de vérité.
+ *
+ * Ces trois chemins sont utilisés par la matrice de navigation, par la garde
+ * de route et par les écrans (accueil agent, académie). Les dupliquer serait
+ * une source de dérive : une entrée de menu et son écran finiraient par
+ * pointer ailleurs, et l'agent chercherait son parcours à un endroit qui
+ * n'existe plus.
+ */
+export const AGENT_ACADEMY_PATH = '/training';
+export const AGENT_COACHING_PATH = '/coaching';
+export const AGENT_PHONING_PATH = '/phoning';
+/**
+ * « Mon suivi » — l'historique PERSONNEL de l'agent (chiffres, tendance,
+ * relances, axes de coaching). C'est le pendant « passé » de `/today` : le
+ * même chemin est utilisé par la navigation, la route et l'écran pour qu'une
+ * entrée de menu ne puisse pas pointer ailleurs que son écran.
+ */
+export const AGENT_FOLLOWUPS_PATH = '/followups';
+/**
+ * Accueil de l'admin : le Tableau de bord global.
+ *
+ * « Ma journée » (`/today`) est une page distincte : elle répond à « ce que
+ * je dois faire, moi, aujourd'hui », pas à « où en est l'équipe ». Les deux
+ * chemins sont donc séparés, et l'admin ne perd ni l'un ni l'autre.
+ */
+export const ADMIN_HOME_PATH = '/';
+/** Accueil du rôle manager (scope département/pays). */
+export const MANAGER_HOME_PATH = '/manager';
+/** Page canonique de conformité (une seule porte, URL stable). */
+export const ADMIN_COMPLIANCE_PATH = '/admin/conformite';
+
+/**
+ * CONSOLE DE FORMATION DE L'ADMIN — `/admin/formation`.
+ *
+ * Elle répond à « mon rep a-t-il fini sa formation ? » et donne les actions
+ * pour valider, certifier, révoquer — et savoir QUI est bloqué et POURQUOI.
+ *
+ * C'est le pendant ADMIN de l'académie agent (`/training`) : deux espaces,
+ * deux rôles, un seul domaine métier (la certification N1).
+ */
+export const ADMIN_TRAINING_PATH = '/admin/formation';
+/** Socle D20/D21 : après-vente/production et commissions (inactif). */
+export const ADMIN_PRODUCTION_PATH = '/admin/production';
+/** Catalogue d'offres (P06). */
+export const ADMIN_CATALOGUE_PATH = '/admin/catalogue';
+
+export const NAV_MATRIX: readonly NavEntry[] = [
+  // --- Agent : son espace de travail quotidien, rien d'administratif. -------
+  // L'ordre suit la journée de travail : ce que je fais maintenant, où je
+  // travaille, qui j'appelle, ce que je relance, ce que j'apprends.
+  { key: 'agent-today', role: 'agent', to: '/today', label: 'Ma journée' },
+  { key: 'agent-phoning', role: 'agent', to: '/phoning', label: 'Mon poste' },
+  { key: 'agent-contacts', role: 'agent', to: '/contacts', label: 'Mes prospects' },
+  { key: 'agent-followups', role: 'agent', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
+  // V2 lot 2 : l'entrée « Formation » est l'ACADÉMIE (parcours N1, quiz,
+  // jeux de rôle). Les revues d'appels publications par l'administration ont
+  // leur propre entrée : elles restent accessibles, mais ne sont plus le point
+  // d'entrée de la formation.
+  { key: 'agent-coaching', role: 'agent', to: AGENT_COACHING_PATH, label: 'Revues d’appels' },
+  { key: 'agent-training', role: 'agent', to: AGENT_ACADEMY_PATH, label: 'Formation' },
+  { key: 'agent-messages', role: 'agent', to: '/chat', label: 'Messagerie' },
+
+  // --- Manager : espace scopé, pas les réglages globaux. --------------------
+  { key: 'manager-home', role: 'manager', to: MANAGER_HOME_PATH, label: 'Mon équipe', end: true },
+  { key: 'manager-messages', role: 'manager', to: '/chat', label: 'Messagerie' },
+
+  // --- Admin : pilotage et supervision, jamais les actions agent. ----------
+  // Le Tableau de bord est l'accueil global ; « Ma journée » est la liste
+  // personnelle de l'admin. Les deux sont distincts et tous deux visibles.
+  { key: 'admin-dashboard', role: 'admin', to: '/', label: 'Tableau de bord', end: true },
+  { key: 'admin-today', role: 'admin', to: '/today', label: 'Ma journée', end: true },
+  { key: 'admin-pilotage', role: 'admin', to: '/admin/pilotage', label: 'Pilotage' },
+  { key: 'admin-supervision', role: 'admin', to: '/admin/live', label: 'Supervision' },
+  { key: 'admin-prospects', role: 'admin', to: '/contacts', label: 'Prospects' },
+  { key: 'admin-import', role: 'admin', to: '/import', label: 'Import' },
+  { key: 'admin-prospection', role: 'admin', to: '/pipeline', label: 'Pipeline' },
+  { key: 'admin-catalogue', role: 'admin', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
+  // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont
+  // DEUX entrées distinctes. « Équipe & Formation » promettait une seule
+  // page pour deux sujets sans rapport : l'admin ne trouvait ni la gestion
+  // des comptes ni la console de certification.
+  { key: 'admin-campaigns', role: 'admin', to: '/admin/campaigns', label: 'Campagnes & scripts' },
+  { key: 'admin-team', role: 'admin', to: '/users', label: 'Équipe' },
+  { key: 'admin-training', role: 'admin', to: ADMIN_TRAINING_PATH, label: 'Formation' },
+  // D20/D21 : le socle production/commissions est visible, mais inactif tant
+  // que les décisions PENDING ne sont pas tranchées.
+  { key: 'admin-production', role: 'admin', to: ADMIN_PRODUCTION_PATH, label: 'Production & commissions' },
+  { key: 'admin-messages', role: 'admin', to: '/chat', label: 'Messagerie' },
+  // Une seule porte, une seule URL : plus de `?tab=conformite` qui active
+  // aussi « Pilotage ».
+  { key: 'admin-compliance', role: 'admin', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
+] as const;
+
+/** Entrées de navigation du rôle canonique de l'utilisateur (jamais null). */
+export function navigationForRole(user: RoleBearer | null | undefined): NavEntry[] {
+  const role = roleOf(user);
+  if (role === null) return [];
+  return NAV_MATRIX.filter((entry) => entry.role === role);
 }
 
 /** Libellé humain d'un rôle (« Admin » / « Agent »). */

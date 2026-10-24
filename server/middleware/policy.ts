@@ -23,7 +23,7 @@ import type { AuthRequest } from './auth.js';
  * `normalizeRole` les lit comme `agent`, donc `requireRole('agent')` continue
  * de les accepter et `isAdminUser` ne les confond jamais avec un admin.
  */
-export const ROLES = ['admin', 'agent'] as const;
+export const ROLES = ['admin', 'agent', 'manager'] as const;
 export type Role = (typeof ROLES)[number];
 
 export interface PolicyUser {
@@ -35,12 +35,19 @@ export interface PolicyUser {
 
 /** Toute valeur qui n'est pas explicitement `admin` est un agent. */
 export function normalizeRole(role: unknown): Role {
-  return role === 'admin' ? 'admin' : 'agent';
+  if (role === 'admin') return 'admin';
+  if (role === 'manager') return 'manager';
+  return 'agent';
 }
 
 /** L'admin est le seul rôle global. Aucun alias historique ne l'élargit. */
 export function isAdminUser(user: PolicyUser | undefined | null): boolean {
   return user?.role === 'admin';
+}
+
+/** Manager métier : scope département/pays, jamais les réglages globaux. */
+export function isManagerUser(user: PolicyUser | undefined | null): boolean {
+  return user?.role === 'manager';
 }
 
 function refuse(res: Response, status: 401 | 403): void {
@@ -58,6 +65,32 @@ export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction
     return;
   }
   if (!isAdminUser(req.user)) {
+    refuse(res, 403);
+    return;
+  }
+  next();
+}
+
+/** Réservé aux managers (le scope est vérifié par les routes/services). */
+export function requireManager(req: AuthRequest, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    refuse(res, 401);
+    return;
+  }
+  if (!isManagerUser(req.user)) {
+    refuse(res, 403);
+    return;
+  }
+  next();
+}
+
+/** Admin ou manager : utilisé par les routes à périmètre délégué. */
+export function requireManagerOrAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    refuse(res, 401);
+    return;
+  }
+  if (!isAdminUser(req.user) && !isManagerUser(req.user)) {
     refuse(res, 403);
     return;
   }

@@ -1,14 +1,34 @@
 import { Router, Request, Response } from 'express';
 import { ipKeyGenerator } from 'express-rate-limit';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { alerts, alertRules } from '../db/schema.js';
+import {
+  alerts,
+  alertRules,
+  callReviews,
+  callSessions,
+  calls,
+  campaigns,
+  contacts,
+  queueItems,
+  repPresence,
+  teams,
+  users,
+} from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
+import { normalizeRole } from '../middleware/policy.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
+import { audit } from '../utils/audit.js';
 import { evaluateAlerts } from '../utils/alerts.js';
 import { STAGE_LABELS } from '../utils/events.js';
 import { AGENT_ROLES, getTeamLive } from '../services/supervision.js';
+import { getPersonalKpiSummary } from '../services/kpis.js';
+import { listAgentClaims } from '../services/queue.js';
+// V2 lot 2 : l'état N1 vient du MÊME service que le gate de phoning
+// (`getTrainingStatus`). La vue admin lit donc exactement ce que l'agent vit,
+// jamais une reconstitution côté SQL qui pourrait diverger.
+import { getTrainingStatus } from '../services/training.js';
 
 /**
  * Poste de commandement (cahier des charges §4 A-P0-1 / §8, P1).
@@ -42,6 +62,19 @@ const cleUtilisateur = (req: Request): string =>
 const repsOverviewLimiter = createLimiter({
   limit: 60,
   message: 'Trop de consultations de la console des reps, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
+ * Quota de la vue agent en lecture seule : 120 / 15 min.
+ *
+ * Chaque ouverture écrit une ligne d'audit et lit plusieurs agrégats ; la
+ * limite empêche qu'un onglet oublié ou un script transforme la supervision en
+ * martèlement de la base, sans gêner un admin qui ouvre quelques fiches.
+ */
+const agentWorkspaceLimiter = createLimiter({
+  limit: 120,
+  message: 'Trop de consultations de fiches agent, veuillez réessayer dans 15 minutes',
   keyGenerator: cleUtilisateur,
 });
 
@@ -102,6 +135,290 @@ const teamLiveHandler = async (_req: AuthRequest, res: Response) => {
 // cahier des charges P2 : même handler, même garde admin, zéro divergence.
 router.get('/teams/live', ...admin, teamLiveHandler);
 router.get('/admin/teams/live', ...admin, teamLiveHandler);
+
+/**
+ * VUE AGENT EN LECTURE SEULE — supervision de support (`/admin/agents/:id`).
+ *
+ * L'admin a besoin de voir exactement ce que voit un agent (profil, KPI
+ * personnels, file/claims, appels récents, formation) pour diagnostiquer un
+ * problème. Il ne doit pour autant jamais emprunter son cockpit : cette route
+ * est un GET strictement admin, sans aucune écriture métier.
+ *
+ * GARANTIES :
+ *   - `requireRole('admin')` avant toute lecture (un agent reçoit 403) ;
+ *   - la cible doit être un agent canonique, sinon 404 (pas de fuite admin) ;
+ *   - aucune mutation : pas de claim, pas d'appel, pas de changement
+ *     d'assignation, pas d'événement d'activité (donc aucun KPI pollué) ;
+ *   - chaque consultation écrit une ligne `audit_log` (`view_readonly`).
+ *
+ * Les KPI viennent de `getPersonalKpiSummary`, la même source que `/me/summary`
+ * pour que la fiche admin ne puisse pas diverger des chiffres de l'agent.
+ *
+ * L'état de FORMATION N1 vient de `getTrainingStatus`, la même fonction que le
+ * gate de phoning : la supervision affiche l'état réel (certifié, historique,
+ * manquant, révoqué) et non une reconstitution qui pourrait diverger.
+ */
+router.get(
+  '/admin/agents/:id/workspace',
+  ...admin,
+  agentWorkspaceLimiter,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const id = parseId(req.params.id);
+      if (id === null) {
+        res.status(404).json({ error: 'Agent introuvable' });
+        return;
+      }
+
+      const [profile] = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+          teamId: users.teamId,
+          teamName: teams.name,
+          disabledAt: users.disabledAt,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .leftJoin(teams, eq(users.teamId, teams.id))
+        .where(eq(users.id, id))
+        .limit(1);
+
+      // Un admin n'est pas une cible de « vue agent » : 404 plutôt que 403,
+      // pour ne pas transformer cette route en annuaire des comptes admin.
+      if (!profile || normalizeRole(profile.role) !== 'agent') {
+        res.status(404).json({ error: 'Agent introuvable' });
+        return;
+      }
+
+      const [presenceRows, kpis, claims, assignedRows, recentCallRows, trainingAgg, latestReviewRows, activeCallRows, n1Status] =
+        await Promise.all([
+          db.select().from(repPresence).where(eq(repPresence.userId, id)).limit(1),
+          getPersonalKpiSummary(id),
+          listAgentClaims(id),
+          db
+            .select({ item: queueItems, contact: contacts, campaign: campaigns })
+            .from(queueItems)
+            .innerJoin(contacts, eq(queueItems.contactId, contacts.id))
+            .innerJoin(campaigns, eq(queueItems.campaignId, campaigns.id))
+            .where(
+              and(
+                eq(queueItems.assignedTo, id),
+                inArray(queueItems.status, ['pending', 'claimed', 'in_progress']),
+              ),
+            )
+            .orderBy(asc(queueItems.position), asc(queueItems.id))
+            .limit(20),
+          db
+            .select({
+              id: calls.id,
+              date: calls.date,
+              result: calls.result,
+              duration: calls.duration,
+              direction: calls.direction,
+              attemptNo: calls.attemptNo,
+              nextStep: calls.nextStep,
+              nextStepAt: calls.nextStepAt,
+              contactId: calls.contactId,
+              contactName: contacts.businessName,
+              campaignId: calls.campaignId,
+              campaignName: campaigns.name,
+            })
+            .from(calls)
+            .leftJoin(contacts, eq(calls.contactId, contacts.id))
+            .leftJoin(campaigns, eq(calls.campaignId, campaigns.id))
+            .where(eq(calls.userId, id))
+            .orderBy(desc(calls.date), desc(calls.id))
+            .limit(20),
+          db
+            .select({
+              total: sql<number>`count(*)::int`,
+              published: sql<number>`count(*) filter (where ${callReviews.status} = 'published')::int`,
+              averageScore: sql<number | null>`round(avg(${callReviews.score}) filter (where ${callReviews.status} = 'published'), 1)`,
+            })
+            .from(callReviews)
+            .where(eq(callReviews.agentId, id)),
+          db
+            .select({
+              score: callReviews.score,
+              publishedAt: callReviews.publishedAt,
+              strengths: callReviews.strengths,
+              improvements: callReviews.improvements,
+            })
+            .from(callReviews)
+            .where(and(eq(callReviews.agentId, id), eq(callReviews.status, 'published')))
+            .orderBy(desc(callReviews.publishedAt), desc(callReviews.id))
+            .limit(1),
+          db
+            .select({
+              id: callSessions.id,
+              state: callSessions.state,
+              contactId: callSessions.contactId,
+              contactName: contacts.businessName,
+              campaignId: callSessions.campaignId,
+              campaignName: campaigns.name,
+              startedAt: callSessions.startedAt,
+              connectedAt: callSessions.connectedAt,
+            })
+            .from(callSessions)
+            .leftJoin(contacts, eq(callSessions.contactId, contacts.id))
+            .leftJoin(campaigns, eq(callSessions.campaignId, campaigns.id))
+            .where(
+              and(
+                eq(callSessions.userId, id),
+                inArray(callSessions.state, ['dialing', 'in_call', 'wrap_up']),
+              ),
+            )
+            .orderBy(desc(callSessions.startedAt), desc(callSessions.id))
+            .limit(1),
+          // L'état N1 réel : obtenu, historique, manquant ou révoqué.
+          getTrainingStatus(id),
+        ]);
+
+      const contactSummary = (contact: typeof contacts.$inferSelect) => ({
+        id: contact.id,
+        businessName: contact.businessName,
+        city: contact.city,
+        phone: contact.phone,
+        email: contact.email,
+      });
+
+      const presence = presenceRows[0];
+      const training = trainingAgg[0];
+      const publishedReviews = Number(training?.published ?? 0);
+      const latestReview = latestReviewRows[0];
+      const activeCall = activeCallRows[0];
+      const generatedAt = new Date().toISOString();
+
+      // L'audit est attendu AVANT la réponse : le test et un audit interne
+      // doivent pouvoir constater la consultation dès que le JSON est reçu.
+      // `audit()` est non bloquant en cas d'échec (il loggue), on ne perd donc
+      // jamais la lecture à cause du journal.
+      await audit({
+        entity: 'agent_workspace',
+        entityId: id,
+        action: 'view_readonly',
+        actorUserId: req.user!.userId,
+        before: null,
+        after: { targetUserId: id, targetName: profile.name, readOnly: true },
+      });
+
+      res.json({
+        readOnly: true,
+        generatedAt,
+        agent: {
+          id: profile.id,
+          name: profile.name,
+          email: profile.email,
+          role: normalizeRole(profile.role),
+          teamId: profile.teamId,
+          teamName: profile.teamName ?? null,
+          disabled: profile.disabledAt != null,
+          disabledAt: profile.disabledAt ? new Date(profile.disabledAt).toISOString() : null,
+          createdAt: profile.createdAt ? new Date(profile.createdAt).toISOString() : null,
+          presence: presence
+            ? {
+                status: presence.status,
+                note: presence.note ?? null,
+                since: presence.since ? new Date(presence.since).toISOString() : null,
+                updatedAt: presence.updatedAt ? new Date(presence.updatedAt).toISOString() : null,
+              }
+            : { status: 'off', note: null, since: null, updatedAt: null },
+        },
+        kpis,
+        currentCall: activeCall
+          ? {
+              id: activeCall.id,
+              state: activeCall.state,
+              contactId: activeCall.contactId,
+              contactName: activeCall.contactName ?? null,
+              campaignId: activeCall.campaignId,
+              campaignName: activeCall.campaignName ?? null,
+              startedAt: activeCall.startedAt ? new Date(activeCall.startedAt).toISOString() : null,
+              connectedAt: activeCall.connectedAt ? new Date(activeCall.connectedAt).toISOString() : null,
+            }
+          : null,
+        queue: {
+          activeClaims: claims.map((row) => ({
+            claimId: row.claim.id,
+            queueItemId: row.item.id,
+            status: row.item.status,
+            claimedAt: row.claim.claimedAt ? new Date(row.claim.claimedAt).toISOString() : null,
+            expiresAt: row.claim.expiresAt ? new Date(row.claim.expiresAt).toISOString() : null,
+            campaign: { id: row.campaign.id, name: row.campaign.name },
+            contact: contactSummary(row.contact),
+          })),
+          assignedItems: assignedRows.map((row) => ({
+            queueItemId: row.item.id,
+            status: row.item.status,
+            attempts: row.item.attempts,
+            dueAt: row.item.dueAt ? new Date(row.item.dueAt).toISOString() : null,
+            campaign: { id: row.campaign.id, name: row.campaign.name },
+            contact: contactSummary(row.contact),
+          })),
+          counts: {
+            activeClaims: claims.length,
+            assignedItems: assignedRows.length,
+          },
+        },
+        recentCalls: recentCallRows.map((row) => ({
+          id: row.id,
+          date: row.date ? new Date(row.date).toISOString() : null,
+          result: row.result,
+          duration: row.duration,
+          direction: row.direction,
+          attemptNo: row.attemptNo,
+          nextStep: row.nextStep ?? null,
+          nextStepAt: row.nextStepAt ? new Date(row.nextStepAt).toISOString() : null,
+          contactId: row.contactId,
+          contactName: row.contactName ?? null,
+          campaignId: row.campaignId,
+          campaignName: row.campaignName ?? null,
+        })),
+        training: {
+          source: 'coaching',
+          available: publishedReviews > 0,
+          totalReviews: Number(training?.total ?? 0),
+          publishedReviews,
+          averageScore: training?.averageScore == null ? null : Number(training.averageScore),
+          latestScore: latestReview?.score ?? null,
+          latestPublishedAt: latestReview?.publishedAt
+            ? new Date(latestReview.publishedAt).toISOString()
+            : null,
+          latestStrengths: latestReview?.strengths ?? null,
+          latestImprovements: latestReview?.improvements ?? null,
+        },
+        /**
+         * VRAIE FORMATION N1.
+         *
+         * Avant, cette vue ne disait que le coaching (revues d'appels), ce qui
+         * pouvait laisser croire que le rep était formé alors que le gate de
+         * phoning le refusait. `n1` répond à la question qui compte :
+         * l'agent est-il certifié, et si non, qu'est-ce qui lui manque ?
+         *
+         * La source est le service de formation (même fonction que le gate) :
+         * il n'y a donc pas deux définitions de « certifié » dans l'application.
+         */
+        n1: {
+          certified: n1Status.certified,
+          eligible: n1Status.eligible,
+          level: n1Status.level,
+          contentVersion: n1Status.contentVersion,
+          certification: n1Status.certification,
+          modules: n1Status.modules,
+          roleplays: n1Status.roleplays,
+          missing: n1Status.missing,
+          blockReason: n1Status.blockReason,
+        },
+      });
+    } catch (error) {
+      console.error('Agent workspace view error:', error);
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  },
+);
 
 /**
  * Console des reps — le tableau de bord par commercial (cahier des charges §4,

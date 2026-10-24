@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgents } from '../helpers/training.js';
 
 /**
  * P1.3 — parcours serveur du POSTE D'APPEL AGENT.
@@ -56,6 +57,10 @@ let campaignId = 0;
 let contactA = 0;
 let contactB = 0;
 let contactDnc = 0;
+/** Fiche ASSIGNÉE à l'agent, hors de toute campagne : la fiche de portefeuille. */
+let contactPortfolio = 0;
+/** Identifiant de l'agent du poste (le portefeuille lui est assigné). */
+let agentId = 0;
 
 let claimedA: any = null;
 let claimedB: any = null;
@@ -111,8 +116,11 @@ beforeAll(async () => {
   state.db = db;
 
   await insertUser('Admin Poste', 'admin-workspace@test.ch', 'admin');
-  await insertUser('Agent Poste', 'agent-workspace@test.ch', 'agent');
-  await insertUser('Agent Deux Poste', 'agent2-workspace@test.ch', 'agent');
+  agentId = await insertUser('Agent Poste', 'agent-workspace@test.ch', 'agent');
+  const agent2Id = await insertUser('Agent Deux Poste', 'agent2-workspace@test.ch', 'agent');
+  // Gate de formation (V2 lot 2) : la N1 conditionne la prise de fiche et
+  // le démarrage d'appel. Ces agents sont en activité : certification legacy.
+  await certifyLegacyAgents(db, [agentId, agent2Id]);
 
   contactA = await insertContact('Menuiserie Poste Alpha', {
     phone: '+41210000001',
@@ -272,14 +280,26 @@ describe('P1.3 poste agent — session d’appel et compte rendu', () => {
   });
 
   it('refuse un compte rendu incomplet sans faire perdre la session', async () => {
+    // V2 E2.4 — la décision de prochaine action est obligatoire ET elle est
+    // vérifiée : une suite manquante ou une date manquante sont refusées,
+    // et la session reste raccrochée.
+    const noDecision = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
+      disposition: 'interesse',
+    });
+    expect(noDecision.status).toBe(400);
+    expect(noDecision.body.code).toBe('next_step_mode_required');
+
     const noStep = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
       disposition: 'interesse',
+      nextStepMode: 'date',
+      nextStepAt: '2030-01-15',
     });
     expect(noStep.status).toBe(400);
     expect(noStep.body.code).toBe('next_step_required');
 
     const noDate = await auth(request(app).post(`/api/calls/sessions/${sessionA.id}/end`)).send({
       disposition: 'a_rappeler',
+      nextStepMode: 'date',
       nextStep: 'Rappeler le prospect',
     });
     expect(noDate.status).toBe(400);
@@ -295,6 +315,7 @@ describe('P1.3 poste agent — session d’appel et compte rendu', () => {
       notes: 'Rappel demandé par le gérant.',
       nextStep: 'Rappeler le prospect',
       nextStepAt: '2030-01-15',
+      nextStepMode: 'date',
     });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.session.state).toBe('ended');
@@ -311,6 +332,7 @@ describe('P1.3 poste agent — session d’appel et compte rendu', () => {
       disposition: 'a_rappeler',
       nextStep: 'Rappeler le prospect',
       nextStepAt: '2030-01-15',
+      nextStepMode: 'date',
     });
     expect(replay.status).toBe(200);
     expect(replay.body.replayed).toBe(true);
@@ -331,10 +353,13 @@ describe('P1.3 poste agent — session d’appel et compte rendu', () => {
     ).send({
       disposition: 'interesse',
       nextStep: 'Envoyer une proposition commerciale',
+      // « Relancer plus tard » : pas de date, la cadence programme la relance.
+      nextStepMode: 'later',
     });
     expect(ended.status, JSON.stringify(ended.body)).toBe(200);
     expect(ended.body.session.durationSeconds).toBeGreaterThanOrEqual(0);
     expect(ended.body.queueCompleted).toBe(true);
+    expect(ended.body.call.nextStep).toBe('Envoyer une proposition commerciale');
   });
 
   it('ne propose plus aucune fiche après completion (204)', async () => {
@@ -405,5 +430,67 @@ describe('P1.3 poste agent — KPI et confidentialité', () => {
     const otherId = me.body.id === 1 ? 2 : 1;
     const res = await auth(request(app).get(`/api/me/kpis?period=today&userId=${otherId}`));
     expect(res.status).toBe(403);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * V2 E2.4 — la fiche de PORTEFEUILLE, de bout en bout
+ * ------------------------------------------------------------------ */
+
+describe('V2 E2.4 poste agent — fiche de portefeuille', () => {
+  beforeAll(async () => {
+    // La fiche est créée ICI, et non dans le `beforeAll` général : tant
+    // qu'elle n'existe pas, la file rend bien 204 (aucune fiche à servir).
+    contactPortfolio = await insertContact('Charpenterie Portefeuille', {
+      phone: '+41210000003',
+      assignedTo: agentId,
+    });
+  });
+
+  it('sert la fiche assignée hors campagne, avec des identifiants synthétiques', async () => {
+    const res = await auth(request(app).get(`/api/queue/next?contactId=${contactPortfolio}`));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.source).toBe('portfolio');
+    expect(res.body.item.id).toBe(0);
+    expect(res.body.campaign.id).toBe(0);
+    expect(res.body.claim.id).toBe(0);
+    expect(res.body.contact.id).toBe(contactPortfolio);
+  });
+
+  it('démarre l’appel, enregistre la disposition et la relance', async () => {
+    const started = await auth(request(app).post('/api/calls/sessions/start')).send({
+      contactId: contactPortfolio,
+      clientRef: 'cockpit-e2e-portefeuille',
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    // Aucun item de file, aucune campagne : la session est « nue », et c'est
+    // le poste qui appelle SANS `queueItemId`.
+    expect(started.body.session.queueItemId).toBeNull();
+    expect(started.body.session.campaignId).toBeNull();
+    const sessionId = started.body.session.id;
+
+    const connected = await auth(request(app).post(`/api/calls/sessions/${sessionId}/connect`));
+    expect(connected.status).toBe(200);
+
+    const ended = await auth(request(app).post(`/api/calls/sessions/${sessionId}/end`)).send({
+      disposition: 'interesse',
+      notes: 'Demande une proposition.',
+      nextStep: 'Envoyer une proposition commerciale',
+      nextStepAt: '2030-02-03',
+      nextStepMode: 'date',
+    });
+    expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+    expect(ended.body.call.result).toBe('interesse');
+    expect(ended.body.call.nextStep).toBe('Envoyer une proposition commerciale');
+    expect(ended.body.call.nextStepAt).toBeTruthy();
+    expect(ended.body.call.queueItemId).toBeNull();
+  });
+
+  it('compte dans les KPI personnels du jour', async () => {
+    const today = await auth(request(app).get('/api/me/kpis?period=today'));
+    expect(today.status, JSON.stringify(today.body)).toBe(200);
+    // 2 appels de campagne + 1 appel de portefeuille.
+    expect(today.body.calls).toBe(3);
+    expect(today.body.conversations).toBe(3);
   });
 });

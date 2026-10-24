@@ -1,4 +1,5 @@
 import { expireStaleClaims, type ExpiryResult } from '../services/queue.js';
+import { releaseExpiredCooldowns } from '../services/candidateTests.js';
 
 /**
  * WORKER DE LA FILE (P1.1)
@@ -56,6 +57,9 @@ export async function runQueueMaintenance(
   ticking = true;
   try {
     const result = await expireStaleClaims();
+    // P12 — les cooldowns candidats échus (30 jours) retournent au pool. Le
+    // compteur est loggé mais n'élargit pas le contrat `ExpiryResult`.
+    const releasedCooldowns = await releaseExpiredCooldowns();
     lastRunAt = new Date();
     lastResult = result;
     lastError = null;
@@ -63,6 +67,9 @@ export async function runQueueMaintenance(
       logger(
         `[queue] ${result.expiredClaims} claim(s) expiré(s), ${result.releasedItems} fiche(s) remise(s) en file`,
       );
+    }
+    if (releasedCooldowns > 0) {
+      logger(`[queue] ${releasedCooldowns} cooldown(s) candidat expiré(s), prospect(s) rendu(s) au pool`);
     }
     return result;
   } catch (error) {

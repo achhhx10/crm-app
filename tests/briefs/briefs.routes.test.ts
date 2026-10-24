@@ -1,11 +1,16 @@
 import { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
+import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { renderToStaticMarkup } from 'react-dom/server';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { BriefCardView } from '../../src/pages/TodayPage.js';
+import { nettoyerBriefsDeTest } from '../../scripts/lib/test-briefs.mjs';
 
 /**
  * Briefs 2.0 — contrat HTTP exercé sur l'application Express réelle, sur PGlite.
@@ -369,5 +374,276 @@ describe('Briefs 2.0 — acquittement', () => {
 
     const notFound = await auth(request(app).post('/api/briefs/not-a-number/ack'), aliceToken);
     expect(notFound.status).toBe(404);
+  });
+});
+
+describe('Briefs de test — disparition de « Ma journée »', () => {
+  it('ne laisse aucun brief de test en attente après la purge ciblée', async () => {
+    // Reproduit exactement l'artefact de scripts/verify-loop.mjs : le brief est
+    // acquitté par le rep, mais l'ADMIN ne l'a pas acquitté et le voit donc
+    // encore dans « Ma journée ». La purge doit le faire disparaître sans
+    // toucher au brief réel publié à côté.
+    const testTitle = `Semaine pro DE ${Date.now()}`;
+    const createdTest = await postBrief({
+      title: testTitle,
+      body: 'Script allemand en priorité.',
+      userIds: [aliceId],
+    });
+    expect(createdTest.status, JSON.stringify(createdTest.body)).toBe(201);
+    const testBriefId = createdTest.body.id as number;
+
+    const createdReal = await postBrief({
+      title: 'Consigne réelle — à conserver',
+      body: 'Appeler les clients avant midi.',
+      userIds: [aliceId],
+    });
+    expect(createdReal.status, JSON.stringify(createdReal.body)).toBe(201);
+    const realBriefId = createdReal.body.id as number;
+
+    await auth(request(app).post(`/api/briefs/${testBriefId}/ack`), aliceToken).expect(200);
+
+    const avant = await auth(request(app).get('/api/briefs?pending=1'));
+    const titresAvant = (avant.body.briefs as any[]).map((brief) => brief.title);
+    expect(titresAvant).toContain(testTitle);
+    expect(titresAvant).toContain('Consigne réelle — à conserver');
+
+    const purge = await nettoyerBriefsDeTest(pg, { execute: true, onlyIds: [testBriefId] });
+    expect(purge.ok, JSON.stringify(purge.plan)).toBe(true);
+    expect(purge.counts).toMatchObject({ briefs: 1, acks: 1, notifications: 1 });
+
+    const apres = await auth(request(app).get('/api/briefs?pending=1'));
+    const titresApres = (apres.body.briefs as any[]).map((brief) => brief.title);
+    expect(titresApres).not.toContain(testTitle);
+    expect(titresApres).toContain('Consigne réelle — à conserver');
+
+    // Le brief réel et sa notification sont toujours là.
+    const briefsRestants = await db.select().from(schema.briefs).where(eq(schema.briefs.id, realBriefId));
+    expect(briefsRestants).toHaveLength(1);
+    const notifReelle = (await briefNotifications(aliceId))
+      .find((row) => row.dedupeKey === `brief:${realBriefId}:${aliceId}`);
+    expect(notifReelle).toBeTruthy();
+  });
+});
+
+describe('Briefs 2.0 — rubriques structurées, priorité et expiration', () => {
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  let structuredId = 0;
+
+  it('publie les cinq rubriques, dérive un corps lisible et persiste priorité/expiration', async () => {
+    const created = await postBrief({
+      title: 'Stocks dépôt',
+      sections: {
+        objective: 'Contrôler les stocks du dépôt',
+        action: 'Compter les palettes, rayon par rayon',
+        timing: 'Avant 9 h',
+        audience: 'Entrepôt',
+        expected: 'Envoyer le tableau à l’admin',
+        note: 'Prévenir si l’écart dépasse 2 %.',
+      },
+      priority: 'urgent',
+      expiresAt: future,
+      userIds: [aliceId],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    structuredId = created.body.id;
+
+    // La colonne JSONB porte les cinq rubriques + la note.
+    expect(created.body.sections).toMatchObject({
+      objective: 'Contrôler les stocks du dépôt',
+      action: 'Compter les palettes, rayon par rayon',
+      timing: 'Avant 9 h',
+      audience: 'Entrepôt',
+      expected: 'Envoyer le tableau à l’admin',
+      note: 'Prévenir si l’écart dépasse 2 %.',
+    });
+    expect(created.body.priority).toBe('urgent');
+    expect(new Date(created.body.expiresAt).toISOString()).toBe(future);
+
+    // `body` reste renseigné pour les consommateurs historiques : lignes
+    // étiquetées + note, chaque valeur une seule fois.
+    expect(created.body.body).toContain('Objectif : Contrôler les stocks du dépôt');
+    expect(created.body.body).toContain('Quoi faire : Compter les palettes, rayon par rayon');
+    expect(created.body.body).toContain('Action attendue : Envoyer le tableau à l’admin');
+    expect(created.body.body).toContain('Prévenir si l’écart dépasse 2 %.');
+    expect((created.body.body as string).match(/Contrôler les stocks du dépôt/g)).toHaveLength(1);
+
+    // Persistance réelle (pas seulement l'écho de la réponse).
+    const [row] = await db.select().from(schema.briefs).where(eq(schema.briefs.id, structuredId));
+    expect(row.sections).toMatchObject({ objective: 'Contrôler les stocks du dépôt' });
+    expect(row.priority).toBe('urgent');
+    expect(row.expiresAt).toBeTruthy();
+
+    // `GET /briefs` renvoie les rubriques EFFECTIVES pour tout le monde.
+    const list = await auth(request(app).get('/api/briefs'));
+    const listed = (list.body.briefs as any[]).find((brief) => brief.id === structuredId);
+    expect(listed.sections).toMatchObject({
+      objective: 'Contrôler les stocks du dépôt',
+      action: 'Compter les palettes, rayon par rayon',
+      note: 'Prévenir si l’écart dépasse 2 %.',
+    });
+    expect(listed.priority).toBe('urgent');
+    expect(listed.expired).toBe(false);
+  });
+
+  it('rend la carte agent avec les cinq rubriques, sans jamais imprimer le corps brut', async () => {
+    const mine = await auth(request(app).get('/api/me/briefs'), aliceToken);
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    const card = (mine.body.briefs as any[]).find((brief) => brief.id === structuredId);
+    expect(card).toBeTruthy();
+    expect(card).toMatchObject({
+      objective: 'Contrôler les stocks du dépôt',
+      action: 'Compter les palettes, rayon par rayon',
+      timing: 'Avant 9 h',
+      audience: 'Entrepôt',
+      expected: 'Envoyer le tableau à l’admin',
+      note: 'Prévenir si l’écart dépasse 2 %.',
+      priority: 'urgent',
+      expired: false,
+    });
+    expect(card.sections).toMatchObject({ objective: 'Contrôler les stocks du dépôt' });
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(BriefCardView as any, { brief: card, onAck: () => undefined }),
+      ),
+    );
+    expect(html).toContain('Objectif');
+    expect(html).toContain('Quoi faire');
+    expect(html).toContain('Quand');
+    expect(html).toContain('Qui');
+    expect(html).toContain('Action attendue');
+    expect(html).toContain('Urgent');
+    expect(html).toContain('Note complémentaire');
+    // Le corps dérivé n'est pas rendu : ses libellés n'apparaissent pas et la
+    // consigne n'est présente qu'une seule fois.
+    expect(html).not.toContain('Objectif :');
+    expect(html).not.toContain('Quoi faire :');
+    expect(html.match(/Compter les palettes, rayon par rayon/g)).toHaveLength(1);
+  });
+
+  it('garde les briefs historiques : sections NULL et parser de repli', async () => {
+    const created = await postBrief({
+      title: 'Relances historiques',
+      body: [
+        'Objectif : Relancer les devis en attente',
+        'Quoi faire : Appeler avant 10 h',
+        '',
+        'Merci de confirmer la lecture.',
+      ].join('\n'),
+      userIds: [aliceId],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    // Aucune rubrique fournie : la colonne reste NULL (aucun backfill inventé).
+    expect(created.body.sections).toBeNull();
+
+    const mine = await auth(request(app).get('/api/me/briefs'), aliceToken);
+    const card = (mine.body.briefs as any[]).find((brief) => brief.id === created.body.id);
+    expect(card).toMatchObject({
+      objective: 'Relancer les devis en attente',
+      action: 'Appeler avant 10 h',
+      note: 'Merci de confirmer la lecture.',
+      priority: 'normal',
+      expired: false,
+    });
+    // Le paragraphe libre reste une note, jamais un second corps.
+    expect(card.body).toContain('Objectif : Relancer les devis en attente');
+    expect(card.action).not.toContain('Merci de confirmer');
+
+    // Le parseur de repli ne devine rien quand aucun libellé n'existe.
+    const raw = await postBrief({
+      title: 'Consigne brute',
+      body: 'Appeler les clients avant midi.',
+      userIds: [aliceId],
+    });
+    expect(raw.status).toBe(201);
+    const mineRaw = await auth(request(app).get('/api/me/briefs'), aliceToken);
+    const rawCard = (mineRaw.body.briefs as any[]).find((brief) => brief.id === raw.body.id);
+    expect(rawCard.objective).toBe('Consigne brute');
+    expect(rawCard.action).toBe('Appeler les clients avant midi.');
+  });
+
+  it('refuse un brief structuré sans aucune rubrique (400)', async () => {
+    const res = await postBrief({
+      title: 'Brief vide',
+      sections: { objective: '   ', action: '', timing: null, audience: null, expected: null, note: 'note seule' },
+      userIds: [aliceId],
+    });
+    expect(res.status).toBe(400);
+    expect(String(res.body.error)).toMatch(/au moins une rubrique/i);
+  });
+
+  it('exclut un brief expiré du compteur « à lire » tout en le gardant dans l’historique', async () => {
+    const before = await auth(request(app).get('/api/briefs/unread'), aliceToken);
+    const beforePending = await auth(request(app).get('/api/me/briefs'), aliceToken);
+
+    const created = await postBrief({
+      title: 'Brief expiré — archive',
+      sections: { objective: 'Consigne archivée' },
+      priority: 'normal',
+      expiresAt: '2020-01-01T00:00:00.000Z',
+      userIds: [aliceId],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+    // Le badge ne bouge pas : un expiré n'est plus « à lire ».
+    const after = await auth(request(app).get('/api/briefs/unread'), aliceToken);
+    expect(after.body.count).toBe(before.body.count);
+
+    // Il reste dans l'historique complet, marqué expiré.
+    const all = await auth(request(app).get('/api/briefs'), aliceToken);
+    const listed = (all.body.briefs as any[]).find((brief) => brief.id === created.body.id);
+    expect(listed).toMatchObject({ expired: true });
+    expect(listed.expiresAt).toBeTruthy();
+
+    // `?pending=1` ne le renvoie pas.
+    const pending = await auth(request(app).get('/api/briefs?pending=1'), aliceToken);
+    expect((pending.body.briefs as any[]).some((brief) => brief.id === created.body.id)).toBe(false);
+
+    // La carte agent aussi le marque expiré, et le compteur ne l'inclut pas.
+    const mine = await auth(request(app).get('/api/me/briefs'), aliceToken);
+    const card = (mine.body.briefs as any[]).find((brief) => brief.id === created.body.id);
+    expect(card.expired).toBe(true);
+    expect(mine.body.pending).toBe(beforePending.body.pending);
+
+    // L'acquittement reste possible, même après expiration.
+    const ack = await auth(request(app).post(`/api/briefs/${created.body.id}/ack`), aliceToken);
+    expect(ack.status).toBe(200);
+    const receipts = await auth(request(app).get(`/api/briefs/${created.body.id}/receipts`));
+    expect(receipts.body.acked).toBe(1);
+  });
+
+  it("n'expose jamais l'accusé de lecture d'un pair à un agent", async () => {
+    const created = await postBrief({
+      title: 'Lecture privée',
+      sections: { objective: 'Chacun confirme sa lecture' },
+      userIds: [aliceId, bobId],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+    await auth(request(app).post(`/api/briefs/${created.body.id}/ack`), aliceToken).expect(200);
+
+    // Bob n'a pas lu : son compteur personnel vaut 0, pas 1.
+    const bobList = await auth(request(app).get('/api/briefs'), bobToken);
+    const bobRow = (bobList.body.briefs as any[]).find((brief) => brief.id === created.body.id);
+    expect(bobRow).toMatchObject({ acked: false, ackedBy: 0 });
+
+    const bobCards = await auth(request(app).get('/api/me/briefs'), bobToken);
+    const bobCard = (bobCards.body.briefs as any[]).find((brief) => brief.id === created.body.id);
+    expect(bobCard).toMatchObject({ acked: false, ackedAt: null });
+    expect(JSON.stringify(bobCards.body)).not.toContain('Alice');
+
+    // Les reçus détaillés restent réservés à l'admin.
+    const forbidden = await auth(request(app).get(`/api/briefs/${created.body.id}/receipts`), bobToken);
+    expect(forbidden.status).toBe(403);
+  });
+
+  it('réserve toujours la publication à l’admin (403)', async () => {
+    const res = await postBrief({
+      title: 'Brief interdit structuré',
+      sections: { objective: 'Ne doit pas passer' },
+    }, aliceToken);
+    expect(res.status).toBe(403);
   });
 });

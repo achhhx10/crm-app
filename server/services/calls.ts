@@ -64,6 +64,26 @@ export function isCallDisposition(value: unknown): value is CallDisposition {
   return typeof value === 'string' && (CALL_DISPOSITIONS as readonly string[]).includes(value);
 }
 
+/* ------------------------------------------------------------------ *
+ * DÉCISION DE PROCHAINE ACTION (V2 E2.4)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Les trois décisions possibles à la fin d'un appel.
+ *
+ *   • `date`  : relancer à une date choisie par l'agent ;
+ *   • `later` : relancer plus tard — le serveur programme la cadence ;
+ *   • `none`  : pas de relance — la décision est JUSTIFIÉE et conservée sur
+ *                l'appel (elle n'est jamais un défaut, toujours un choix).
+ */
+export type NextStepMode = 'date' | 'later' | 'none';
+
+export const NEXT_STEP_MODES: readonly NextStepMode[] = ['date', 'later', 'none'];
+
+export function isNextStepMode(value: unknown): value is NextStepMode {
+  return typeof value === 'string' && (NEXT_STEP_MODES as readonly string[]).includes(value);
+}
+
 export function assertDisposition(value: unknown): CallDisposition {
   if (!isCallDisposition(value)) {
     throw new CallError(
@@ -489,6 +509,14 @@ export interface EndSessionInput {
   notes?: string | null;
   nextStep?: string | null;
   nextStepAt?: Date | null;
+  /**
+   * DÉCISION de prochaine action (V2 E2.4). Absente = contrat historique
+   * P1.2 (la suite n'est obligatoire que pour les issues positives) : les
+   * appelants internes — import, scripts, tests — n'ont pas de cockpit.
+   */
+  nextStepMode?: NextStepMode | null;
+  /** Justification de l'absence de relance (mode `none`). */
+  nextStepReason?: string | null;
   admin?: boolean;
   now?: Date;
 }
@@ -530,17 +558,73 @@ function dbTimestampToIso(value: Date | string | null | undefined): string | nul
   return Number.isNaN(candidate.getTime()) ? null : candidate.toISOString();
 }
 
-/** Valide les champs de compte rendu AVANT toute écriture (API et service). */
+/**
+ * Valide les champs de compte rendu AVANT toute écriture (API et service).
+ *
+ * V2 E2.4 — quand une DÉCISION de prochaine action est fournie, elle est
+ * vérifiée comme telle :
+ *   • `date`  : la date est obligatoire, l'action est obligatoire ;
+ *   • `later` : l'action est obligatoire, la date est calculée par la cadence ;
+ *   • `none`  : la JUSTIFICATION est obligatoire (échappatoire auditée) et
+ *                aucune relance n'est programmée.
+ *
+ * Sans décision, le contrat historique P1.2 s'applique : la suite est
+ * obligatoire pour les issues positives, la date pour `a_rappeler`.
+ */
 export function assertEndPayload(input: {
   disposition: unknown;
   nextStep?: string | null;
   nextStepAt?: Date | null;
+  nextStepMode?: unknown;
+  nextStepReason?: string | null;
 }): CallDisposition {
   const disposition = assertDisposition(input.disposition);
   if (input.nextStepAt && Number.isNaN(input.nextStepAt.getTime())) {
     throw new CallError(400, 'invalid_date', 'nextStepAt invalide');
   }
   const nextStep = emptyToNull(input.nextStep);
+  const reason = emptyToNull(input.nextStepReason);
+
+  if (input.nextStepMode !== undefined && input.nextStepMode !== null) {
+    if (!isNextStepMode(input.nextStepMode)) {
+      throw new CallError(
+        400,
+        'next_step_mode_required',
+        'Choisissez une prochaine action : relancer à une date, relancer plus tard, ou pas de relance justifiée.',
+      );
+    }
+    if (input.nextStepMode === 'date' && !input.nextStepAt) {
+      throw new CallError(
+        400,
+        'next_step_at_required',
+        'Une date de relance est obligatoire quand la prochaine action est « relancer à une date ».',
+      );
+    }
+    if (input.nextStepMode !== 'none' && !nextStep) {
+      throw new CallError(
+        400,
+        'next_step_required',
+        'La prochaine action est obligatoire : décrivez ce que vous vous engagez à faire.',
+      );
+    }
+    if (input.nextStepMode === 'none' && !reason) {
+      throw new CallError(
+        400,
+        'next_step_reason_required',
+        'Une justification est obligatoire quand la prochaine action est « pas de relance ».',
+      );
+    }
+    // « À rappeler » engage à une DATE : une absence de relance n'y a pas de sens.
+    if (input.nextStepMode === 'none' && disposition === 'a_rappeler') {
+      throw new CallError(
+        400,
+        'next_step_at_required',
+        '« À rappeler » engage à une date : choisissez une relance.',
+      );
+    }
+    return disposition;
+  }
+
   if (requiresNextStep(disposition) && !nextStep) {
     throw new CallError(
       400,
@@ -571,6 +655,8 @@ export async function endSession(
   const disposition = assertEndPayload(input);
   const now = input.now ?? new Date();
   const nextStep = emptyToNull(input.nextStep);
+  const mode = isNextStepMode(input.nextStepMode) ? input.nextStepMode : null;
+  const reason = emptyToNull(input.nextStepReason);
   const config = resolveCadenceConfig();
 
   const outcome = await db.transaction(async (tx) => {
@@ -617,11 +703,23 @@ export async function endSession(
     const attemptNo = Number(attemptRow?.value ?? 0) + 1;
     const maxedOut = attemptNo >= config.maxAttemptsPerContact;
 
-    // Due date de la relance. `a_rappeler` est une promesse explicite : sa
-    // date est obligatoire. Les non-réponses reçoivent un backoff calculé,
-    // sauf si le plafond de tentatives est atteint.
+    // Due date de la relance. Elle dépend de la DÉCISION de l'agent (V2 E2.4) :
+    //   • `date`  : la date choisie EST la relance ;
+    //   • `later` : la cadence programme la relance (backoff) ;
+    //   • `none`  : aucune relance — la justification est tracée, pas datée ;
+    //   • (sans décision) : le contrat historique P1.2 — `a_rappeler` est une
+    //     promesse explicite (date obligatoire), les non-réponses reçoivent un
+    //     backoff calculé, sauf si le plafond de tentatives est atteint.
     let retryAt: Date | null = null;
-    if (isRetryable(disposition)) {
+    if (mode === 'none') {
+      retryAt = null;
+    } else if (mode === 'date') {
+      retryAt = input.nextStepAt ?? null;
+    } else if (mode === 'later') {
+      if (!maxedOut) {
+        retryAt = new Date(endedAt.getTime() + retryDelayFor(attemptNo, config) * 60_000);
+      }
+    } else if (isRetryable(disposition)) {
       if (disposition === 'a_rappeler') {
         retryAt = input.nextStepAt ?? null;
       } else if (input.nextStepAt) {
@@ -631,15 +729,20 @@ export async function endSession(
       }
     }
 
+    // La suite CONSERVÉE sur l'appel. En mode `none`, elle porte la
+    // justification : l'absence de relance est un choix tracé, pas un trou.
     const resolvedNextStep =
-      nextStep ??
-      session.nextStep ??
-      (disposition === 'pas_decroche'
-        ? 'Rappeler — non décroché'
-        : disposition === 'messagerie'
-          ? 'Rappeler — messagerie'
-          : null);
-    const resolvedNextStepAt = retryAt ?? input.nextStepAt ?? session.nextStepAt ?? null;
+      mode === 'none'
+        ? `Pas de relance : ${reason}`
+        : nextStep ??
+          session.nextStep ??
+          (disposition === 'pas_decroche'
+            ? 'Rappeler — non décroché'
+            : disposition === 'messagerie'
+              ? 'Rappeler — messagerie'
+              : null);
+    const resolvedNextStepAt =
+      mode === 'none' ? null : (retryAt ?? input.nextStepAt ?? session.nextStepAt ?? null);
 
     const [updated] = await tx
       .update(callSessions)

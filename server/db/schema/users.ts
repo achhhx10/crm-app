@@ -1,5 +1,6 @@
 import {
   AnyPgColumn,
+  boolean,
   integer,
   pgTable,
   primaryKey,
@@ -41,6 +42,20 @@ export const teams = pgTable('teams', {
  * `middleware/policy.ts` (alias de lecture), et les clients qui envoient
  * encore ce mot à la création/édition d'un compte sont normalisés.
  */
+/**
+ * DÉPARTEMENTS (P10/D15).
+ *
+ * Référentiel administrable, distinct des équipes. Un manager et un agent
+ * peuvent être rattachés à un département ; le manager est en plus scopé par
+ * pays. Aucun département n'est seedé : l'admin les crée.
+ */
+export const departments = pgTable('departments', {
+  id: serial('id').primaryKey(),
+  name: text('name').unique().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   name: text('name').notNull(),
@@ -49,6 +64,10 @@ export const users = pgTable('users', {
   role: text('role').default('agent').notNull(),
   // Équipe principale (F0.2). NULL = non affecté, comportement historique.
   teamId: integer('team_id').references((): AnyPgColumn => teams.id, { onDelete: 'set null' }),
+  /** Département (P10) : scope manager et rattachement agent. */
+  departmentId: integer('department_id').references((): AnyPgColumn => departments.id, { onDelete: 'set null' }),
+  /** Pays du compte : CH, FR ou DE (P01). */
+  country: text('country').default('CH').notNull(),
   // DÉACTIVATION, jamais de suppression physique.
   //
   // `users` est la racine de presque tout l'historique du CRM : la supprimer
@@ -81,6 +100,15 @@ export const users = pgTable('users', {
    * (`disabled_at <= iat`), ce qui annulerait la révocation.
    */
   tokenVersion: integer('token_version').default(0).notNull(),
+  /**
+   * DROIT DE CONCLURE — flag administratif.
+   *
+   * Il ne suffit pas : la conclusion exige AUSSI une certification complète
+   * ou un scope `close_deal` (cf. services/training.ts::canCloseDeal). Le flag
+   * permet à l'admin de retirer ce droit sans révoquer toute la certification,
+   * et il est audité comme les autres décisions de compte.
+   */
+  canClose: boolean('can_close').default(false).notNull(),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

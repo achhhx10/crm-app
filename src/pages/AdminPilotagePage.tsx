@@ -1,34 +1,97 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
-  BarChart3, Database, Download, Merge, Shield, Target, Trash2, TrendingUp, Undo2,
+  BarChart3, Database, Download, Gauge, GraduationCap, MapPin, Merge, Target,
+  Trash2, TrendingUp, Undo2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
+import { DateRangePicker } from '../components/ui/date-range';
+import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { useToast } from '../components/ui/toast';
-import { api, type AdminCampaignConversion, type AdminConversionReport } from '../lib/api';
+import {
+  AgentPerformanceTable,
+  type AgentPerformanceRow,
+} from '../components/dashboard/AgentPerformanceTable';
+import {
+  api,
+  type AdminCampaignConversion,
+  type AdminConversionReport,
+  type CityAlias,
+  type TrainingAdminOverview,
+} from '../lib/api';
 import { STAGES } from '../lib/utils';
+import { ADMIN_COMPLIANCE_PATH } from '../lib/permissions';
 
 /**
- * Pilotage & qualité (cahier des charges §4 A-P0-5/A-P1-7/8/9, P4).
- * Onglets : Qualité (doublons + fusion) · Objectifs · Prévisionnel · Conformité.
+ * PILOTAGE ADMIN — l'écran de DÉCISION de l'admin (E1.2).
+ *
+ * C'est l'accueil de l'admin (`/admin/pilotage`, cible de la redirection
+ * d'un agent vers son propre espace). Il est volontairement STRICTEMENT
+ * distinct de l'espace agent (`/today`) :
+ *
+ *   - aucun bloc de l'espace de travail agent (file d'appels, briefs,
+ *     prochaines actions) ;
+ *   - les chiffres viennent du CONTRAT de métriques (mêmes nombres que
+ *     Prospects et Pipeline) et des KPI PERSONNELS de chaque commercial ;
+ *   - ce qui n'est pas mesurable est affiché comme tel (scripts), jamais
+ *     estimé ;
+ *   - la formation y est MESURÉE : les chiffres de certification N1 viennent
+ *     de l'aperçu de formation (la source de la console), jamais d'un
+ *     recomptage local.
+ *
+ * Ordre de lecture : entonnoir global → performance par agent → campagnes
+ * et scripts → qualité des données → formation → formation × performance.
+ * C'est l'ordre des décisions : où en est l'activité, qui la produit, sur
+ * quoi, avec quelle base, qui est prêt à aller sur le terrain — et ce que
+ * la formation change (ou ne change pas) à la performance observée.
  */
 
-type Tab = 'qualite' | 'objectifs' | 'previsionnel' | 'conversion' | 'conformite';
+type Tab = 'pilotage' | 'qualite' | 'objectifs' | 'previsionnel' | 'conversion';
 
 const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'pilotage', label: 'Pilotage', icon: Gauge },
   { id: 'qualite', label: 'Qualité des données', icon: Database },
   { id: 'objectifs', label: 'Objectifs', icon: Target },
   { id: 'previsionnel', label: 'Prévisionnel', icon: TrendingUp },
   { id: 'conversion', label: 'Conversion', icon: TrendingUp },
-  { id: 'conformite', label: 'Conformité', icon: Shield },
 ];
 
 export function AdminPilotagePage() {
   const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
-  const [tab, setTab] = useState<Tab>('qualite');
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // L'onglet vit dans L'URL, pas dans un état local : la sidebar pointe
+  // « Conformité » vers `/admin/pilotage?tab=conformite`, et le sélecteur de
+  // période du pilotage écrit aussi dans la même URL. Un état local ferait
+  //rebondir l'utilisateur sur l'onglet « Conformité » dès qu'il changeait de
+  // période. Source unique : l'URL.
+  const requestedTab = searchParams.get('tab');
+  // Ancienne URL `?tab=conformite` : une seule porte désormais, la page
+  // dédiée. On redirige pour ne pas casser les liens et les signets.
+  if (requestedTab === 'conformite') {
+    return <Navigate to={ADMIN_COMPLIANCE_PATH} replace />;
+  }
+  const tab: Tab = TABS.some((entry) => entry.id === requestedTab)
+    ? (requestedTab as Tab)
+    : 'pilotage';
+
+  const selectTab = (next: Tab) => {
+    setSearchParams(
+      (prev) => {
+        const params = new URLSearchParams(prev);
+        // « Pilotage » est l'onglet par défaut : on n'encode pas un paramètre
+        // inutile, et l'URL reste lisible.
+        if (next === 'pilotage') params.delete('tab');
+        else params.set('tab', next);
+        return params;
+      },
+      { replace: true },
+    );
+  };
 
   if (user.role !== 'admin') {
     return (
@@ -41,9 +104,10 @@ export function AdminPilotagePage() {
   return (
     <div className="space-y-6">
       <div className="px-1">
-        <h1 className="text-2xl font-bold">Pilotage & qualité</h1>
+        <h1 className="text-2xl font-bold">Pilotage</h1>
         <p className="text-sm text-muted-foreground">
-          Propreté de la base, objectifs, prévisionnel et preuves de conformité.
+          Décision d&apos;équipe : où en est l&apos;activité, qui la produit, sur quelle base — et ce qui
+          n&apos;est pas encore mesurable.
         </p>
       </div>
 
@@ -55,7 +119,7 @@ export function AdminPilotagePage() {
             aria-selected={tab === t.id}
             variant={tab === t.id ? 'default' : 'outline'}
             size="sm"
-            onClick={() => setTab(t.id)}
+            onClick={() => selectTab(t.id)}
           >
             <t.icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
             {t.label}
@@ -63,23 +127,817 @@ export function AdminPilotagePage() {
         ))}
       </div>
 
+      {tab === 'pilotage' && <PilotageTab />}
       {tab === 'qualite' && <QualityTab />}
       {tab === 'objectifs' && <TargetsTab />}
       {tab === 'previsionnel' && <ForecastTab />}
       {tab === 'conversion' && <ConversionTab />}
-      {tab === 'conformite' && <ComplianceTab />}
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * PILOTAGE — les cinq blocs de décision, dans l'ordre de lecture.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Taux affichable. `formatConversionRate` est le formateur UNIQUE du
+ * projet (borné à 0..1) : on le réutilise plutôt que d'en créer un second.
+ * `null` / `undefined` = « non mesurable », pas « 0 % ».
+ */
+function formatRate(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return '—';
+  return formatConversionRate(rate);
+}
+
+function formatChfAmount(amount: number): string {
+  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} EUR`;
+}
+
+export interface TrainingPerformanceAgentView {
+  userId: number;
+  name: string;
+  calls: number;
+  reached: number;
+  rdv: number;
+  deals: number;
+}
+
+export interface TrainingPerformanceCohortView {
+  key: 'certified' | 'in_progress' | 'blocked';
+  label: string;
+  description: string;
+  agentCount: number;
+  count?: number;
+  calls: number;
+  reached: number;
+  rdv: number;
+  deals: number;
+  conversion: number | null;
+  perAgent?: { calls: number | null; rdv: number | null; deals: number | null };
+  callsPerAgent?: number | null;
+  rdvPerAgent?: number | null;
+  dealsPerAgent?: number | null;
+  smallSample: boolean;
+  agents: TrainingPerformanceAgentView[];
+}
+
+/**
+ * BLOC « FORMATION × PERFORMANCE » — corrélation, pas causalité.
+ *
+ * Le payload est calculé par le serveur (cohortes d'état de formation + KPI
+ * de la période du funnel). L'écran ne recompte RIEN : il affiche les nombres
+ * et les taux tels quels, y compris les `null` du garde-fou petit échantillon
+ * (un tiret n'est pas un zéro).
+ */
+export interface TrainingPerformanceView {
+  generatedAt?: string;
+  scope: 'admin' | 'agent';
+  period: { from: string; to: string; label: string };
+  smallSampleThreshold: number;
+  caveat: string;
+  note?: string;
+  totals: {
+    agents: number;
+    calls: number;
+    reached: number;
+    rdv: number;
+    deals: number;
+    conversion: number | null;
+    perAgent?: { calls: number | null; rdv: number | null; deals: number | null };
+    callsPerAgent?: number | null;
+    rdvPerAgent?: number | null;
+    dealsPerAgent?: number | null;
+    smallSample: boolean;
+  };
+  cohorts: TrainingPerformanceCohortView[];
+}
+
+interface PilotageSummary {
+  range?: { label?: string; fromISO?: string; toISO?: string };
+  funnel?: {
+    prospects: number;
+    calls: number;
+    rdv: number;
+    deals: number;
+    rates?: { callsToRdv: number; rdvToDeals: number; prospectsToDeals: number };
+    stages?: Array<{ key: string; label: string; value: number; basis: 'stock' | 'flux' }>;
+    note?: string;
+  };
+  dataQuality?: {
+    dnc: number;
+    missingPhone: number;
+    unassigned: number;
+    ownershipConflicts: number;
+    recentlyArchived: number;
+    recentlyArchivedDays?: number;
+    archived?: number;
+    merged?: number;
+    active?: number;
+    portfolio?: number;
+  };
+  /**
+   * Le résumé de pilotage ne porte PAS les chiffres bruts de formation : le
+   * bloc « Formation » lit l'aperçu (`/admin/training/overview`), qui reste la
+   * source unique des certifications. `trainingPerformance` ne les duplique
+   * pas — il les croise avec les KPI de la période, côté serveur.
+   */
+  trainingPerformance?: TrainingPerformanceView | null;
+  agents?: AgentPerformanceRow[];
+  campaigns?: {
+    period?: { from: string; to: string };
+    totals?: {
+      campaigns: number; leads: number; calls: number; connected: number; rdv: number;
+      deals: number; revenue: number; callToRdv: number; rdvToDeal: number;
+    };
+    campaigns?: AdminCampaignConversion[];
+  } | null;
+  scripts?: {
+    total: number;
+    active: number;
+    byKind?: Array<{ kind: string; total: number; active: number }>;
+    performanceMeasurable: boolean;
+    reason: string;
+  };
+}
+
+function PilotageTab() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const preset = searchParams.get('range') || 'month';
+  const range = { from: searchParams.get('from') || '', to: searchParams.get('to') || '' };
+
+  const [summary, setSummary] = useState<PilotageSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  /**
+   * L'APERÇU DE FORMATION vient de l'API de formation, pas du résumé de
+   * pilotage : c'est la MÊME source que la console `/admin/formation`, donc
+   * les deux écrans ne peuvent pas afficher des chiffres différents.
+   */
+  const [trainingOverview, setTrainingOverview] = useState<TrainingAdminOverview | null>(null);
+  const [trainingError, setTrainingError] = useState<string | null>(null);
+
+  const onRangeChange = useCallback((next: { from: string; to: string }, nextPreset: string) => {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.set('range', nextPreset);
+      if (next.from) params.set('from', next.from); else params.delete('from');
+      if (next.to) params.set('to', next.to); else params.delete('to');
+      return params;
+    }, { replace: true });
+  }, [setSearchParams]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const params: Record<string, string> = {};
+    if (range.from) params.from = range.from;
+    if (range.to) params.to = range.to;
+    try {
+      // Une seule réponse pour les cinq blocs : le serveur a déjà tout
+      // calculé, le navigateur ne recompute aucun total.
+      setSummary(await api.dashboard.summary(params));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur inconnue');
+    } finally {
+      setLoading(false);
+    }
+  }, [range.from, range.to]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  /**
+   * La formation est chargée SÉPARÉMENT du résumé : un échec de l'aperçu de
+   * formation ne doit pas faire tomber tout le pilotage, et l'écran doit
+   * pouvoir dire « chiffres indisponibles » au lieu de mentir avec des zéros.
+   */
+  const loadTraining = useCallback(async () => {
+    try {
+      setTrainingOverview(await api.adminTraining.overview());
+      setTrainingError(null);
+    } catch (err) {
+      setTrainingOverview(null);
+      setTrainingError(err instanceof Error ? err.message : 'Erreur inconnue');
+    }
+  }, []);
+
+  useEffect(() => { void loadTraining(); }, [loadTraining]);
+
+  if (loading && !summary) return <p className="text-sm text-muted-foreground">Chargement du pilotage…</p>;
+  if (error && !summary) return <p role="alert" className="text-sm text-destructive">{error}</p>;
+  if (!summary) return null;
+
+  return (
+    <div className="space-y-6" data-testid="pilotage-decision-screen">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <DateRangePicker value={range} preset={preset} onChange={onRangeChange} />
+        {summary.range?.label && (
+          <p className="text-sm text-muted-foreground">Période analysée : {summary.range.label}</p>
+        )}
+      </div>
+
+      {/* 1 — ENTONNOIR GLOBAL */}
+      <FunnelBlock funnel={summary.funnel} />
+
+      {/* 2 — PERFORMANCE PAR AGENT (KPI personnels, vue lecture seule) */}
+      <AgentPerformanceTable
+        rows={summary.agents ?? []}
+        emptyLabel="Aucun commercial à afficher."
+      />
+
+      {/* 3 — CAMPAGNES & SCRIPTS */}
+      <CampaignsAndScriptsBlock campaigns={summary.campaigns} scripts={summary.scripts} />
+
+      {/* 4 — QUALITÉ DES DONNÉES */}
+      <DataQualityBlock quality={summary.dataQuality} />
+
+      {/* 5 — FORMATION (chiffres du serveur, via la console de formation) */}
+      <TrainingBlock overview={trainingOverview} error={trainingError} />
+
+      {/* 6 — FORMATION × PERFORMANCE (corrélation, pas causalité) */}
+      <TrainingPerformanceBlock performance={summary.trainingPerformance} />
+    </div>
+  );
+}
+
+function FunnelBlock({ funnel }: { funnel?: PilotageSummary['funnel'] }) {
+  if (!funnel) return null;
+  const stages = funnel.stages ?? [
+    { key: 'prospects', label: 'Prospects', value: funnel.prospects, basis: 'stock' as const },
+    { key: 'calls', label: 'Appels', value: funnel.calls, basis: 'flux' as const },
+    { key: 'rdv', label: 'RDV', value: funnel.rdv, basis: 'flux' as const },
+    { key: 'deals', label: 'Contrats signés', value: funnel.deals, basis: 'flux' as const },
+  ];
+
+  return (
+    <Card data-testid="pilotage-funnel">
+      <CardHeader>
+        <CardTitle>Entonnoir global — prospects → appels → RDV → contrats</CardTitle>
+        <CardDescription>
+          Le premier étage est le portefeuille actionnable (le même chiffre que Prospects et le
+          contrat de métriques) ; les trois suivants sont les flux de la période affichée.
+          {funnel.note ? ` ${funnel.note}` : ''}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {stages.map((stage) => (
+            <div key={stage.key} className="rounded-lg border border-border p-3">
+              <p className="text-xs text-muted-foreground">{stage.label}</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">
+                {Number(stage.value ?? 0).toLocaleString('fr-CH')}
+              </p>
+              <p className="mt-0.5 text-[11px] uppercase tracking-wide text-muted-foreground">
+                {stage.basis === 'stock' ? 'stock' : 'flux de la période'}
+              </p>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
+          <span>
+            Appels → RDV : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.callsToRdv)}</strong>
+          </span>
+          <span>
+            RDV → contrat : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.rdvToDeals)}</strong>
+          </span>
+          <span>
+            Prospects → contrat : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.prospectsToDeals)}</strong>
+          </span>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CampaignsAndScriptsBlock({
+  campaigns,
+  scripts,
+}: {
+  campaigns?: PilotageSummary['campaigns'];
+  scripts?: PilotageSummary['scripts'];
+}) {
+  const rows = campaigns?.campaigns ?? [];
+  const totals = campaigns?.totals;
+
+  return (
+    <Card data-testid="pilotage-campaigns-scripts">
+      <CardHeader>
+        <CardTitle>Performance des campagnes et des scripts</CardTitle>
+        <CardDescription>
+          Campagnes : leads de la file, appels et contrats signés sur la période. Scripts : état
+          du catalogue — leur conversion n&apos;est pas mesurable et n&apos;est donc pas affichée.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-6 p-0">
+        <div className="px-6 pt-6">
+          {!campaigns ? (
+            <p className="text-sm text-muted-foreground">
+              Performance des campagnes indisponible pour le moment.
+            </p>
+          ) : rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucune campagne enregistrée.</p>
+          ) : (
+            <>
+              {totals && (
+                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+                  <SummaryCard label="Campagnes" value={String(totals.campaigns)} />
+                  <SummaryCard label="Leads" value={totals.leads.toLocaleString('fr-CH')} />
+                  <SummaryCard label="Appels" value={totals.calls.toLocaleString('fr-CH')} />
+                  <SummaryCard label="RDV" value={totals.rdv.toLocaleString('fr-CH')} />
+                  <SummaryCard label="Contrats" value={totals.deals.toLocaleString('fr-CH')} />
+                  <SummaryCard label="CA signé" value={formatChfAmount(totals.revenue)} />
+                  <SummaryCard label="Appel → RDV" value={formatRate(totals.callToRdv)} />
+                </div>
+              )}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm" data-testid="campaign-performance-table">
+                  <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                    <tr>
+                      <th className="px-4 py-2 font-medium">Campagne</th>
+                      <th className="px-2 py-2 text-right font-medium">Leads</th>
+                      <th className="px-2 py-2 text-right font-medium">Appels</th>
+                      <th className="px-2 py-2 text-right font-medium">Décrochés</th>
+                      <th className="px-2 py-2 text-right font-medium">RDV</th>
+                      <th className="px-2 py-2 text-right font-medium">Contrats</th>
+                      <th className="px-2 py-2 text-right font-medium">CA</th>
+                      <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
+                      <th className="px-2 py-2 text-right font-medium">RDV→deal</th>
+                      <th className="px-4 py-2 text-right font-medium">Conversion</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {rows.map((campaign) => (
+                      <tr key={campaign.id}>
+                        <td className="px-4 py-2.5">
+                          <span className="font-medium">{campaign.name}</span>
+                          <Badge variant="outline" className="ml-2">{campaign.status}</Badge>
+                        </td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.leads}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.calls}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.connected}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.rdv}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.deals}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{formatChfAmount(campaign.revenue)}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{formatRate(campaign.callToRdv)}</td>
+                        <td className="px-2 py-2.5 text-right tabular-nums">{formatRate(campaign.rdvToDeal)}</td>
+                        <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatRate(campaign.conversion)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="border-t border-border px-6 py-4">
+          <p className="flex items-center gap-2 text-sm font-medium">
+            <GraduationCap className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            Scripts d&apos;appel
+          </p>
+          {scripts ? (
+            <>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {scripts.active} script(s) actif(s) sur {scripts.total} au catalogue
+                {scripts.byKind && scripts.byKind.length > 0 ? (
+                  <>
+                    {' '}· {scripts.byKind.map((k) => `${k.kind} : ${k.active}/${k.total}`).join(' · ')}
+                  </>
+                ) : null}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">{scripts.reason}</p>
+            </>
+          ) : (
+            <p className="mt-1 text-sm text-muted-foreground">Catalogue des scripts indisponible.</p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export interface DataQualityCounter {
+  key: string;
+  label: string;
+  value: number;
+  hint: string;
+  /** Lien vers la liste Prospects filtrée — seulement si le filtre EXISTE. */
+  href?: string;
+  /** Pourquoi aucun lien n'est proposé (filtre absent ou trop large). */
+  explanation?: string;
+  /** Action de suivi à prévoir pour rendre le compteur actionnable. */
+  followUp?: string;
+}
+
+/**
+ * Compteurs de qualité → actions.
+ *
+ * Chaque lien est vérifié contre les filtres QUE LA PAGE PROSPECTS SAIT
+ * RÉELLEMENT LIRE (`?dnc=only`, `?reach=false`, `?assignedTo=unassigned`).
+ * `dueToday=all` neutralise le filtre par défaut « à appeler aujourd'hui »,
+ * qui réduirait la liste sans rapport avec le compteur.
+ *
+ * Deux compteurs n'ont PAS de filtre fidèle :
+ *   - conflits de propriété : aucun filtre « propriétaire désactivé/absent » ;
+ *   - archivés récemment : la liste filtre « archivés (tous) », pas 30 jours.
+ * On ne fabrique donc pas un lien qui afficherait un autre nombre : on
+ * explique et on note le suivi.
+ */
+export function dataQualityCounters(
+  quality: NonNullable<PilotageSummary['dataQuality']>,
+): DataQualityCounter[] {
+  const archiveDays = quality.recentlyArchivedDays ?? 30;
+  return [
+    {
+      key: 'dnc',
+      label: 'Prospects DNC (opt-out)',
+      value: quality.dnc,
+      hint: 'Exclus de tout appel',
+      href: '/contacts?dnc=only&dueToday=all',
+    },
+    {
+      key: 'missingPhone',
+      label: 'Prospects sans téléphone',
+      value: quality.missingPhone,
+      hint: 'Non actionnables',
+      href: '/contacts?reach=false&dueToday=all&dnc=include',
+    },
+    {
+      key: 'ownershipConflicts',
+      label: 'Conflits de propriété',
+      value: quality.ownershipConflicts,
+      hint: 'Propriétaire désactivé ou absent',
+      explanation:
+        "La liste Prospects n'a pas de filtre « propriétaire désactivé ou absent » : un lien afficherait une autre population que ce compteur.",
+      followUp:
+        'Suivi à prévoir : filtre par propriétaire désactivé, ou réaffectation guidée depuis la fiche.',
+    },
+    {
+      key: 'unassigned',
+      label: 'Prospects non assignés',
+      value: quality.unassigned,
+      hint: 'En attente de répartition',
+      href: '/contacts?assignedTo=unassigned&dueToday=all&dnc=include',
+    },
+    {
+      key: 'recentlyArchived',
+      label: `Archivés récemment (${archiveDays} j)`,
+      value: quality.recentlyArchived,
+      hint: 'Hors des listes actives',
+      explanation: `La liste Prospects filtre les archivés (tous), pas la fenêtre de ${archiveDays} jours : le total affiché serait différent du compteur.`,
+      followUp: 'Suivi à prévoir : filtre « archivés depuis N jours » côté Prospects.',
+    },
+  ];
+}
+
+export function DataQualityBlock({ quality }: { quality?: PilotageSummary['dataQuality'] }) {
+  if (!quality) return null;
+  const counters = dataQualityCounters(quality);
+
+  return (
+    <Card data-testid="pilotage-data-quality">
+      <CardHeader>
+        <CardTitle>Qualité des données</CardTitle>
+        <CardDescription>
+          Compteurs de la base de prospects : ce qui ne peut pas être travaillé, et pourquoi. Les
+          chiffres DNC et « sans téléphone » viennent du contrat de métriques. Un compteur mène à la
+          liste filtrée quand ce filtre existe réellement dans Prospects.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {counters.map((counter) => {
+            const content = (
+              <>
+                <p className="text-xs text-muted-foreground">{counter.label}</p>
+                <p className="mt-1 text-xl font-semibold tabular-nums">
+                  {Number(counter.value ?? 0).toLocaleString('fr-CH')}
+                </p>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">{counter.hint}</p>
+                {counter.explanation && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">{counter.explanation}</p>
+                )}
+                {counter.followUp && (
+                  <p className="mt-1 text-[11px] font-medium text-muted-foreground">
+                    {counter.followUp}
+                  </p>
+                )}
+                {counter.href && (
+                  <span className="mt-1 inline-block text-[11px] font-medium text-primary underline-offset-2 group-hover:underline">
+                    Voir la liste →
+                  </span>
+                )}
+              </>
+            );
+
+            return counter.href ? (
+              <Link
+                key={counter.key}
+                to={counter.href}
+                data-testid={`quality-counter-${counter.key}`}
+                className="group rounded-lg border border-border p-3 transition-colors hover:border-primary/60"
+              >
+                {content}
+              </Link>
+            ) : (
+              <div
+                key={counter.key}
+                data-testid={`quality-counter-${counter.key}`}
+                className="rounded-lg border border-dashed border-border p-3"
+              >
+                {content}
+              </div>
+            );
+          })}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Portefeuille actionnable : {Number(quality.portfolio ?? 0).toLocaleString('fr-CH')} ·
+          {' '}actifs : {Number(quality.active ?? 0).toLocaleString('fr-CH')} ·
+          {' '}archivés (cumul) : {Number(quality.archived ?? 0).toLocaleString('fr-CH')} ·
+          {' '}fusionnés : {Number(quality.merged ?? 0).toLocaleString('fr-CH')}
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * FORMATION — les chiffres RÉELS de la certification N1.
+ *
+ * Avant, cet emplacement était volontairement vide : la console de formation
+ * n'existait pas, et afficher « 0 certifié » aurait été un mensonge (la
+ * mesure n'existait pas, ce n'était pas un résultat nul). La console est
+ * livrée : le bloc affiche donc les chiffres DU SERVEUR.
+ *
+ * AUCUN RECOMPTAGE CÔTÉ CLIENT. Tout vient de
+ * `GET /api/admin/training/overview` — le même appel que la console — et le
+ * navigateur ne recalcule ni un taux, ni une moyenne, ni un total. Si le
+ * pilotage et la console divergeaient, c'est que le serveur les ferait
+ * diverger : il n'y a qu'une source.
+ *
+ * Quand la mesure est indisponible (panne, refus d'accès), on le DIT — on
+ * n'invente pas un « 0 certifié » qui se lirait comme un résultat.
+ */
+export function TrainingBlock({
+  overview,
+  error,
+}: {
+  overview: TrainingAdminOverview | null;
+  error?: string | null;
+}) {
+  const title = (
+    <CardTitle className="flex items-center gap-2">
+      <GraduationCap className="h-4 w-4 text-primary" aria-hidden="true" />
+      Formation
+    </CardTitle>
+  );
+
+  if (error) {
+    return (
+      <Card data-testid="pilotage-training">
+        <CardHeader>
+          {title}
+          <CardDescription>
+            Parcours N1, quiz et certifications des agents. Chiffres calculés par le serveur.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="rounded-lg border border-dashed border-border p-4">
+            <p className="text-sm font-medium">Chiffres de formation indisponibles</p>
+            <p className="mt-1 text-sm text-muted-foreground">{error}</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!overview) {
+    return (
+      <Card data-testid="pilotage-training">
+        <CardHeader>
+          {title}
+          <CardDescription>
+            Parcours N1, quiz et certifications des agents. Chiffres calculés par le serveur.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">Chargement des chiffres de formation…</p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const global = overview.global;
+  const counters = [
+    { label: 'Agents', value: global.agents },
+    { label: 'Certifiés', value: global.certified },
+    { label: 'Bloqués', value: global.blocked },
+    { label: 'Taux de complétion', value: formatRate(global.completionRate) },
+    { label: 'Jeux de rôle à relire', value: global.pendingRoleplays },
+  ];
+
+  return (
+    <Card data-testid="pilotage-training">
+      <CardHeader>
+        {title}
+        <CardDescription>
+          Parcours N1, quiz et certifications des agents. Chiffres calculés par le serveur.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {counters.map((counter) => (
+            <div key={counter.label} className="rounded-lg border border-border p-3">
+              <p className="text-xs text-muted-foreground">{counter.label}</p>
+              <p className="mt-1 text-xl font-semibold tabular-nums">
+                {typeof counter.value === 'number'
+                  ? counter.value.toLocaleString('fr-CH')
+                  : counter.value}
+              </p>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            {global.revokedCertifications} certification
+            {global.revokedCertifications > 1 ? 's' : ''} révoquée
+            {global.revokedCertifications > 1 ? 's' : ''} · état calculé le{' '}
+            {new Date(overview.generatedAt).toLocaleString('fr-CH')}
+          </p>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/admin/formation">Ouvrir la console de formation</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * FORMATION × PERFORMANCE — la lecture de décision, pas une preuve.
+ *
+ * Le bloc croise l'état de certification N1 (source : console de formation)
+ * avec les KPI de la période (source : service des KPI personnels). Il affiche
+ * les nombres du serveur TELLS QUELS, y compris les `null` du garde-fou petit
+ * échantillon : `—` veut dire « non publiable », jamais « 0 ».
+ *
+ * Un agent ne voit jamais ce bloc : le serveur lui renvoie `cohorts: []` et le
+ * composant ne rend rien. Le caveat « corrélation, pas causalité » est rendu
+ * dans le HTML, pas seulement dans une infobulle.
+ */
+export function TrainingPerformanceBlock({
+  performance,
+}: {
+  performance?: TrainingPerformanceView | null;
+}) {
+  if (!performance || performance.scope !== 'admin' || performance.cohorts.length === 0) {
+    return null;
+  }
+
+  const { totals } = performance;
+  const perAgent = (cohort: TrainingPerformanceCohortView) =>
+    cohort.perAgent ?? {
+      calls: cohort.callsPerAgent ?? null,
+      rdv: cohort.rdvPerAgent ?? null,
+      deals: cohort.dealsPerAgent ?? null,
+    };
+  const ratio = (value: number | null | undefined) =>
+    value === null || value === undefined || !Number.isFinite(value)
+      ? '—'
+      : value.toLocaleString('fr-CH', { maximumFractionDigits: 2 });
+
+  return (
+    <Card data-testid="pilotage-training-performance">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+          Formation × performance
+        </CardTitle>
+        <CardDescription>
+          Cohortes de certification N1 croisées avec les KPI de la période du funnel. Chiffres
+          calculés par le serveur ; aucun total n&apos;est recompté dans le navigateur.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="rounded-lg border border-border bg-muted/40 p-3">
+          <p className="text-sm font-medium">Corrélation, pas causalité</p>
+          <p className="mt-1 text-xs text-muted-foreground">{performance.caveat}</p>
+        </div>
+
+        <p className="text-xs text-muted-foreground" data-testid="training-performance-totals">
+          Total : {totals.agents.toLocaleString('fr-CH')} agent(s) ·{' '}
+          {totals.calls.toLocaleString('fr-CH')} appels ·{' '}
+          {totals.rdv.toLocaleString('fr-CH')} RDV ·{' '}
+          {totals.deals.toLocaleString('fr-CH')} contrat(s) · conversion{' '}
+          <strong className="tabular-nums text-foreground">{formatRate(totals.conversion)}</strong>
+        </p>
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
+          {performance.cohorts.map((cohort) => {
+            const ratios = perAgent(cohort);
+            return (
+              <div
+                key={cohort.key}
+                data-testid={`training-cohort-${cohort.key}`}
+                className="rounded-lg border border-border p-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold">{cohort.label}</p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">{cohort.description}</p>
+                  </div>
+                  {cohort.smallSample && (
+                    <Badge variant="outline" className="shrink-0">petit échantillon</Badge>
+                  )}
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <SummaryCard label="Agents" value={cohort.agentCount.toLocaleString('fr-CH')} />
+                  <SummaryCard label="Appels" value={cohort.calls.toLocaleString('fr-CH')} />
+                  <SummaryCard label="RDV" value={cohort.rdv.toLocaleString('fr-CH')} />
+                  <SummaryCard label="Contrats" value={cohort.deals.toLocaleString('fr-CH')} />
+                  <SummaryCard label="Conversion" value={formatRate(cohort.conversion)} />
+                  <SummaryCard label="Décrochés" value={cohort.reached.toLocaleString('fr-CH')} />
+                </div>
+
+                <p className="mt-2 text-[11px] text-muted-foreground">
+                  Par agent : {ratio(ratios.calls)} appel(s) · {ratio(ratios.rdv)} RDV ·{' '}
+                  {ratio(ratios.deals)} contrat(s).
+                </p>
+                {cohort.smallSample && (
+                  <p className="mt-1 text-[11px] font-medium text-muted-foreground">
+                    Taux masqués : cohorte de moins de {performance.smallSampleThreshold} agents.
+                  </p>
+                )}
+
+                <details className="mt-3" open={cohort.agentCount <= 5}>
+                  <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                    Détail par agent ({cohort.agentCount})
+                  </summary>
+                  <div className="mt-2 overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="border-b text-left text-[10px] uppercase tracking-wide text-muted-foreground">
+                        <tr>
+                          <th className="py-1 pr-2 font-medium">Agent</th>
+                          <th className="px-1 py-1 text-right font-medium">Appels</th>
+                          <th className="px-1 py-1 text-right font-medium">Décr.</th>
+                          <th className="px-1 py-1 text-right font-medium">RDV</th>
+                          <th className="py-1 pl-1 text-right font-medium">Contrats</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {cohort.agents.map((agent) => (
+                          <tr key={agent.userId}>
+                            <td className="py-1 pr-2">{agent.name}</td>
+                            <td className="px-1 py-1 text-right tabular-nums">{agent.calls}</td>
+                            <td className="px-1 py-1 text-right tabular-nums">{agent.reached}</td>
+                            <td className="px-1 py-1 text-right tabular-nums">{agent.rdv}</td>
+                            <td className="py-1 pl-1 text-right tabular-nums">{agent.deals}</td>
+                          </tr>
+                        ))}
+                        {cohort.agents.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="py-2 text-muted-foreground">
+                              Aucun agent dans cette cohorte.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[11px] text-muted-foreground">{performance.note}</p>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/admin/formation">Voir la console de formation</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
 type Quality = Awaited<ReturnType<typeof api.dataQuality>>;
 
 function QualityTab() {
+  const { toast } = useToast();
   const [data, setData] = useState<Quality | null>(null);
+  const [aliases, setAliases] = useState<CityAlias[]>([]);
   const [busy, setBusy] = useState(false);
+
+  const [aliasDraft, setAliasDraft] = useState({ alias: '', canonical: '' });
+  const [aliasBusy, setAliasBusy] = useState(false);
+  const [aliasError, setAliasError] = useState<string | null>(null);
+  const [aliasToDelete, setAliasToDelete] = useState<CityAlias | null>(null);
 
   const load = useCallback(async () => {
     try { setData(await api.dataQuality()); } catch { /* on garde l'état */ }
+    try { setAliases((await api.cityAliases()).aliases); } catch { /* on garde l'état */ }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -88,7 +946,57 @@ function QualityTab() {
     try { await api.mergeContact(contactId, survivorId); await load(); } finally { setBusy(false); }
   };
 
+  const addAlias = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (aliasBusy) return;
+    if (!aliasDraft.alias.trim() || !aliasDraft.canonical.trim()) {
+      setAliasError('Renseignez l’alias et la ville canonique.');
+      return;
+    }
+    setAliasBusy(true);
+    setAliasError(null);
+    try {
+      const result = await api.createCityAlias(aliasDraft);
+      setAliasDraft({ alias: '', canonical: '' });
+      await load();
+      toast(
+        result.updatedContacts > 0
+          ? `${result.updatedContacts} prospect(s) aligné(s) sur « ${result.alias.canonical} ».`
+          : `Alias « ${result.alias.alias} » enregistré.`,
+        'success',
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Ajout de l’alias impossible';
+      setAliasError(message);
+      toast(message, 'error');
+    } finally {
+      setAliasBusy(false);
+    }
+  };
+
+  const removeAlias = async () => {
+    if (!aliasToDelete) return;
+    try {
+      await api.deleteCityAlias(aliasToDelete.aliasKey);
+      setAliasToDelete(null);
+      setAliasError(null);
+      await load();
+      toast('Alias supprimé. Les fiches déjà renommées ne sont pas modifiées.', 'success');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Suppression de l’alias impossible';
+      setAliasError(message);
+      toast(message, 'error');
+      throw err;
+    }
+  };
+
   if (!data) return <p className="text-sm text-muted-foreground">Analyse en cours…</p>;
+  const coverage = data.cityCoverage ?? {
+    scannedCities: 0,
+    withoutActiveAgent: 0,
+    sample: [],
+    note: 'Indicateur indisponible : relancez l’analyse.',
+  };
 
   return (
     <div className="space-y-4">
@@ -104,6 +1012,123 @@ function QualityTab() {
         {' '}non assignés {data.missing.unassigned}
       </p>
 
+      <Card data-testid="quality-city-coverage">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <MapPin className="h-4 w-4 text-primary" aria-hidden="true" />
+            Villes et couverture
+          </CardTitle>
+          <CardDescription>
+            Indicateur informatif : une ville est « sans agent actif » quand aucun agent actif
+            n’est propriétaire d’au moins un prospect de cette ville. Aucune affectation
+            automatique n’est déclenchée.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <Stat label="Villes avec prospects actifs" value={coverage.scannedCities} />
+            <Stat label="Villes sans agent actif" value={coverage.withoutActiveAgent} />
+          </div>
+
+          {coverage.sample.length > 0 ? (
+            <>
+              <ul className="divide-y rounded-lg border">
+                {coverage.sample.map((row) => (
+                  <li key={row.city} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium">{row.city}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {row.prospects.toLocaleString('fr-CH')} prospect{row.prospects > 1 ? 's' : ''}
+                    </span>
+                    <Link
+                      to={`/contacts?city=${encodeURIComponent(row.city)}&dueToday=all&dnc=include`}
+                      className="text-xs font-medium text-primary underline-offset-2 hover:underline"
+                    >
+                      Voir la liste →
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              {coverage.withoutActiveAgent > coverage.sample.length && (
+                <p className="text-xs text-muted-foreground">
+                  {coverage.withoutActiveAgent - coverage.sample.length} autre(s) ville(s) non affichée(s) :
+                  la liste est bornée aux {coverage.sample.length} plus gros volumes.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Toutes les villes avec prospects actifs ont au moins un agent actif.
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">{coverage.note}</p>
+
+          <div className="border-t pt-4">
+            <h3 className="text-sm font-semibold">Alias de villes</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Un alias aligne les nouvelles fiches et les fiches existantes sur une forme canonique.
+              Il ne modifie ni l’affectation, ni la file, ni les deals.
+            </p>
+            <form onSubmit={(event) => void addAlias(event)} className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+              <div>
+                <label htmlFor="city-alias" className="sr-only">Alias saisi</label>
+                <Input
+                  id="city-alias"
+                  value={aliasDraft.alias}
+                  onChange={(event) => setAliasDraft((prev) => ({ ...prev, alias: event.target.value }))}
+                  placeholder="Alias (ex. Neuchatel)"
+                  maxLength={120}
+                  disabled={aliasBusy}
+                />
+              </div>
+              <div>
+                <label htmlFor="city-canonical" className="sr-only">Ville canonique</label>
+                <Input
+                  id="city-canonical"
+                  value={aliasDraft.canonical}
+                  onChange={(event) => setAliasDraft((prev) => ({ ...prev, canonical: event.target.value }))}
+                  placeholder="Ville canonique (ex. Neuchâtel)"
+                  maxLength={120}
+                  disabled={aliasBusy}
+                />
+              </div>
+              <Button type="submit" size="sm" disabled={aliasBusy}>
+                {aliasBusy ? 'Ajout…' : 'Ajouter'}
+              </Button>
+            </form>
+            {aliasError && (
+              <p role="alert" className="mt-2 text-xs text-destructive">{aliasError}</p>
+            )}
+
+            {aliases.length === 0 ? (
+              <p className="mt-3 text-sm text-muted-foreground">Aucun alias déclaré.</p>
+            ) : (
+              <ul className="mt-3 divide-y rounded-lg border">
+                {aliases.map((alias) => (
+                  <li key={alias.aliasKey} className="flex items-center gap-3 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-sm">
+                      <span className="font-medium">{alias.alias}</span>
+                      <span className="px-1.5 text-muted-foreground">→</span>
+                      <span>{alias.canonical}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Supprimer l’alias ${alias.alias}`}
+                      title="Supprimer cet alias"
+                      onClick={() => setAliasToDelete(alias)}
+                      disabled={aliasBusy}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -111,7 +1136,9 @@ function QualityTab() {
             Doublons détectés
           </CardTitle>
           <CardDescription>
-            La fusion garde le survivant (id conservé : deals, appels et notes restent rattachés) et archive le doublon — rien n&apos;est détruit.
+            La fusion garde le survivant (id conservé : deals, appels et notes restent rattachés) et
+            archive le doublon — rien n&apos;est détruit. La liste est plafonnée côté serveur (200
+            groupes par clé, 60 affichés) : ce compteur est un minimum, pas un total exhaustif.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -147,6 +1174,18 @@ function QualityTab() {
           </Button>
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={aliasToDelete !== null}
+        title="Supprimer cet alias ?"
+        description={aliasToDelete
+          ? `« ${aliasToDelete.alias} » ne sera plus aligné sur « ${aliasToDelete.canonical} » pour les futures écritures. Les fiches déjà renommées ne sont pas modifiées.`
+          : undefined}
+        confirmLabel="Supprimer"
+        destructive
+        onClose={() => setAliasToDelete(null)}
+        onConfirm={removeAlias}
+      />
     </div>
   );
 }
@@ -262,9 +1301,20 @@ function ForecastTab() {
   const load = useCallback(async () => { try { setData(await api.forecast()); } catch { /* ignore */ } }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const updateProb = async (stage: string, probability: number) => {
-    try { await api.setProbabilities([{ stage, probability }]); await load(); } catch { /* ignore */ }
-  };
+  /**
+   * Écriture UNIQUE par geste.
+   *
+   * Le slider appelait `setProbabilities` + `load()` à chaque `onChange` :
+   * un glissement de 0 à 80 % produisait ~80 écritures et 80 relectures, ce
+   * qui saturait le serveur et le rate limit. L'état local suit le doigt ;
+   * le serveur n'est écrit qu'au relâchement (pointeur, clavier, blur).
+   */
+  const updateProb = useCallback(async (stage: string, probability: number) => {
+    try {
+      await api.setProbabilities([{ stage, probability }]);
+      await load();
+    } catch { /* ignore */ }
+  }, [load]);
 
   if (!data) return <p className="text-sm text-muted-foreground">Calcul en cours…</p>;
 
@@ -276,7 +1326,7 @@ function ForecastTab() {
         <Stat label="Scénario haut (140 %)" value={data.totals.scenarios.high} />
       </div>
       <p className="text-xs text-muted-foreground">
-        {data.totals.openDeals} devis en cours, {data.totals.openAmount.toLocaleString('fr-CH')} CHF pondérés par la probabilité du stage.
+        {data.totals.openDeals} devis en cours, {data.totals.openAmount.toLocaleString('fr-CH')} EUR pondérés par la probabilité du stage.
       </p>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -318,19 +1368,12 @@ function ForecastTab() {
           </CardHeader>
           <CardContent className="space-y-3">
             {data.probabilities.map((p) => (
-              <div key={p.stage} className="flex items-center gap-3">
-                <span className="w-40 text-sm">{STAGES[p.stage]?.label ?? p.stage}</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={Math.round(p.probability * 100)}
-                  className="flex-1 accent-primary"
-                  aria-label={`Probabilité ${p.stage}`}
-                  onChange={(e) => void updateProb(p.stage, Number(e.target.value) / 100)}
-                />
-                <span className="w-12 text-right text-sm tabular-nums">{Math.round(p.probability * 100)} %</span>
-              </div>
+              <ProbabilitySlider
+                key={p.stage}
+                stage={p.stage}
+                probability={p.probability}
+                onCommit={updateProb}
+              />
             ))}
           </CardContent>
         </Card>
@@ -366,6 +1409,71 @@ function ForecastTab() {
           </table>
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Slider de probabilité — écriture au relâchement
+ * ------------------------------------------------------------------ */
+
+/**
+ * Le curseur suit le geste en local ; la valeur n'est envoyée qu'une fois.
+ *
+ * `onPointerUp` couvre la souris et le tactile (pointer events), `onKeyUp`
+ * couvre les flèches du clavier, `onBlur` le cas où le focus part sans
+ * relâchement explicite. `lastSent` évite un second PUT identique quand deux
+ * de ces événements se succèdent (pointerup puis blur).
+ */
+function ProbabilitySlider({
+  stage,
+  probability,
+  onCommit,
+}: {
+  stage: string;
+  probability: number;
+  onCommit: (stage: string, probability: number) => Promise<void>;
+}) {
+  const committed = Math.round(probability * 100);
+  const [draft, setDraft] = useState(committed);
+  const [saving, setSaving] = useState(false);
+  const lastSent = React.useRef(committed);
+
+  useEffect(() => {
+    setDraft(committed);
+    lastSent.current = committed;
+  }, [committed]);
+
+  const commit = useCallback(async () => {
+    if (saving || draft === lastSent.current) return;
+    const value = draft;
+    lastSent.current = value;
+    setSaving(true);
+    try {
+      await onCommit(stage, value / 100);
+    } finally {
+      setSaving(false);
+    }
+  }, [draft, onCommit, saving, stage]);
+
+  return (
+    <div className="flex items-center gap-3">
+      <span className="w-40 text-sm">{STAGES[stage]?.label ?? stage}</span>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        value={draft}
+        className="flex-1 accent-primary"
+        aria-label={`Probabilité ${stage}`}
+        aria-valuetext={`${draft} %`}
+        disabled={saving}
+        onChange={(e) => setDraft(Number(e.target.value))}
+        onPointerUp={() => void commit()}
+        onKeyUp={() => void commit()}
+        onBlur={() => void commit()}
+      />
+      <span className="w-12 text-right text-sm tabular-nums">{draft} %</span>
     </div>
   );
 }
@@ -423,7 +1531,7 @@ export function formatConversionRate(rate: number): string {
 }
 
 export function formatChf(amount: number): string {
-  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} CHF`;
+  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} EUR`;
 }
 
 /**
@@ -621,7 +1729,7 @@ function ConversionTab() {
   return <ConversionReportView report={report} preset={preset} onPresetChange={setPreset} />;
 }
 
-function ComplianceTab() {
+export function ComplianceTab() {
   const [preview, setPreview] = useState<{ events: number; audit: number; eventsDays: number; auditDays: number } | null>(null);
   const [auditRows, setAuditRows] = useState<Awaited<ReturnType<typeof api.auditLog>>['audit']>([]);
   const [busy, setBusy] = useState(false);

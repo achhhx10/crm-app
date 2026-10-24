@@ -154,7 +154,7 @@ describe('P3.1 conversion — API + onglet admin', () => {
     expect(html).toContain('Campagne E2E');
     expect(html).toContain('Meilleure conversion');
     expect(html).toContain('Goulot');
-    const chf = `${new Intl.NumberFormat('fr-CH').format(1500)} CHF`.replace(/'/g, '&#x27;');
+    const chf = `${new Intl.NumberFormat('fr-CH').format(1500)} EUR`.replace(/'/g, '&#x27;');
     expect(html).toContain(chf);
     expect(html).toContain('Mois courant');
     expect(html).toContain('30 derniers jours');

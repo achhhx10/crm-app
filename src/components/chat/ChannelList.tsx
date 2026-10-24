@@ -16,6 +16,8 @@ const KIND_META: Record<ChatChannel['kind'], { label: string; icon: React.Compon
   general: { label: 'Tous', icon: MessageSquare },
   team: { label: 'Équipe', icon: Users },
   admin: { label: 'Admin', icon: Shield },
+  custom: { label: 'Travail', icon: Hash },
+  direct: { label: 'Direct', icon: MessageSquare },
 };
 
 interface ChannelListProps {

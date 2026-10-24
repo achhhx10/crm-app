@@ -6,7 +6,7 @@ import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
-import { Plus, DollarSign, TrendingUp, Trash2, Pencil } from 'lucide-react';
+import { Plus, DollarSign, TrendingUp, Trash2, Pencil, ListChecks } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 import { formatCurrency, formatDate } from '../lib/utils';
 import { DealStatusBadge, DEAL_STATUSES } from '../components/ui/status-badges';
@@ -15,6 +15,7 @@ import { DateRangePicker } from '../components/ui/date-range';
 import { Pagination } from '../components/ui/pagination';
 import { ContactPicker, PickedContact } from '../components/ui/contact-picker';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { DealLinesDialog } from '../components/deals/DealLinesDialog';
 
 const SITE_TYPES: Record<string, string> = {
   vitrine_simple: 'Vitrine Simple',
@@ -71,6 +72,7 @@ export function DealsPage() {
   const [total, setTotal] = useState(0);
   const [showCreate, setShowCreate] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
+  const [linesDeal, setLinesDeal] = useState<Deal | null>(null);
   const [editingDeal, setEditingDeal] = useState<Deal | null>(null);
   const [editForm, setEditForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
   const [editError, setEditError] = useState('');
@@ -294,6 +296,10 @@ export function DealsPage() {
                     <TableCell>{formatDate(deal.createdAt)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title="Lignes du devis"
+                          onClick={() => setLinesDeal(deal)}>
+                          <ListChecks className="h-3.5 w-3.5" />
+                        </Button>
                         <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title="Modifier"
                           onClick={() => openEdit(deal)}>
                           <Pencil className="h-3.5 w-3.5" />
@@ -381,6 +387,14 @@ export function DealsPage() {
           </DialogFooter>
         </form>
       </Dialog>
+
+      <DealLinesDialog
+        open={linesDeal !== null}
+        dealId={linesDeal?.id ?? null}
+        dealLabel={linesDeal ? getContactName(linesDeal) : ''}
+        onClose={() => setLinesDeal(null)}
+        onChanged={loadData}
+      />
 
       <ConfirmDialog
         open={deleteTarget !== null}

@@ -22,7 +22,7 @@ import {
   type AuthUser,
   type SessionUser,
 } from './api';
-import { canAccessAdmin, canAccessAgent, normalizeRole, type CanonicalRole } from './permissions';
+import { canAccessAdmin, canAccessAgent, canAccessManager, normalizeRole, type CanonicalRole } from './permissions';
 
 /**
  * État de session.
@@ -43,8 +43,10 @@ export interface AuthContextValue {
   status: AuthStatus;
   isAuthenticated: boolean;
   isAdmin: boolean;
+  isManager: boolean;
   canAccessAdmin: boolean;
   canAccessAgent: boolean;
+  canAccessManager: boolean;
   login: (email: string, password: string) => Promise<SessionUser>;
   logout: () => void;
   /** Revalide la session auprès du serveur (`GET /auth/me`). */
@@ -239,8 +241,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       status,
       isAuthenticated: status === 'authenticated' && !!user,
       isAdmin: canAccessAdmin(user),
+      isManager: canAccessManager(user),
       canAccessAdmin: canAccessAdmin(user),
       canAccessAgent: canAccessAgent(user),
+      canAccessManager: canAccessManager(user),
       login,
       logout,
       refresh,

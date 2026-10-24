@@ -1,8 +1,9 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../pages/LoginPage';
 import { adminRoutes } from './admin';
+import { managerRoutes } from './manager';
 import { agentRoutes } from './agent';
-import { AdminRoute, PrivateRoute } from './guards';
+import { AdminRoute, AgentRoute, ManagerRoute, PrivateRoute } from './guards';
 import type { AppRoute } from './types';
 
 /**
@@ -21,7 +22,7 @@ import type { AppRoute } from './types';
 const featureModules = import.meta.glob<{ routes?: AppRoute[] }>('./features/*.tsx', { eager: true });
 const featureRoutes: AppRoute[] = Object.values(featureModules).flatMap((mod) => mod.routes ?? []);
 
-const allRoutes: AppRoute[] = [...agentRoutes, ...adminRoutes, ...featureRoutes];
+const allRoutes: AppRoute[] = [...agentRoutes, ...adminRoutes, ...managerRoutes, ...featureRoutes];
 
 /**
  * Assemblage unique de l'application.
@@ -38,9 +39,17 @@ export function AppRoutes() {
       <Route element={<PrivateRoute />}>
         {allRoutes.map((route) => (
           <Route
-            key={`${route.path}-${route.admin ? 'admin' : 'private'}`}
+            key={`${route.path}-${route.admin ? 'admin' : route.manager ? 'manager' : route.agentOnly ? 'agent' : 'private'}`}
             path={route.path}
-            element={route.admin ? <AdminRoute>{route.element}</AdminRoute> : route.element}
+            element={
+              route.admin
+                ? <AdminRoute>{route.element}</AdminRoute>
+                : route.manager
+                  ? <ManagerRoute>{route.element}</ManagerRoute>
+                  : route.agentOnly
+                    ? <AgentRoute>{route.element}</AgentRoute>
+                    : route.element
+            }
           />
         ))}
       </Route>

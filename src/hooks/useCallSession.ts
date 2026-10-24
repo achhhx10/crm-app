@@ -36,6 +36,12 @@ export interface CallActionResult<T> {
   data?: T;
   error?: string;
   status?: number;
+  /**
+   * Corps structuré de l'erreur (403 `training_required`…). Le poste d'appel
+   * s'en sert pour distinguer un PARCOURS à reprendre d'une panne : sans lui,
+   * un gate qui se referme en cours d'appel afficherait une erreur rouge.
+   */
+  payload?: Record<string, unknown> | null;
 }
 
 function newClientRef(): string {
@@ -74,6 +80,11 @@ function messageOf(error: unknown): string {
 
 function statusOf(error: unknown): number | undefined {
   return error instanceof ApiError ? error.status : undefined;
+}
+
+/** Corps structuré de l'erreur (403 `training_required`…), s'il y en a un. */
+function payloadOf(error: unknown): Record<string, unknown> | null {
+  return error instanceof ApiError ? error.payload : null;
 }
 
 export function useCallSession() {
@@ -134,7 +145,7 @@ export function useCallSession() {
         setError(message);
         setErrorStatus(statusOf(err) ?? null);
         setPhase('idle');
-        return { ok: false, error: message, status: statusOf(err) };
+        return { ok: false, error: message, status: statusOf(err), payload: payloadOf(err) };
       } finally {
         setBusy(false);
       }

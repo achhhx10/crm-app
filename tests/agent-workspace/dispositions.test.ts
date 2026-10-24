@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DISPOSITIONS,
   EMPTY_DRAFT,
+  NEXT_STEP_MODES,
+  defaultFollowUpFor,
   defaultNextStepFor,
   formatNextStepDate,
   isCallDisposition,
+  isNextStepMode,
   isValidDateInput,
   localDateInput,
   requiresNextStep,
@@ -70,6 +73,89 @@ describe('règles de suite commerciale', () => {
   });
 });
 
+/* ------------------------------------------------------------------ *
+ * V2 E2.4 — la décision de prochaine action
+ * ------------------------------------------------------------------ */
+
+describe('décision de prochaine action', () => {
+  it('propose exactement trois issues, dont l’échappatoire justifiée', () => {
+    expect(NEXT_STEP_MODES.map((item) => item.key)).toEqual(['date', 'later', 'none']);
+    expect(isNextStepMode('date')).toBe(true);
+    expect(isNextStepMode('later')).toBe(true);
+    expect(isNextStepMode('none')).toBe(true);
+    expect(isNextStepMode('jamais')).toBe(false);
+    expect(isNextStepMode('')).toBe(false);
+  });
+
+  it('refuse d’enregistrer sans décision : impossible de finir sans suite', () => {
+    const result = validateDispositionDraft(draft({ disposition: 'interesse' }));
+    expect(result.ok).toBe(false);
+    expect(result.errors.nextStepMode).toMatch(/prochaine action/i);
+  });
+
+  it('refuse « pas de relance » sans justification : l’échappatoire s’audite', () => {
+    const result = validateDispositionDraft(draft({ disposition: 'refus', nextStepMode: 'none' }));
+    expect(result.ok).toBe(false);
+    expect(result.errors.nextStepReason).toBeTruthy();
+  });
+
+  it('accepte « pas de relance » JUSTIFIÉE, sans date ni suite', () => {
+    const result = validateDispositionDraft(
+      draft({ disposition: 'refus', nextStepMode: 'none', nextStepReason: 'Opposition explicite.' }),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.errors).toEqual({});
+  });
+
+  it('exige une date quand l’agent choisit « relancer à une date »', () => {
+    const sansDate = validateDispositionDraft(
+      draft({ disposition: 'interesse', nextStepMode: 'date', nextStep: 'Envoyer une proposition' }),
+    );
+    expect(sansDate.ok).toBe(false);
+    expect(sansDate.errors.nextStepAt).toBeTruthy();
+
+    const avecDate = validateDispositionDraft(
+      draft({
+        disposition: 'interesse',
+        nextStepMode: 'date',
+        nextStep: 'Envoyer une proposition',
+        nextStepAt: '2026-10-22',
+      }),
+    );
+    expect(avecDate.ok).toBe(true);
+  });
+
+  it('exige une action écrite pour les deux relances', () => {
+    const date = validateDispositionDraft(draft({ disposition: 'interesse', nextStepMode: 'date' }));
+    expect(date.ok).toBe(false);
+    expect(date.errors.nextStep).toBeTruthy();
+
+    const later = validateDispositionDraft(draft({ disposition: 'interesse', nextStepMode: 'later' }));
+    expect(later.ok).toBe(false);
+    expect(later.errors.nextStep).toBeTruthy();
+  });
+
+  it('n’exige pas de date pour « relancer plus tard » : la cadence la programme', () => {
+    const result = validateDispositionDraft(
+      draft({ disposition: 'a_rappeler', nextStepMode: 'later', nextStep: 'Rappeler le prospect' }),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.errors).toEqual({});
+  });
+
+  it('refuse « pas de relance » pour « À rappeler » : la promesse exige une date', () => {
+    const result = validateDispositionDraft(
+      draft({
+        disposition: 'a_rappeler',
+        nextStepMode: 'none',
+        nextStepReason: 'Finalement pas besoin.',
+      }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.errors.nextStepMode).toMatch(/date/i);
+  });
+});
+
 describe('validation du compte rendu', () => {
   it('refuse un compte rendu sans disposition', () => {
     const result = validateDispositionDraft(draft({ notes: 'Rien à signaler' }));
@@ -99,16 +185,37 @@ describe('validation du compte rendu', () => {
 
   it('accepte a_rappeler avec action et date', () => {
     const result = validateDispositionDraft(
-      draft({ disposition: 'a_rappeler', nextStep: 'Rappeler', nextStepAt: '2026-10-21' }),
+      draft({
+        disposition: 'a_rappeler',
+        nextStepMode: 'date',
+        nextStep: 'Rappeler',
+        nextStepAt: '2026-10-21',
+      }),
     );
     expect(result.ok).toBe(true);
     expect(result.errors).toEqual({});
   });
 
-  it('accepte une issue négative sans suite', () => {
-    expect(validateDispositionDraft(draft({ disposition: 'pas_interesse' })).ok).toBe(true);
-    expect(validateDispositionDraft(draft({ disposition: 'refus' })).ok).toBe(true);
-    expect(validateDispositionDraft(draft({ disposition: 'numero_invalide' })).ok).toBe(true);
+  it('accepte une issue négative sans suite quand la relance est justifiée', () => {
+    expect(
+      validateDispositionDraft(
+        draft({ disposition: 'pas_interesse', nextStepMode: 'none', nextStepReason: 'Déjà en relation.' }),
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateDispositionDraft(
+        draft({ disposition: 'refus', nextStepMode: 'none', nextStepReason: 'Opposition.' }),
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateDispositionDraft(
+        draft({
+          disposition: 'numero_invalide',
+          nextStepMode: 'later',
+          nextStep: 'Corriger le numéro puis rappeler',
+        }),
+      ).ok,
+    ).toBe(true);
   });
 
   it('rejette une date impossible ou mal formée', () => {
@@ -126,7 +233,12 @@ describe('validation du compte rendu', () => {
 
   it('ignore une date fournie pour une issue qui n’en a pas besoin', () => {
     const result = validateDispositionDraft(
-      draft({ disposition: 'pas_interesse', nextStepAt: '2026-10-21' }),
+      draft({
+        disposition: 'pas_interesse',
+        nextStepMode: 'later',
+        nextStep: 'Rappeler plus tard',
+        nextStepAt: '2026-10-21',
+      }),
     );
     expect(result.ok).toBe(true);
   });
@@ -137,6 +249,7 @@ describe('payload envoyé au serveur', () => {
     const payload = toEndPayload(
       draft({
         disposition: 'rdv_obtenu',
+        nextStepMode: 'date',
         nextStep: 'Préparer le rendez-vous',
         nextStepAt: '2026-10-22',
         notes: '  Intéressé par une refonte  ',
@@ -150,6 +263,7 @@ describe('payload envoyé au serveur', () => {
     const payload = toEndPayload(
       draft({
         disposition: 'interesse',
+        nextStepMode: 'date',
         nextStep: '  Envoyer une proposition  ',
         nextStepAt: '',
         notes: '   ',
@@ -158,11 +272,45 @@ describe('payload envoyé au serveur', () => {
     );
     expect(payload).toEqual({
       disposition: 'interesse',
+      nextStepMode: 'date',
       nextStep: 'Envoyer une proposition',
       nextStepAt: null,
+      nextStepReason: null,
       notes: null,
       objection: null,
     });
+  });
+
+  it('porte la décision et la justification de l’absence de relance', () => {
+    const payload = toEndPayload(
+      draft({
+        disposition: 'refus',
+        nextStepMode: 'none',
+        nextStep: 'ne doit pas être envoyé',
+        nextStepAt: '2026-10-22',
+        nextStepReason: '  Opposition explicite.  ',
+      }),
+    );
+    expect(payload.nextStepMode).toBe('none');
+    expect(payload.nextStepReason).toBe('Opposition explicite.');
+    // Pas de relance : ni suite, ni date — la fiche ne doit pas apparaître
+    // dans « À relancer ».
+    expect(payload.nextStep).toBeNull();
+    expect(payload.nextStepAt).toBeNull();
+  });
+
+  it('n’envoie aucune date en mode « relancer plus tard » : la cadence la programme', () => {
+    const payload = toEndPayload(
+      draft({
+        disposition: 'pas_decroche',
+        nextStepMode: 'later',
+        nextStep: 'Rappeler — non décroché',
+        nextStepAt: '2026-10-22',
+      }),
+    );
+    expect(payload.nextStepMode).toBe('later');
+    expect(payload.nextStep).toBe('Rappeler — non décroché');
+    expect(payload.nextStepAt).toBeNull();
   });
 
   it('refuse de construire un payload sans disposition valide', () => {
@@ -176,6 +324,14 @@ describe('aides de saisie', () => {
     expect(defaultNextStepFor('rdv_obtenu')).toMatch(/rendez-vous/i);
     expect(defaultNextStepFor('a_rappeler')).toMatch(/rappeler/i);
     expect(defaultNextStepFor('refus')).toBe('');
+  });
+
+  it('propose un rappel par défaut aligné sur le flux « À rappeler »', () => {
+    expect(defaultFollowUpFor('a_rappeler')).toMatch(/rappeler/i);
+    expect(defaultFollowUpFor('interesse')).toMatch(/proposition/i);
+    expect(defaultFollowUpFor('pas_decroche')).toMatch(/non décroché/i);
+    expect(defaultFollowUpFor('messagerie')).toMatch(/messagerie/i);
+    expect(defaultFollowUpFor('refus')).toMatch(/rappeler/i);
   });
 
   it('calcule une date locale sans dérive UTC', () => {

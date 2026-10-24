@@ -58,6 +58,8 @@ export interface OptionsLimiteur {
   message: string;
   /** Clé de comptage ; par défaut l'IP. */
   keyGenerator?: (req: Request) => string;
+  /** Requêtes qui ne consomment pas ce quota (ex. SSE, login, health). */
+  skip?: (req: Request) => boolean;
 }
 
 /**
@@ -77,6 +79,21 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
     standardHeaders: true,
     legacyHeaders: false,
     ...(opts.keyGenerator ? { keyGenerator: opts.keyGenerator } : {}),
+    ...(opts.skip ? { skip: opts.skip } : {}),
+    /**
+     * `Retry-After` est le seul en-tête qu'un client peut lire pour savoir
+     * QUAND réessayer. express-rate-limit pose les `RateLimit-*`, mais pas
+     * systématiquement `Retry-After` ; on le pose nous-mêmes et on l'expose
+     * en CORS. La valeur vient de la fenêtre courante, arrondie à la seconde.
+     */
+    handler: (req, res, _next, options) => {
+      const reset = (req as Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
+      const retryAfter = reset instanceof Date
+        ? Math.max(0, Math.ceil((reset.getTime() - Date.now()) / 1000))
+        : Math.ceil((options.windowMs ?? FENETRE_15_MIN) / 1000);
+      res.setHeader('Retry-After', String(retryAfter));
+      res.status(options.statusCode).json({ error: opts.message });
+    },
     message: { error: opts.message },
   });
 }
@@ -86,14 +103,43 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
 // ---------------------------------------------------------------------------
 
 /**
- * 300 requêtes / 15 min / IP, sur TOUTES les routes, `/api/stream` comprise.
- * Message et en-têtes identiques à l'existant : aucun client ne doit voir la
- * migration. Voir la note « risque SSE » en bas de fichier.
+ * 300 requêtes / 15 min / IP, sur les routes `/api` qui ne sont pas exclues.
+ *
+ * Exclusions volontaires :
+ *   - `/api/auth/login` : son propre quota (20/15 min) est plus strict et sa
+ *     clé contient l'email ; le compter deux fois transformait 20 essais en
+ *     ~13 essais réels.
+ *   - `/api/health*` : les sondes de plateforme ne doivent jamais être
+ *     bloquées par le trafic utilisateur.
+ *   - `/api/stream` : une connexion SSE persistante n'est pas une requête ;
+ *     elle ne doit pas consommer le budget d'un onglet ouvert.
+ *   - les pré-vols CORS (`OPTIONS`) : ils n'appellent aucune logique métier.
+ *
+ * Le statique n'est plus concerné : le limiteur est monté sur `/api`, pas sur
+ * l'application entière.
  */
+const GLOBAL_LIMITER_EXEMPT_PATHS = new Set([
+  '/auth/login',
+  '/api/auth/login',
+  '/health',
+  '/health/live',
+  '/health/ready',
+  '/api/health',
+  '/api/health/live',
+  '/api/health/ready',
+  '/stream',
+  '/api/stream',
+]);
+
 export const globalLimiter = createLimiter({
   limit: 300,
   windowMs: FENETRE_15_MIN,
   message: 'Trop de requêtes, veuillez réessayer plus tard',
+  skip: (req) => {
+    if (req.method === 'OPTIONS') return true;
+    const path = (req.originalUrl || req.url || '').split('?')[0];
+    return GLOBAL_LIMITER_EXEMPT_PATHS.has(path) || GLOBAL_LIMITER_EXEMPT_PATHS.has(req.path);
+  },
 });
 
 /**

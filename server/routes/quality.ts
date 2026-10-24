@@ -12,6 +12,13 @@ import { validate } from '../middleware/validate.js';
 import { audit } from '../utils/audit.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
+import {
+  CityError,
+  deleteCityAlias,
+  getCityCoverage,
+  listCityAliases,
+  upsertCityAlias,
+} from '../services/city.js';
 
 /**
  * Pilotage & qualité (cahier des charges §4 A-P0-5/A-P1-7/8/9, P4) :
@@ -43,7 +50,7 @@ router.get('/admin/data-quality', ...admin, async (req: AuthRequest, res: Respon
     // on cible une clé ou un nom (filtre serveur, pas de scan client).
     const needle = String(req.query.search || '').trim().toLowerCase();
     const like = `%${needle.replace(/[%_]/g, (c) => `\\${c}`)}%`;
-    const [dupPhone, dupEmail, dupPlace, dupName, missing, undetermined, stale] = await Promise.all([
+    const [dupPhone, dupEmail, dupPlace, dupName, missing, undetermined, stale, cityCoverage] = await Promise.all([
       // Doublons par téléphone normalisé (le même commerce saisi deux fois).
       run(sql`
         WITH g AS (
@@ -114,6 +121,8 @@ router.get('/admin/data-quality', ...admin, async (req: AuthRequest, res: Respon
         SELECT count(*)::int AS n FROM contacts
         WHERE archived_at IS NULL AND notes IS NOT NULL AND notes != ''
           AND updated_at < now() - interval '30 days'`),
+      // D14 — indicateur NON BLOQUANT de couverture des villes.
+      getCityCoverage(),
     ]);
 
     // Un groupe = un ensemble d'ids à fusionner (le premier = survivant).
@@ -150,10 +159,82 @@ router.get('/admin/data-quality', ...admin, async (req: AuthRequest, res: Respon
       },
       undeterminedLanguage: Number(undetermined[0]?.n ?? 0),
       staleNotes: Number(stale[0]?.n ?? 0),
+      // Aucune de ces villes ne bloque une action : l'admin peut affecter
+      // manuellement, ignorer l'alerte ou travailler la file partagée.
+      cityCoverage,
       generatedAt: new Date().toISOString(),
     });
   } catch (error) {
     console.error('Data quality error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// VILLES — alias (D14). Admin uniquement ; aucune affectation automatique.
+// ---------------------------------------------------------------------------
+
+const cityAliasSchema = z.object({
+  alias: z.string().trim().min(1).max(120),
+  canonical: z.string().trim().min(1).max(120),
+});
+
+router.get('/admin/city-aliases', ...admin, async (_req: AuthRequest, res: Response) => {
+  try {
+    res.json({ aliases: await listCityAliases() });
+  } catch (error) {
+    console.error('City aliases list error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/admin/city-aliases', ...admin, validate(cityAliasSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const mutation = await upsertCityAlias({
+      alias: req.body.alias,
+      canonical: req.body.canonical,
+      createdBy: req.user!.userId,
+    });
+    await audit({
+      entity: 'city_alias',
+      entityId: null,
+      action: 'create',
+      actorUserId: req.user!.userId,
+      before: mutation.before,
+      after: { ...mutation.alias, updatedContacts: mutation.updatedContacts },
+    });
+    res.status(mutation.before ? 200 : 201).json({
+      alias: mutation.alias,
+      updatedContacts: mutation.updatedContacts,
+    });
+  } catch (error) {
+    if (error instanceof CityError) {
+      res.status(error.status).json({ error: error.message, code: error.code });
+      return;
+    }
+    console.error('City alias create error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/admin/city-aliases/:aliasKey', ...admin, async (req: AuthRequest, res: Response) => {
+  try {
+    const deleted = await deleteCityAlias(req.params.aliasKey);
+    await audit({
+      entity: 'city_alias',
+      entityId: null,
+      action: 'delete',
+      actorUserId: req.user!.userId,
+      before: deleted,
+      after: null,
+    });
+    res.json({ deleted: true, aliasKey: deleted.aliasKey });
+  } catch (error) {
+    if (error instanceof CityError) {
+      res.status(error.status).json({ error: error.message, code: error.code });
+      return;
+    }
+    console.error('City alias delete error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

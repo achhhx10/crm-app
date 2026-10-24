@@ -1,16 +1,30 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { CalendarClock, CheckCircle2, CircleSlash, Coffee, Phone, Target, UserCheck, XCircle } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  CalendarClock, CheckCircle2, CircleSlash, Coffee, Phone, Target, UserCheck, XCircle,
+  Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users,
+} from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
-import { api } from '../lib/api';
+import { BriefCardView } from '../components/collab/BriefCard';
+import { api, type AgentBriefCard, type PersonalKpis } from '../lib/api';
+import { useAuth } from '../lib/auth';
+import { AGENT_ACADEMY_PATH, AGENT_COACHING_PATH, AGENT_PHONING_PATH, ADMIN_HOME_PATH as ADMIN_HOME_CANONICAL_PATH } from '../lib/permissions';
+import { AdminTodayPage } from './AdminTodayPage';
 
 /**
- * « Ma journée » (cahier des charges §3 D-P0-1/D-P0-2/D-P1-8, P2).
- * Une seule file triée par priorité + le statut de présence en un clic :
- * le rep sait quoi appeler maintenant, l'admin sait qui est en poste.
+ * « Aujourd'hui » — LE SEUL accueil de l'agent (E1.1).
+ *
+ * L'agent ne voit QUE ses propres chiffres : ils viennent du serveur
+ * (`GET /api/me/summary` pour les KPI personnels, `GET /api/me/briefs` pour les
+ * briefs, `GET /api/metrics/contacts` pour le portefeuille). Le navigateur ne
+ * recalcule aucun total : il affiche ce que le serveur a compté.
+ *
+ * Ordre de lecture : mes chiffres → mes prochaines actions → mes briefs →
+ * mes raccourcis (phoning, formation). Le reste (file, rendez-vous, demandes)
+ * reste en dessous : c'est utile, mais ce n'est pas le point de départ.
  */
 
 type Item = Awaited<ReturnType<typeof api.today>>['items'][number];
@@ -28,27 +42,79 @@ const PRESENCE_OPTIONS = [
   { value: 'off', label: 'Hors ligne' },
 ];
 
+/** Lien profond d'un brief : `/today?brief=<id>`. */
+export const BRIEF_LINK_PARAM = 'brief';
+
+/**
+ * Destination d'un ADMIN qui ouvre l'espace agent « Aujourd'hui ».
+ *
+ * « Aujourd'hui » est l'espace AGENT : un admin n'y a rien à faire. Il est
+ * renvoyé vers son propre accueil (Pilotage) — jamais vers une page qui
+ * promettrait de lui montrer la file de ses collègues.
+ *
+ * La constante vit dans `lib/permissions.ts` : c'est la source unique des
+ * chemins partagés par la navigation, les gardes et les écrans. Elle est
+ * ré-exportée ici parce que les tests la connaissent déjà sous ce nom.
+ */
+export const ADMIN_HOME_PATH = ADMIN_HOME_CANONICAL_PATH;
+
+/**
+ * `/today` a deux audiences, deux contenus, une seule route.
+ *
+ * - agent : sa journée de travail (file, briefs, KPI personnels) ;
+ * - admin : sa journée personnelle (actions dues, prospects non assignés,
+ *   certifications à traiter), distincte du Tableau de bord global.
+ *
+ * Le choix est fait AVANT de charger les données agent : un admin ne déclenche
+ * donc pas les appels de la file agent pour rien.
+ */
 export function TodayPage() {
+  const { isAdmin, status } = useAuth();
+  if (status === 'authenticated' && isAdmin) return <AdminTodayPage />;
+  return <AgentTodayPage />;
+}
+
+function AgentTodayPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
   const [data, setData] = useState<Awaited<ReturnType<typeof api.today>> | null>(null);
+  const [summary, setSummary] = useState<Awaited<ReturnType<typeof api.me.summary>> | null>(null);
+  const [briefs, setBriefs] = useState<AgentBriefCard[]>([]);
+  /** Nombre de briefs non lus — fourni par le serveur, jamais recompté ici. */
+  const [pendingBriefs, setPendingBriefs] = useState<number | null>(null);
+  const [portfolio, setPortfolio] = useState<number | null>(null);
   const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
   const [target, setTarget] = useState<Awaited<ReturnType<typeof api.myTarget>> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const today = summary?.kpis?.today ?? null;
+
   const load = useCallback(async () => {
-    try {
-      const [today, pres, tgt] = await Promise.all([
-        api.today(),
-        api.presence().catch(() => ({ status: 'off' })),
-        api.myTarget().catch(() => null),
-      ]);
-      setData(today);
-      setPresence((pres.status as 'online' | 'pause' | 'off') || 'off');
-      setTarget(tgt);
-      setError(null);
-    } catch (e: any) {
-      setError(e?.message || 'Chargement impossible');
-    }
+    // Chaque appel est protégé : un écran qui ne doit rien cacher ne peut pas
+    // non plus tout effacer parce qu'un compteur a échoué.
+    const [sum, todayItems, briefRows, metrics, tgt] = await Promise.all([
+      api.me.summary().catch(() => null),
+      api.today().catch(() => null),
+      api.me.briefs().catch(() => ({ briefs: [] as AgentBriefCard[], pending: 0 })),
+      api.metrics.contacts().catch(() => null),
+      api.myTarget().catch(() => null),
+    ]);
+
+    // La présence fait partie du résumé : si le résumé a échoué, on la
+    // demande seule plutôt que d'afficher « hors ligne » en mensonge.
+    const presenceFallback = sum ? null : await api.presence().catch(() => null);
+
+    setSummary(sum);
+    setData(todayItems);
+    setBriefs(briefRows.briefs || []);
+    setPendingBriefs(briefRows.pending);
+    // Portefeuille : le CONTRAT DE MÉTRIQUES serveur, jamais un comptage
+    // refait dans le navigateur.
+    setPortfolio(metrics ? metrics.totals.portfolio : null);
+    setPresence(((sum?.presence.status ?? presenceFallback?.status) as 'online' | 'pause' | 'off') || 'off');
+    setTarget(tgt);
+    setError(sum || todayItems ? null : 'Chargement impossible');
   }, []);
 
   useEffect(() => {
@@ -68,15 +134,38 @@ export function TodayPage() {
     }
   };
 
+  const ackBrief = async (id: number) => {
+    try {
+      await api.ackBrief(id);
+      const refreshed = await api.me.briefs();
+      setBriefs(refreshed.briefs || []);
+      setPendingBriefs(refreshed.pending);
+    } catch {
+      /* l'état se resynchronisera au prochain rafraîchissement */
+    }
+  };
+
+  const deepLinkId = searchParams.get(BRIEF_LINK_PARAM);
+
+  // Lien profond : une notification de brief mène à `/today?brief=<id>`. Le
+  // brief visé doit donc être devant l'agent, pas au milieu de la liste.
+  useEffect(() => {
+    if (!deepLinkId) return;
+    const target = document.getElementById(`brief-${deepLinkId}`);
+    if (target) target.scrollIntoView({ block: 'center' });
+  }, [deepLinkId, briefs]);
+
   const pct = (done: number, goal: number) => (goal > 0 ? Math.min(100, Math.round((done / goal) * 100)) : 0);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Ma journée</h1>
+          <h1 className="text-2xl font-bold">Aujourd&apos;hui</h1>
           <p className="text-sm text-muted-foreground">
-            {data ? `${data.remaining} action${data.remaining > 1 ? 's' : ''} à mener · ${data.done.calls} appel${data.done.calls > 1 ? 's' : ''} fait${data.done.calls > 1 ? 's' : ''} aujourd'hui (${data.done.rdv} RDV)` : 'Chargement…'}
+            {summary?.user?.name ? `Bonjour ${summary.user.name} · ` : ''}
+            {new Date().toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' })}
+            {data ? ` · ${data.remaining} action${data.remaining > 1 ? 's' : ''} à mener` : ''}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -92,8 +181,28 @@ export function TodayPage() {
         </div>
       </div>
 
-      {/* Briefs de l'admin (acquittement explicite) */}
-      <BriefsCard />
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+
+      {/* (a) Mes KPI du jour — chiffres du serveur, jamais recalculés ici. */}
+      <PersonalKpiTiles kpis={today} />
+
+      {/* (b) Mes prochaines actions */}
+      <NextActionsPanel
+        dueFollowUps={today?.dueFollowUps ?? null}
+        pendingBriefs={pendingBriefs}
+        queueCount={data?.remaining ?? null}
+        portfolio={portfolio}
+      />
+
+      {/* (c) Mes briefs, en cartes lisibles */}
+      <BriefsSection
+        briefs={briefs}
+        highlightedId={deepLinkId ? Number(deepLinkId) : null}
+        onAck={ackBrief}
+      />
+
+      {/* (d) + (e) Raccourcis : phoning, formation et revues d'appels */}
+      <ShortcutsRow />
 
       {/* Objectif du mois (lecture) */}
       {target?.target && (
@@ -110,7 +219,7 @@ export function TodayPage() {
               ['Appels', target.progress.calls, target.target.calls, ''],
               ['RDV', target.progress.rdv, target.target.rdv, ''],
               ['Contrats', target.progress.deals, target.target.deals, ''],
-              ['CA signé', target.progress.revenue, target.target.revenue, ' CHF'],
+              ['CA signé', target.progress.revenue, target.target.revenue, ' EUR'],
             ] as const).map(([label, done, goal, unit]) => (
               <div key={label}>
                 <div className="flex items-baseline justify-between text-sm">
@@ -127,16 +236,18 @@ export function TodayPage() {
       )}
 
       {/* La file */}
-      <Card>
+      <Card id="file">
         <CardHeader>
           <CardTitle>File de priorité</CardTitle>
           <CardDescription>RDV à préparer, puis relances échues, devis et leads sans site.</CardDescription>
         </CardHeader>
         <CardContent>
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {!error && !data && (
+            <p className="text-sm text-muted-foreground">Chargement de votre file…</p>
+          )}
           {!error && data?.items.length === 0 && (
             <p className="text-sm text-muted-foreground">
-              Rien à faire pour l'instant : ni relance échue, ni devis sans réponse. Profitez pour prospecter.
+              Rien à faire pour l&apos;instant : ni relance échue, ni devis sans réponse. Profitez pour prospecter.
             </p>
           )}
           <ul className="divide-y">
@@ -182,42 +293,292 @@ export function TodayPage() {
   );
 }
 
-function BriefsCard() {
-  const [briefs, setBriefs] = useState<Awaited<ReturnType<typeof api.briefs>>['briefs']>([]);
-  const [reload, setReload] = useState(0);
+/* ------------------------------------------------------------------ *
+ * (a) KPI personnels du jour
+ * ------------------------------------------------------------------ */
 
-  // Briefs 2.0 — la carte ne charge que les non-acquittés : c'est le pendant
-  // « page Ma journée » de la bannière globale, qui elle vit dans Layout.
-  useEffect(() => {
-    api.briefs(true).then((r) => setBriefs(r.briefs || [])).catch(() => setBriefs([]));
-  }, [reload]);
+export interface PersonalKpiTilesProps {
+  kpis: PersonalKpis | null;
+}
 
-  const pending = briefs.filter((b) => !b.acked);
-  if (pending.length === 0) return null;
+/**
+ * Les cinq chiffres de la journée de l'agent.
+ *
+ * Tous viennent de `GET /api/me/summary` (fenêtre KPI Europe/Zurich calculée
+ * par le serveur). Le composant ne fait QUE les afficher : un total calculé
+ * dans le navigateur serait un second contrat, et il divergerait.
+ */
+export function PersonalKpiTiles({ kpis }: PersonalKpiTilesProps) {
+  const hasActivity = !!kpis && (kpis.calls > 0 || kpis.connected > 0 || kpis.rdv > 0);
 
-  const ack = async (id: number) => {
-    try { await api.ackBrief(id); setReload((n) => n + 1); } catch { /* ignoré */ }
-  };
+  const tiles = [
+    { key: 'calls', label: 'Appels', value: kpis ? String(kpis.calls) : '—', hint: 'aujourd’hui' },
+    { key: 'connected', label: 'Décrochés', value: kpis ? String(kpis.connected) : '—', hint: 'ont décroché' },
+    { key: 'rdv', label: 'RDV', value: kpis ? String(kpis.rdv) : '—', hint: 'obtenus' },
+    {
+      key: 'conversion',
+      label: 'Conversion',
+      value: kpis ? `${Math.round(kpis.conversionRate * 100)} %` : '—',
+      hint: 'RDV / appels',
+    },
+    {
+      key: 'dueFollowUps',
+      label: 'Relances dues',
+      value: kpis ? String(kpis.dueFollowUps) : '—',
+      hint: 'à faire',
+    },
+  ];
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Brief de l&apos;équipe</CardTitle>
-        <CardDescription>Instruction de l&apos;admin — à lire une fois.</CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {pending.map((b) => (
-          <div key={b.id} className="rounded-md border border-border p-3 text-sm">
-            <p className="font-medium">{b.title}</p>
-            {b.body && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{b.body}</p>}
-            <div className="mt-2 flex items-center gap-3">
-              <Button size="sm" variant="outline" onClick={() => void ack(b.id)}>J&apos;ai lu</Button>
-              {b.createdByName && <span className="text-xs text-muted-foreground">par {b.createdByName}</span>}
+    <section aria-labelledby="today-kpis" data-testid="today-kpis">
+      <Card>
+        <CardHeader>
+          <CardTitle id="today-kpis" className="flex items-center gap-2">
+            <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+            Mes chiffres du jour
+          </CardTitle>
+          <CardDescription>
+            Vos chiffres personnels, calculés par le serveur sur la journée (fuseau de Zurich).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!kpis && (
+            <p className="mb-3 text-sm text-muted-foreground">Chargement de vos chiffres…</p>
+          )}
+          {kpis && !hasActivity && (
+            <p data-testid="today-kpis-empty" className="mb-3 text-sm text-muted-foreground">
+              Pas encore d&apos;appel aujourd&apos;hui : vos chiffres se rempliront dès votre premier appel.
+            </p>
+          )}
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {tiles.map((tile) => (
+              <div key={tile.key} data-testid={`kpi-${tile.key}`} className="rounded-lg border border-border bg-muted/20 p-3">
+                <dt className="text-xs font-medium text-muted-foreground">{tile.label}</dt>
+                <dd className="mt-1 font-mono text-2xl font-semibold tabular-nums">{tile.value}</dd>
+                <p className="text-xs text-muted-foreground">{tile.hint}</p>
+              </div>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * (b) Prochaines actions
+ * ------------------------------------------------------------------ */
+
+export interface NextActionsPanelProps {
+  dueFollowUps: number | null;
+  pendingBriefs: number | null;
+  queueCount: number | null;
+  portfolio: number | null;
+}
+
+/**
+ * Ce qu'il reste à faire, et où aller le faire.
+ *
+ * Tous les compteurs viennent du serveur (KPI personnels, briefs du lecteur,
+ * file du jour, contrat de métriques). Aucun n'est recompté ici.
+ */
+export function NextActionsPanel({
+  dueFollowUps,
+  pendingBriefs,
+  queueCount,
+  portfolio,
+}: NextActionsPanelProps) {
+  // Les trois premières lignes sont des ACTIONS à mener ; la dernière est un
+  // CONTEXTE (la taille du portefeuille). Les mélanger ferait dire « rien à
+  // faire » à un agent qui a 40 prospects et aucune relance.
+  const actions = [
+    { key: 'followups', label: 'Relances dues', count: dueFollowUps, to: '/followups', icon: ClipboardList },
+    { key: 'briefs', label: 'Briefs à lire', count: pendingBriefs, to: '#briefs', icon: Megaphone },
+    { key: 'queue', label: 'Fiches dans la file', count: queueCount, to: '#file', icon: ListChecks },
+  ];
+  const context = [
+    { key: 'portfolio', label: 'Mes prospects', count: portfolio, to: '/contacts', icon: Users },
+  ];
+
+  const known = actions.filter((a) => a.count !== null);
+  const pendingTotal = known.reduce((sum, a) => sum + (a.count ?? 0), 0);
+
+  return (
+    <section aria-labelledby="today-next-actions" data-testid="today-next-actions">
+      <Card>
+        <CardHeader>
+          <CardTitle id="today-next-actions" className="flex items-center gap-2">
+            <ListChecks className="h-4 w-4 text-primary" aria-hidden="true" />
+            Mes prochaines actions
+          </CardTitle>
+          <CardDescription>Ce qui vous attend, et où cliquer pour traiter.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {known.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Chargement de vos actions…</p>
+          ) : pendingTotal === 0 ? (
+            <p data-testid="today-next-actions-empty" className="text-sm text-muted-foreground">
+              Rien à faire pour l&apos;instant : aucune relance due, aucun brief à lire, votre file est vide.
+            </p>
+          ) : (
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {[...actions, ...context].map((action) => {
+                const Icon = action.icon;
+                return (
+                  <li key={action.key}>
+                    <Link
+                      to={action.to}
+                      data-testid={`next-action-${action.key}`}
+                      className="flex items-center gap-3 rounded-lg border border-border p-3 transition-colors hover:bg-muted/50"
+                    >
+                      <Icon className="h-4 w-4 text-primary" aria-hidden="true" />
+                      <span className="flex-1 text-sm">{action.label}</span>
+                      <span className="font-mono text-lg font-semibold tabular-nums">
+                        {action.count === null ? '—' : action.count}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * (c) Briefs — cartes lisibles
+ * ------------------------------------------------------------------ */
+
+/**
+ * La carte de brief vit dans `components/collab/BriefCard` : elle est partagée
+ * avec l'aperçu temps réel de l'admin, pour que les deux écrans montrent
+ * EXACTEMENT le même rendu. On la ré-exporte ici car les tests et les anciens
+ * imports la connaissent sous ce chemin.
+ */
+export { BriefCardView } from '../components/collab/BriefCard';
+export type { BriefCardViewProps } from '../components/collab/BriefCard';
+
+export interface BriefsSectionProps {
+  briefs: AgentBriefCard[];
+  highlightedId?: number | null;
+  onAck?: (id: number) => void | Promise<void>;
+}
+
+/**
+ * La liste des briefs de l'agent.
+ *
+ * Les briefs non acquittés passent devant : c'est ce qu'il faut traiter
+ * aujourd'hui. Le vide est dit plainly — pas de carte vide.
+ */
+export function BriefsSection({ briefs, highlightedId = null, onAck }: BriefsSectionProps) {
+  const ordered = useMemo(() => {
+    return [...briefs].sort((a, b) => {
+      // L'historique expiré passe en dernier : il reste lisible et acquittable,
+      // mais il ne doit pas voler la vedette aux consignes encore valables.
+      if (a.expired !== b.expired) return a.expired ? 1 : -1;
+      if (a.acked !== b.acked) return a.acked ? 1 : -1;
+      return (b.publishedAt ?? '').localeCompare(a.publishedAt ?? '');
+    });
+  }, [briefs]);
+
+  return (
+    <section id="briefs" aria-labelledby="today-briefs" data-testid="today-briefs">
+      <Card>
+        <CardHeader>
+          <CardTitle id="today-briefs" className="flex items-center gap-2">
+            <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
+            Mes briefs
+          </CardTitle>
+          <CardDescription>Les consignes de l&apos;équipe, lues comme des fiches.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {ordered.length === 0 ? (
+            <p data-testid="today-briefs-empty" className="text-sm text-muted-foreground">
+              Aucun brief pour le moment. Vous serez notifié dès que l&apos;équipe en publiera un.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {ordered.map((brief) => (
+                <BriefCardView
+                  key={brief.id}
+                  brief={brief}
+                  onAck={onAck}
+                  highlighted={highlightedId === brief.id}
+                />
+              ))}
             </div>
-          </div>
-        ))}
-      </CardContent>
-    </Card>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * (d) + (e) Raccourcis phoning / formation
+ * ------------------------------------------------------------------ */
+
+/**
+ * Les trois portes de sortie de l'écran : appeler, se former, relire ses
+ * appels.
+ *
+ * V2 lot 2 : « Formation » mène à l'ACADÉMIE (`/training`), le parcours de
+ * certification N1. Les revues d'appels publiées par l'encadrant ont leur
+ * propre raccourci : elles restent accessibles, mais ce n'est plus le point
+ * d'entrée de la formation.
+ */
+export function ShortcutsRow() {
+  const shortcuts = [
+    {
+      key: 'phoning',
+      to: AGENT_PHONING_PATH,
+      title: 'Aller au phoning',
+      description: 'Composer, appeler et noter le résultat sans quitter le poste.',
+      icon: PhoneCall,
+    },
+    {
+      key: 'training',
+      to: AGENT_ACADEMY_PATH,
+      title: 'Ma formation',
+      description: 'Parcours de certification N1 : modules, quiz et jeux de rôle.',
+      icon: GraduationCap,
+    },
+    {
+      key: 'coaching',
+      to: AGENT_COACHING_PATH,
+      title: 'Revues d’appels',
+      description: 'Les retours de l’encadrant sur vos appels publiés.',
+      icon: Headphones,
+    },
+  ];
+
+  return (
+    <section aria-label="Raccourcis" data-testid="today-shortcuts">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {shortcuts.map((shortcut) => {
+          const Icon = shortcut.icon;
+          return (
+            <Link
+              key={shortcut.key}
+              to={shortcut.to}
+              data-testid={`shortcut-${shortcut.key}`}
+              className="flex items-center gap-3 rounded-lg border border-border p-4 transition-colors hover:bg-muted/50"
+            >
+              <span className="flex h-9 w-9 items-center justify-center rounded-md bg-primary/10">
+                <Icon className="h-4 w-4 text-primary" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block font-medium">{shortcut.title}</span>
+                <span className="block text-sm text-muted-foreground">{shortcut.description}</span>
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 

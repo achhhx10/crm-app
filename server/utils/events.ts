@@ -53,7 +53,11 @@ export type EventKind =
   | 'queue.completed'
   // Chat interne (P2.1). Événement de rafraîchissement : les messages sont
   // relus depuis l'API, la charge utile ne sert qu'au routage et au badge.
-  | 'chat.message';
+  | 'chat.message'
+  // V2.3 — cycle de vie : édition et tombstone. Même contrat de
+  // rafraîchissement, la charge utile ne contient jamais le corps.
+  | 'chat.message.updated'
+  | 'chat.message.deleted';
 
 export interface ActivityEvent {
   id: number;

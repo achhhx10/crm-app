@@ -2,7 +2,7 @@ import React, { Suspense } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Layout } from '../components/layout/Layout';
 import { useAuth } from '../lib/auth';
-import { canAccessAdmin } from '../lib/permissions';
+import { canAccessAdmin, canAccessAgent, canAccessManager, homePathForRole } from '../lib/permissions';
 import { pageLoadingFallback } from './lazy';
 
 /**
@@ -68,7 +68,74 @@ export function AdminRoute({ children }: { children?: React.ReactNode }) {
   }
 
   if (!canAccessAdmin(user)) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={homePathForRole(user?.role)} replace />;
+  }
+
+  return <>{children ?? <Outlet />}</>;
+}
+
+/**
+ * Garde de l'espace manager (`/manager`).
+ *
+ * Un manager est scopé département + pays ; un admin global n'entre pas dans
+ * cet espace (il a ses propres pages), un agent reste dans son cockpit.
+ */
+export function ManagerRoute({ children }: { children?: React.ReactNode }) {
+  const { status, user } = useAuth();
+  const location = useLocation();
+
+  if (status === 'loading') {
+    return (
+      <div className="flex min-h-64 items-center justify-center">
+        <div className="animate-pulse text-sm text-muted-foreground">Vérification de la session…</div>
+      </div>
+    );
+  }
+
+  if (status !== 'authenticated') {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+
+  if (!canAccessManager(user)) {
+    return <Navigate to={homePathForRole(user?.role)} replace />;
+  }
+
+  return <>{children ?? <Outlet />}</>;
+}
+
+/**
+ * Garde du cockpit agent (`/phoning`).
+ *
+ * Le poste d'appel est un espace d'ACTION (claim, appel, compte rendu) : un
+ * admin n'y entre pas, même pour observer. Il est renvoyé vers Supervision où
+ * chaque agent dispose d'une vue strictement en lecture seule
+ * (`/admin/agents/:id`), auditée côté serveur. La page elle-même répète ce
+ * refus pour rester sûre si elle est montée hors routeur (tests, SSR).
+ */
+export function AgentRoute({ children }: { children?: React.ReactNode }) {
+  const { status, user } = useAuth();
+  const location = useLocation();
+
+  if (status === 'loading') {
+    return (
+      <div className="flex min-h-64 items-center justify-center">
+        <div className="animate-pulse text-sm text-muted-foreground">Vérification de la session…</div>
+      </div>
+    );
+  }
+
+  if (status !== 'authenticated') {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+
+  if (!canAccessAgent(user)) {
+    return (
+      <Navigate
+        to="/admin/live"
+        replace
+        state={{ restrictedFrom: location.pathname, reason: 'agent_only' }}
+      />
+    );
   }
 
   return <>{children ?? <Outlet />}</>;

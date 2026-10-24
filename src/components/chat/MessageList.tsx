@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Loader2, MessageSquare } from 'lucide-react';
+import { Loader2, MessageSquare, Pencil, Trash2 } from 'lucide-react';
 import type { ChatMessage } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { splitMentions, type MentionCandidate } from './mentions';
@@ -29,6 +29,12 @@ interface MessageListProps {
   loadingOlder: boolean;
   hasMore: boolean;
   onLoadOlder: () => void;
+  /** Un admin peut supprimer le message d'un autre (modération). */
+  canModerate?: boolean;
+  /** Message en cours de modification/suppression : actions désactivées. */
+  busyMessageId?: number | null;
+  onEdit?: (message: ChatMessage) => void;
+  onDelete?: (message: ChatMessage) => void;
 }
 
 const timeFormatter = new Intl.DateTimeFormat('fr-FR', {
@@ -85,6 +91,10 @@ export function MessageList({
   loadingOlder,
   hasMore,
   onLoadOlder,
+  canModerate = false,
+  busyMessageId = null,
+  onEdit,
+  onDelete,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -188,7 +198,11 @@ export function MessageList({
             const previous = index > 0 ? messages[index - 1] : null;
             const newDay = !previous || dayKey(previous.createdAt) !== dayKey(message.createdAt);
             const own = message.authorId !== null && message.authorId === currentUserId;
-            const segments = splitMentions(message.body, members);
+            const deleted = message.deletedAt !== null;
+            const segments = deleted ? [] : splitMentions(message.body, members);
+            const canEdit = own && !deleted && Boolean(onEdit);
+            const canDelete = (own || canModerate) && !deleted && Boolean(onDelete);
+            const busy = busyMessageId === message.id;
 
             return (
               <React.Fragment key={message.id}>
@@ -220,35 +234,79 @@ export function MessageList({
                       {authorLabel(message, currentUserId)}
                     </span>
                     <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
+                    {message.editedAt && !deleted && (
+                      <span className="italic" title={`Modifié le ${timeLabel(message.editedAt)}`}>
+                        · modifié
+                      </span>
+                    )}
                   </div>
                   <div
                     className={cn(
                       'max-w-[85%] rounded-2xl px-3.5 py-2 text-sm shadow-sm sm:max-w-[75%]',
-                      own
-                        ? 'rounded-br-md bg-primary text-primary-foreground'
-                        : 'rounded-bl-md bg-muted text-foreground',
+                      deleted
+                        ? 'border border-dashed border-border bg-transparent italic text-muted-foreground'
+                        : own
+                          ? 'rounded-br-md bg-primary text-primary-foreground'
+                          : 'rounded-bl-md bg-muted text-foreground',
                     )}
                   >
-                    <p className="whitespace-pre-wrap break-words">
-                      {segments.map((segment, segmentIndex) =>
-                        segment.mentionId === null ? (
-                          <React.Fragment key={segmentIndex}>{segment.text}</React.Fragment>
-                        ) : (
-                          <span
-                            key={segmentIndex}
-                            className={cn(
-                              'rounded px-0.5 font-semibold',
-                              own
-                                ? 'bg-primary-foreground/20 text-primary-foreground'
-                                : 'bg-primary/15 text-primary',
-                            )}
-                          >
-                            {segment.text}
-                          </span>
-                        ),
-                      )}
-                    </p>
+                    {deleted ? (
+                      <p>Message supprimé</p>
+                    ) : (
+                      <p className="whitespace-pre-wrap break-words">
+                        {segments.map((segment, segmentIndex) =>
+                          segment.mentionId === null ? (
+                            <React.Fragment key={segmentIndex}>{segment.text}</React.Fragment>
+                          ) : (
+                            <span
+                              key={segmentIndex}
+                              className={cn(
+                                'rounded px-0.5 font-semibold',
+                                own
+                                  ? 'bg-primary-foreground/20 text-primary-foreground'
+                                  : 'bg-primary/15 text-primary',
+                              )}
+                            >
+                              {segment.text}
+                            </span>
+                          ),
+                        )}
+                      </p>
+                    )}
                   </div>
+                  {(canEdit || canDelete) && (
+                    <div
+                      className={cn(
+                        'flex items-center gap-1 px-1 text-muted-foreground',
+                        own && 'justify-end',
+                      )}
+                    >
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => onEdit?.(message)}
+                          disabled={busy}
+                          aria-label="Modifier le message"
+                          title="Modifier"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                        >
+                          <Pencil className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => onDelete?.(message)}
+                          disabled={busy}
+                          aria-label="Supprimer le message"
+                          title="Supprimer"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </li>
               </React.Fragment>
             );

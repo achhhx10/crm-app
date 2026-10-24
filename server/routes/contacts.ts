@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ipKeyGenerator } from 'express-rate-limit';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
-import { contacts, users, calls, contactStageHistory } from '../db/schema.js';
+import { contacts, users, calls, contactStageHistory, contactPreferences, contactSavedViews, contactNotes, callReviews, queueItems, campaigns, briefs } from '../db/schema.js';
 import { eq, desc, asc, gt, sql, and, count, or, isNull, isNotNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -11,8 +11,24 @@ import { createLimiter } from '../middleware/rateLimit.js';
 import { audit } from '../utils/audit.js';
 import { emitEvent, stageLabel } from '../utils/events.js';
 import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGENT_ROLES } from '../utils/ownership.js';
+import { syncQueueReservationsForContacts } from '../services/ownership.js';
+import {
+  applyCityAlias,
+  cityAliasKey,
+  loadCityAliasMap,
+  normalizeCityText,
+} from '../services/city.js';
+import {
+  CONTACT_STAGES,
+  OPEN_PIPELINE_STAGES,
+  PIPELINE_CARD_LIMIT,
+  getContactMetrics,
+  portfolioContactCondition,
+  type ContactStage,
+} from '../services/metrics.js';
 import {
   canAgentAccessContact,
+  canAccessContact,
   projectContact,
   projectContacts,
 } from '../middleware/fieldPolicy.js';
@@ -29,6 +45,7 @@ const contactSchema = z.object({
   email: z.string().email().optional().or(z.literal('')).nullable(),
   activity: z.string().optional().nullable(),
   city: z.string().optional().nullable(),
+  country: z.enum(['CH', 'FR', 'DE']).optional(),
   googleRating: z.number().min(0).max(5).optional().nullable(),
   googleReviews: z.number().int().optional().nullable(),
   hasSite: z.string().optional(),
@@ -105,7 +122,7 @@ function searchCondition(search: string) {
  * No row cap: an incorrect count is worse than a slightly larger transfer, and
  * the IN list is index-backed on idx_calls_contact.
  */
-async function loadCallInfo(ids: number[], userId: number | null): Promise<Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }>> {
+async function loadCallInfo(ids: number[], userId: number | null): Promise<Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any; nextStep: string | null }>> {
   if (ids.length === 0) return {};
 
   const conditions = [inArray(calls.contactId, ids)];
@@ -117,6 +134,11 @@ async function loadCallInfo(ids: number[], userId: number | null): Promise<Recor
       date: calls.date,
       result: calls.result,
       nextStepAt: calls.nextStepAt,
+      // Le TEXTE de la prochaine action promises par l'agent (« Relancer
+      // mardi »). Sans lui, la colonne « prochaine action » de l'écran
+      // Prospects ne peut afficher qu'une date : le rep devrait ouvrir la
+      // fiche pour savoir ce qu'il a promis au prospect.
+      nextStep: calls.nextStep,
     })
     .from(calls)
     .where(and(...conditions))
@@ -124,7 +146,7 @@ async function loadCallInfo(ids: number[], userId: number | null): Promise<Recor
     // contact is its latest call, and the rest only increment the counter.
     .orderBy(asc(calls.contactId), desc(calls.date), desc(calls.id));
 
-  const out: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }> = {};
+  const out: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any; nextStep: string | null }> = {};
   for (const row of rows) {
     const key = row.contactId;
     if (key === null) continue;
@@ -137,6 +159,7 @@ async function loadCallInfo(ids: number[], userId: number | null): Promise<Recor
         lastCallResult: row.result,
         callCount: 1,
         nextStepAt: row.nextStepAt ?? null,
+        nextStep: row.nextStep ?? null,
       };
     }
   }
@@ -191,7 +214,7 @@ function ownershipCondition(req: AuthRequest) {
 }
 
 const CONTACT_UPDATE_FIELDS = [
-  'businessName', 'contactName', 'phone', 'email', 'activity', 'city',
+  'businessName', 'contactName', 'phone', 'email', 'activity', 'city', 'country',
   'googleRating', 'googleReviews', 'hasSite', 'siteUrl', 'siteStatus',
   'source', 'stage', 'objection', 'notes', 'dnc', 'dncReason',
 ];
@@ -202,6 +225,72 @@ function pickAllowedFields(body: any, fields: string[]) {
     if (f in body) picked[f] = body[f];
   }
   return picked;
+}
+
+/* ------------------------------------------------------------------ *
+ * MASQUAGE — préférence de vue PAR UTILISATEUR (Lot 3)
+ * ------------------------------------------------------------------ *
+ *
+ * « Masquer » un prospect est une PÉFÉRENCE, pas une propriété de la donnée.
+ * La ligne vit dans `contact_preferences` (user_id, contact_id, hidden_at) :
+ * masquer pour moi ne masque ni pour l'admin ni pour mes pairs.
+ *
+ * CONSÉQUENCE À TENIR : ces deux conditions ne s'appliquent QU'À LA LISTE
+ * (`GET /api/contacts`). Elles ne touchent NI le contrat de métriques, NI le
+ * pipeline, NI les KPI, NI l'export : masquer un prospect ne change AUCUN
+ * chiffre. C'est verrouillé par un test.
+ */
+
+/** Le prospect n'est PAS masqué par cet utilisateur. */
+function notHiddenByUser(userId: number) {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM contact_preferences cp
+     WHERE cp.user_id = ${userId}
+       AND cp.contact_id = ${contacts.id}
+  )`;
+}
+
+/** Le prospect EST masqué par cet utilisateur (vue « masqués »). */
+function hiddenByUser(userId: number) {
+  return sql`EXISTS (
+    SELECT 1 FROM contact_preferences cp
+     WHERE cp.user_id = ${userId}
+       AND cp.contact_id = ${contacts.id}
+  )`;
+}
+
+/**
+ * « À appeler aujourd'hui » — la population de travail du rep.
+ *
+ * Deux cas, et deux SEULEMENT :
+ *   1. une relance est DÛE (date de prochaine action <= fin de la journée
+ *      locale) ;
+ *   2. le prospect n'a JAMAIS été appelé par moi.
+ *
+ * La journée est celle de `Europe/Zurich`, pas celle du process : un serveur
+ * API déployé en Europe commence sa journée à Zurich, été comme hiver.
+ *
+ * Le périmètre des appels est celui de l'appelant : l'admin raisonne sur
+ * l'ensemble des appels (comme `loadCallInfo`), l'agent sur les SIENS.
+ */
+function dueTodayCondition(req: AuthRequest) {
+  const uid = req.user!.userId;
+  const endOfToday = sql`(date_trunc('day', now() AT TIME ZONE 'Europe/Zurich') + interval '1 day') AT TIME ZONE 'Europe/Zurich'`;
+  const callScope = isAdmin(req) ? sql`TRUE` : sql`c.user_id = ${uid}`;
+
+  const dueFollowUp = sql`EXISTS (
+    SELECT 1 FROM calls c
+     WHERE c.contact_id = ${contacts.id}
+       AND ${callScope}
+       AND c.next_step_at IS NOT NULL
+       AND c.next_step_at <= ${endOfToday}
+  )`;
+  const neverCalled = sql`NOT EXISTS (
+    SELECT 1 FROM calls c
+     WHERE c.contact_id = ${contacts.id}
+       AND ${callScope}
+  )`;
+  return sql`(${dueFollowUp} OR ${neverCalled})`;
 }
 
 /**
@@ -219,7 +308,7 @@ function pickAllowedFields(body: any, fields: string[]) {
  * main (place_id, latitude, longitude, detail_url).
  */
 const AUDITED_CONTACT_FIELDS = [
-  'businessName', 'contactName', 'phone', 'email', 'activity', 'city',
+  'businessName', 'contactName', 'phone', 'email', 'activity', 'city', 'country',
   'googleRating', 'googleReviews', 'hasSite', 'siteUrl', 'siteStatus',
   'source', 'stage', 'language', 'assignedTo', 'objection', 'notes',
   'dnc', 'dncReason', 'archivedAt', 'archivedBy', 'mergedInto',
@@ -278,7 +367,7 @@ async function auditEachContact(
 
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const { search, stage, assignedTo, activity, minRating, hasSite, city, reach, minReviews, hasReviews, excludeCalled, called, language, dnc, archived, sortBy, sortDir } = req.query;
+    const { search, stage, assignedTo, activity, minRating, hasSite, city, country, reach, minReviews, hasReviews, excludeCalled, called, language, dnc, archived, sortBy, sortDir, hidden, dueToday } = req.query;
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 50));
     const offset = (page - 1) * limit;
@@ -336,16 +425,25 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
           : eq(contacts.hasSite, hasSite)
       );
     }
+    // Même définition que le contrat de métriques : un téléphone composé
+    // uniquement d'espaces n'est pas joignable. Sans le btrim, la liste
+    // pouvait compter une fiche que `portfolio` excluait.
+    if (country && typeof country === 'string' && ['CH', 'FR', 'DE'].includes(country)) {
+      conditions.push(eq(contacts.country, country));
+    }
     if (reach === 'true') {
-      conditions.push(sql`${contacts.phone} IS NOT NULL AND ${contacts.phone} != ''`);
+      conditions.push(sql`btrim(COALESCE(${contacts.phone}, '')) <> ''`);
     }
     if (reach === 'false') {
-      conditions.push(sql`(${contacts.phone} IS NULL OR ${contacts.phone} = '')`);
+      conditions.push(sql`btrim(COALESCE(${contacts.phone}, '')) = ''`);
     }
     if (city === '__empty__') {
       conditions.push(sql`(${contacts.city} IS NULL OR ${contacts.city} = '')`);
     } else if (city && typeof city === 'string' && city !== 'all') {
-      conditions.push(eq(contacts.city, city));
+      // Un filtre copié depuis une ancienne URL peut encore porter un alias :
+      // on résout vers la forme stockée. Aucune règle de couverture ici.
+      const canonicalCity = applyCityAlias(city, await loadCityAliasMap());
+      conditions.push(eq(contacts.city, canonicalCity ?? city));
     }
     if (minReviews && typeof minReviews === 'string') {
       conditions.push(sql`${contacts.googleReviews} >= ${Number(minReviews)}`);
@@ -373,6 +471,27 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
       conditions.push(sql`${contacts.dnc} = 1`);
     } else if (dnc !== 'include') {
       conditions.push(sql`coalesce(${contacts.dnc}, 0) = 0`);
+    }
+
+    // MASQUAGE — préférence de vue PAR UTILISATEUR (Lot 3).
+    //
+    // C'est ICI, et ICI SEULE, que le masquage agit. Le contrat de métriques,
+    // le pipeline, les KPI et l'export ne le connaissent pas : masquer un
+    // prospect ne change donc AUCUN chiffre, il change seulement ce que
+    // l'appelant VOIT dans sa liste.
+    //
+    //   hidden=exclude (défaut) → les prospects masqués par l'appelant sortent
+    //   hidden=include           → la liste les montre (vue « masqués » incluse)
+    //   hidden=only              → uniquement ceux-ci (vue « masqués »)
+    if (hidden === 'only') {
+      conditions.push(hiddenByUser(req.user!.userId));
+    } else if (hidden !== 'include') {
+      conditions.push(notHiddenByUser(req.user!.userId));
+    }
+
+    // « À appeler aujourd'hui » — la population de travail du rep.
+    if (dueToday === 'true') {
+      conditions.push(dueTodayCondition(req));
     }
 
     // Calling history filter. The phoning queue wants leads never called before
@@ -446,7 +565,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     // Enrichment must never be able to fail the primary read. An unguarded query
     // here is what turned a cosmetic column into a full outage of the prospect
     // list, so a failure degrades to "no history shown" instead of a 500.
-    let callInfo: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any }> = {};
+    let callInfo: Record<number, { lastCallAt: any; lastCallResult: string; callCount: number; nextStepAt: any; nextStep: string | null }> = {};
     try {
       callInfo = await loadCallInfo(
         allContacts.map((c: any) => c.id),
@@ -460,6 +579,11 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
       lastCallAt: callInfo[c.id]?.lastCallAt ?? null,
       lastCallResult: callInfo[c.id]?.lastCallResult ?? null,
       callCount: callInfo[c.id]?.callCount ?? 0,
+      // La prochaine action : la date ET le texte de ce que l'agent a promis.
+      // C'est la colonne « prochaine action » de l'écran Prospects — sans le
+      // texte, le rep devrait ouvrir la fiche pour savoir quoi faire.
+      nextStepAt: callInfo[c.id]?.nextStepAt ?? null,
+      nextStep: callInfo[c.id]?.nextStep ?? null,
     }));
 
     // P1.5 — l'agent ne reçoit que les champs utiles à l'appel. `nextStepAt`
@@ -467,10 +591,7 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     // userId), jamais de celui d'un pair. L'admin garde son payload complet.
     const payload = isAdmin(req)
       ? withCalls
-      : projectContacts(
-          withCalls.map((c: any) => ({ ...c, nextStepAt: callInfo[c.id]?.nextStepAt ?? null })),
-          req.user,
-        );
+      : projectContacts(withCalls, req.user);
 
     res.json({ contacts: payload, total, page, limit });
   } catch (error) {
@@ -524,45 +645,535 @@ router.get('/cities', authMiddleware, async (_req, res) => {
   }
 });
 
+/* ------------------------------------------------------------------ *
+ * ESPACE PROSPECT — préférences de vue, vues enregistrées, dossier
+ * ------------------------------------------------------------------ *
+ *
+ * Ces routes sont enregistrées AVANT `/:id` : sinon `preferences` et
+ * `saved-views` seraient parsés comme un identifiant de prospect.
+ */
+
+/**
+ * Les prospects que l'appelant a MASQUÉS.
+ *
+ * Le masquage est une préférence de vue, par utilisateur : l'agent A masque
+ * un prospect, l'agent B et l'admin le voient toujours. Cette route renvoie
+ * donc les SEULES préférences de l'appelant — jamais celles d'un autre.
+ */
+router.get('/preferences/hidden', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user!.userId;
+    // TOUJOURS les préférences de l'appelant, jamais celles d'un pair — y
+    // compris pour un admin. Le masquage est personnel : l'admin voit tous les
+    // prospects dans sa liste, mais sa vue « masqués » ne doit pas prétendre
+    // qu'il a masqué ce qu'un agent a masqué (« Rétablir » ne supprimerait
+    // alors aucune ligne).
+    const conditions = [eq(contactPreferences.userId, uid)];
+    // Un agent ne voit que SES prospects : une préférence portant un prospect
+    // réassigné à un pair ne lui est pas renvoyée.
+    if (!isAdmin(req)) {
+      conditions.push(sql`EXISTS (
+        SELECT 1 FROM contacts c
+         WHERE c.id = ${contactPreferences.contactId}
+           AND c.assigned_to = ${uid}
+      )`);
+    }
+    const rows = await db
+      .select({
+        contactId: contactPreferences.contactId,
+        hiddenAt: contactPreferences.hiddenAt,
+      })
+      .from(contactPreferences)
+      .where(and(...conditions))
+      .orderBy(desc(contactPreferences.hiddenAt));
+
+    res.json({
+      contactIds: rows.map((r) => r.contactId),
+      hidden: rows.map((r) => ({ contactId: r.contactId, hiddenAt: r.hiddenAt })),
+      total: rows.length,
+    });
+  } catch (error) {
+    console.error('Hidden contacts error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * Masque un prospect POUR L'APPELANT.
+ *
+ * Ce que la route NE fait PAS, et qui est aussi important :
+ *   * elle ne modifie pas `contacts` — le prospect reste actif, joignable,
+ *     compté dans le portefeuille et dans le pipeline ;
+ *   * elle ne touche à aucun KPI : masquer est une façon de regarder, pas une
+ *     façon de Classer un prospect dans le vide ;
+ *   * elle ne masque rien pour les autres : ni l'admin, ni les pairs.
+ *
+ * L'accès est celui de P1.5 (`canAccessContact`) : un rep ne masque que ce
+ * qu'il a le droit de voir, et un prospect d'un pair répond 404 — pas 403,
+ * qui confirmerait l'existence de la fiche.
+ */
+router.post('/:id/hide', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    const uid = req.user!.userId;
+    const allowed = await canAccessContact(req.user, id);
+    if (!allowed) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+
+    const hiddenAt = new Date();
+    // Idempotent : masquer deux fois le même prospect met à jour la ligne
+    // (contrainte unique (user_id, contact_id)), il n'en crée pas une seconde.
+    await db.insert(contactPreferences)
+      .values({ userId: uid, contactId: id, hiddenAt })
+      .onConflictDoUpdate({
+        target: [contactPreferences.userId, contactPreferences.contactId],
+        set: { hiddenAt },
+      });
+
+    await audit({
+      entity: 'contact_preference',
+      entityId: id,
+      action: 'hide',
+      actorUserId: uid,
+      before: { hidden: false },
+      after: { hidden: true, hiddenAt },
+    });
+
+    res.json({ contactId: id, hidden: true, hiddenAt });
+  } catch (error) {
+    console.error('Hide contact error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * Réaffiche un prospect pour l'appelant.
+ *
+ * Seule la LIGNE DE PRÉFÉRENCE de l'appelant est supprimée : ni `contacts`, ni
+ * l'historique, ni les métriques. La route est volontairement sans contrôle
+ * d'ownership sur le prospect — c'est la préférence de l'appelant qu'elle
+ * supprime, pas la fiche — et idempotente : réafficher un prospect déjà
+ * visible répond 200 sans rien écrire.
+ */
+router.post('/:id/unhide', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    const uid = req.user!.userId;
+    const deleted = await db
+      .delete(contactPreferences)
+      .where(and(
+        eq(contactPreferences.userId, uid),
+        eq(contactPreferences.contactId, id),
+      ))
+      .returning({ contactId: contactPreferences.contactId });
+
+    if (deleted.length > 0) {
+      await audit({
+        entity: 'contact_preference',
+        entityId: id,
+        action: 'unhide',
+        actorUserId: uid,
+        before: { hidden: true },
+        after: { hidden: false },
+      });
+    }
+
+    res.json({ contactId: id, hidden: false, changed: deleted.length > 0 });
+  } catch (error) {
+    console.error('Unhide contact error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/* --- Vues enregistrées (par utilisateur, côté serveur) ------------------ */
+
+const savedViewSchema = z.object({
+  name: z.string().trim().min(1, 'Le nom de la vue est requis').max(60),
+  // Les filtres sont ceux de `GET /api/contacts` : `stage`, `city`, `reach`,
+  // `called`, `dueToday`… Un objet de chaînes, jamais un objet arbitraire.
+  filters: z.record(z.string().max(200)).default({}),
+  isDefault: z.boolean().optional(),
+});
+
+const savedViewUpdateSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  filters: z.record(z.string().max(200)).optional(),
+  isDefault: z.boolean().optional(),
+});
+
+router.get('/saved-views', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const rows = await db
+      .select()
+      .from(contactSavedViews)
+      .where(eq(contactSavedViews.userId, req.user!.userId))
+      .orderBy(asc(contactSavedViews.name));
+    res.json({ views: rows });
+  } catch (error) {
+    console.error('Saved views error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post('/saved-views', authMiddleware, validate(savedViewSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const uid = req.user!.userId;
+    const { name, filters, isDefault } = req.body;
+    const view = await db.transaction(async (tx) => {
+      // AU PLUS UNE vue par défaut par utilisateur (index partiel unique).
+      // On désactive les autres AVANT d'insérer, sinon l'index refuse.
+      if (isDefault === true) {
+        await tx
+          .update(contactSavedViews)
+          .set({ isDefault: false, updatedAt: new Date() })
+          .where(and(
+            eq(contactSavedViews.userId, uid),
+            eq(contactSavedViews.isDefault, true),
+          ));
+      }
+      const [row] = await tx
+        .insert(contactSavedViews)
+        .values({ userId: uid, name, filters, isDefault: isDefault === true })
+        .returning();
+      return row;
+    });
+    res.status(201).json(view);
+  } catch (error) {
+    const duplicate = uniqueViolationMessage(error);
+    if (duplicate) {
+      res.status(409).json({ error: 'Une vue porte déjà ce nom.' });
+      return;
+    }
+    console.error('Create saved view error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.put('/saved-views/:id', authMiddleware, validate(savedViewUpdateSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Vue introuvable' });
+      return;
+    }
+    const uid = req.user!.userId;
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (req.body.name !== undefined) patch.name = req.body.name;
+    if (req.body.filters !== undefined) patch.filters = req.body.filters;
+    if (req.body.isDefault !== undefined) patch.isDefault = req.body.isDefault;
+
+    const view = await db.transaction(async (tx) => {
+      // La vue doit être celle de l'appelant : une vue d'un autre rep n'existe
+      // pas pour lui (404, pas 403 — on ne confirme pas son existence).
+      const [existing] = await tx
+        .select({ id: contactSavedViews.id })
+        .from(contactSavedViews)
+        .where(and(
+          eq(contactSavedViews.id, id),
+          eq(contactSavedViews.userId, uid),
+        ))
+        .limit(1);
+      if (!existing) return null;
+
+      if (req.body.isDefault === true) {
+        await tx
+          .update(contactSavedViews)
+          .set({ isDefault: false, updatedAt: new Date() })
+          .where(and(
+            eq(contactSavedViews.userId, uid),
+            eq(contactSavedViews.isDefault, true),
+            sql`${contactSavedViews.id} <> ${id}`,
+          ));
+      }
+      const [row] = await tx
+        .update(contactSavedViews)
+        .set(patch)
+        .where(eq(contactSavedViews.id, id))
+        .returning();
+      return row;
+    });
+
+    if (!view) {
+      res.status(404).json({ error: 'Vue introuvable' });
+      return;
+    }
+    res.json(view);
+  } catch (error) {
+    const duplicate = uniqueViolationMessage(error);
+    if (duplicate) {
+      res.status(409).json({ error: 'Une vue porte déjà ce nom.' });
+      return;
+    }
+    console.error('Update saved view error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.delete('/saved-views/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Vue introuvable' });
+      return;
+    }
+    const deleted = await db
+      .delete(contactSavedViews)
+      .where(and(
+        eq(contactSavedViews.id, id),
+        eq(contactSavedViews.userId, req.user!.userId),
+      ))
+      .returning({ id: contactSavedViews.id });
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Vue introuvable' });
+      return;
+    }
+    res.json({ success: true, id });
+  } catch (error) {
+    console.error('Delete saved view error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * DOSSIER DU PROSPECT — la charge utile du panneau latéral (drawer).
+ *
+ * UN appel, tout le nécessaire : identité, activité, notes, campagne et
+ * coaching. Le panneau s'ouvre sur un clic sur le nom, il ne doit pas
+ * déclencher cinq requêtes et laisser l'agent devant un écran vide.
+ *
+ * RÈGLES DE LECTURE (celles de P1.5, pas d'autres) :
+ *   * un agent n'accède qu'à un prospect qui lui est assigné ou qu'il a
+ *     activement claimé (404 sinon, pour ne pas confirmer l'existence de la
+ *     fiche d'un pair) ;
+ *   * un agent ne voit que SES appels, SES revues publiées et les notes
+ *     partagées du dossier ;
+ *   * l'admin voit tout, sans projection.
+ */
+router.get('/:id/dossier', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    const uid = req.user!.userId;
+    const admin = isAdmin(req);
+
+    const row = (await db.select().from(contacts).where(eq(contacts.id, id)))[0];
+    if (!row) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    if (!admin) {
+      const allowed = await canAgentAccessContact(id, uid);
+      if (!allowed) {
+        res.status(404).json({ error: 'Prospect non trouvé' });
+        return;
+      }
+    }
+
+    // Appels : ceux de l'agent pour un agent, tous pour l'admin.
+    const callConditions = [eq(calls.contactId, id)];
+    if (!admin) callConditions.push(eq(calls.userId, uid));
+    const callRows = await db
+      .select({
+        id: calls.id,
+        date: calls.date,
+        result: calls.result,
+        duration: calls.duration,
+        notes: calls.notes,
+        nextStep: calls.nextStep,
+        nextStepAt: calls.nextStepAt,
+        userName: calls.userName,
+      })
+      .from(calls)
+      .where(and(...callConditions))
+      .orderBy(desc(calls.date), desc(calls.id))
+      .limit(25);
+
+    const callCountRows = await db
+      .select({ value: count() })
+      .from(calls)
+      .where(and(...callConditions));
+
+    // Notes internes du dossier.
+    const noteRows = await db
+      .select({
+        id: contactNotes.id,
+        body: contactNotes.body,
+        tags: contactNotes.tags,
+        createdAt: contactNotes.createdAt,
+        authorName: sql<string | null>`coalesce(${contactNotes.authorName}, ${users.name})`,
+      })
+      .from(contactNotes)
+      .leftJoin(users, eq(contactNotes.authorId, users.id))
+      .where(eq(contactNotes.contactId, id))
+      .orderBy(desc(contactNotes.createdAt))
+      .limit(50);
+
+    // Campagne : la file dont fait partie le prospect.
+    const campaignRows = await db
+      .select({ id: campaigns.id, name: campaigns.name, status: campaigns.status })
+      .from(queueItems)
+      .innerJoin(campaigns, eq(queueItems.campaignId, campaigns.id))
+      .where(eq(queueItems.contactId, id))
+      .orderBy(desc(queueItems.id))
+      .limit(1);
+
+    // Briefs récents adressés au lecteur. Un brief est global (pas rattaché à
+    // un prospect), mais il porte les consignes de la journée : le panneau
+    // « Activité » les rappelle sans obliger le rep à quitter sa fiche.
+    // Un agent ne reçoit que les briefs qui le ciblent (pas ceux d'un pair).
+    const briefRows = await db
+      .select({
+        id: briefs.id,
+        title: briefs.title,
+        body: briefs.body,
+        createdAt: briefs.createdAt,
+      })
+      .from(briefs)
+      .where(admin ? sql`TRUE` : sql`${uid} = ANY(${briefs.targetUserIds})`)
+      .orderBy(desc(briefs.createdAt))
+      .limit(3);
+
+    // Coaching : les revues PUBLIÉES de ce prospect. Un agent ne voit que
+    // SES revues (isolation P3.3) ; l'admin voit toutes les publiées.
+    const reviewConditions = [
+      eq(callReviews.status, 'published'),
+      eq(calls.id, callReviews.callId),
+      eq(calls.contactId, id),
+    ];
+    if (!admin) reviewConditions.push(eq(callReviews.agentId, uid));
+    const reviewRows = await db
+      .select({
+        id: callReviews.id,
+        callId: callReviews.callId,
+        score: callReviews.score,
+        strengths: callReviews.strengths,
+        improvements: callReviews.improvements,
+        tags: callReviews.tags,
+        publishedAt: callReviews.publishedAt,
+        createdAt: callReviews.createdAt,
+      })
+      .from(callReviews)
+      .innerJoin(calls, eq(calls.id, callReviews.callId))
+      .where(and(...reviewConditions))
+      .orderBy(desc(callReviews.createdAt))
+      .limit(20);
+
+    // Axes d'objection : ce qui a bloqué sur CE prospect. Comme les appels et
+    // les revues, un agent ne voit QUE ses propres axes : une objection notée
+    // par un pair ne doit pas circuler par le panneau latéral.
+    const objectionConditions = [eq(calls.contactId, id), isNotNull(calls.objection)];
+    if (!admin) objectionConditions.push(eq(calls.userId, uid));
+    const objectionRows = await db
+      .select({
+        objection: calls.objection,
+        occurrences: sql<number>`count(*)::int`,
+      })
+      .from(calls)
+      .where(and(...objectionConditions))
+      .groupBy(calls.objection)
+      .orderBy(desc(sql`count(*)`));
+
+    // Le prospect est-il masqué par l'appelant ?
+    const hiddenRows = await db
+      .select({ hiddenAt: contactPreferences.hiddenAt })
+      .from(contactPreferences)
+      .where(and(
+        eq(contactPreferences.userId, uid),
+        eq(contactPreferences.contactId, id),
+      ))
+      .limit(1);
+
+    const lastCall = callRows[0] ?? null;
+
+    res.json({
+      contact: projectContact({
+        ...row,
+        lastCallAt: lastCall?.date ?? null,
+        lastCallResult: lastCall?.result ?? null,
+        callCount: Number(callCountRows[0]?.value ?? 0),
+        nextStepAt: lastCall?.nextStepAt ?? null,
+        nextStep: lastCall?.nextStep ?? null,
+      }, req.user),
+      hidden: hiddenRows.length > 0,
+      hiddenAt: hiddenRows[0]?.hiddenAt ?? null,
+      campaign: campaignRows[0] ?? null,
+      calls: callRows,
+      notes: noteRows,
+      briefs: briefRows,
+      coaching: {
+        reviews: reviewRows,
+        objections: objectionRows.map((o) => ({
+          objection: o.objection,
+          occurrences: Number(o.occurrences),
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('Contact dossier error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
 // Server-side pipeline buckets. The board needs one count + a card sample per
 // column; fetching 500 rows client-side to compute both wasted bandwidth and
 // made the count lie as soon as the data exceeded the cap. Registered before
 // GET /:id, else 'pipeline' is parsed as an id.
-const TERMINAL_STAGES = ['signe', 'perdu'];
-
+//
+// E0.2 : les compteurs viennent du contrat unique `services/metrics.ts`.
+// Population = portefeuille actionnable (actif, non DNC, téléphone présent),
+// donc les totaux Pipeline et Prospects parlent enfin du même ensemble. Le
+// plafond de 50 cartes ne s'applique QU'AUX cartes : `total` reste le compte
+// SQL complet, et le front n'a plus le droit de le recalculer par soustraction.
 router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const includeTerminal = req.query.includeTerminal === '1';
-    const base: SQL[] = [isNull(contacts.archivedAt)];
-    if (!isAdmin(req)) base.push(ownershipCondition(req) as SQL);
-    const stageList = includeTerminal
-      ? VALID_STAGES
-      : VALID_STAGES.filter((s) => !TERMINAL_STAGES.includes(s));
-    // Never undefined: base always holds the archivedAt filter.
-    const filter = and(...base, inArray(contacts.stage, stageList)) as SQL;
-
-    const counts = await db
-      .select({ stage: contacts.stage, value: count() })
-      .from(contacts)
-      .where(filter)
-      .groupBy(contacts.stage);
-    const total = counts.reduce((acc, r) => acc + Number(r.value), 0);
+    const metrics = await getContactMetrics(req.user!);
+    const stageList: ContactStage[] = includeTerminal
+      ? [...CONTACT_STAGES]
+      : [...OPEN_PIPELINE_STAGES];
+    const portfolio = portfolioContactCondition(req.user!);
 
     // One light sample query per column (card preview), newest activity first.
+    // COALESCE(stage, 'identifie') keeps legacy NULL stages in their column,
+    // matching the metrics contract instead of silently dropping them.
     const samples = await Promise.all(stageList.map((s) =>
       db.select().from(contacts)
-        .where(and(...base, eq(contacts.stage, s)))
+        .where(and(portfolio, sql`COALESCE(${contacts.stage}, 'identifie') = ${s}`))
         .orderBy(desc(contacts.updatedAt), desc(contacts.id))
-        .limit(50),
+        .limit(PIPELINE_CARD_LIMIT),
     ));
     const buckets: Record<string, { total: number; cards: any[] }> = {};
     stageList.forEach((s, i) => {
       buckets[s] = {
-        total: Number(counts.find((r) => r.stage === s)?.value ?? 0),
+        // Pour une étape ouverte, portfolio === pipeline. Pour une étape
+        // terminale incluse explicitement, portfolio est le bon compte.
+        total: metrics.byStage[s]?.portfolio ?? 0,
         cards: samples[i],
       };
     });
-    res.json({ buckets, total });
+    const total = stageList.reduce((acc, s) => acc + (buckets[s]?.total ?? 0), 0);
+
+    res.json({
+      buckets,
+      total,
+      includeTerminal,
+      cardLimit: PIPELINE_CARD_LIMIT,
+      metrics,
+      exclusions: metrics.exclusions,
+    });
   } catch (error) {
     console.error('Pipeline buckets error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -580,7 +1191,7 @@ router.get('/pipeline', authMiddleware, async (req: AuthRequest, res: Response) 
  */
 router.get('/export', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
-    const { search, stage, activity, minRating, hasSite, city, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo } = req.query;
+    const { search, stage, activity, minRating, hasSite, city, country, reach, minReviews, hasReviews, dnc, language, ids, archived, assignedTo } = req.query;
 
     let query = db.select().from(contacts);
     const conditions = [];
@@ -621,12 +1232,18 @@ router.get('/export', authMiddleware, requireRole('admin'), async (req: AuthRequ
       if (activity && typeof activity === 'string') conditions.push(eq(contacts.activity, activity));
       if (minRating && typeof minRating === 'string') conditions.push(sql`${contacts.googleRating} >= ${Number(minRating)}`);
       if (hasSite && typeof hasSite === 'string' && hasSite !== 'all') conditions.push(hasSite === 'pas_de_site' ? inArray(contacts.hasSite, ['pas_de_site', 'non']) : eq(contacts.hasSite, hasSite));
-      if (reach === 'true') conditions.push(sql`${contacts.phone} IS NOT NULL AND ${contacts.phone} != ''`);
-      if (reach === 'false') conditions.push(sql`(${contacts.phone} IS NULL OR ${contacts.phone} = '')`);
+      if (reach === 'true') conditions.push(sql`btrim(COALESCE(${contacts.phone}, '')) <> ''`);
+      if (reach === 'false') conditions.push(sql`btrim(COALESCE(${contacts.phone}, '')) = ''`);
     }
     if (!onlySelection) {
+      if (country && typeof country === 'string' && ['CH', 'FR', 'DE'].includes(country)) {
+        conditions.push(eq(contacts.country, country));
+      }
       if (city === '__empty__') conditions.push(sql`(${contacts.city} IS NULL OR ${contacts.city} = '')`);
-      else if (city && typeof city === 'string' && city !== 'all') conditions.push(eq(contacts.city, city));
+      else if (city && typeof city === 'string' && city !== 'all') {
+        const canonicalCity = applyCityAlias(city, await loadCityAliasMap());
+        conditions.push(eq(contacts.city, canonicalCity ?? city));
+      }
       if (minReviews && typeof minReviews === 'string') conditions.push(sql`${contacts.googleReviews} >= ${Number(minReviews)}`);
       if (hasReviews === 'true') conditions.push(sql`${contacts.googleReviews} IS NOT NULL`);
     }
@@ -800,7 +1417,7 @@ router.get('/:id/history', authMiddleware, async (req: AuthRequest, res: Respons
 router.post('/', authMiddleware, validate(contactSchema), async (req: AuthRequest, res: Response) => {
   try {
     const {
-      businessName, contactName, phone, email, activity, city,
+      businessName, contactName, phone, email, activity, city, country,
       googleRating, googleReviews, hasSite, siteUrl, siteStatus,
       source, stage, objection, notes
     } = req.body;
@@ -810,13 +1427,18 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
       return;
     }
 
+    // D14 — la ville est écrite sous sa forme canonique. Aucun alias n'est
+    // deviné : seule la table `city_aliases` décide de la forme finale.
+    const cityAliases = await loadCityAliasMap();
+
     const [contact] = await db.insert(contacts).values({
       businessName,
       contactName: contactName || null,
       phone: phone || null,
       email: email || null,
       activity: activity || null,
-      city: city || null,
+      city: applyCityAlias(city, cityAliases),
+      country: country || 'CH',
       googleRating: googleRating ?? null,
       googleReviews: googleReviews ?? null,
       hasSite: hasSite || 'pas_de_site',
@@ -1329,24 +1951,26 @@ async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
     };
   }
 
-  // Normalisation : espaces de bord, vides, doublons (insensible à la casse).
-  // Les valeurs conservées sont celles ENVOYÉES, car la comparaison SQL est
-  // exacte : c'est ce qui laisse `idx_contacts_city` servir le IN.
+  // Normalisation : espaces compactés, alias résolus, doublons éliminés.
+  // Les valeurs conservées sont les formes CANONIQUES, car la comparaison SQL
+  // est exacte : c'est ce qui laisse `idx_contacts_city` servir le IN.
+  const cityAliases = await loadCityAliasMap();
   const villes: string[] = [];
   const vues = new Set<string>();
   for (const v of brutes) {
     if (typeof v !== 'string') {
       return { ok: false, status: 400, corps: { error: 'Chaque ville doit être une chaîne de caractères' } };
     }
-    const propre = v.trim();
+    const propre = normalizeCityText(v);
     if (!propre) continue;
     if (propre.length > 120) {
       return { ok: false, status: 400, corps: { error: `Nom de ville trop long (${propre.length} caractères, maximum 120)` } };
     }
-    const cle = propre.toLowerCase();
+    const canonique = applyCityAlias(propre, cityAliases) ?? propre;
+    const cle = cityAliasKey(canonique) ?? canonique.toLowerCase();
     if (vues.has(cle)) continue;
     vues.add(cle);
-    villes.push(propre);
+    villes.push(canonique);
   }
   if (villes.length === 0) {
     return { ok: false, status: 400, corps: { error: 'Aucune ville exploitable dans cities' } };
@@ -1580,36 +2204,57 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
         ownerName = owner.name;
       }
 
-      // AVANT l'écriture : l'assignation réelle de chaque prospect visé. Sans
-      // cette lecture, `before` ne contiendrait que la nouvelle valeur et la
-      // trace ne prouverait pas QUI avait le prospect — or c'est précisément
-      // ce qu'un désassign contesté doit démontrer.
-      const previousOwners = await db.select().from(contacts).where(inArray(contacts.id, numericIds));
+      // ATOMICITÉ (E0.1b) — lecture verrouillée, écriture de l'ownership,
+      // historique, propagation aux deals et alignement des réservations de
+      // file dans UNE transaction.
+      //
+      // AVANT : le contact était écrit puis le sync s'exécutait après le
+      // COMMIT. Un échec du sync renvoyait 500 sur des contacts déjà
+      // réassignés. Le mode `ids` rejouait bien le sync (il porte sur toutes
+      // les lignes touchées), mais l'écriture restait partielle en cas d'échec
+      // de l'historique ou des deals. Ici, tout ou rien.
+      const { moved } = await db.transaction(async (tx) => {
+        // AVANT l'écriture : l'assignation réelle de chaque prospect visé. Sans
+        // cette lecture, `before` ne contiendrait que la nouvelle valeur et la
+        // trace ne prouverait pas QUI avait le prospect — or c'est précisément
+        // ce qu'un désassign contesté doit démontrer. `FOR UPDATE` sérialise
+        // deux affectations concurrentes du même lot.
+        const previousOwners = await tx.select().from(contacts)
+          .where(inArray(contacts.id, numericIds))
+          .for('update');
 
-      const touched = await db.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
-        .where(inArray(contacts.id, numericIds))
-        .returning({ id: contacts.id });
-      const touchedIds = new Set(touched.map((r) => r.id));
-      // Une ligne par prospect dont l'assignation a RÉELLEMENT changé : un
-      // désassign de N prospects doit produire N lignes d'audit ET N lignes
-      // d'historique d'ownership.
-      const moved = previousOwners.filter((r) => touchedIds.has(r.id) && r.assignedTo !== ownerId);
+        const touchedRows = await tx.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
+          .where(inArray(contacts.id, numericIds))
+          .returning({ id: contacts.id });
+        const touchedIds = new Set(touchedRows.map((r) => r.id));
+        // Le contact est la source de vérité : les réservations de file encore
+        // ouvertes suivent IMMÉDIATEMENT le nouveau propriétaire (ou redeviennent
+        // partagées si ownerId = null). Sans cet alignement, l'agent affecté ne
+        // pouvait pas réclamer l'item, et l'ancien voyait une fiche fantôme.
+        await syncQueueReservationsForContacts(tx, touchedRows.map((r) => r.id), ownerId);
+        // Une ligne par prospect dont l'assignation a RÉELLEMENT changé : un
+        // désassign de N prospects doit produire N lignes d'audit ET N lignes
+        // d'historique d'ownership.
+        const movedRows = previousOwners.filter((r) => touchedIds.has(r.id) && r.assignedTo !== ownerId);
 
-      // F0.3 — historique + propagation aux deals. `moveDealsToContactOwner`
-      // est un no-op sur `ownerId = null` (retour à la file partagée) : on ne
-      // veut pas effacer l'attribution du chiffre d'affaires. Les appels ne
-      // sont jamais réécrits (cf. commentaire du PUT /:id).
-      await recordContactAssignments(
-        db,
-        moved.map((r) => ({
-          contactId: r.id,
-          fromUserId: r.assignedTo ?? null,
-          toUserId: ownerId,
-          reason: 'bulk_assign' as const,
-        })),
-        req.user!.userId,
-      );
-      await moveDealsToContactOwner(db, moved.map((r) => r.id), ownerId);
+        // F0.3 — historique + propagation aux deals. `moveDealsToContactOwner`
+        // est un no-op sur `ownerId = null` (retour à la file partagée) : on ne
+        // veut pas effacer l'attribution du chiffre d'affaires. Les appels ne
+        // sont jamais réécrits (cf. commentaire du PUT /:id).
+        await recordContactAssignments(
+          tx,
+          movedRows.map((r) => ({
+            contactId: r.id,
+            fromUserId: r.assignedTo ?? null,
+            toUserId: ownerId,
+            reason: 'bulk_assign' as const,
+          })),
+          req.user!.userId,
+        );
+        await moveDealsToContactOwner(tx, movedRows.map((r) => r.id), ownerId);
+
+        return { moved: movedRows };
+      });
 
       await auditEachContact(moved.map((r) => ({
         entityId: r.id,
@@ -1714,8 +2359,10 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     const perimetre = and(...base) as SQL;
 
     // 6. ÉCRITURE PAR LOTS, curseur `id > dernierId` (comme le modèle de lots
-    //    de 25 de auditEachContact). La mémoire reste bornée à LOT_AFFECTATION
-    //    lignes : on ne ramène JAMAIS 30 000 prospects en mémoire.
+    //    de 25 de auditEachContact). Les LECTURES restent bornées à
+    //    LOT_AFFECTATION lignes : on ne ramène JAMAIS 30 000 prospects en
+    //    mémoire. Seules les lignes réellement déplacées sont conservées pour
+    //    l'audit post-COMMIT, dans la limite du plafond (5 000).
     //
     //    `perimetre` est RÉAPPLIQUÉ dans l'UPDATE : si un prospect change de
     //    propriétaire entre la lecture et l'écriture (il vient d'être réassigné
@@ -1736,70 +2383,87 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     const echantillon: number[] = [];
     let restant = cible.limite ?? Infinity;
 
-    for (const ville of cible.villes) {
-      if (restant <= 0) break;
-      let curseur = 0;
+    // ATOMICITÉ (E0.1b) — TOUTE la boucle d'écriture (contact, réservations de
+    // file, historique, deals) partage une seule transaction. Avant, chaque lot
+    // écrivait le contact puis synchronisait la file hors transaction : un échec
+    // du sync laissait une partie des prospects réassignés sans réservation
+    // alignée, et la requête répondait 500. Ici, un échec annule l'opération
+    // entière : un rejeu repart d'un état cohérent, jamais d'une divergence
+    // partielle. Le plafond de 5 000 lignes rend la transaction bornée.
+    const deplacements: any[] = [];
+    await db.transaction(async (tx) => {
+      for (const ville of cible.villes) {
+        if (restant <= 0) break;
+        let curseur = 0;
 
-      for (;;) {
-        const tailleLot = Number.isFinite(restant)
-          ? Math.min(LOT_AFFECTATION, restant)
-          : LOT_AFFECTATION;
-        if (tailleLot <= 0) break;
+        for (;;) {
+          const tailleLot = Number.isFinite(restant)
+            ? Math.min(LOT_AFFECTATION, restant)
+            : LOT_AFFECTATION;
+          if (tailleLot <= 0) break;
 
-        const lot = await db.select().from(contacts)
-          .where(and(perimetre, eq(contacts.city, ville), gt(contacts.id, curseur)))
-          .orderBy(asc(contacts.id))
-          .limit(tailleLot);
-        if (lot.length === 0) break;
-        curseur = lot[lot.length - 1].id;
+          const lot = await tx.select().from(contacts)
+            .where(and(perimetre, eq(contacts.city, ville), gt(contacts.id, curseur)))
+            .orderBy(asc(contacts.id))
+            .limit(tailleLot);
+          if (lot.length === 0) break;
+          curseur = lot[lot.length - 1].id;
 
-        const touches = await db.update(contacts)
-          .set({ assignedTo: ownerId, updatedAt: maintenant })
-          .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
-          .returning({ id: contacts.id });
-        const touchesIds = new Set(touches.map((r: any) => r.id));
-        ecrit += touches.length;
-        // Le quota se consomme sur les lignes RÉELLEMENT écrites, pas sur
-        // celles lues. Une ligne volée entre la lecture et l'écriture ne
-        // consomme donc pas de quota : elle est simplement reprise au tour
-        // suivant, dans la même ville, au lieu d'être perdue pour le rep.
-        if (Number.isFinite(restant)) restant -= touches.length;
+          const touches = await tx.update(contacts)
+            .set({ assignedTo: ownerId, updatedAt: maintenant })
+            .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
+            .returning({ id: contacts.id });
+          const touchesIds = new Set(touches.map((r: any) => r.id));
+          // Même règle qu'en mode ids : les réservations de file ouvertes
+          // s'alignent sur l'ownership du contact, lot par lot.
+          await syncQueueReservationsForContacts(tx, touches.map((r: any) => r.id), ownerId);
+          ecrit += touches.length;
+          // Le quota se consomme sur les lignes RÉELLEMENT écrites, pas sur
+          // celles lues. Une ligne volée entre la lecture et l'écriture ne
+          // consomme donc pas de quota : elle est simplement reprise au tour
+          // suivant, dans la même ville, au lieu d'être perdue pour le rep.
+          if (Number.isFinite(restant)) restant -= touches.length;
 
-        // Une ligne d'audit par prospect RÉELLEMENT déplacé — jamais une ligne
-        // groupée, jamais une ligne pour un prospect déjà conforme. Une ligne
-        // d'audit qui décrit un mouvement qui n'a pas eu lieu est pire que pas de
-        // ligne du tout (cf. le modèle de PUT /bulk-archive).
-        const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
-        change += moves.length;
+          // Une ligne d'audit par prospect RÉELLEMENT déplacé — jamais une ligne
+          // groupée, jamais une ligne pour un prospect déjà conforme. Une ligne
+          // d'audit qui décrit un mouvement qui n'a pas eu lieu est pire que pas de
+          // ligne du tout (cf. le modèle de PUT /bulk-archive).
+          const moves = lot.filter((r: any) => touchesIds.has(r.id) && r.assignedTo !== ownerId);
+          change += moves.length;
 
-        // F0.3 — même règle que l'affectation par ids : historique par prospect
-        // + deals qui suivent le nouveau propriétaire. Aucun appel n'est
-        // réécrit : l'auteur de l'appel reste le vrai appelant.
-        await recordContactAssignments(
-          db,
-          moves.map((r: any) => ({
-            contactId: r.id,
-            fromUserId: r.assignedTo ?? null,
-            toUserId: ownerId,
-            reason: 'bulk_assign' as const,
-          })),
-          req.user!.userId,
-        );
-        await moveDealsToContactOwner(db, moves.map((r: any) => r.id), ownerId);
+          // F0.3 — même règle que l'affectation par ids : historique par prospect
+          // + deals qui suivent le nouveau propriétaire. Aucun appel n'est
+          // réécrit : l'auteur de l'appel reste le vrai appelant.
+          await recordContactAssignments(
+            tx,
+            moves.map((r: any) => ({
+              contactId: r.id,
+              fromUserId: r.assignedTo ?? null,
+              toUserId: ownerId,
+              reason: 'bulk_assign' as const,
+            })),
+            req.user!.userId,
+          );
+          await moveDealsToContactOwner(tx, moves.map((r: any) => r.id), ownerId);
 
-        await auditEachContact(moves.map((r: any) => ({
-          entityId: r.id,
-          action: ownerId === null ? 'unassign' : 'assign',
-          before: contactAuditSnapshot(r),
-          after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
-        })), req.user!.userId);
-
-        for (const r of moves) {
-          if (echantillon.length < 200) echantillon.push(r.id);
+          for (const r of moves) {
+            // Audit APRÈS le COMMIT (voir plus bas) : `audit()` est append-only
+            // et non bloquant, il ne doit pas être annulé par un rollback.
+            deplacements.push(r);
+            if (echantillon.length < 200) echantillon.push(r.id);
+          }
+          if (lot.length < tailleLot) break;
         }
-        if (lot.length < tailleLot) break;
       }
-    }
+    });
+
+    // Une ligne d'audit par prospect réellement déplacé, écrite après le COMMIT.
+    await auditEachContact(deplacements.map((r: any) => ({
+      entityId: r.id,
+      action: ownerId === null ? 'unassign' : 'assign',
+      before: contactAuditSnapshot(r),
+      after: contactAuditSnapshot({ ...r, assignedTo: ownerId }),
+    })), req.user!.userId);
 
     const avertissements: string[] = [];
     // On ne réaffich ici que l'avertissement « info » : le message de refus de
@@ -2142,58 +2806,121 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       return;
     }
 
+    // POLITIQUE DE CHAMPS — un agent ne peut pas réaffecter un prospect.
+    // Jusqu'ici la route IGNORAIT silencieusement `assignedTo` : le client
+    // croyait avoir écrit, la fiche n'avait pas bougé. Un refus explicite est
+    // la seule réponse honnête — et c'est le serveur qui tranche, pas
+    // l'interface qui masquerait le champ.
+    if (!isAdmin(req) && Object.prototype.hasOwnProperty.call(req.body, 'assignedTo')) {
+      res.status(403).json({
+        error: 'Champ non autorisé : seul un administrateur peut réaffecter un prospect.',
+      });
+      return;
+    }
+
     const allowed = isAdmin(req)
       ? pickAllowedFields(req.body, [...CONTACT_UPDATE_FIELDS, 'assignedTo'])
       : pickAllowedFields(req.body, CONTACT_UPDATE_FIELDS);
 
-    const [contact] = await db.update(contacts).set({
-      ...allowed,
-      updatedAt: new Date(),
-    }).where(eq(contacts.id, id)).returning();
-
-    // F0.3 — LE CONTACT EST LA SOURCE DE VÉRITÉ DE L'OWNERSHIP.
-    //
-    // Deux effets, dans cet ordre : (1) une ligne d'historique nominative et
-    // horodatée, écrite seulement si le propriétaire a réellement changé ;
-    // (2) les deals liés suivent le nouveau propriétaire. On ne touche JAMAIS
-    // à calls.user_id : l'auteur d'un appel reste le commercial qui l'a passé,
-    // même si le prospect a changé de main depuis (historique, litige, paie).
-    //
-    // `assignedTo` n'est autorisé qu'à l'admin par `pickAllowedFields` plus
-    // haut ; un agent ne peut donc pas déclencher cette branche.
-    if ('assignedTo' in allowed && (existing.assignedTo ?? null) !== (contact.assignedTo ?? null)) {
-      await recordContactAssignments(db, [{
-        contactId: id,
-        fromUserId: existing.assignedTo ?? null,
-        toUserId: contact.assignedTo ?? null,
-        reason: 'single_update',
-      }], req.user?.userId ?? null);
-      await moveDealsToContactOwner(db, [id], contact.assignedTo ?? null);
+    // D14 — même normalisation qu'à la création. On ne touche pas à la ville
+    // si le champ n'est pas dans le patch.
+    if (Object.prototype.hasOwnProperty.call(allowed, 'city')) {
+      allowed.city = applyCityAlias(allowed.city, await loadCityAliasMap());
     }
 
-    // Trace d'audit : `existing` a été lu AVANT l'écriture, c'est donc le
-    // véritable avant. Un PUT sans aucun champ autorisé ne modifie rien (au
-    // mieux un updatedAt) et ne produit donc pas de ligne.
+    // ATOMICITÉ (E0.1b) — l'écriture du contact, l'historique d'ownership, la
+    // propagation aux deals et l'alignement des réservations de file partagent
+    // UNE transaction.
+    //
+    // AVANT : le contact était écrit puis `syncQueueReservationsForContacts`
+    // s'exécutait APRÈS le COMMIT. Si le sync échouait, la route renvoyait 500
+    // alors que le prospect était déjà réassigné ; un rejeu avec le même
+    // `assignedTo` ne voyait plus de changement de propriétaire et ne
+    // relançait donc jamais le sync — divergence permanente entre
+    // `contacts.assigned_to` et `queue_items.assigned_to`.
+    //
+    // Désormais : soit tout est écrit, soit rien. Le `FOR UPDATE` sérialise
+    // deux affectations concurrentes : la seconde lit le propriétaire réellement
+    // écrit par la première et journalise un mouvement juste (A→B puis B→C,
+    // jamais A→C sur une lecture périmée).
+    const outcome = await db.transaction(async (tx) => {
+      const [before] = await tx
+        .select()
+        .from(contacts)
+        .where(eq(contacts.id, id))
+        .for('update');
+      // Prospect supprimé entre la vérification et la transaction.
+      if (!before) return null;
+
+      const [after] = await tx.update(contacts).set({
+        ...allowed,
+        updatedAt: new Date(),
+      }).where(eq(contacts.id, id)).returning();
+
+      // F0.3 — LE CONTACT EST LA SOURCE DE VÉRITÉ DE L'OWNERSHIP.
+      //
+      // Deux effets, dans cet ordre : (1) une ligne d'historique nominative et
+      // horodatée, écrite seulement si le propriétaire a réellement changé ;
+      // (2) les deals liés suivent le nouveau propriétaire. On ne touche JAMAIS
+      // à calls.user_id : l'auteur d'un appel reste le commercial qui l'a passé,
+      // même si le prospect a changé de main depuis (historique, litige, paie).
+      //
+      // `assignedTo` n'est autorisé qu'à l'admin par `pickAllowedFields` plus
+      // haut ; un agent ne peut donc pas déclencher cette branche.
+      const ownershipRequested = Object.prototype.hasOwnProperty.call(allowed, 'assignedTo');
+      const ownershipChanged = (before.assignedTo ?? null) !== (after.assignedTo ?? null);
+
+      if (ownershipRequested) {
+        if (ownershipChanged) {
+          await recordContactAssignments(tx, [{
+            contactId: id,
+            fromUserId: before.assignedTo ?? null,
+            toUserId: after.assignedTo ?? null,
+            reason: 'single_update',
+          }], req.user?.userId ?? null);
+          await moveDealsToContactOwner(tx, [id], after.assignedTo ?? null);
+        }
+        // REJOUABLE même sans changement d'ownership : si une requête
+        // précédente a échoué après l'écriture du contact (état historique
+        // possible avant cette transaction), renvoyer le même `assignedTo`
+        // répare les réservations pending/sans claim au lieu de les laisser
+        // divergentes. Le sync est idempotent (`IS DISTINCT FROM`).
+        await syncQueueReservationsForContacts(tx, [id], after.assignedTo ?? null);
+      }
+
+      return { before, after };
+    });
+
+    if (!outcome) {
+      res.status(404).json({ error: 'Prospect non trouvé' });
+      return;
+    }
+    const { before: existingBefore, after: contact } = outcome;
+
+    // Trace d'audit : `existingBefore` a été lu DANS la transaction, avant
+    // l'écriture, c'est donc le véritable avant. Un PUT sans aucun champ
+    // autorisé ne modifie rien (au mieux un updatedAt) et ne produit donc pas
+    // de ligne.
     if (Object.keys(allowed).length > 0) {
       await audit({
         entity: 'contact',
         entityId: id,
         action: 'update',
         actorUserId: req.user?.userId ?? null,
-        before: contactAuditSnapshot(existing),
+        before: contactAuditSnapshot(existingBefore),
         after: contactAuditSnapshot(contact),
       });
     }
 
     // Un PUT modifie potentiellement plusieurs choses : priorité d'affichage
     // stage > opt-out > « mise à jour générique » — un seul événement par action.
-    const stageChanged = Boolean((allowed as { stage?: string | null }).stage) && contact.stage !== existing.stage;
+    const stageChanged = Boolean((allowed as { stage?: string | null }).stage) && contact.stage !== existingBefore.stage;
     const dncValue = (allowed as { dnc?: number | boolean | null }).dnc;
-    const newlyBlocked = (dncValue === 1 || dncValue === true) && !existing.dnc;
+    const newlyBlocked = (dncValue === 1 || dncValue === true) && !existingBefore.dnc;
 
     if (stageChanged) {
       await recordStageHistory(
-        [{ contactId: id, fromStage: existing.stage ?? null }],
+        [{ contactId: id, fromStage: existingBefore.stage ?? null }],
         contact.stage as string,
         req.user?.userId ?? null,
       );
@@ -2201,8 +2928,8 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
         req,
         kind: 'contact.stage_changed',
         contactIds: [id],
-        summary: `Stage : ${stageLabel(existing.stage)} → ${stageLabel(contact.stage)} — « ${contact.businessName} »`,
-        payload: { from: existing.stage ?? null, to: contact.stage ?? null },
+        summary: `Stage : ${stageLabel(existingBefore.stage)} → ${stageLabel(contact.stage)} — « ${contact.businessName} »`,
+        payload: { from: existingBefore.stage ?? null, to: contact.stage ?? null },
       });
     } else if (newlyBlocked) {
       await emitEvent({

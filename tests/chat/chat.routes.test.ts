@@ -416,3 +416,225 @@ describe('P2.1 chat — messages, non-lu et mentions', () => {
     expect(invalid.status).toBe(400);
   });
 });
+
+describe('V2.3 chat — édition, suppression logique, audit', () => {
+  it('modifie un message de son auteur et expose editedAt, jamais pour les autres', async () => {
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${generalId}/messages`),
+      aliceToken,
+    ).send({ body: 'Texte initial' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    const messageId = sent.body.message.id as number;
+    expect(sent.body.message.editedAt).toBeNull();
+
+    const edited = await auth(
+      request(app).patch(`/api/chat/messages/${messageId}`),
+      aliceToken,
+    ).send({ body: 'Texte corrigé' });
+    expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+    expect(edited.body.message.body).toBe('Texte corrigé');
+    expect(edited.body.message.editedAt).toBeTruthy();
+
+    // Un collègue ne réécrit pas les mots d'Alice ; un admin non plus.
+    const byBob = await auth(
+      request(app).patch(`/api/chat/messages/${messageId}`),
+      bobToken,
+    ).send({ body: 'Texte de Bob' });
+    expect(byBob.status).toBe(403);
+
+    const byAdmin = await auth(
+      request(app).patch(`/api/chat/messages/${messageId}`),
+      adminToken,
+    ).send({ body: 'Texte de l’admin' });
+    expect(byAdmin.status).toBe(403);
+
+    const empty = await auth(
+      request(app).patch(`/api/chat/messages/${messageId}`),
+      aliceToken,
+    ).send({ body: '   ' });
+    expect(empty.status).toBe(400);
+
+    const page = await auth(
+      request(app).get(`/api/chat/channels/${generalId}/messages?limit=50`),
+      aliceToken,
+    );
+    const found = page.body.messages.find((message: any) => message.id === messageId);
+    expect(found.body).toBe('Texte corrigé');
+    expect(found.editedAt).toBeTruthy();
+
+    const auditRow = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message'),
+          eq(schema.auditLog.entityId, messageId),
+          eq(schema.auditLog.action, 'edit'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(auditRow).toHaveLength(1);
+    expect(auditRow[0].actorUserId).toBe(aliceId);
+    expect(auditRow[0].before).toMatchObject({ body: 'Texte initial' });
+    expect(auditRow[0].after).toMatchObject({ body: 'Texte corrigé' });
+
+    const event = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.updated'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(event).toHaveLength(1);
+    expect(event[0].payload).toMatchObject({ channelId: generalId, messageId });
+  });
+
+  it('supprime logiquement : tombstone, corps masqué, audit et aperçu neutre', async () => {
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${generalId}/messages`),
+      aliceToken,
+    ).send({ body: 'À supprimer', mentions: [bobId] });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    const messageId = sent.body.message.id as number;
+
+    // Un collègue ne modère pas ; l'admin le peut.
+    const byBob = await auth(request(app).delete(`/api/chat/messages/${messageId}`), bobToken);
+    expect(byBob.status).toBe(403);
+
+    const byAdmin = await auth(request(app).delete(`/api/chat/messages/${messageId}`), adminToken);
+    expect(byAdmin.status, JSON.stringify(byAdmin.body)).toBe(200);
+    expect(byAdmin.body.message.deletedAt).toBeTruthy();
+    expect(byAdmin.body.message.deletedBy).toBe(adminId);
+    expect(byAdmin.body.message.body).toBe('');
+    expect(byAdmin.body.message.mentions).toEqual([]);
+
+    // La ligne reste dans le fil, avec son auteur et son horodatage.
+    const page = await auth(
+      request(app).get(`/api/chat/channels/${generalId}/messages?limit=50`),
+      aliceToken,
+    );
+    const found = page.body.messages.find((message: any) => message.id === messageId);
+    expect(found).toBeTruthy();
+    expect(found.authorId).toBe(aliceId);
+    expect(found.body).toBe('');
+    expect(found.deletedAt).toBeTruthy();
+
+    // Rejouer la suppression est idempotent et ne crée pas un second audit.
+    const replay = await auth(request(app).delete(`/api/chat/messages/${messageId}`), adminToken);
+    expect(replay.status).toBe(200);
+
+    const auditRows = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message'),
+          eq(schema.auditLog.entityId, messageId),
+          eq(schema.auditLog.action, 'delete'),
+        ),
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0].actorUserId).toBe(adminId);
+    expect(auditRows[0].before).toMatchObject({ body: 'À supprimer', authorId: aliceId });
+    expect(auditRows[0].after).toMatchObject({ deletedBy: adminId });
+
+    const event = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.deleted'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(event).toHaveLength(1);
+    expect(event[0].payload).toMatchObject({ channelId: generalId, messageId, deletedBy: adminId });
+
+    // L'aperçu du canal ne fuit pas le contenu supprimé.
+    const channels = await channelsOf(aliceToken);
+    const general = channels.find((channel) => channel.id === generalId)!;
+    expect(general.lastMessagePreview).toBe('Message supprimé');
+
+    // Un message supprimé ne peut plus être édité.
+    const editDeleted = await auth(
+      request(app).patch(`/api/chat/messages/${messageId}`),
+      aliceToken,
+    ).send({ body: 'Ressuscité ?' });
+    expect(editDeleted.status).toBe(409);
+    expect(editDeleted.body.code).toBe('message_deleted');
+  });
+});
+
+describe('V2.3 chat — cycle de vie des canaux et audit', () => {
+  it('trace création, renommage, archivage, restauration et membres', async () => {
+    const created = await auth(request(app).post('/api/admin/chat/channels'), adminToken).send({
+      name: 'Canal Audit',
+      memberIds: [aliceId],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const channelId = created.body.channel.id as number;
+
+    const renamed = await auth(
+      request(app).patch(`/api/admin/chat/channels/${channelId}`),
+      adminToken,
+    ).send({ name: 'Canal Audit Renommé' });
+    expect(renamed.status, JSON.stringify(renamed.body)).toBe(200);
+
+    const archived = await auth(
+      request(app).patch(`/api/admin/chat/channels/${channelId}`),
+      adminToken,
+    ).send({ archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+
+    // Le canal disparaît de la navigation mais reste dans la liste admin.
+    const channels = await channelsOf(aliceToken);
+    expect(channels.some((channel) => channel.id === channelId)).toBe(false);
+
+    const archivedList = await auth(
+      request(app).get('/api/admin/chat/channels/archived'),
+      adminToken,
+    );
+    expect(archivedList.status, JSON.stringify(archivedList.body)).toBe(200);
+    expect(archivedList.body.channels.map((channel: any) => channel.id)).toContain(channelId);
+
+    const agentArchivedList = await auth(
+      request(app).get('/api/admin/chat/channels/archived'),
+      aliceToken,
+    );
+    expect(agentArchivedList.status).toBe(403);
+
+    const restored = await auth(
+      request(app).patch(`/api/admin/chat/channels/${channelId}`),
+      adminToken,
+    ).send({ archived: false });
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+    const afterRestore = await auth(
+      request(app).get('/api/admin/chat/channels/archived'),
+      adminToken,
+    );
+    expect(afterRestore.body.channels.map((channel: any) => channel.id)).not.toContain(channelId);
+
+    const members = await auth(
+      request(app).put(`/api/admin/chat/channels/${channelId}/members`),
+      adminToken,
+    ).send({ memberIds: [bobId] });
+    expect(members.status, JSON.stringify(members.body)).toBe(200);
+    expect(members.body.members.map((member: any) => member.id)).toContain(bobId);
+
+    const rows = await db
+      .select({ action: schema.auditLog.action, actorUserId: schema.auditLog.actorUserId })
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_channel'),
+          eq(schema.auditLog.entityId, channelId),
+        ),
+      )
+      .orderBy(schema.auditLog.id);
+    expect(rows.map((row) => row.action)).toEqual([
+      'create',
+      'rename',
+      'archive',
+      'restore',
+      'members',
+    ]);
+    expect(rows.every((row) => row.actorUserId === adminId)).toBe(true);
+  });
+});

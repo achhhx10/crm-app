@@ -18,9 +18,11 @@ export default defineConfig({
     poolOptions: {
       forks: { singleFork: true },
     },
-    // Les migrations PGlite prennent plusieurs secondes par base.
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    // Les migrations PGlite prennent plusieurs secondes par base ; sous charge
+    // (suite complète + autres process), 30 s ne suffisait pas. 60 s laisse
+    // la marge nécessaire sans masquer un vrai blocage.
+    testTimeout: 60_000,
+    hookTimeout: 120_000,
     reporters: ['default'],
   },
 });

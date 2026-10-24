@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Check, Clock3, FileText } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Check, Clock3, FileText, Timer } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Input } from '../../components/ui/input';
@@ -9,7 +9,7 @@ import { cn, OBJECTIONS } from '../../lib/utils';
 import type { CallDisposition } from '../../lib/api';
 import {
   DISPOSITIONS,
-  requiresNextStep,
+  NEXT_STEP_MODES,
   requiresNextStepAt,
   type DispositionDraft,
   type DraftErrors,
@@ -53,9 +53,13 @@ const TONE_STYLES: Record<string, { idle: string; active: string }> = {
 /**
  * PANNEAU DE COMPTE RENDU.
  *
- * Huit dispositions fermées, une note libre, et une suite obligatoire pour les
- * trois issues positives. Les raccourcis 1–8 sont affichés sur chaque bouton
- * pour que l'agent n'ait pas à mémoriser l'ordre.
+ * Huit dispositions fermées, une note libre, et une SUITE OBLIGATOIRE.
+ * Les raccourcis 1–8 sont affichés sur chaque bouton pour que l'agent n'ait
+ * pas à mémoriser l'ordre.
+ *
+ * V2 E2.4 — la suite est désormais une DÉCISION : « relancer à une date »,
+ * « relancer plus tard » ou « pas de relance justifiée ». Aucun appel ne se
+ * termine sans elle, et l'absence de relance doit être justifiée.
  */
 export function DispositionPanel({
   draft,
@@ -69,8 +73,9 @@ export function DispositionPanel({
   onSubmit,
   onClose,
 }: DispositionPanelProps) {
-  const showNextStep = requiresNextStep(draft.disposition);
-  const dateRequired = requiresNextStepAt(draft.disposition);
+  const mode = draft.nextStepMode;
+  // « À rappeler » engage à une DATE : l'absence de relance n'y a pas de sens.
+  const noneForbidden = requiresNextStepAt(draft.disposition);
 
   return (
     <Card className="overflow-hidden border-primary/20">
@@ -156,14 +161,88 @@ export function DispositionPanel({
           </Select>
         </div>
 
-        {showNextStep && (
-          <div className="space-y-3 rounded-lg border border-primary/25 bg-primary/5 p-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-              Suite commerciale obligatoire
+        <div className="space-y-3 rounded-lg border border-primary/25 bg-primary/5 p-3">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">
+            Prochaine action <span className="text-destructive">*</span>
+          </p>
+          <p className="text-[11px] text-muted-foreground">
+            Un appel se termine toujours par une suite : une relance à une date, une relance plus
+            tard, ou une absence de relance justifiée.
+          </p>
+
+          <div role="radiogroup" aria-label="Prochaine action" className="space-y-2">
+            {NEXT_STEP_MODES.map((item) => {
+              const active = mode === item.key;
+              const disabled = busy || (item.key === 'none' && noneForbidden);
+              return (
+                <label
+                  key={item.key}
+                  className={cn(
+                    'flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm transition-colors',
+                    active ? 'border-foreground/60 bg-muted ring-2 ring-foreground/20' : 'border-border hover:bg-muted/40',
+                    disabled && 'cursor-not-allowed opacity-60',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="wrapup-next-step-mode"
+                    value={item.key}
+                    className="mt-1"
+                    checked={active}
+                    disabled={disabled}
+                    onChange={() => onChange({ nextStepMode: item.key })}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold leading-tight">{item.label}</span>
+                    <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
+                      {item.key === 'none' && noneForbidden
+                        ? '« À rappeler » engage à une date : choisissez une relance.'
+                        : item.description}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          {errors.nextStepMode && (
+            <p className="text-xs font-medium text-destructive">{errors.nextStepMode}</p>
+          )}
+
+          {mode === 'date' && (
+            <div className="space-y-1.5">
+              <label htmlFor="wrapup-next-step-at" className="flex items-center gap-1.5 text-xs font-medium">
+                <CalendarClock className="h-3.5 w-3.5" /> Date de relance{' '}
+                <span className="text-destructive">*</span>
+              </label>
+              <Input
+                id="wrapup-next-step-at"
+                type="date"
+                value={draft.nextStepAt}
+                onChange={(event) => onChange({ nextStepAt: event.target.value })}
+                aria-invalid={Boolean(errors.nextStepAt)}
+                required
+              />
+              {errors.nextStepAt ? (
+                <p className="text-xs text-destructive">{errors.nextStepAt}</p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  La date est conservée sur l’appel : la relance apparaît dans « À relancer ».
+                </p>
+              )}
+            </div>
+          )}
+
+          {mode === 'later' && (
+            <p className="flex items-start gap-1.5 text-[11px] text-muted-foreground">
+              <Timer className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              Sans date, le serveur programme la relance selon la cadence de l’équipe.
             </p>
+          )}
+
+          {(mode === 'date' || mode === 'later') && (
             <div className="space-y-1.5">
               <label htmlFor="wrapup-next-step" className="text-xs font-medium">
-                Prochaine action <span className="text-destructive">*</span>
+                Action annoncée <span className="text-destructive">*</span>
               </label>
               <Input
                 id="wrapup-next-step"
@@ -175,30 +254,33 @@ export function DispositionPanel({
               />
               {errors.nextStep && <p className="text-xs text-destructive">{errors.nextStep}</p>}
             </div>
+          )}
+
+          {mode === 'none' && (
             <div className="space-y-1.5">
-              <label htmlFor="wrapup-next-step-at" className="text-xs font-medium">
-                Date de rappel {dateRequired ? <span className="text-destructive">*</span> : null}
+              <label htmlFor="wrapup-next-step-reason" className="text-xs font-medium">
+                Pourquoi pas de relance ? <span className="text-destructive">*</span>
               </label>
-              <Input
-                id="wrapup-next-step-at"
-                type="date"
-                value={draft.nextStepAt}
-                onChange={(event) => onChange({ nextStepAt: event.target.value })}
-                aria-invalid={Boolean(errors.nextStepAt)}
-                required={dateRequired}
+              <textarea
+                id="wrapup-next-step-reason"
+                value={draft.nextStepReason}
+                onChange={(event) => onChange({ nextStepReason: event.target.value })}
+                rows={2}
+                maxLength={500}
+                placeholder="Ex. opposition explicite, dossier clos…"
+                className="flex w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                aria-invalid={Boolean(errors.nextStepReason)}
               />
-              {errors.nextStepAt ? (
-                <p className="text-xs text-destructive">{errors.nextStepAt}</p>
-              ) : (
-                <p className="text-[11px] text-muted-foreground">
-                  {dateRequired
-                    ? 'Obligatoire : une promesse de rappel sans date ne sera jamais relancée.'
-                    : 'Optionnel, mais recommandé pour que la relance apparaisse dans « À relancer ».'}
-                </p>
+              {errors.nextStepReason && (
+                <p className="text-xs text-destructive">{errors.nextStepReason}</p>
               )}
+              <p className="text-[11px] text-muted-foreground">
+                La justification est conservée sur l’appel : elle reste traçable, elle n’est pas
+                un oubli.
+              </p>
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="flex items-center gap-2 border-t pt-3">
           <Button type="button" variant="outline" onClick={onClose} disabled={busy}>

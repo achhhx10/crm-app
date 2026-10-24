@@ -12,6 +12,7 @@ import { emitEvent } from '../utils/events.js';
 import { audit } from '../utils/audit.js';
 import { normalizeEmail, normalizePhone } from '../utils/ownership.js';
 import { parseId } from '../utils/paramId.js';
+import { applyCityAlias, loadCityAliasMap } from '../services/city.js';
 import {
   MAX_IMPORT_ROWS,
   buildImportErrorsCsv,
@@ -166,6 +167,8 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
     let imported = 0;
     let skipped = 0;
     const assignee = req.user!.userId;
+    // D14 — une seule lecture d'alias pour tout l'import.
+    const cityAliases = await loadCityAliasMap();
 
     await db.transaction(async (tx) => {
       for (const row of data as Record<string, unknown>[]) {
@@ -178,7 +181,7 @@ router.post('/excel', authMiddleware, requireRole('admin'), upload.single('file'
           // Un conflit (téléphone/e-mail normalisé déjà présent, place_id
           // dupliqué) est un doublon IGNORÉ, pas une erreur : on le compte
           // comme tel au lieu de faire échouer tout le lot.
-          const inserted = await insertMappedContact(tx, mapped, assignee);
+          const inserted = await insertMappedContact(tx, mapped, assignee, cityAliases);
           if (!inserted) {
             skipped++;
             continue;
@@ -365,6 +368,7 @@ const batchContactSchema = z.object({
   email: z.string().max(200).optional().nullable(),
   activity: z.string().max(200).optional().nullable(),
   city: z.string().max(200).optional().nullable(),
+  country: z.enum(['CH', 'FR', 'DE']).optional(),
   googleRating: z.number().min(0).max(5).optional().nullable(),
   googleReviews: z.number().int().min(0).optional().nullable(),
   hasSite: z.string().max(50).optional().nullable(),
@@ -388,6 +392,8 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
     }
 
     const assignee = req.user!.userId;
+    // D14 — une seule lecture d'alias pour tout le lot.
+    const cityAliases = await loadCityAliasMap();
     let imported = 0;
     let skipped = 0;
 
@@ -408,7 +414,8 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
             phone: normalizePhone(c.phone),
             email: normalizeEmail(c.email),
             activity: c.activity?.trim() || null,
-            city: c.city?.trim() || null,
+            city: applyCityAlias(c.city, cityAliases),
+            country: c.country ?? 'CH',
             googleRating: c.googleRating ?? null,
             googleReviews: c.googleReviews ?? null,
             hasSite: c.hasSite || (c.siteUrl ? 'site_fonctionnel' : 'pas_de_site'),

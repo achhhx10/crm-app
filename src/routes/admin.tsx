@@ -11,10 +11,30 @@ const ImportPage = lazyRetry(() => import('../pages/ImportPage').then((m) => ({ 
 const UsersPage = lazyRetry(() => import('../pages/UsersPage').then((m) => ({ default: m.UsersPage })));
 const AdminPilotagePage = lazyRetry(() => import('../pages/AdminPilotagePage').then((m) => ({ default: m.AdminPilotagePage })));
 const AdminLivePage = lazyRetry(() => import('../pages/AdminLivePage').then((m) => ({ default: m.AdminLivePage })));
+const AdminAgentViewPage = lazyRetry(() => import('../pages/AdminAgentViewPage').then((m) => ({ default: m.AdminAgentViewPage })));
+// Console de formation (certification N1) : l'écran qui répond à « mon rep a-t-il
+// fini sa formation ? » et qui permet de valider, certifier et révoquer.
+const AdminTrainingPage = lazyRetry(() => import('../pages/AdminTrainingPage').then((m) => ({ default: m.AdminTrainingPage })));
+// Socle D20/D21 : état lecture seule des modules production/commissions.
+const AdminProductionPage = lazyRetry(() => import('../pages/AdminProductionPage').then((m) => ({ default: m.AdminProductionPage })));
+// P06 — catalogue d'offres simples (admin).
+const AdminCataloguePage = lazyRetry(() => import('../pages/AdminCataloguePage').then((m) => ({ default: m.AdminCataloguePage })));
+// Conformité : page canonique dédiée, séparée de Pilotage. L'ancienne URL
+// `?tab=conformite` redirige ici depuis AdminPilotagePage.
+const AdminCompliancePage = lazyRetry(() => import('../pages/AdminCompliancePage').then((m) => ({ default: m.AdminCompliancePage })));
 
 export const adminRoutes: AppRoute[] = [
   { path: '/import', element: <ImportPage />, admin: true },
   { path: '/users', element: <UsersPage />, admin: true },
   { path: '/admin/pilotage', element: <AdminPilotagePage />, admin: true },
   { path: '/admin/live', element: <AdminLivePage />, admin: true },
+  // Console de formation de l'encadrant : mêmes règles que l'API
+  // `/api/admin/training/*` (admin seul, chaque action auditée).
+  { path: '/admin/formation', element: <AdminTrainingPage />, admin: true },
+  { path: '/admin/production', element: <AdminProductionPage />, admin: true },
+  { path: '/admin/catalogue', element: <AdminCataloguePage />, admin: true },
+  { path: '/admin/conformite', element: <AdminCompliancePage />, admin: true },
+  // Supervision en LECTURE SEULE d'un agent : support/diagnostic sans prise
+  // de contrôle. La page et l'API refusent toute mutation.
+  { path: '/admin/agents/:id', element: <AdminAgentViewPage />, admin: true },
 ];

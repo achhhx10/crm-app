@@ -83,6 +83,8 @@ type SessionClaims = JwtPayload & { iat?: unknown; ver?: unknown };
 interface SessionRevalidation {
   refusal: string | null;
   teamId: number | null;
+  departmentId: number | null;
+  country: string | null;
 }
 
 /**
@@ -131,12 +133,14 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
         disabledAt: users.disabledAt,
         tokenVersion: users.tokenVersion,
         teamId: users.teamId,
+        departmentId: users.departmentId,
+        country: users.country,
       })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1))[0];
 
-    if (!account) return { refusal: USER_NOT_FOUND_ERROR, teamId: null };
+    if (!account) return { refusal: USER_NOT_FOUND_ERROR, teamId: null, departmentId: null, country: null };
 
     // Actif, ou réactivé depuis : rien à révoquer. C'est aussi le cas le plus
     // fréquent (toute requête d'un compte en service), et le seul qui ne fasse
@@ -152,7 +156,7 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
 
       // Coupure STRICTEMENT postérieure à l'émission → jeton révoqué.
       if (issuedAtMs === null || revokedAtMs > issuedAtMs) {
-        return { refusal: ACCOUNT_DISABLED_ERROR, teamId: null };
+        return { refusal: ACCOUNT_DISABLED_ERROR, teamId: null, departmentId: null, country: null };
       }
       // Coupure antérieure à l'émission : le jeton est postérieur, la
       // désactivation ne le vise pas. La version de session ci-dessous reste,
@@ -164,10 +168,15 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
     // avant une révocation est donc refusé dès que le compteur a bougé.
     const tokenVersion = typeof ver === 'number' && Number.isFinite(ver) ? ver : 0;
     if (tokenVersion !== account.tokenVersion) {
-      return { refusal: SESSION_REVOKED_ERROR, teamId: null };
+      return { refusal: SESSION_REVOKED_ERROR, teamId: null, departmentId: null, country: null };
     }
 
-    return { refusal: null, teamId: account.teamId ?? null };
+    return {
+      refusal: null,
+      teamId: account.teamId ?? null,
+      departmentId: account.departmentId ?? null,
+      country: account.country ?? null,
+    };
   } catch (err) {
     // PANNE TECHNIQUE → on laisse passer, et on le crie.
     // Arbitrage explicite : fermer sur une erreur de base (réseau coupé, timeout,
@@ -179,7 +188,7 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
     // barrière, il en est la première. Le refus par désactivation, lui, reste
     // systématique dès que la base répond.
     console.error('[auth] revalidation de désactivation impossible, requête laissée passer :', err);
-    return { refusal: null, teamId: null };
+    return { refusal: null, teamId: null, departmentId: null, country: null };
   }
 }
 
@@ -190,6 +199,8 @@ export interface AuthRequest extends Request {
     role: string;
     /** Équipe principale (F0.2), chargée en base — jamais dans le JWT. */
     teamId?: number | null;
+    departmentId?: number | null;
+    country?: string | null;
   };
 }
 
@@ -240,6 +251,8 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
         ...claims,
         role: normalizeRole(claims.role),
         teamId: result.teamId,
+        departmentId: result.departmentId,
+        country: result.country,
       };
       next();
     },
@@ -248,7 +261,7 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
     // passer plutôt que de figer la requête ou tuer le process.
     (err) => {
       console.error('[auth] revalidation de désactivation en erreur, requête laissée passer :', err);
-      req.user = { ...claims, role: normalizeRole(claims.role), teamId: null };
+      req.user = { ...claims, role: normalizeRole(claims.role), teamId: null, departmentId: null, country: null };
       next();
     },
   );
@@ -259,4 +272,4 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
  * depuis ce module. L'implémentation vit désormais dans `policy.ts` (une seule
  * règle, un seul endroit), mais le point d'entrée historique reste valable.
  */
-export { requireAdmin, requireRole } from './policy.js';
+export { requireAdmin, requireManager, requireManagerOrAdmin, requireRole } from './policy.js';

@@ -1,48 +1,45 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, Upload, Shield, LogOut, DollarSign, LayoutDashboard, Users, Phone, PhoneCall, Gift, BellRing, Settings, Radio, ListChecks, Gauge, MapPinned, Megaphone, MessageSquare, FileText, GraduationCap, Activity } from 'lucide-react';
+import { GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { roleLabel } from '../../lib/permissions';
+import { navigationForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
 import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
 import { chatBadgeLabel } from '../chat/mentions';
 
-const mainNavItems = [
-  { to: '/today', icon: ListChecks, label: 'Ma journée' },
-  { to: '/', icon: LayoutDashboard, label: 'Tableau de bord', end: true },
-  { to: '/pipeline', icon: GitBranch, label: 'Pipeline' },
-  { to: '/contacts', icon: Users, label: 'Prospects' },
-  { to: '/phoning', icon: PhoneCall, label: 'Mon poste' },
-  { to: '/terrain', icon: MapPinned, label: 'Terrain' },
-  // Badge shows how many scheduled callbacks are due, so a follow-up written
-  // on the calling screen is not silently forgotten until the next morning.
-  { to: '/followups', icon: BellRing, label: 'À relancer' },
-  // Le chat est un canal de coordination interne : badge = messages non lus,
-  // alimenté par le même total serveur que l'écran /chat.
-  { to: '/chat', icon: MessageSquare, label: 'Chat' },
-  // Coaching : l'agent consulte ses feedbacks publiés, l'admin les rédige.
-  // Le rôle ne change pas l'entrée de menu, seulement le contenu de la page.
-  { to: '/coaching', icon: GraduationCap, label: 'Coaching' },
-  { to: '/deals', icon: DollarSign, label: 'Deals' },
-  { to: '/calls', icon: Phone, label: 'Appels' },
-  { to: '/referrals', icon: Gift, label: 'Recommandations' },
-];
-
-const adminNavItems = [
-  { to: '/admin/live', icon: Radio, label: 'Poste de commande' },
-  { to: '/admin/pilotage', icon: Gauge, label: 'Pilotage' },
-  // Cockpit d'exploitation : sondes, DB, bus, workers, file, imports, SSE.
-  // Réservé aux admins (route `admin: true` + garde serveur requireAdmin).
-  { to: '/admin/health', icon: Activity, label: 'Santé' },
-  { to: '/admin/campaigns', icon: Megaphone, label: 'Campagnes' },
-  // Bibliothèque d'argumentaires : contenu commercial partagé par tous les
-  // postes d'appel, donc un écran d'administration à part entière.
-  { to: '/admin/scripts', icon: FileText, label: 'Scripts' },
-  { to: '/import', icon: Upload, label: 'Import' },
-  { to: '/users', icon: Shield, label: 'Utilisateurs' },
-];
+/**
+ * Icônes de la matrice de navigation.
+ *
+ * La matrice vit dans `lib/permissions.ts` (pure, testable sans DOM) ; ce
+ * composant ne fait que lui associer une icône. Une clé sans icône retombe sur
+ * un point neutre : ajouter une entrée de nav ne peut pas casser la sidebar.
+ */
+const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  'agent-today': ListChecks,
+  'agent-training': GraduationCap,
+  'agent-coaching': Headphones,
+  'agent-phoning': PhoneCall,
+  'agent-contacts': Users,
+  'agent-messages': MessageSquare,
+  'agent-followups': BellRing,
+  'admin-dashboard': LayoutDashboard,
+  'admin-today': ListChecks,
+  'admin-pilotage': Gauge,
+  'admin-supervision': Radio,
+  'admin-prospects': Users,
+  'admin-import': Upload,
+  'admin-team': Users,
+  'admin-training': GraduationCap,
+  'admin-production': Factory,
+  'admin-catalogue': Tags,
+  'manager-home': UserCog,
+  'admin-prospection': GitBranch,
+  'admin-campaigns': Megaphone,
+  'admin-messages': MessageSquare,
+  'admin-compliance': ShieldCheck,
+};
 
 interface SidebarProps {
   isOpen?: boolean;
@@ -59,7 +56,10 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   const navigate = useNavigate();
   // Le rôle vient du contexte d'authentification (déjà normalisé en
   // admin/agent), plus jamais d'une lecture directe de `crm_user`.
-  const { user, role, isAdmin, logout } = useAuth();
+  const { user, role, logout } = useAuth();
+  // Source unique : la matrice de `lib/permissions.ts`. Un admin ne reçoit
+  // jamais les entrées agent (phoning, suivi) et inversement.
+  const navItems = navigationForRole(user);
 
   const [dueCount, setDueCount] = useState(0);
   const [chatUnread, setChatUnread] = useState(0);
@@ -107,7 +107,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
     if (onClose) onClose();
   };
 
-  const renderLink = (item: { to: string; icon: React.ComponentType<{ className?: string }>; label: string; end?: boolean }) => {
+  const renderLink = (item: NavEntry) => {
+    const Icon = NAV_ICONS[item.key] ?? MessageSquare;
     const rawBadge =
       item.to === '/followups' ? dueCount : item.to === '/chat' ? chatUnread : 0;
     const badge = rawBadge > 0 ? rawBadge : null;
@@ -142,7 +143,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
                 : 'bg-muted/60 text-muted-foreground group-hover:bg-muted group-hover:text-foreground',
             )}
           >
-            <item.icon className="h-4 w-4" />
+            <Icon className="h-4 w-4" />
           </span>
           <span className={cn('truncate', collapsed && 'lg:hidden')}>{item.label}</span>
           {badge !== null && (
@@ -197,11 +198,17 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
 
           {/* Account block, above the navigation like a user-centric shell.
               Clicking it opens the self-service profile page (/settings). */}
-          <div className={cn('flex items-center gap-2 border-b px-3 pb-3', collapsed && 'lg:justify-center lg:px-1')}>
+          <div className={cn('flex items-center gap-2 border-b px-3 pb-3', collapsed && 'lg:justify-center lg:px-0')}>
             <Link
               to="/settings"
               onClick={handleNavClick}
-              className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60"
+              className={cn(
+                'flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60',
+                // Rail replié : le lien ne doit pas rester étiré par `flex-1`,
+                // sinon l'avatar se retrouve collé à gauche au lieu d'être
+                // centré dans la largeur de 4,5 rem.
+                collapsed && 'lg:flex-none lg:justify-center lg:p-0 lg:m-0',
+              )}
               title={collapsed ? 'Mon compte' : undefined}
             >
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/15 text-sm font-semibold text-primary">
@@ -223,26 +230,12 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
                 'mb-2 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70',
                 collapsed && 'lg:hidden',
               )}>
-                Principal
+                {role === 'admin' ? 'Administration' : 'Mon espace'}
               </p>
               <div className="space-y-1">
-                {mainNavItems.map(renderLink)}
+                {navItems.map(renderLink)}
               </div>
             </div>
-
-            {isAdmin && (
-              <div>
-                <p className={cn(
-                  'mb-2 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70',
-                  collapsed && 'lg:hidden',
-                )}>
-                  Administration
-                </p>
-                <div className="space-y-1">
-                  {adminNavItems.map(renderLink)}
-                </div>
-              </div>
-            )}
           </nav>
 
           <div className="border-t p-3">

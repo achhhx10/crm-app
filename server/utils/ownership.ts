@@ -286,13 +286,24 @@ export function agentRolePredicate(column: Parameters<typeof inArray>[0]): SQL {
  */
 export type OwnershipDatabase = PgDatabase<any, any, any>;
 
-/** Cadre d'un mouvement d'ownership, recopié dans `contact_assignments.reason`. */
+/**
+ * Cadre d'un mouvement d'ownership, recopié dans `contact_assignments.reason`.
+ *
+ * Les raisons `queue_*` sont écrites par `services/ownership.ts` et
+ * `services/queue.ts` : elles rendent démontrable qu'un claim ou une
+ * distribution a déplacé le prospect (et non l'inverse).
+ */
 export type AssignmentReason =
   | 'single_update'
   | 'bulk_assign'
   | 'portfolio_reset'
   | 'backfill'
-  | 'merge';
+  | 'merge'
+  | 'campaign_distribution'
+  | 'queue_reassign'
+  | 'queue_claim'
+  | 'queue_claim_transfer'
+  | 'manager_reassign';
 
 export interface ContactOwnershipChange {
   contactId: number;

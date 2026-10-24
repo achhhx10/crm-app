@@ -2,6 +2,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.js';
 import { runMigrations } from './migrations/runner.js';
+import { applyTrainingContent } from '../services/trainingContent.js';
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -33,6 +34,13 @@ export const db = drizzle(pool, { schema });
  *
  * En cas d'échec, le serveur ne démarre pas — comme avant, mais avec un
  * message qui nomme la migration fautive au lieu d'une erreur SQL brute.
+ *
+ * CONTENU DE FORMATION : après les migrations, le catalogue pédagogique
+ * (`server/services/trainingContent.ts`) est appliqué par UPSERT sur les clés
+ * métier. L'opération est idempotente : elle ne duplique aucune ligne et ne
+ * touche jamais à la progression des agents. Elle est versionnée par
+ * `content_version`, ce qui permet de faire évoluer le contenu sans DDL — les
+ * migrations, elles, sont immuables (checksum vérifié par le runner).
  */
 export const dbReady: Promise<void> = (async () => {
   // Une connexion DÉDIÉE pour toute la migration : le pool peut sinon donner
@@ -52,6 +60,12 @@ export const dbReady: Promise<void> = (async () => {
   } finally {
     client.release();
   }
+
+  const content = await applyTrainingContent(db);
+  console.log(
+    `[formation] contenu ${content.contentVersion} appliqué — ${content.modules} modules, ` +
+      `${content.lessons} blocs, ${content.quizzes} quiz, ${content.questions} questions`,
+  );
 })().catch((err) => {
   console.error('FATAL: could not initialize database schema:', err);
   process.exit(1);

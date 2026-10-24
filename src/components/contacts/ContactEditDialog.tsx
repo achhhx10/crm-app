@@ -32,6 +32,7 @@ export interface ContactEditValues {
   email: string;
   activity: string;
   city: string;
+  country: string;
   hasSite: string;
   siteUrl: string;
   siteStatus: string;
@@ -63,6 +64,7 @@ function valuesFromContact(contact: Contact | null): ContactEditValues {
     email: contact?.email || '',
     activity: contact?.activity || '',
     city: contact?.city || '',
+    country: contact?.country || 'CH',
     hasSite: contact?.hasSite || '',
     siteUrl: contact?.siteUrl || '',
     siteStatus: contact?.siteStatus || '',
@@ -249,10 +251,18 @@ export function ContactEditDialog({
             <Input id="contact-activity" value={values.activity} onChange={e => setValues({ ...values, activity: e.target.value })} className="mt-1" />
           </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div>
             <label htmlFor="contact-city" className="text-sm font-medium">Ville</label>
             <Input id="contact-city" value={values.city} onChange={e => setValues({ ...values, city: e.target.value })} className="mt-1" />
+          </div>
+          <div>
+            <label htmlFor="contact-country" className="text-sm font-medium">Pays</label>
+            <Select id="contact-country" value={values.country} onChange={e => setValues({ ...values, country: e.target.value })} className="mt-1">
+              <option value="CH">Suisse</option>
+              <option value="FR">France</option>
+              <option value="DE">Allemagne</option>
+            </Select>
           </div>
           <div>
             <label htmlFor="contact-source" className="text-sm font-medium">Source</label>

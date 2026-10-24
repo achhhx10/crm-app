@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { calls, contacts } from '../db/schema.js';
 import { eq, desc, sql, and, count } from 'drizzle-orm';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
+import { trainingGateMiddleware } from '../middleware/trainingGate.js';
 import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
@@ -169,11 +170,24 @@ const endSessionSchema = z.object({
     .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
     .optional()
     .nullable(),
+  // V2 E2.4 — la DÉCISION de prochaine action. Elle est OBLIGATOIRE pour le
+  // poste d'appel : c'est ce qui rend impossible de terminer un appel sans
+  // suite. « Pas de relance » reste possible, mais elle se déclare ET se
+  // justifie (`nextStepReason`).
+  nextStepMode: z.enum(['date', 'later', 'none']).optional().nullable(),
+  nextStepReason: z.string().max(500).optional().nullable(),
 });
 
 router.post(
   '/sessions/start',
   authMiddleware,
+  // GATE DE FORMATION : sans certification N1, aucune session d'appel n'est
+  // ouverte. Le contrôle est posé AVANT la validation et AVANT `startSession`,
+  // donc un refus ne crée aucune ligne `call_sessions`, ne touche aucun
+  // ownership et ne consomme aucun quota. La réponse est un 403 structuré
+  // (`training_required`) : le cockpit affiche « Formation requise » et propose
+  // de reprendre le parcours, au lieu d'une erreur serveur.
+  trainingGateMiddleware(),
   validate(startSessionSchema),
   handleSession(async (req, res) => {
     const body = req.body as z.infer<typeof startSessionSchema>;
@@ -212,12 +226,24 @@ router.post(
     const id = parseId(req.params.id);
     if (id === null) throw new CallError(404, 'session_not_found', 'Session introuvable');
     const body = req.body as z.infer<typeof endSessionSchema>;
+    // V2 E2.4 — aucun appel ne se termine SANS décision de prochaine action.
+    // Le refus est explicite et la session reste active : l'agent peut
+    // corriger son compte rendu sans perdre la conversation.
+    if (!body.nextStepMode) {
+      throw new CallError(
+        400,
+        'next_step_mode_required',
+        'Choisissez une prochaine action : relancer à une date, relancer plus tard, ou pas de relance justifiée.',
+      );
+    }
     const result = await endSession(sessionActor(req), id, {
       disposition: body.disposition,
       objection: body.objection ?? null,
       notes: body.notes ?? null,
       nextStep: body.nextStep ?? null,
       nextStepAt: parseNextStepAt(body.nextStepAt),
+      nextStepMode: body.nextStepMode,
+      nextStepReason: body.nextStepReason ?? null,
       admin: isAdmin(req),
     });
     res.json(result);
@@ -544,7 +570,20 @@ function denyWrite(res: Response, reason: ContactWriteBlock): void {
   res.status(refusal.status).json({ error: refusal.message });
 }
 
-router.post('/', authMiddleware, validate(callSchema), async (req: AuthRequest, res: Response) => {
+/**
+ * ENREGISTREMENT D'UN APPEL — GATÉ COMME LE DÉMARRAGE.
+ *
+ * Un appel est une preuve d'activité commerciale : il ne s'enregistre pas
+ * depuis un compte qui n'a plus le droit d'appeler. Le contrôle est posé
+ * AVANT la validation et AVANT l'insertion : un refus ne crée AUCUNE ligne
+ * `calls`, ne déplace aucun ownership et ne consomme aucun quota.
+ *
+ * Le mobile hors ligne rejoue ce POST : si le compte a été révoqué entre le
+ * stockage local et le rejeu, le refus est un 403 `training_required` que la
+ * file locale peut remonter — l'appel est refusé avec sa raison, pas perdu
+ * en silence.
+ */
+router.post('/', authMiddleware, trainingGateMiddleware(), validate(callSchema), async (req: AuthRequest, res: Response) => {
   try {
     const { contactId, duration, result, objection, notes, nextStep, nextStepAt } = req.body;
 

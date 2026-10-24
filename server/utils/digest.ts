@@ -92,7 +92,7 @@ export async function buildDigestHtml(): Promise<{ html: string; data: DigestDat
   const html = `<!doctype html><html lang="fr"><body style="font-family:system-ui,sans-serif;color:#0f172a;background:#f8fafc;padding:24px">
   <div style="max-width:560px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
     <div style="padding:16px 20px;border-bottom:1px solid #e2e8f0"><strong style="font-size:16px">Compte rendu commercial — ${esc(data.day)}</strong></div>
-    <table style="width:100%;border-collapse:collapse">${stat('Appels aujourd\'hui', data.callsToday)}${stat('RDV obtenus', data.rdvToday)}${stat('Nouveaux prospects', data.newContacts)}${stat('Contrats signés', data.dealsSigned)}${stat('CA signé', `${data.revenue} CHF`)}${stat('Alertes ouvertes', data.openAlerts)}${stat('Demandes en attente', data.openRequests)}${stat('Commerciaux', data.activeReps)}</table>
+    <table style="width:100%;border-collapse:collapse">${stat('Appels aujourd\'hui', data.callsToday)}${stat('RDV obtenus', data.rdvToday)}${stat('Nouveaux prospects', data.newContacts)}${stat('Contrats signés', data.dealsSigned)}${stat('CA signé', `${data.revenue} EUR`)}${stat('Alertes ouvertes', data.openAlerts)}${stat('Demandes en attente', data.openRequests)}${stat('Commerciaux', data.activeReps)}</table>
     <div style="padding:12px 20px;border-top:1px solid #e2e8f0"><strong style="font-size:14px">Dernières actions</strong><ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:#334155">${events || '<li>Aucune action enregistrée.</li>'}</ul></div>
   </div></body></html>`;
   return { html, data };

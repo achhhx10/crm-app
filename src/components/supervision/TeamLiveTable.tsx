@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { CalendarClock, ListChecks, PhoneCall, Users } from 'lucide-react';
 import type { TeamLiveMember } from '../../lib/api';
 import { cn } from '../../lib/utils';
@@ -115,11 +116,18 @@ function conversionLabel(rate: number): string {
 export interface TeamLiveTableProps {
   members: TeamLiveMember[];
   emptyMessage?: string;
+  /**
+   * Action de ligne (ex. « Voir en lecture seule »). Le tableau reste
+   * présentationnel : il ne décide jamais de la destination ni des droits,
+   * il rend simplement ce que la page lui confie.
+   */
+  renderAction?: (member: TeamLiveMember) => ReactNode;
 }
 
 export function TeamLiveTable({
   members,
   emptyMessage = "Aucun commercial avec le rôle « agent ». Créez-les dans Utilisateurs.",
+  renderAction,
 }: TeamLiveTableProps) {
   return (
     <>
@@ -169,9 +177,14 @@ export function TeamLiveTable({
               </div>
               <div>
                 <dt className="text-muted-foreground">CA mois</dt>
-                <dd className="font-medium tabular-nums">{member.revenue.toLocaleString('fr-CH')} CHF</dd>
+                <dd className="font-medium tabular-nums">{member.revenue.toLocaleString('fr-CH')} EUR</dd>
               </div>
             </dl>
+            {renderAction && (
+              <div className="mt-3 flex justify-end border-t border-border pt-2">
+                {renderAction(member)}
+              </div>
+            )}
           </article>
         ))}
         {members.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">{emptyMessage}</p>}
@@ -193,6 +206,7 @@ export function TeamLiveTable({
               <th className="px-3 py-2 text-right font-medium">Devis</th>
               <th className="px-3 py-2 text-right font-medium">Signés (mois)</th>
               <th className="px-6 py-2 text-right font-medium">CA mois</th>
+              {renderAction && <th className="px-6 py-2 text-right font-medium">Vue agent</th>}
             </tr>
           </thead>
           <tbody className="divide-y">
@@ -229,13 +243,16 @@ export function TeamLiveTable({
                 <td className="px-3 py-2.5 text-right tabular-nums">{member.dealsOpen}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{member.dealsSigned}</td>
                 <td className="px-6 py-2.5 text-right tabular-nums">
-                  {member.revenue.toLocaleString('fr-CH')} CHF
+                  {member.revenue.toLocaleString('fr-CH')} EUR
                 </td>
+                {renderAction && (
+                  <td className="px-6 py-2.5 text-right">{renderAction(member)}</td>
+                )}
               </tr>
             ))}
             {members.length === 0 && (
               <tr>
-                <td colSpan={11} className="px-6 py-6 text-center text-muted-foreground">
+                <td colSpan={renderAction ? 12 : 11} className="px-6 py-6 text-center text-muted-foreground">
                   {emptyMessage}
                 </td>
               </tr>

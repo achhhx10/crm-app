@@ -153,6 +153,11 @@ function isAdmin(actor: CoachingActor): boolean {
   return actor.role === 'admin';
 }
 
+/** Admin ou manager : le routeur manager vérifie ensuite le périmètre agent. */
+function canManageReviews(actor: CoachingActor): boolean {
+  return isAdmin(actor) || actor.role === 'manager';
+}
+
 /* ------------------------------------------------------------------ *
  * Période
  * ------------------------------------------------------------------ */
@@ -448,7 +453,7 @@ export async function listReviews(params: {
 
 /** Une revue. Admin : n'importe laquelle. Agent : la sienne, publiée seulement. */
 export async function getReview(actor: CoachingActor, id: number): Promise<CoachingReview> {
-  const admin = isAdmin(actor);
+  const admin = canManageReviews(actor);
 
   const result = await db.execute(sql`
     SELECT ${REVIEW_SELECT}
@@ -529,7 +534,7 @@ export async function upsertReview(
   actor: CoachingActor,
   input: ReviewInput,
 ): Promise<CoachingReview> {
-  if (!isAdmin(actor)) throw new CoachingError(403, 'Accès interdit', 'forbidden');
+  if (!canManageReviews(actor)) throw new CoachingError(403, 'Accès interdit', 'forbidden');
 
   const call = await findCall(input.callId);
   if (!call) throw new CoachingError(404, 'Appel introuvable', 'call_not_found');
@@ -594,7 +599,7 @@ export async function updateReview(
   id: number,
   input: ReviewUpdateInput,
 ): Promise<CoachingReview> {
-  if (!isAdmin(actor)) throw new CoachingError(403, 'Accès interdit', 'forbidden');
+  if (!canManageReviews(actor)) throw new CoachingError(403, 'Accès interdit', 'forbidden');
 
   const existing = (await db
     .select()

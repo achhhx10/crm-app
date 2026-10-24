@@ -10,14 +10,31 @@ const pageTitles: Record<string, string> = {
   '/pipeline': 'Pipeline de vente',
   '/contacts': 'Prospects',
   '/phoning': 'Mon poste',
+  '/today': 'Ma journée',
   '/contacts/:id': 'Fiche prospect',
-  '/followups': 'À relancer',
+  '/followups': 'Relances & suivi',
   '/deals': 'Deals',
   '/calls': 'Appels',
   '/referrals': 'Recommandations',
   '/chat': 'Chat interne',
+  // V2 lot 2 : « Formation » est l'ACADÉMIE (`/training`). Les revues
+  // d'appels gardent leur propre libellé — elles restent accessibles, mais
+  // elles ne sont plus le point d'entrée de la formation.
+  '/training': 'Formation',
+  '/coaching': 'Revues d’appels',
   '/import': 'Import de prospects',
-  '/users': 'Gestion des utilisateurs',
+  // V2 lot 2 : « Équipe » (comptes) et « Formation » (console N1 de
+  // l'encadrant) sont deux écrans distincts — l'en-tête doit le dire aussi.
+  '/users': 'Équipe',
+  '/admin/formation': 'Formation',
+  '/admin/production': 'Production & commissions',
+  '/admin/catalogue': 'Catalogue',
+  '/manager': 'Mon équipe',
+  '/admin/live': 'Supervision',
+  '/admin/pilotage': 'Pilotage',
+  '/admin/conformite': 'Conformité',
+  '/admin/campaigns': 'Campagnes & scripts',
+  '/admin/scripts': 'Scripts',
   '/settings': 'Paramètres',
 };
 
@@ -30,7 +47,25 @@ interface HeaderProps {
 
 // Pages whose content renders its own visible <h1> (title + counts + actions);
 // for these the sticky bar shows controls only, so the page keeps a single h1.
-const OWN_HEADER_ROUTES = new Set(['/contacts', '/followups', '/settings']);
+// `/training` (l'académie) et `/admin/formation` (la console de l'encadrant)
+// en font partie : elles affichent leur propre titre.
+const OWN_HEADER_ROUTES = new Set([
+  '/contacts',
+  '/today',
+  '/followups',
+  '/settings',
+  '/training',
+  '/coaching',
+  '/admin/formation',
+  '/admin/production',
+  '/admin/catalogue',
+  '/manager',
+  '/admin/live',
+  '/admin/pilotage',
+  '/admin/conformite',
+  '/admin/campaigns',
+  '/admin/scripts',
+]);
 
 export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: HeaderProps) {
   const location = useLocation();
@@ -42,7 +77,11 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
   });
 
   const hasOwnH1 = OWN_HEADER_ROUTES.has(location.pathname) || location.pathname.startsWith('/contacts/');
-  const title = hasOwnH1 ? '' : (pageTitles[location.pathname] || 'CRM');
+  const title = hasOwnH1
+    ? ''
+    : location.pathname.startsWith('/admin/agents/')
+      ? 'Vue agent — lecture seule'
+      : (pageTitles[location.pathname] || 'CRM');
 
   return (
     <header

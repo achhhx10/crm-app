@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Check, Megaphone, X } from 'lucide-react';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { api, type BriefReceipts, type BriefRow } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -48,6 +49,12 @@ export interface BriefBannerViewProps {
  */
 export function BriefBannerView({ brief, onAck, onDismiss, acking = false }: BriefBannerViewProps) {
   if (!brief) return null;
+  // Résumé de la bannière : la consigne structurée si elle existe, sinon
+  // l'objectif effectif. On ne rend JAMAIS `brief.body` : pour un brief
+  // structuré, ce corps dupliquerait les rubriques de la carte.
+  const summary = brief.sections?.action ?? brief.sections?.objective ?? null;
+  const priority = brief.priority ?? 'normal';
+  const priorityLabel = priority === 'urgent' ? 'Urgent' : priority === 'important' ? 'Important' : null;
   return (
     <section
       data-testid="brief-banner"
@@ -58,10 +65,15 @@ export function BriefBannerView({ brief, onAck, onDismiss, acking = false }: Bri
       <div className="flex flex-wrap items-start gap-3 px-4 py-3 sm:px-6">
         <Megaphone className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-foreground">{brief.title}</p>
-          {brief.body && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm font-semibold text-foreground">{brief.title}</p>
+            {priorityLabel && (
+              <Badge variant={priority === 'urgent' ? 'destructive' : 'default'}>{priorityLabel}</Badge>
+            )}
+          </div>
+          {summary && (
             <p className="mt-0.5 whitespace-pre-wrap text-sm text-muted-foreground line-clamp-2">
-              {brief.body}
+              {summary}
             </p>
           )}
           <p className="mt-1 text-xs text-muted-foreground">

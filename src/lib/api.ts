@@ -73,13 +73,127 @@ export interface AlertRow {
 export class ApiError extends Error {
   readonly status: number;
   readonly payload: Record<string, unknown> | null;
+  /** Secondes avant de réessayer (en-tête `Retry-After`), ou null. */
+  readonly retryAfter: number | null;
 
-  constructor(status: number, message: string, payload: Record<string, unknown> | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    payload: Record<string, unknown> | null = null,
+    retryAfter: number | null = null,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
+    this.retryAfter = retryAfter;
   }
+}
+
+/**
+ * `Retry-After` peut être un nombre de secondes ou une date HTTP. On normalise
+ * en secondes ; une valeur illisible ne doit pas masquer l'erreur d'origine.
+ */
+function parseRetryAfter(raw: string | null): number | null {
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds);
+  const date = Date.parse(raw);
+  if (Number.isNaN(date)) return null;
+  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+}
+
+/* ------------------------------------------------------------------ *
+ * Refus « formation requise » — le garde-fou du phoning
+ * ------------------------------------------------------------------ */
+
+/**
+ * Une étape de parcours à faire, telle que le serveur la décrit.
+ *
+ * Le `code` est une CHAINE et non une union stricte : le refus du garde-fou
+ * et l'API de formation n'ont pas besoin de partager le même vocabulaire, et
+ * l'écran doit pouvoir afficher une étape qu'il ne connaît pas encore plutôt
+ * que de la masquer.
+ */
+export interface TrainingRequirement {
+  code: string;
+  label: string;
+}
+
+/**
+ * Le serveur refuse-t-il l'appel parce que la certification N1 manque ?
+ *
+ * Le garde-fou du phoning répond `403` avec un corps
+ * `{ error: 'training_required', missing: … }`. C'est une information MÉTIER,
+ * pas une panne : l'interface doit afficher un état lisible (« formation
+ * requise »), jamais une erreur rouge qui fait croire à un bug.
+ *
+ * La détection est volontairement tolérante : elle reconnaît le refus par son
+ * `error` OU par son `code`, pour rester juste si le vocabulaire du serveur
+ * change d'une version à l'autre.
+ */
+export function isTrainingRequiredError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  if (error.status !== 403) return false;
+  const payload = error.payload;
+  if (!payload) return false;
+  return payload.error === 'training_required' || payload.code === 'training_required';
+}
+
+/**
+ * Ce qui manque, lisible par l'interface.
+ *
+ * Le serveur peut décrire l'écart de plusieurs façons : une liste d'étapes
+ * (`{ code, label }`), un objet groupé par nature
+ * (`{ modules: [...], quizzes: [...], roleplays: 2 }`), ou les deux. On les
+ * ramène toutes à une liste de `{ code, label }` : l'écran affiche alors une
+ * liste, quel que soit le format reçu. Un format inconnu ne fait pas échouer
+ * l'appel : la liste simplement reste vide, et l'agent est renvoyé vers
+ * l'académie.
+ */
+export function trainingRequiredMissing(error: unknown): TrainingRequirement[] {
+  if (!isTrainingRequiredError(error)) return [];
+  const payload = (error as ApiError).payload ?? {};
+  // Le garde-fou peut livrer une liste d'étapes explicite (`details`) : elle
+  // est plus parlante que la forme groupée, on la préfère.
+  const detailed = normalizeTrainingRequirements(payload.details);
+  if (detailed.length > 0) return detailed;
+  return normalizeTrainingRequirements(payload.missing);
+}
+
+/** Ramène une description d'écart quelconque à une liste d'étapes lisibles. */
+function normalizeTrainingRequirements(raw: unknown, groupCode?: string): TrainingRequirement[] {
+  if (Array.isArray(raw)) {
+    return raw.flatMap((item) => normalizeTrainingRequirements(item, groupCode));
+  }
+  if (typeof raw === 'string') {
+    return raw.trim() ? [{ code: groupCode ?? 'training_required', label: raw.trim() }] : [];
+  }
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    // Forme « une étape » : `{ code, label }`.
+    if (typeof record.label === 'string') {
+      return [
+        {
+          code: typeof record.code === 'string' ? record.code : (groupCode ?? 'training_required'),
+          label: record.label,
+        },
+      ];
+    }
+    // Forme « groupée » : `{ modules: [...], quizzes: [...], roleplays: 2 }`.
+    const out: TrainingRequirement[] = [];
+    for (const [key, value] of Object.entries(record)) {
+      if (Array.isArray(value)) {
+        out.push(...normalizeTrainingRequirements(value, key));
+      } else if (typeof value === 'string' && value.trim()) {
+        out.push({ code: key, label: value.trim() });
+      } else if (typeof value === 'number') {
+        out.push({ code: key, label: `${value}` });
+      }
+    }
+    return out;
+  }
+  return [];
 }
 
 /** Événement d'activité temps réel (journal + flux SSE), forme alignée sur server/utils/events.ts. */
@@ -151,6 +265,148 @@ export interface TeamLiveMember {
   currentQueue: TeamLiveCurrentQueue | null;
 }
 
+/** Contact minimal exposé dans la vue agent en lecture seule. */
+export interface AdminAgentContactSummary {
+  id: number;
+  businessName: string;
+  city: string | null;
+  phone: string | null;
+  email: string | null;
+}
+
+/** Ligne de file/claim de la vue agent en lecture seule. */
+export interface AdminAgentQueueRow {
+  claimId?: number;
+  queueItemId: number;
+  status: string;
+  claimedAt?: string | null;
+  expiresAt?: string | null;
+  attempts?: number;
+  dueAt?: string | null;
+  campaign: { id: number; name: string };
+  contact: AdminAgentContactSummary;
+}
+
+/** Appel récent de la vue agent en lecture seule. */
+export interface AdminAgentRecentCall {
+  id: number;
+  date: string | null;
+  result: string;
+  duration: number | null;
+  direction: string;
+  attemptNo: number;
+  nextStep: string | null;
+  nextStepAt: string | null;
+  contactId: number | null;
+  contactName: string | null;
+  campaignId: number | null;
+  campaignName: string | null;
+}
+
+/**
+ * État N1 d'un agent tel que la console de formation le calcule.
+ *
+ * C'est la VRAIE formation (parcours N1 : modules, quiz, jeux de rôle,
+ * certification), pas la synthèse des revues d'appels. Les deux cohabitent
+ * dans la vue agent : l'une dit ce que le rep a APPRIS, l'autre ce que la
+ * formation lui a fait VALIDER.
+ */
+export interface AdminAgentN1Status {
+  /** Accès au phoning accordé (certification active, non révoquée). */
+  certified: boolean;
+  /** Le parcours seul suffit (règles réunies). */
+  eligible: boolean;
+  level: string;
+  contentVersion: string;
+  /** Dernière certification N1, toutes sources confondues. */
+  certification: TrainingCertification | null;
+  modules: {
+    total: number;
+    completed: number;
+    quizzesPassed: number;
+    quizzesTotal: number;
+  };
+  roleplays: {
+    published: number;
+    required: number;
+  };
+  /** Ce qui manque exactement, dans l'ordre d'action. Vide si certifié. */
+  missing: TrainingMissingItem[];
+  /** Phrase unique : la raison du blocage. `null` si certifié. */
+  blockReason: string | null;
+}
+
+/**
+ * Réponse de `GET /admin/agents/:id/workspace`.
+ *
+ * `readOnly: true` est un invariant du contrat, pas un simple libellé : le
+ * serveur ne propose AUCUNE commande de mutation sur cette ressource.
+ */
+export interface AdminAgentWorkspace {
+  readOnly: true;
+  generatedAt: string;
+  agent: {
+    id: number;
+    name: string;
+    email: string;
+    role: CanonicalRole;
+    teamId: number | null;
+    teamName: string | null;
+    disabled: boolean;
+    disabledAt: string | null;
+    createdAt: string | null;
+    presence: {
+      status: string;
+      note: string | null;
+      since: string | null;
+      updatedAt: string | null;
+    };
+  };
+  kpis: {
+    today: PersonalKpis;
+    week: PersonalKpis;
+    month: PersonalKpis;
+  };
+  currentCall: {
+    id: number;
+    state: string;
+    contactId: number;
+    contactName: string | null;
+    campaignId: number | null;
+    campaignName: string | null;
+    startedAt: string | null;
+    connectedAt: string | null;
+  } | null;
+  queue: {
+    activeClaims: AdminAgentQueueRow[];
+    assignedItems: AdminAgentQueueRow[];
+    counts: { activeClaims: number; assignedItems: number };
+  };
+  recentCalls: AdminAgentRecentCall[];
+  /**
+   * Revue d'appels publiée (coaching). Historique de la supervision E0.3 :
+   * on ne l'attrape pas, on ne l'invente pas.
+   */
+  training: {
+    source: 'coaching';
+    available: boolean;
+    totalReviews: number;
+    publishedReviews: number;
+    averageScore: number | null;
+    latestScore: number | null;
+    latestPublishedAt: string | null;
+    latestStrengths: string | null;
+    latestImprovements: string | null;
+  };
+  /**
+   * VRAIE formation N1 : c'est elle qui autorise (ou non) le phoning.
+   *
+   * Elle est lue par le MÊME service que le gate (`getTrainingStatus`), donc
+   * la vue admin ne peut pas diverger de ce que l'agent vit réellement.
+   */
+  n1: AdminAgentN1Status;
+}
+
 /**
  * Compte commercial renvoyé par `GET /auth/users`.
  *
@@ -165,8 +421,17 @@ export interface TeamUser {
   role: CanonicalRole;
   /** Équipe principale (`users.team_id`), null si non affecté. */
   teamId?: number | null;
+  /** Département (P10). */
+  departmentId?: number | null;
+  /** Pays du compte (P01). */
+  country?: string | null;
   /** ISO string, ou null si le compte est actif. */
   disabledAt: string | null;
+  /**
+   * Droit de conclure un deal. Flag administratif ; la capacité `close_deal`
+   * de la certification reste une condition séparée.
+   */
+  canClose?: boolean;
   /**
    * Nombre de prospects ACTIFS détenus. Sert à annoncer un refus de suppression
    * AVANT le clic : le serveur refuse un compte qui détient encore des
@@ -204,6 +469,14 @@ export interface TeamMember {
 }
 
 /** Équipe renvoyée par `GET /auth/teams` (admin uniquement). */
+/** Département (P10), distinct des équipes. */
+export interface Department {
+  id: number;
+  name: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Team {
   id: number;
   name: string;
@@ -216,11 +489,46 @@ export interface Team {
  * Briefs 2.0 — ciblage, bannière, accusés de lecture
  * ------------------------------------------------------------------ */
 
+/** Priorité d'un brief — même vocabulaire que le serveur. */
+export type BriefPriority = 'normal' | 'important' | 'urgent';
+
+/** Rubriques effectives d'un brief (replis déjà appliqués par le serveur). */
+export interface BriefSectionValues {
+  objective: string;
+  action: string | null;
+  timing: string | null;
+  audience: string;
+  expected: string;
+  /** Note complémentaire résiduelle — affichée à part, jamais comme un corps. */
+  note: string | null;
+}
+
+/**
+ * Entrée de publication : toutes les rubriques sont optionnelles et peuvent
+ * être NULL (une rubrique vide n'est pas une erreur tant qu'une autre est
+ * renseignée). L'effectif (`BriefSectionValues`) n'a que des replis appliqués.
+ */
+export interface BriefSectionsInput {
+  objective?: string | null;
+  action?: string | null;
+  timing?: string | null;
+  audience?: string | null;
+  expected?: string | null;
+  note?: string | null;
+}
+
 /** Ligne renvoyée par `GET /briefs` (forme historique + Briefs 2.0). */
 export interface BriefRow {
   id: number;
   title: string;
+  /** Corps lisible — conservé pour compatibilité, jamais rendu sous les rubriques. */
   body: string | null;
+  /** Rubriques effectives : renseignées même pour un brief historique. */
+  sections?: BriefSectionValues | null;
+  priority?: BriefPriority;
+  expiresAt?: string | null;
+  /** Vrai si expiré : visible dans l'historique, hors « à lire ». */
+  expired?: boolean;
   /** Destinataires publiés (null/absent = brief historique « toute l'équipe »). */
   targetUserIds?: number[] | null;
   createdAt: string;
@@ -229,7 +537,10 @@ export interface BriefRow {
   targetCount: number;
   /** L'utilisateur courant a-t-il acquitté ce brief ? */
   acked: boolean;
-  /** Nombre d'acquittements enregistrés (résumé admin). */
+  /**
+   * Admin : nombre total d'acquittements.
+   * Agent : 0/1 pour son propre acquittement (jamais le compteur d'équipe).
+   */
   ackedBy: number;
 }
 
@@ -243,7 +554,15 @@ export interface BriefReceiptTarget {
 
 /** Réponse de `GET /briefs/:id/receipts` (admin uniquement). */
 export interface BriefReceipts {
-  brief: { id: number; title: string; targetCount: number };
+  brief: {
+    id: number;
+    title: string;
+    targetCount: number;
+    sections: BriefSectionValues;
+    priority: BriefPriority;
+    expiresAt: string | null;
+    expired: boolean;
+  };
   targets: BriefReceiptTarget[];
   acked: number;
   pending: number;
@@ -252,7 +571,13 @@ export interface BriefReceipts {
 /** Corps de `POST /briefs` — `teamIds` cible les membres actifs des équipes. */
 export interface PublishBriefInput {
   title: string;
+  /** Texte libre historique, utilisé seulement si `sections` est absent. */
   body?: string | null;
+  /** Rubriques structurées : au moins une des cinq doit être remplie. */
+  sections?: BriefSectionsInput | null;
+  priority?: BriefPriority;
+  /** ISO 8601 ; null = pas d'expiration. */
+  expiresAt?: string | null;
   userIds?: number[] | null;
   teamIds?: number[] | null;
 }
@@ -360,6 +685,10 @@ export interface SessionUser {
   role?: CanonicalRole;
   /** Équipe principale, null si non affecté. */
   teamId?: number | null;
+  /** Département (manager/agent, P10). */
+  departmentId?: number | null;
+  /** Pays du compte (P01). */
+  country?: string | null;
 }
 
 /** Utilisateur renvoyé par `/auth/login`, `/auth/me` et `/auth/users`. */
@@ -369,6 +698,8 @@ export interface AuthUser extends SessionUser {
   email: string;
   role: CanonicalRole;
   teamId: number | null;
+  departmentId?: number | null;
+  country?: string | null;
 }
 
 /** Réponse de `POST /auth/login`. */
@@ -761,6 +1092,14 @@ interface RequestConfig {
    * s'en sert pour distinguer « aucun lead à prendre » d'une réponse métier.
    */
   allowEmpty?: boolean;
+  /**
+   * Observe les en-têtes AVANT de convertir un 204 en `null`.
+   *
+   * `/queue/next` transporte son motif dans `X-Queue-Reason` (un 204 n'a pas
+   * de corps). Sans ce hook, `request()` jetait les en-têtes et le poste
+   * d'appel ne pouvait pas distinguer quota, distribution manuelle et file vide.
+   */
+  onResponseHeaders?: (headers: Headers) => void;
 }
 
 async function request<T>(path: string, options: RequestInit, config: RequestConfig & { allowEmpty: true }): Promise<T | null>;
@@ -786,6 +1125,10 @@ async function request<T>(
     headers,
   });
 
+  // Les en-têtes doivent être lus AVANT la branche 204 ci-dessous : c'est le
+  // seul endroit où le motif de la file (`X-Queue-Reason`) est encore visible.
+  config.onResponseHeaders?.(res.headers);
+
   if (res.status === 401 && config.redirectOn401 !== false) {
     handleUnauthorized();
     throw new ApiError(401, 'Session expirée, veuillez vous reconnecter.');
@@ -805,6 +1148,7 @@ async function request<T>(
       res.status,
       (data as any).error || (res.status === 403 ? 'Accès refusé' : 'Erreur serveur'),
       data && typeof data === 'object' ? (data as Record<string, unknown>) : null,
+      parseRetryAfter(res.headers.get('Retry-After')),
     );
   }
   return data as T;
@@ -895,6 +1239,113 @@ export interface PortfolioResetPreview {
 /* ------------------------------------------------------------------ *
  * File de travail (P1.1) — campagnes, items, quotas, claims
  * ------------------------------------------------------------------ */
+
+/**
+ * Contrat de métriques prospects (GET /api/metrics/contacts).
+ *
+ * Miroir exact de `server/services/metrics.ts`. Les écrans ne doivent JAMAIS
+ * recalculer un total à partir de cartes plafonnées : ils lisent `totals`.
+ */
+export interface ContactMetrics {
+  generatedAt: string;
+  scope: { kind: 'admin' | 'agent'; userId: number | null };
+  definitions: Record<string, string>;
+  totals: {
+    all: number;
+    active: number;
+    portfolio: number;
+    pipeline: number;
+    terminal: number;
+    hiddenTerminal: number;
+    dnc: number;
+    missingPhone: number;
+    archived: number;
+    merged: number;
+  };
+  byStage: Record<string, { all: number; active: number; portfolio: number; pipeline: number }>;
+  exclusions: {
+    open: { terminal: number; dnc: number; missingPhone: number };
+    archived: number;
+    merged: number;
+    activeMinusPipeline: number;
+    total: number;
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Espace prospect (Lot 3) — préférences de vue, vues enregistrées, dossier
+ * ------------------------------------------------------------------ */
+
+/**
+ * Vue enregistrée côté serveur pour l'utilisateur connecté.
+ *
+ * `filters` reprend les query params de `GET /api/contacts` (`stage`, `city`,
+ * `dueToday`, `called`…). Aucune vue n'est partagée entre deux comptes.
+ */
+export interface ContactSavedView {
+  id: number;
+  userId: number;
+  name: string;
+  filters: Record<string, string>;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Appel récent renvoyé par le dossier prospect. */
+export interface ContactDossierCall {
+  id: number;
+  date: string | number | null;
+  result: string | null;
+  duration: number | null;
+  notes: string | null;
+  nextStep: string | null;
+  nextStepAt: string | number | null;
+  userName: string | null;
+}
+
+/** Note interne partagée du dossier. */
+export interface ContactDossierNote {
+  id: number;
+  body: string;
+  tags: string[] | null;
+  createdAt: string | number | null;
+  authorName: string | null;
+}
+
+/** Revue de coaching publiée sur un appel de ce prospect. */
+export interface ContactDossierReview {
+  id: number;
+  callId: number;
+  score: number;
+  strengths: string | null;
+  improvements: string | null;
+  tags: string[] | null;
+  publishedAt: string | number | null;
+  createdAt: string | number | null;
+}
+
+/**
+ * Charge utile unique du panneau latéral « Vue prospect ».
+ *
+ * Le serveur applique la politique de champs P1.5 : pour un agent, `contact`
+ * ne contient que la liste blanche (pas de site, source, contactName…), et les
+ * appels/revues sont ceux de l'agent. L'admin reçoit la fiche complète.
+ */
+export interface ContactDossier {
+  contact: import('../types').Contact;
+  hidden: boolean;
+  hiddenAt: string | number | null;
+  campaign: { id: number; name: string; status: string } | null;
+  calls: ContactDossierCall[];
+  notes: ContactDossierNote[];
+  /** Briefs récents adressés au lecteur (ou tous pour un admin). */
+  briefs: Array<{ id: number; title: string; body: string | null; createdAt: string | number | null }>;
+  coaching: {
+    reviews: ContactDossierReview[];
+    objections: Array<{ objection: string; occurrences: number }>;
+  };
+}
 
 export type CampaignStatus = 'draft' | 'active' | 'paused' | 'closed';
 export type QueueItemStatus = 'pending' | 'claimed' | 'in_progress' | 'done' | 'skipped';
@@ -1037,10 +1488,39 @@ export interface AgentCallContact {
 
 /** 200 de `GET /api/queue/next` (claim atomique). */
 export interface QueueNextResult {
+  /**
+   * ADDITIF — origine de la fiche :
+   *   • `queue` : item de campagne réel (claim en base) ;
+   *   • `portfolio` : prospect assigné à l'agent mais absent de toute
+   *     campagne exploitable. `item.id`, `campaign.id` et `claim.id` valent 0.
+   */
+  source?: 'queue' | 'portfolio';
   item: QueueItem;
   contact: AgentCallContact;
   campaign: QueueCampaignBase;
   claim: QueueClaim;
+}
+
+/**
+ * Motifs d'un 204 de `GET /api/queue/next`, lus dans `X-Queue-Reason`.
+ *
+ * `disabled` est en pratique renvoyé en 403 par la route, mais on le garde ici
+ * pour que l'UI n'affiche jamais un motif brut inconnu si le contrat évolue.
+ */
+export type QueueReason =
+  | 'no_items'
+  | 'manual'
+  | 'quota_concurrent'
+  | 'quota_daily_calls'
+  | 'quota_daily_rdv'
+  | 'disabled'
+  /** Course perdue entre deux agents : la fiche vient d'être prise. */
+  | 'not_available';
+
+export interface QueueNextOutcome {
+  /** `null` = 204, aucun lead disponible pour ce périmètre. */
+  result: QueueNextResult | null;
+  reason: QueueReason | null;
 }
 
 /** Ligne de `GET /api/queue/mine` : travail déjà réservé par l'agent. */
@@ -1049,6 +1529,88 @@ export interface AgentClaim {
   item: QueueItem;
   contact: AgentCallContact;
   campaign: QueueCampaignBase;
+}
+
+/* ------------------------------------------------------------------ *
+ * Aperçu de la file en lecture seule (gate de formation)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Ce qui manque, décomposé selon les trois conditions de la N1.
+ *
+ * Le corps du 403 `training_required` voyage déjà dans `ApiError.payload` :
+ * ces types décrivent ce que le poste d'appel doit AFFICHER, pas ce qu'il
+ * invente.
+ */
+export interface TrainingGateMissing {
+  /** Clés des modules requis non terminés. */
+  modules: string[];
+  /** Clés des modules dont le quiz n'est pas réussi. */
+  quizzes: string[];
+  /** Nombre de jeux de rôle publiés encore manquants. */
+  roleplays: number;
+}
+
+/** Un motif de blocage, code par code. */
+export interface TrainingGateDetail {
+  code: string;
+  label: string;
+  moduleKey?: string;
+  count?: number;
+}
+
+/** Corps du 403 `training_required`. */
+export interface TrainingGatePayload {
+  error: string;
+  level: string;
+  missing: TrainingGateMissing;
+  resumeUrl: string;
+  blockReason?: string | null;
+  details?: TrainingGateDetail[];
+}
+
+/** Une fiche de l'aperçu — SANS claim, SANS réservation. */
+export interface QueuePreviewLead {
+  item: {
+    id: number;
+    campaignId: number;
+    contactId: number;
+    attempts: number;
+    lastOutcome: string | null;
+  };
+  contact: {
+    id: number;
+    businessName: string | null;
+    city: string | null;
+    phone: string | null;
+    activity: string | null;
+  };
+  campaign: { id: number; name: string };
+}
+
+/**
+ * Réponse de `GET /api/queue/preview`.
+ *
+ * L'aperçu ne réserve RIEN : il montre ce qui attend l'agent (file ET
+ * portefeuille) sans créer le moindre claim.
+ */
+export interface QueuePreview {
+  readOnly: boolean;
+  certified: boolean;
+  level: string;
+  missing: TrainingGateMissing;
+  resumeUrl: string;
+  blockReason: string | null;
+  details: TrainingGateDetail[];
+  counts: { queue: number; portfolio: number };
+  queue: QueuePreviewLead[];
+  portfolio: Array<{
+    id: number;
+    businessName: string | null;
+    city: string | null;
+    phone: string | null;
+    activity: string | null;
+  }>;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1112,6 +1674,21 @@ export interface StartCallSessionResult {
 }
 
 /**
+ * DÉCISION DE PROCHAINE ACTION (V2 E2.4).
+ *
+ * Un appel ne se termine JAMAIS « sans suite » : l'agent choisit EXPLICITEMENT
+ * l'une des trois issues. « Pas de relance » est une échappatoire, jamais un
+ * défaut : elle se déclare et elle se justifie.
+ *
+ *   • `date`  : relancer à une date choisie — la date est conservée sur
+ *                l'appel et la relance apparaît dans « À relancer » ;
+ *   • `later` : relancer plus tard, sans date — le serveur programme la
+ *                relance selon la cadence ;
+ *   • `none`  : pas de relance — la justification est conservée sur l'appel.
+ */
+export type CallNextStepMode = 'date' | 'later' | 'none';
+
+/**
  * Corps de `POST /api/calls/sessions/:id/end`.
  *
  * `duration` n'existe volontairement pas : le serveur la calcule et toute
@@ -1125,6 +1702,10 @@ export interface EndCallSessionInput {
   nextStep?: string | null;
   /** `YYYY-MM-DD` (journée entière) ou ISO avec offset. */
   nextStepAt?: string | null;
+  /** OBLIGATOIRE : la suite que l'agent s'engage à mener. */
+  nextStepMode?: CallNextStepMode | null;
+  /** Justification obligatoire quand `nextStepMode === 'none'`. */
+  nextStepReason?: string | null;
 }
 
 export interface EndCallSessionResult {
@@ -1150,8 +1731,8 @@ export interface EndCallSessionResult {
  * Chat interne (P2.1)
  * ------------------------------------------------------------------ */
 
-/** Périmètre d'un canal : général, équipe, administration. */
-export type ChatChannelKind = 'general' | 'team' | 'admin';
+/** Périmètre d'un canal : général, équipe, administration, custom, direct. */
+export type ChatChannelKind = 'general' | 'team' | 'admin' | 'custom' | 'direct';
 
 /** Membre d'un canal — alimente l'autocomplétion `@`. */
 export interface ChatMember {
@@ -1172,11 +1753,47 @@ export interface ChatChannel {
   name: string;
   kind: ChatChannelKind;
   teamId: number | null;
+  /** Auteur de la création (admin pour un custom, initiateur pour un direct). */
+  createdBy: number | null;
+  /** Masqué de la liste ; l'historique reste lisible, l'écriture est refusée. */
+  isArchived: boolean;
+  /** Paire ordonnée d'un direct (`min:max`), NULL pour les autres canaux. */
+  directKey: string | null;
   createdAt: string | null;
   unread: number;
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   members: ChatMember[];
+}
+
+/** Référence minimale renvoyée par les créations/modifications. */
+export interface ChatChannelRef {
+  id: number;
+  slug: string;
+  name: string;
+  kind: ChatChannelKind;
+  isArchived: boolean;
+}
+
+/** Personne joignable en message direct — jamais email ni mot de passe. */
+export interface ChatPerson {
+  id: number;
+  name: string;
+  role: string;
+}
+
+/**
+ * Métadonnées admin d'un fil direct. Contrat de confidentialité : aucun corps
+ * de message, aucun aperçu — uniquement participants, volume et activité.
+ */
+export interface ChatAdminDirectMetadata {
+  channelId: number;
+  slug: string;
+  createdAt: string;
+  isArchived: boolean;
+  participants: ChatMember[];
+  messageCount: number;
+  lastMessageAt: string | null;
 }
 
 export interface ChatMessage {
@@ -1187,6 +1804,12 @@ export interface ChatMessage {
   body: string;
   mentions: number[];
   createdAt: string;
+  /** Dernière modification par l'auteur, null si jamais modifié. */
+  editedAt: string | null;
+  /** Tombstone : corps vide, message affiché comme supprimé. */
+  deletedAt: string | null;
+  /** Auteur de la suppression (auteur ou admin modérateur). */
+  deletedBy: number | null;
 }
 
 export interface ChatUnreadChannel {
@@ -1229,6 +1852,129 @@ export interface PersonalKpiSummary {
   user: AuthUser;
   presence: { status: string; note: string | null; since: string | null; updatedAt: string | null };
   kpis: Record<KpiPeriod, PersonalKpis>;
+}
+
+/* ------------------------------------------------------------------ *
+ * Mon suivi (V2) — historique personnel, tendance, axes de coaching
+ * ------------------------------------------------------------------ */
+
+/** Fenêtres proposées par l'écran « Mon suivi ». */
+export const TRACKING_DAYS = [7, 14, 30] as const;
+export type TrackingDays = (typeof TRACKING_DAYS)[number];
+
+/** Un jour de la série — présent même sans activité (`calls: 0`). */
+export interface TrackingDayPoint {
+  /** Date locale Zurich `YYYY-MM-DD`. */
+  date: string;
+  calls: number;
+  /** Appels décrochés (même définition que `connected` des KPI). */
+  reached: number;
+  conversations: number;
+  rdv: number;
+  deals: number;
+  talkTimeSeconds: number;
+}
+
+/** Comparaison serveur avec la fenêtre précédente de même longueur. */
+export interface TrackingMetricComparison {
+  previous: number;
+  /** `current - previous` (pour un taux, en points). */
+  change: number;
+  /** Taux relatif, `null` quand la période précédente est à zéro. */
+  delta: number | null;
+  direction: 'up' | 'down' | 'flat';
+}
+
+export interface TrackingNextAction {
+  id: number;
+  contactId: number;
+  callDate: string | number | Date | null;
+  nextStep: string | null;
+  nextStepAt: string | number | Date;
+  businessName: string | null;
+  city: string | null;
+  phone: string | null;
+  overdue: boolean;
+}
+
+export interface TrackingCoachingAxis {
+  kind: 'tag' | 'improvement';
+  label: string;
+  occurrences: number;
+}
+
+/** Réponse de `GET /api/me/tracking?days=7|14|30`. */
+export interface PersonalTracking {
+  days: TrackingDays;
+  period: { from: string; to: string; days: number };
+  previousPeriod: { from: string; to: string };
+  series: TrackingDayPoint[];
+  totals: {
+    calls: number;
+    reached: number;
+    conversations: number;
+    rdv: number;
+    deals: number;
+    talkTimeSeconds: number;
+    /** Même formule que `PersonalKpis.conversionRate` (rdv / appels, 0..1). */
+    conversionRate: number;
+  };
+  comparison: {
+    calls: TrackingMetricComparison;
+    reached: TrackingMetricComparison;
+    rdv: TrackingMetricComparison;
+    deals: TrackingMetricComparison;
+    conversionRate: TrackingMetricComparison;
+    talkTimeSeconds: TrackingMetricComparison;
+  };
+  nextActions: { count: number; items: TrackingNextAction[] };
+  coaching: { publishedReviews: number; axes: TrackingCoachingAxis[] };
+}
+
+/* ------------------------------------------------------------------ *
+ * Carte de brief (E1.1) — projection structurée des briefs
+ * ------------------------------------------------------------------ */
+
+/**
+ * Un brief lu comme une CARTE, pas comme un texte libre.
+ *
+ * La projection est faite par le serveur (`GET /api/me/briefs`) : le front ne
+ * réécrit pas les rubriques, il les affiche. Les replis y sont déjà
+ * appliqués (objectif = titre, action attendue = confirmation de lecture).
+ *
+ * `audience` ne contient jamais le nom d'un pair : c'est « Vous » ou
+ * « L'équipe », jamais « Alice, Bob et 3 autres ».
+ */
+export interface AgentBriefCard {
+  id: number;
+  title: string;
+  /** Objectif de la journée. */
+  objective: string;
+  /** Consigne : quoi faire. */
+  action: string | null;
+  /** Échéance : quand. */
+  timing: string | null;
+  /** Destinataire : qui est concerné. */
+  audience: string;
+  /** Action attendue de l'agent. */
+  expected: string;
+  /** Note complémentaire résiduelle, rendue À PART des cinq rubriques. */
+  note: string | null;
+  /** Rubriques effectives, dans l'ordre d'affichage. */
+  sections: BriefSectionValues;
+  priority: BriefPriority;
+  expiresAt: string | null;
+  /** Vrai si expiré : l'historique reste lisible et acquittable. */
+  expired: boolean;
+  /** Texte d'origine, conservé pour compatibilité — jamais rendu sous les rubriques. */
+  body: string | null;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  /** Accusé de lecture DU LECTEUR. */
+  acked: boolean;
+  ackedAt: string | null;
+  /** Lien profond vers le brief. */
+  link: string;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1684,9 +2430,1732 @@ export interface ObservabilitySnapshot {
   sse: { connections: number };
 }
 
+/* ------------------------------------------------------------------ *
+ * Académie de formation (V2 lot 2) — certification N1
+ * ------------------------------------------------------------------ */
+
+/**
+ * Statut d'un élément de parcours : une leçon, un module.
+ *
+ * `completed` est TERMINAL : une leçon terminée ne peut pas revenir en cours.
+ */
+export type TrainingProgressStatus = 'not_started' | 'in_progress' | 'completed';
+
+/** Cycle de vie d'un jeu de rôle : brouillon → envoyé → publié. */
+export type TrainingRoleplayStatus = 'draft' | 'submitted' | 'published';
+
+/**
+ * Origine d'une certification.
+ *
+ * - `legacy`         : reprise d'un agent déjà en activité (migration 0013) ;
+ * - `assessment`     : parcours validé (quiz + jeux de rôle) ;
+ * - `admin_override` : dérogation d'un administrateur.
+ */
+export type TrainingCertificationSource = 'legacy' | 'assessment' | 'admin_override';
+
+/** Cycle de vie d'une certification. */
+export type TrainingCertificationStatus = 'active' | 'revoked' | 'expired';
+
+/**
+ * CE QUI MANQUE pour obtenir la N1.
+ *
+ * Le discriminant est stable : l'interface peut afficher une icône par code
+ * sans lire le libellé. `moduleKey` désigne le module concerné, `count` le
+ * nombre de jeux de rôle encore à publier.
+ */
+export type TrainingMissingCode =
+  | 'catalogue_unavailable'
+  | 'module_not_completed'
+  | 'quiz_not_passed'
+  | 'roleplays_missing'
+  | 'certification_revoked'
+  | 'certification_expired'
+  | 'certification_partial'
+  | 'can_close_required';
+
+/** Capacités certifiables (miroir de `server/services/training.ts`). */
+export const CERTIFICATION_CAPABILITIES = [
+  'call',
+  'book_meeting',
+  'close_deal',
+  'view_amounts',
+] as const;
+
+export type CertificationCapability = (typeof CERTIFICATION_CAPABILITIES)[number];
+
+export const CERTIFICATION_CAPABILITY_LABELS: Record<CertificationCapability, string> = {
+  call: 'Appeler',
+  book_meeting: 'Poser un rendez-vous',
+  close_deal: 'Conclure un deal',
+  view_amounts: 'Voir les montants',
+};
+
+export interface TrainingMissingItem {
+  code: TrainingMissingCode;
+  /** Phrase lisible, en français. */
+  label: string;
+  moduleKey?: string;
+  count?: number;
+}
+
+/** La preuve opposable : qui, quel niveau, sur quel contenu, et pourquoi révoquée. */
+export interface TrainingCertification {
+  id: number;
+  level: string;
+  source: TrainingCertificationSource;
+  status: TrainingCertificationStatus;
+  score: number | null;
+  issuedAt: string | null;
+  /** `null` = pas d'expiration. */
+  expiresAt: string | null;
+  grantedBy: number | null;
+  revokedAt: string | null;
+  revokeReason: string | null;
+  /** Version du contenu sur laquelle la personne a été évaluée. */
+  contentVersion: string | null;
+  /** Capacités couvertes ; une liste vide ne couvre rien. */
+  capabilities: CertificationCapability[];
+  /** Toutes les capacités sont couvertes (N1 historique). */
+  isComplete: boolean;
+}
+
+/**
+ * État de formation d'un agent — la réponse à « peut-il phoner ? ».
+ *
+ * `certified` est l'UNIQUE booléen d'accès : il est faux si la dernière
+ * certification est révoquée ou expirée, même si le parcours est complet.
+ */
+export interface TrainingStatus {
+  userId: number;
+  certified: boolean;
+  /** Le parcours seul accorde la N1 (sans compter une certification existante). */
+  eligible: boolean;
+  capabilities: CertificationCapability[];
+  canCall: boolean;
+  canBookMeeting: boolean;
+  canCloseDeal: boolean;
+  canViewAmounts: boolean;
+  fullyCertified: boolean;
+  level: string;
+  contentVersion: string;
+  certification: TrainingCertification | null;
+  modules: {
+    total: number;
+    completed: number;
+    quizzesPassed: number;
+    quizzesTotal: number;
+  };
+  roleplays: {
+    published: number;
+    required: number;
+  };
+  /** Vide si l'agent est certifié. */
+  missing: TrainingMissingItem[];
+  /** Phrase unique pour le bandeau du poste d'appel. `null` si certifié. */
+  blockReason: string | null;
+}
+
+/** Progression d'un module, vue agent. */
+export interface TrainingModuleProgress {
+  moduleId: number;
+  moduleKey: string;
+  title: string;
+  isRequired: boolean;
+  percent: number;
+  status: TrainingProgressStatus;
+  lessonsCompleted: number;
+  lessonsTotal: number;
+  completedAt: string | null;
+  updatedAt: string | null;
+}
+
+/** Leçon d'un module (le corps n'est présent que sur le détail d'un module). */
+export interface TrainingLesson {
+  id: number;
+  key: string;
+  title: string;
+  kind: string;
+  durationMinutes: number;
+  orderIndex: number;
+  body?: string;
+  progress?: {
+    status: TrainingProgressStatus;
+    completedAt: string | null;
+    lastSeenAt: string | null;
+  };
+}
+
+/**
+ * Question exposée AVANT une tentative.
+ *
+ * NI `correctIndex` NI `explanation` : ce sont la réponse et le débriefing. Ils
+ * n'arrivent qu'avec le retour de la tentative.
+ */
+export interface TrainingQuizQuestion {
+  id: number;
+  key: string;
+  prompt: string;
+  options: string[];
+  orderIndex: number;
+}
+
+/** Résumé d'un quiz (sans les questions). */
+export interface TrainingQuizSummary {
+  id: number;
+  key: string;
+  title: string;
+  passingScore: number;
+  maxAttempts: number;
+  questionCount: number;
+}
+
+/** Quiz complet, questions comprises (toujours sans la bonne réponse). */
+export interface TrainingQuizDetail extends TrainingQuizSummary {
+  questions: TrainingQuizQuestion[];
+}
+
+/** Résultat d'un quiz pour un agent. */
+export interface TrainingQuizResult {
+  quizId: number;
+  quizKey: string;
+  moduleKey: string;
+  title: string;
+  passingScore: number;
+  maxAttempts: number;
+  attempts: number;
+  /** `null` = illimité (`maxAttempts = 0`). */
+  attemptsRemaining: number | null;
+  bestScore: number | null;
+  passed: boolean;
+  lastAttemptAt: string | null;
+}
+
+/** Module du catalogue, avec sa progression et son résultat de quiz. */
+export interface TrainingCatalogModule {
+  id: number;
+  key: string;
+  title: string;
+  objective: string;
+  description: string | null;
+  durationMinutes: number;
+  orderIndex: number;
+  isRequired: boolean;
+  /** Version du contenu sur laquelle ce module est publié (`fr-v1`). */
+  contentVersion: string;
+  lessons: TrainingLesson[];
+  quiz: TrainingQuizSummary | null;
+  progress: TrainingModuleProgress;
+  quizResult: TrainingQuizResult | null;
+}
+
+/** `GET /api/training/catalog` — le parcours de l'agent. */
+export interface TrainingCatalog {
+  contentVersion: string;
+  level: string;
+  generatedAt: string;
+  modules: TrainingCatalogModule[];
+  status: TrainingStatus;
+}
+
+/** `GET /api/training/modules/:key` — le détail d'un module. */
+export interface TrainingModuleDetail {
+  module: Omit<TrainingCatalogModule, 'lessons' | 'quiz' | 'progress' | 'quizResult'>;
+  lessons: TrainingLesson[];
+  quiz: TrainingQuizDetail | null;
+  progress: TrainingModuleProgress;
+  quizResult: TrainingQuizResult | null;
+  roleplays: TrainingRoleplay[];
+  status: TrainingStatus;
+}
+
+/** Jeu de rôle (mise en situation + relecture). */
+export interface TrainingRoleplay {
+  id: number;
+  moduleId: number;
+  moduleKey: string | null;
+  moduleTitle: string | null;
+  scenario: string;
+  script: string | null;
+  status: TrainingRoleplayStatus;
+  score: number | null;
+  feedback: string | null;
+  reviewerUserId: number | null;
+  createdAt: string;
+  reviewedAt: string | null;
+  /**
+   * Auteur du jeu de rôle — renseigné par la FILE ADMIN
+   * (`GET /api/admin/training/roleplays`). Relire une mise en situation sans
+   * savoir de qui elle vient n'a aucun sens : le retour s'adresse à une
+   * personne, pas à un identifiant.
+   */
+  agent?: { userId: number; name: string; email: string } | null;
+}
+
+/**
+ * Débriefing d'une tentative — livré APRÈS l'enregistrement.
+ *
+ * C'est le SEUL moment où la bonne réponse et l'explication sortent : avant,
+ * le client ne connaît que l'énoncé et les propositions.
+ */
+export interface TrainingAttemptResult {
+  id: number;
+  score: number;
+  passed: boolean;
+  createdAt: string;
+  attemptsUsed: number;
+  /** `null` = illimité. */
+  attemptsRemaining: number | null;
+  results: Array<{
+    questionKey: string;
+    prompt: string;
+    options: string[];
+    selectedIndex: number;
+    correctIndex: number;
+    correct: boolean;
+    explanation: string;
+  }>;
+}
+
+/** `GET /api/training/me` — tout mon parcours en un appel. */
+export interface TrainingMyTraining {
+  certifications: TrainingCertification[];
+  status: TrainingStatus;
+  modules: TrainingModuleProgress[];
+  quizzes: TrainingQuizResult[];
+  roleplays: TrainingRoleplay[];
+}
+
+/** Réponse de `POST /api/training/lessons/:id/progress`. */
+export interface TrainingLessonProgressResult {
+  lesson: {
+    id: number;
+    status: TrainingProgressStatus;
+    completedAt: string | null;
+    lastSeenAt: string | null;
+  };
+  module: TrainingModuleProgress;
+  status: TrainingStatus;
+}
+
+/* ---- Formation V2 (multi-locale) ---- */
+
+/**
+ * Programme éditorial V2. `status` vaut `draft | review | published | archived`.
+ * Côté agent, seuls les programmes `published` sont renvoyés.
+ */
+export interface TrainingV2Program {
+  id: number;
+  key: string;
+  title: string;
+  version: string;
+  locale: string;
+  market: string | null;
+  status: string;
+}
+
+export interface TrainingV2QuizSummary {
+  id: number;
+  key: string;
+  title: string;
+  passingScore: number;
+  maxAttempts: number;
+  drawCount: number;
+  attempts: number;
+  attemptsRemaining: number | null;
+  bestScore: number | null;
+  passed: boolean;
+  lastAttemptAt: string | null;
+}
+
+export interface TrainingV2CatalogModule {
+  id: number;
+  key: string;
+  title: string;
+  objective: string;
+  description: string | null;
+  durationMinutes: number;
+  orderIndex: number;
+  isRequired: boolean;
+  contentVersion: string;
+  lessonsTotal: number;
+  lessonsCompleted: number;
+  percent: number;
+  status: string;
+  quiz: TrainingV2QuizSummary | null;
+  openAnswersCount: number;
+  decisionCasesCount: number;
+  simulationsCount: number;
+}
+
+export interface TrainingV2Catalog {
+  locale: string;
+  program: TrainingV2Program | null;
+  modules: TrainingV2CatalogModule[];
+  generatedAt: string;
+}
+
+export interface TrainingV2Lesson {
+  id: number;
+  key: string;
+  title: string;
+  body: string;
+  kind: string;
+  orderIndex: number;
+  durationMinutes: number;
+  status: string;
+  completedAt: string | null;
+  lastSeenAt: string | null;
+}
+
+export interface TrainingV2Question {
+  id: number;
+  key: string;
+  prompt: string;
+  options: string[];
+  orderIndex: number;
+}
+
+export interface TrainingV2OpenAnswer {
+  id: number;
+  key: string;
+  prompt: string;
+  maxScore: number;
+  orderIndex: number;
+}
+
+export interface TrainingV2DecisionCase {
+  id: number;
+  key: string;
+  context: string;
+  options: string[];
+  orderIndex: number;
+}
+
+export interface TrainingV2Simulation {
+  id: number;
+  key: string;
+  title: string;
+  scenario: string;
+  maxScore: number;
+  orderIndex: number;
+}
+
+export interface TrainingV2Exam {
+  id: number;
+  key: string;
+  variant: string;
+  title: string;
+  passingScore: number;
+  composition: {
+    counts: { mcq: number; open: number; decision: number; simulation: number };
+    estimatedMinutes: number | null;
+    parts: Array<{ name: string; timeMinutes: number }>;
+    criticalComplianceMustPass: boolean;
+  };
+  passed: boolean;
+  bestScore: number | null;
+  attempts: number;
+}
+
+export interface TrainingV2ModuleDetail {
+  locale: string;
+  program: TrainingV2Program;
+  module: Omit<TrainingV2CatalogModule, 'quiz' | 'openAnswersCount' | 'decisionCasesCount' | 'simulationsCount'>;
+  lessons: TrainingV2Lesson[];
+  quiz: {
+    id: number;
+    key: string;
+    title: string;
+    passingScore: number;
+    maxAttempts: number;
+    drawCount: number;
+    durationMinutes: number;
+    questions: TrainingV2Question[];
+    attempts: number;
+    attemptsRemaining: number | null;
+    bestScore: number | null;
+    passed: boolean;
+  } | null;
+  openAnswers: TrainingV2OpenAnswer[];
+  decisionCases: TrainingV2DecisionCase[];
+  simulations: TrainingV2Simulation[];
+  exams: TrainingV2Exam[];
+  generatedAt: string;
+}
+
+/** Débriefing d'un quiz — livré APRÈS la soumission (corrigé recopié champ par champ). */
+export interface TrainingV2QuizAttempt {
+  id: number;
+  quizId: number;
+  score: number;
+  passed: boolean;
+  passingScore: number;
+  createdAt: string;
+  drawnCount: number;
+  attemptsUsed: number;
+  attemptsRemaining: number | null;
+  results: Array<{
+    questionKey: string;
+    prompt: string;
+    options: string[];
+    selectedIndex: number;
+    correctIndex: number;
+    correct: boolean;
+    explanation: string;
+  }>;
+}
+
+/**
+ * Tentative de quiz ouverte par `POST /quizzes/:id/start`.
+ * `questions` contient EXACTEMENT le tirage noté — aucun corrigé.
+ */
+export interface TrainingV2QuizStart {
+  attemptId: number;
+  quizId: number;
+  quizKey: string;
+  title: string;
+  passingScore: number;
+  drawnCount: number;
+  startedAt: string;
+  expiresAt: string;
+  resumed: boolean;
+  attemptsUsed: number;
+  attemptsRemaining: number | null;
+  questions: TrainingV2Question[];
+}
+
+/** Réponse ouverte ou simulation : aucune note avant relecture humaine. */
+export interface TrainingV2PendingAttempt {
+  id: number;
+  assessmentType: 'open' | 'simulation';
+  assessmentId: number;
+  status: 'pending_review';
+  score: null;
+  passingScore: null;
+  submittedAt: string;
+  maxScore: number;
+}
+
+export interface TrainingV2DecisionAttempt {
+  id: number;
+  caseId: number;
+  score: number;
+  passed: boolean;
+  correct: boolean;
+  selectedIndex: number;
+  correctIndex: number;
+  explanation: string;
+  createdAt: string;
+}
+
+export interface TrainingV2ExamAttemptInput {
+  mcq?: Array<{ questionKey: string; selectedIndex: number }>;
+  decisions?: Array<{ questionKey: string; selectedIndex: number; justification?: string }>;
+  openAnswers?: Array<{ key: string; text: string }>;
+  simulations?: Array<{ key: string; trace: string }>;
+}
+
+export interface TrainingV2ExamAttempt {
+  id: number;
+  variantId: number;
+  variant: string;
+  score: number;
+  passingScore: number;
+  passed: boolean;
+  pendingReview: boolean;
+  createdAt: string;
+  sections: {
+    mcq: { total: number; correct: number };
+    decisions: { total: number; correct: number };
+    openAnswers: { total: number; pending: number; attemptIds: number[] };
+    simulations: { total: number; pending: number; attemptIds: number[] };
+  };
+  results: Array<{
+    questionKey: string;
+    selectedIndex: number;
+    correctIndex: number;
+    correct: boolean;
+    pendingReview: boolean;
+  }>;
+}
+
+/** Composition publiée d'un examen : ids et énoncés, jamais un corrigé. */
+export interface TrainingV2ExamComposition {
+  counts: { mcq: number; open: number; decision: number; simulation: number };
+  estimatedMinutes: number | null;
+  parts: Array<{ name: string; timeMinutes: number }>;
+  criticalComplianceMustPass: boolean;
+  questions: TrainingV2Question[];
+  openAnswers: TrainingV2OpenAnswer[];
+  decisions: TrainingV2DecisionCase[];
+  simulations: TrainingV2Simulation[];
+}
+
+/** `GET /training/v2/exams/:variantId` — composition + tentatives. */
+export interface TrainingV2ExamDetail extends TrainingV2ExamComposition {
+  id: number;
+  key: string;
+  variant: string;
+  title: string;
+  passingScore: number;
+  passed: boolean;
+  bestScore: number | null;
+  attempts: number;
+  composition: TrainingV2ExamComposition;
+  generatedAt: string;
+}
+
+/** `POST /training/v2/exams/:variantId/start` — tentative figée. */
+export interface TrainingV2ExamStart {
+  attemptId: number;
+  variantId: number;
+  key: string;
+  variant: string;
+  title: string;
+  passingScore: number;
+  startedAt: string;
+  expiresAt: string;
+  resumed: boolean;
+  composition: TrainingV2ExamComposition;
+}
+
+export interface TrainingV2Certification {
+  id: number;
+  level: string;
+  source: string;
+  status: string;
+  score: number | null;
+  issuedAt: string | null;
+  expiresAt: string | null;
+  contentVersion: string | null;
+}
+
+export interface TrainingV2MissingItem {
+  type: 'program' | 'module' | 'quiz' | 'exam' | 'review';
+  code: string;
+  label: string;
+  count?: number;
+}
+
+export interface TrainingV2Me {
+  locale: string;
+  program: TrainingV2Program | null;
+  modules: Array<{
+    id: number;
+    key: string;
+    title: string;
+    percent: number;
+    status: string;
+    lessonsCompleted: number;
+    lessonsTotal: number;
+  }>;
+  attempts: Array<{
+    id: number;
+    assessmentType: string;
+    quizId: number | null;
+    assessmentId: number | null;
+    variant: string | null;
+    status: 'graded' | 'pending_review';
+    score: number | null;
+    passed: boolean;
+    correctCount: number | null;
+    totalCount: number | null;
+    feedback: string | null;
+    createdAt: string;
+    reviewedAt: string | null;
+  }>;
+  certifications: TrainingV2Certification[];
+  certification: TrainingV2Certification | null;
+  certified: boolean;
+  pendingReviews: number;
+  missing: TrainingV2MissingItem[];
+  generatedAt: string;
+}
+
+/* ---- Formation V2 — admin ---- */
+
+export interface TrainingV2AdminProgram {
+  id: number;
+  key: string;
+  title: string;
+  version: string;
+  locale: string;
+  market: string | null;
+  status: string;
+  updatedAt: string | null;
+  modules: number;
+  lessons: number;
+  quizzes: number;
+  questions: number;
+  openAnswers: number;
+  decisionCases: number;
+  simulations: number;
+  exams: number;
+  reviewsPending: number;
+  reviewsApproved: number;
+  reviewsRejected: number;
+  marketStatus: string | null;
+  publishedAt: string | null;
+}
+
+export interface TrainingV2AdminLesson {
+  id: number;
+  key: string;
+  title: string;
+  kind: string;
+  orderIndex: number;
+  durationMinutes: number;
+  isPublished: boolean;
+}
+
+export interface TrainingV2AdminModule {
+  id: number;
+  key: string;
+  title: string;
+  objective: string;
+  description: string | null;
+  orderIndex: number;
+  durationMinutes: number;
+  isRequired: boolean;
+  isPublished: boolean;
+  isArchived: boolean;
+  contentVersion: string;
+  lessonsTotal: number;
+  lessonsPublished: number;
+  lessons: TrainingV2AdminLesson[];
+  quiz: {
+    id: number;
+    key: string;
+    title: string;
+    passingScore: number;
+    maxAttempts: number;
+    drawCount: number;
+    durationMinutes: number;
+    isPublished: boolean;
+    questions: number;
+  } | null;
+  openAnswers: number;
+  decisionCases: number;
+  simulations: number;
+}
+
+/** `GET /admin/training/v2/programs/:id` — structure, ordre, statuts, volumes. */
+export interface TrainingV2AdminProgramDetail {
+  program: TrainingV2Program & {
+    updatedAt: string | null;
+    publishedAt: string | null;
+  };
+  volumes: {
+    modules: number;
+    lessons: number;
+    lessonsPublished: number;
+    quizzes: number;
+    questions: number;
+    openAnswers: number;
+    decisionCases: number;
+    simulations: number;
+    exams: number;
+  };
+  modules: TrainingV2AdminModule[];
+  generatedAt: string;
+}
+
+/** `GET /admin/training/v2/publications` — une publication avec son auteur. */
+export interface TrainingV2AdminPublication {
+  publicationId: number;
+  programId: number;
+  programKey: string;
+  programTitle: string;
+  locale: string;
+  version: string;
+  marketStatus: Record<string, string>;
+  author: { id: number; name: string } | null;
+  authorName: string | null;
+  publishedBy: number | null;
+  publishedAt: string | null;
+  notes: string | null;
+}
+
+/** `GET /admin/training/v2/attempts/pending` — production à noter. */
+export interface TrainingV2PendingManualAttempt {
+  id: number;
+  assessmentType: 'open' | 'simulation';
+  assessmentId: number | null;
+  agent: { id: number; name: string; email: string };
+  program: { id: number; title: string; locale: string } | null;
+  module: { id: number; key: string; title: string } | null;
+  item: { key: string; title: string; maxScore: number };
+  submittedAt: string;
+}
+
+export interface TrainingV2ReviewItem {
+  id: number;
+  programId: number;
+  programLocale: string;
+  itemType: string;
+  itemRef: string;
+  status: string;
+  decisionNotes: string | null;
+  reviewerId: number | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface TrainingV2GradeResult {
+  id: number;
+  assessmentType: string;
+  assessmentId: number | null;
+  reviewerId: number;
+  reviewedAt: string | null;
+  points: number;
+  maxScore: number;
+  score: number;
+  passed: boolean;
+  feedback: string | null;
+  rubric: Record<string, number>;
+}
+
+export interface TrainingV2PublicationResult {
+  publication: {
+    id: number;
+    programId: number;
+    locale: string;
+    version: string;
+    marketStatus: Record<string, string>;
+    publishedBy: number | null;
+    publishedAt: string | null;
+  };
+  archivedProgramId: number | null;
+  revokedCertifications: number;
+  publishedContent: {
+    quizzes: number;
+    openAnswers: number;
+    decisionCases: number;
+    simulations: number;
+    examVariants: number;
+  };
+}
+
+export interface TrainingV2MarketApproval {
+  id: number;
+  market: string;
+  locale: string;
+  status: string;
+  approvedBy: number | null;
+  approvedAt: string | null;
+  evidence: string | null;
+  notes: string | null;
+}
+
+/** `GET /admin/training/v2/markets` — approbation + auteur. */
+export interface TrainingV2AdminMarketApproval extends TrainingV2MarketApproval {
+  author: { id: number; name: string } | null;
+}
+
+export interface TrainingV2Stats {
+  programs: Record<string, number>;
+  volumes: {
+    modules: number;
+    lessons: number;
+    quizzes: number;
+    questions: number;
+    openAnswers: number;
+    decisionCases: number;
+    simulations: number;
+    examVariants: number;
+    scoringKeys: number;
+  };
+  attempts: Array<{
+    assessmentType: string;
+    total: number;
+    passed: number;
+    pendingReview: number;
+  }>;
+  certifications: { active: number; revoked: number };
+  reviews: Record<string, number>;
+  publications: number;
+  marketApprovals: Record<string, number>;
+  completionByModule: Array<{
+    moduleId: number;
+    programId: number;
+    locale: string;
+    key: string;
+    title: string;
+    learners: number;
+    completed: number;
+    completionRate: number;
+  }>;
+}
+
+/* ---- Formation V2 — manager ---- */
+
+export interface TrainingV2ManagerAgent {
+  id: number;
+  name: string;
+  email: string;
+  country: string;
+  departmentId: number | null;
+  locale: string;
+  program: TrainingV2Program | null;
+  certified: boolean;
+  certification: TrainingV2Certification | null;
+  approved: boolean;
+  approvedAt: string | null;
+  languages: Array<{ locale: string; status: string; qualifiedAt: string | null }>;
+  modulesCompleted: number;
+  modulesTotal: number;
+  percent: number;
+}
+
+export interface TrainingV2ManagerAgents {
+  scope: {
+    departmentId: number | null;
+    departmentName: string | null;
+    country: string;
+    agentCount: number;
+  };
+  agents: TrainingV2ManagerAgent[];
+}
+
+/* ---- Console admin ---- */
+
+/** Ligne agent du tableau de bord de formation. */
+export interface TrainingAdminAgentRow {
+  userId: number;
+  name: string;
+  email: string;
+  disabled: boolean;
+  certified: boolean;
+  capabilities: CertificationCapability[];
+  canCall: boolean;
+  canCloseDeal: boolean;
+  fullyCertified: boolean;
+  certification: TrainingCertification | null;
+  modulesCompleted: number;
+  modulesRequired: number;
+  quizzesPassed: number;
+  quizzesTotal: number;
+  quizzes: Array<{
+    moduleKey: string;
+    quizKey: string;
+    title: string;
+    attempts: number;
+    bestScore: number | null;
+    passed: boolean;
+    passingScore: number;
+  }>;
+  roleplays: {
+    total: number;
+    published: number;
+    pending: number;
+  };
+  /** Ce qui manque exactement (vide si l'agent est certifié). */
+  missing: TrainingMissingItem[];
+  blockReason: string | null;
+  lastActivityAt: string | null;
+}
+
+/** `GET /api/admin/training/overview` — l'état de formation de tous les agents. */
+export interface TrainingAdminOverview {
+  generatedAt: string;
+  contentVersion: string;
+  level: string;
+  global: {
+    agents: number;
+    certified: number;
+    blocked: number;
+    /** Part des agents certifiés (0-1). */
+    completionRate: number;
+    /** Part des agents ayant terminé TOUS les modules requis (0-1). */
+    modulesCompletionRate: number;
+    averageModulesCompleted: number;
+    pendingRoleplays: number;
+    revokedCertifications: number;
+  };
+  agents: TrainingAdminAgentRow[];
+  /** Agents bloqués, avec le motif exact. */
+  blockingList: Array<{
+    userId: number;
+    name: string;
+    email: string;
+    missing: TrainingMissingItem[];
+    blockReason: string;
+  }>;
+  /** Certifications révoquées (historique). */
+  revoked: Array<{
+    certificationId: number;
+    userId: number;
+    name: string;
+    email: string;
+    level: string;
+    source: TrainingCertificationSource;
+    revokedAt: string | null;
+    revokeReason: string | null;
+  }>;
+}
+
+/** Réponse de `POST /api/admin/training/certifications`. */
+export interface TrainingCertificationMutation {
+  action: 'grant' | 'revoke';
+  certification: TrainingCertification;
+}
+
+/* ---- Qualification N1 : le vocabulaire partagé des écrans ---- */
+
+/**
+ * Les SIX situations que la certification N1 peut présenter.
+ *
+ * Un seul vocabulaire pour la console de formation, la vue agent en lecture
+ * seule et le pilotage : si l'un dit « certifié historique » et l'autre
+ * « certifié », l'admin ne sait plus si c'est la même chose.
+ */
+export type N1StatusKind =
+  /** Certifiée par un parcours validé (source `assessment`). */
+  | 'certified'
+  /** Certifiée par l'historique (source `legacy`, reprise d'un agent en activité). */
+  | 'legacy'
+  /** Certifiée par dérogation explicite d'un administrateur. */
+  | 'override'
+  /** Parcours validé, certification pas encore délivrée. */
+  | 'eligible'
+  /** Révoquée : le veto s'applique, l'agent reste bloqué. */
+  | 'revoked'
+  /** Expirée. */
+  | 'expired'
+  /** Active mais incomplète : seules certaines capacités sont ouvertes. */
+  | 'partial'
+  /** Non certifiée : il manque des étapes. */
+  | 'missing';
+
+/**
+ * LA CERTIFICATION EST ELLE, ET D'OUÙ VIENT-ELLE ?
+ *
+ * La réponse ne se déduit pas du seul booléen `certified` : il faut le
+ * STATUT de la certification (révoquée ? expirée ?) et sa SOURCE (parcours
+ * validé, historique, dérogation). C'est cette triple qui distingue
+ * « certifiable », « certifié historique » et « révoqué ».
+ */
+export function n1StatusKind(status: {
+  certified: boolean;
+  eligible: boolean;
+  certification: TrainingCertification | null;
+}): N1StatusKind {
+  const certification = status.certification;
+  if (status.certified) {
+    if (!certification) return 'eligible';
+    if (certification.source === 'legacy') return 'legacy';
+    if (certification.source === 'admin_override') return 'override';
+    return 'certified';
+  }
+  if (certification?.status === 'revoked') return 'revoked';
+  if (certification?.status === 'expired') return 'expired';
+  // Une certification active mais non complète est un état à part : elle
+  // ouvre certaines capacités (par ex. `call`) sans valider la N1 entière.
+  if (certification?.status === 'active' && certification.isComplete === false) return 'partial';
+  if (status.eligible) return 'eligible';
+  return 'missing';
+}
+
+/** Le libellé français d'une situation N1 — écrit UNE fois. */
+export function n1StatusLabel(kind: N1StatusKind): string {
+  switch (kind) {
+    case 'certified':
+      return 'Certifié par formation';
+    case 'legacy':
+      return 'Certifié historique';
+    case 'override':
+      return 'Certifié par dérogation';
+    case 'eligible':
+      return 'Parcours validé — certification à délivrer';
+    case 'revoked':
+      return 'Révoqué';
+    case 'expired':
+      return 'Expiré';
+    case 'partial':
+      return 'Certification partielle';
+    case 'missing':
+      return 'Non certifié';
+  }
+}
+
+/* ---- D14 : villes, alias et couverture ---- */
+
+export interface CityAlias {
+  aliasKey: string;
+  alias: string;
+  canonical: string;
+  createdBy: number | null;
+  createdAt: string;
+}
+
+export interface CityCoverageRow {
+  city: string;
+  prospects: number;
+}
+
+/**
+ * Indicateur NON BLOQUANT : villes actives sans agent actif propriétaire
+ * d'au moins un prospect. Il ne déclenche aucune affectation.
+ */
+export interface CityCoverage {
+  scannedCities: number;
+  withoutActiveAgent: number;
+  sample: CityCoverageRow[];
+  note: string;
+}
+
+/* ---- D16/D17 : tests candidats ---- */
+
+export type CandidateTestStatus = 'active' | 'accepted' | 'rejected';
+
+export interface CandidateTest {
+  id: number;
+  candidateUserId: number;
+  candidateName: string;
+  candidateEmail: string;
+  candidateDisabledAt: string | null;
+  campaignId: number;
+  campaignName: string;
+  campaignStatus: string;
+  status: CandidateTestStatus;
+  targetProspects: number;
+  prospectsTotal: number;
+  worked: number;
+  remaining: number;
+  cooldownActive: number;
+  createdAt: string;
+  createdBy: number | null;
+  createdByName: string | null;
+  decidedAt: string | null;
+  decidedBy: number | null;
+  decidedByName: string | null;
+  decisionNote: string | null;
+}
+
+export interface CandidateTestDecisionResult {
+  test: CandidateTest;
+  candidateDisabled: boolean;
+  unworkedReturned: number;
+  workedCooled: number;
+}
+
+/* ---- D20/D21 : modules après-vente/production et commissions ---- */
+
+export type ModuleStatus = 'unconfigured' | 'draft' | 'active' | 'disabled';
+
+export interface PendingDecision {
+  id: string;
+  label: string;
+  impact: string;
+}
+
+export interface ModuleReadiness {
+  key: 'after_sales' | 'commissions';
+  label: string;
+  status: ModuleStatus;
+  configured: boolean;
+  confirmedRule: string;
+  pending: PendingDecision[];
+}
+
+export interface ModuleReadinessPayload {
+  generatedAt: string;
+  note: string;
+  reporting: { currency: 'EUR'; taxBasis: 'HT' };
+  modules: {
+    afterSales: ModuleReadiness;
+    commissions: ModuleReadiness;
+  };
+}
+
+/* ---- D20/P07 : production / après-vente ---- */
+
+export type ProductionStatus = 'a_faire' | 'en_cours' | 'livre' | 'maintenance';
+
+export interface ProductionCaseSummary {
+  id: number;
+  dealId: number | null;
+  contactId: number | null;
+  dealLabel: string;
+  dealAmount: number | null;
+  siteType: string | null;
+  status: ProductionStatus;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  statusChangedAt: string;
+  createdByName: string | null;
+  statusChangedByName: string | null;
+  contactName: string | null;
+  dealStatus: string | null;
+}
+
+export interface ProductionTransition {
+  id: number;
+  fromStatus: ProductionStatus | null;
+  toStatus: ProductionStatus;
+  actorId: number | null;
+  actorName: string | null;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface ProductionCaseDetail extends ProductionCaseSummary {
+  transitions: ProductionTransition[];
+}
+
+export interface EligibleProductionDeal {
+  id: number;
+  contactId: number | null;
+  businessName: string;
+  amount: number | null;
+  siteType: string | null;
+  signedAt: string | null;
+}
+
+/* ---- P06 : catalogue d'offres et lignes de devis ---- */
+
+export interface Offer {
+  id: number;
+  name: string;
+  description: string | null;
+  unitPrice: number;
+  currency: 'EUR' | string;
+  active: boolean;
+  createdBy: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DealLineItem {
+  id: number;
+  dealId: number;
+  offerId: number | null;
+  label: string;
+  description: string | null;
+  quantity: number;
+  unitPrice: number;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---- P03 : encaissements vérifiés ---- */
+
+export type PaymentStatus = 'pending' | 'verified' | 'rejected';
+
+export interface PayableDeal {
+  id: number;
+  contactId: number | null;
+  businessName: string;
+  amount: number | null;
+  signedAt: string | null;
+}
+
+export interface PaymentView {
+  id: number;
+  dealId: number | null;
+  contactId: number | null;
+  contactName: string | null;
+  amount: number;
+  currency: string;
+  method: string;
+  reference: string | null;
+  receivedAt: string;
+  status: PaymentStatus;
+  verifiedAt: string | null;
+  verifiedBy: number | null;
+  verifiedByName: string | null;
+  notes: string | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ---- D15/P10 : espace manager scopé ---- */
+
+export interface ManagerAgentView {
+  id: number;
+  name: string;
+  email: string;
+  departmentId: number | null;
+  departmentName: string | null;
+  country: string;
+  teamId: number | null;
+  certified: boolean;
+  fullyCertified: boolean;
+  canCall: boolean;
+  missing: TrainingMissingItem[];
+}
+
+export interface ManagerOverview {
+  scope: { departmentId: number | null; departmentName: string | null; country: string; agentCount: number };
+  agents: ManagerAgentView[];
+  counts: { contacts: number; calls7d: number; signedDeals30d: number; certified: number; partial: number; blocked: number };
+}
+
+export interface ManagerContactView {
+  id: number;
+  businessName: string;
+  phone: string | null;
+  city: string | null;
+  country: string;
+  stage: string | null;
+  assignedTo: number | null;
+  agentName: string | null;
+}
+
+export interface ManagerCallView {
+  id: number;
+  contactId: number | null;
+  contactName: string | null;
+  agentId: number | null;
+  agentName: string | null;
+  result: string;
+  duration: number | null;
+  notes: string | null;
+  date: string;
+  reviewId: number | null;
+  reviewStatus: string | null;
+}
+
 export const api = {
+  /**
+   * Contrat de métriques unique (E0.2). Point d'entrée à utiliser dès qu'un
+   * écran affiche « le nombre de prospects » : Prospects, Pipeline et le
+   * dashboard lisent la même population, jamais une soustraction côté client.
+   */
+  metrics: {
+    contacts: () => request<ContactMetrics>('/metrics/contacts'),
+  },
+
   /** Cockpit admin : santé DB, bus, workers, file, imports et connexions SSE. */
   observability: () => request<ObservabilitySnapshot>('/admin/observability'),
+
+  /**
+   * Académie de formation (V2 lot 2) — certification N1.
+   *
+   * Toutes les méthodes de ce bloc parlent du parcours de l'AGENT CONNECTÉ :
+   * l'API ne prend aucun identifiant d'agent en paramètre, donc le client ne
+   * peut pas demander la progression d'un pair. Le quiz ne renvoie la bonne
+   * réponse qu'APRÈS la tentative (`attempt`), jamais dans `module`.
+   */
+  training: {
+    /** Le parcours publié + ma progression + mon état de certification. */
+    catalog: () => request<TrainingCatalog>('/training/catalog'),
+    /**
+     * Détail d'un module. Le quiz est renvoyé SANS `correctIndex` ni
+     * `explanation` : la réponse ne sort qu'avec `attempt`.
+     */
+    module: (key: string) => request<TrainingModuleDetail>(`/training/modules/${encodeURIComponent(key)}`),
+    /** Marquer une leçon : `seen` (ouvert) ou `completed` (terminé). */
+    markLesson: (lessonId: number, status: 'seen' | 'completed' = 'seen') =>
+      request<TrainingLessonProgressResult>(`/training/lessons/${lessonId}/progress`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      }),
+    /**
+     * Passer le quiz. Le serveur NOTE : le client n'envoie que ses choix.
+     * La réponse contient le débriefing (bonne réponse + explication).
+     */
+    attemptQuiz: (
+      quizId: number,
+      answers: Array<{ questionKey: string; selectedIndex: number }>,
+    ) =>
+      request<TrainingAttemptResult>(`/training/quizzes/${quizId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify({ answers }),
+      }),
+    /**
+     * Créer un jeu de rôle. `status: 'submitted'` l'envoie à l'encadrant ;
+     * par défaut il naît en brouillon.
+     */
+    createRoleplay: (input: {
+      moduleKey?: string;
+      moduleId?: number;
+      scenario: string;
+      script?: string | null;
+      status?: 'draft' | 'submitted';
+    }) =>
+      request<TrainingRoleplay>('/training/roleplays', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    /** Tout mon parcours en un appel : certifications, modules, quiz, jeux de rôle. */
+    me: () => request<TrainingMyTraining>('/training/me'),
+  },
+
+  /**
+   * FORMATION V2 — catalogue multi-locale (`/api/training/v2`).
+   *
+   * Contrat ADDITIF : les méthodes `training.*` ci-dessus restent le contrat
+   * legacy de l'UI actuelle. Ici, l'agent ne voit QUE le programme publié de
+   * sa locale, les QCM sont tirés par le serveur (5 parmi 10 par défaut), et
+   * une réponse ouverte/simulation n'a jamais de note avant relecture.
+   *
+   * L'identité vient du jeton : aucune méthode n'accepte d'identifiant agent.
+   */
+  trainingV2: {
+    catalog: (locale?: string) => {
+      const q = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+      return request<TrainingV2Catalog>(`/training/v2/catalog${q}`);
+    },
+    module: (key: string, locale?: string) => {
+      const q = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+      return request<TrainingV2ModuleDetail>(`/training/v2/modules/${encodeURIComponent(key)}${q}`);
+    },
+    markLesson: (lessonId: number, status: 'seen' | 'completed' = 'seen', locale?: string) => {
+      const q = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+      return request<{
+        lesson: { id: number; key: string; status: string; completedAt: string | null; lastSeenAt: string | null };
+        module: {
+          id: number;
+          key: string;
+          percent: number;
+          status: string;
+          lessonsCompleted: number;
+          lessonsTotal: number;
+          completedAt: string | null;
+          updatedAt: string | null;
+        };
+      }>(`/training/v2/lessons/${lessonId}/progress${q}`, {
+        method: 'POST',
+        body: JSON.stringify({ status }),
+      });
+    },
+    /** Le serveur tire `drawCount` questions et note : le client n'envoie que ses choix. */
+    attemptQuiz: (quizId: number, answers: Array<{ questionKey: string; selectedIndex: number }>) =>
+      request<TrainingV2QuizAttempt>(`/training/v2/quizzes/${quizId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify({ answers }),
+      }),
+    /** Ouvre (ou reprend) une tentative : renvoie EXACTEMENT les questions tirées. */
+    startQuiz: (quizId: number) =>
+      request<TrainingV2QuizStart>(`/training/v2/quizzes/${quizId}/start`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
+    /** Soumet la tentative ouverte par `start` ; la note est calculée côté serveur. */
+    submitQuizAttempt: (
+      attemptId: number,
+      answers: Array<{ questionKey: string; selectedIndex: number }>,
+    ) =>
+      request<TrainingV2QuizAttempt>(`/training/v2/attempts/${attemptId}/submit`, {
+        method: 'POST',
+        body: JSON.stringify({ answers }),
+      }),
+    /** Statut `pending_review` : aucun score avant la notation admin. */
+    attemptOpenAnswer: (openAnswerId: number, text: string) =>
+      request<TrainingV2PendingAttempt>(`/training/v2/open-answers/${openAnswerId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      }),
+    attemptDecision: (caseId: number, selectedIndex: number, justification: string) =>
+      request<TrainingV2DecisionAttempt>(`/training/v2/decision-cases/${caseId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify({ selectedIndex, justification }),
+      }),
+    /** Statut `pending_review` : la rubrique n'est jamais exposée. */
+    attemptSimulation: (simulationId: number, trace: string) =>
+      request<TrainingV2PendingAttempt>(`/training/v2/simulations/${simulationId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify({ trace }),
+      }),
+    /** FINAL-A / FINAL-B complet. Les parties ouvertes/simulations restent en revue. */
+    attemptExam: (variantId: number, input: TrainingV2ExamAttemptInput) =>
+      request<TrainingV2ExamAttempt>(`/training/v2/exams/${variantId}/attempt`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    /** Composition complète avec ids et énoncés, SANS corrigé. */
+    exam: (variantId: number) =>
+      request<TrainingV2ExamDetail>(`/training/v2/exams/${variantId}`),
+    /** Ouvre (ou reprend) l'épreuve. Aucun corrigé ne sort du serveur. */
+    startExam: (variantId: number) =>
+      request<TrainingV2ExamStart>(`/training/v2/exams/${variantId}/start`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }),
+    /** Soumet l'épreuve ouverte par `start`. */
+    submitExamAttempt: (attemptId: number, input: TrainingV2ExamAttemptInput) =>
+      request<TrainingV2ExamAttempt>(`/training/v2/exam-attempts/${attemptId}/submit`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    me: (locale?: string) => {
+      const q = locale ? `?locale=${encodeURIComponent(locale)}` : '';
+      return request<TrainingV2Me>(`/training/v2/me${q}`);
+    },
+  },
+
+  /**
+   * FORMATION V2 — console admin (`/api/admin/training/v2`, `requireAdmin`).
+   * Toute décision est auditée côté serveur.
+   */
+  adminTrainingV2: {
+    programs: () => request<{ programs: TrainingV2AdminProgram[] }>('/admin/training/v2/programs'),
+    programDetail: (programId: number) =>
+      request<TrainingV2AdminProgramDetail>(`/admin/training/v2/programs/${programId}`),
+    publications: () =>
+      request<{ items: TrainingV2AdminPublication[] }>('/admin/training/v2/publications'),
+    pendingAttempts: (type?: 'open' | 'simulation') => {
+      const q = type ? `?type=${encodeURIComponent(type)}` : '';
+      return request<{ items: TrainingV2PendingManualAttempt[] }>(
+        `/admin/training/v2/attempts/pending${q}`,
+      );
+    },
+    markets: () =>
+      request<{ items: TrainingV2AdminMarketApproval[] }>('/admin/training/v2/markets'),
+    review: (status?: 'pending' | 'approved' | 'rejected') => {
+      const q = status ? `?status=${encodeURIComponent(status)}` : '';
+      return request<{ items: TrainingV2ReviewItem[] }>(`/admin/training/v2/review${q}`);
+    },
+    decideReview: (reviewId: number, decision: 'approve' | 'reject', notes?: string) =>
+      request<TrainingV2ReviewItem>(`/admin/training/v2/review/${reviewId}/decision`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, notes }),
+      }),
+    /** Note une réponse ouverte ou une simulation. `points` est sur le barème de l'item. */
+    gradeAttempt: (attemptId: number, input: { points: number; feedback?: string; rubric?: Record<string, number> }) =>
+      request<TrainingV2GradeResult>(`/admin/training/v2/attempts/${attemptId}/grade`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    /** `confirm: true` est OBLIGATOIRE — sans lui, le serveur refuse (400). */
+    publish: (programId: number, reason: string) =>
+      request<TrainingV2PublicationResult>('/admin/training/v2/publications', {
+        method: 'POST',
+        body: JSON.stringify({ programId, confirm: true, reason }),
+      }),
+    unpublish: (publicationId: number, reason?: string) =>
+      request<{ programId: number; status: string }>(`/admin/training/v2/publications/${publicationId}/unpublish`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
+    approveMarket: (
+      market: 'CH' | 'FR' | 'DE',
+      input: { locale: string; status: 'needs_review' | 'approved' | 'rejected'; evidence?: string; notes?: string },
+    ) =>
+      request<TrainingV2MarketApproval>(`/admin/training/v2/markets/${market}/approval`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    stats: () => request<TrainingV2Stats>('/admin/training/v2/stats'),
+  },
+
+  /**
+   * FORMATION V2 — barrières manager (`/api/manager/training`).
+   * Le serveur filtre sur le périmètre département + pays ; un agent hors
+   * périmètre reçoit 403 même si son identifiant est valide.
+   */
+  managerTraining: {
+    agents: () => request<TrainingV2ManagerAgents>('/manager/training/agents'),
+    approveAgent: (agentId: number, programId: number, notes?: string) =>
+      request<{ userId: number; programId: number; approvedAt: string | null; notes: string | null }>(
+        `/manager/training/agents/${agentId}/approval`,
+        { method: 'POST', body: JSON.stringify({ programId, notes }) },
+      ),
+    qualifyLanguage: (agentId: number, locale: string, status: 'pending' | 'qualified' | 'revoked') =>
+      request<{ userId: number; locale: string; status: string; qualifiedAt: string | null }>(
+        `/manager/training/agents/${agentId}/language`,
+        { method: 'POST', body: JSON.stringify({ locale, status }) },
+      ),
+  },
+
+  /**
+   * P03 — encaissements saisis puis vérifiés manuellement (admin).
+   * Aucune commission n'est calculée.
+   */
+  payments: {
+    list: () => request<{ payments: PaymentView[] }>('/admin/payments'),
+    deals: () => request<{ deals: PayableDeal[] }>('/admin/payments/deals'),
+    create: (data: {
+      dealId: number;
+      amount: number;
+      method?: string;
+      reference?: string;
+      receivedAt?: string;
+      notes?: string;
+    }) =>
+      request<{ payment: PaymentView }>('/admin/payments', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    verify: (id: number) =>
+      request<{ payment: PaymentView }>(`/admin/payments/${id}/verify`, { method: 'POST' }),
+    reject: (id: number) =>
+      request<{ payment: PaymentView }>(`/admin/payments/${id}/reject`, { method: 'POST' }),
+  },
+
+  /** D15/P10 — espace manager strictement scopé. */
+  manager: {
+    overview: () => request<ManagerOverview>('/manager/overview'),
+    contacts: (params: { search?: string; agentId?: number; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (params.search) q.set('search', params.search);
+      if (params.agentId) q.set('agentId', String(params.agentId));
+      if (params.limit) q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<{ contacts: ManagerContactView[] }>(`/manager/contacts${s ? '?' + s : ''}`);
+    },
+    assignContact: (contactId: number, toUserId: number | null) =>
+      request<{ contactId: number; fromUserId: number | null; toUserId: number | null; changed: boolean }>(
+        `/manager/contacts/${contactId}/assign`,
+        { method: 'POST', body: JSON.stringify({ toUserId }) },
+      ),
+    calls: (params: { agentId?: number; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (params.agentId) q.set('agentId', String(params.agentId));
+      if (params.limit) q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<{ calls: ManagerCallView[] }>(`/manager/calls${s ? '?' + s : ''}`);
+    },
+    review: (data: {
+      callId: number;
+      score: number;
+      strengths?: string | null;
+      improvements?: string | null;
+      tags?: string[];
+      publish?: boolean;
+    }) =>
+      request<{ review: any }>('/manager/reviews', { method: 'POST', body: JSON.stringify(data) }),
+    updateReview: (id: number, data: {
+      score?: number;
+      strengths?: string | null;
+      improvements?: string | null;
+      tags?: string[];
+      publish?: boolean;
+    }) =>
+      request<{ review: any }>(`/manager/reviews/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    certify: (agentId: number, data: {
+      action: 'grant' | 'revoke';
+      capabilities?: string[];
+      reason?: string;
+    }) =>
+      request<{ action: 'grant' | 'revoke'; certification: any }>(
+        `/manager/agents/${agentId}/certification`,
+        { method: 'POST', body: JSON.stringify(data) },
+      ),
+  },
+
+  /**
+   * D20/P07 — production / après-vente (admin).
+   *
+   * Workflow linéaire et validé : à faire → en cours → livré → maintenance.
+   */
+  production: {
+    cases: () => request<{ cases: ProductionCaseSummary[] }>('/admin/production/cases'),
+    eligibleDeals: () =>
+      request<{ deals: EligibleProductionDeal[] }>('/admin/production/eligible-deals'),
+    detail: (id: number) =>
+      request<{ case: ProductionCaseDetail }>(`/admin/production/cases/${id}`),
+    create: (data: { dealId: number; note?: string }) =>
+      request<{ case: ProductionCaseDetail }>('/admin/production/cases', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    transition: (id: number, data: { toStatus: ProductionStatus; note?: string }) =>
+      request<{ case: ProductionCaseDetail }>(`/admin/production/cases/${id}/transition`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+  },
+
+  /**
+   * D20/D21 — état des modules après-vente/production et commissions.
+   * Lecture seule : aucune règle métier n'est calculée tant que les
+   * décisions PENDING ne sont pas tranchées.
+   */
+  moduleReadiness: () => request<ModuleReadinessPayload>('/admin/modules/readiness'),
+
+  /**
+   * TESTS CANDIDATS (D16/D17) — admin uniquement.
+   *
+   * Le candidat travaille via les routes de file normales. L'admin crée le
+   * lot, suit la progression et décide manuellement.
+   */
+  candidateTests: {
+    list: () => request<{ tests: CandidateTest[] }>('/admin/candidate-tests'),
+    create: (data: { candidateUserId: number; targetProspects?: number }) =>
+      request<{ test: CandidateTest; requested: number }>('/admin/candidate-tests', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    decide: (
+      testId: number,
+      data: { decision: 'accepted' | 'rejected'; note?: string },
+    ) =>
+      request<CandidateTestDecisionResult>(`/admin/candidate-tests/${testId}/decision`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    releaseCooldowns: (testId: number) =>
+      request<{ released: number; test: CandidateTest }>(
+        `/admin/candidate-tests/${testId}/release-cooldowns`,
+        { method: 'POST' },
+      ),
+  },
+
+  /**
+   * Console de l'encadrant (admin uniquement).
+   *
+   * Le serveur applique `requireAdmin` : un agent reçoit 403 sur toutes ces
+   * routes. Les effets (relecture, accord, révocation) sont AUDITÉS.
+   */
+  adminTraining: {
+    /** État de formation de tous les agents + liste de blocage motivée. */
+    overview: () => request<TrainingAdminOverview>('/admin/training/overview'),
+    /** File de relecture des jeux de rôle (`?status=submitted`). */
+    roleplays: (params: { status?: TrainingRoleplayStatus; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (params.status) q.set('status', params.status);
+      if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<{ roleplays: TrainingRoleplay[] }>(`/admin/training/roleplays${s ? '?' + s : ''}`);
+    },
+    /**
+     * Relire un jeu de rôle : `publish` (note + retour) le rend PUBLIC (c'est
+     * ce statut qui compte pour la N1), `send_back` le renvoie à l'agent.
+     */
+    reviewRoleplay: (
+      roleplayId: number,
+      input: {
+        action: 'publish' | 'send_back';
+        score?: number | null;
+        feedback?: string | null;
+        status?: 'draft' | 'submitted';
+      },
+    ) =>
+      request<TrainingRoleplay>(`/admin/training/roleplays/${roleplayId}/review`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    /**
+     * Accorder ou révoquer une N1.
+     *
+     * `source: 'assessment'` est refusé (409) si le parcours n'est pas validé ;
+     * `source: 'admin_override'` est une dérogation. La révocation exige un
+     * motif et pose `revokedAt`.
+     */
+    grantCertification: (input: {
+      userId: number;
+      level?: 'N1';
+      source?: 'assessment' | 'admin_override';
+      score?: number | null;
+      /** Absent = certification complète ; une liste vide est refusée. */
+      capabilities?: CertificationCapability[];
+    }) =>
+      request<TrainingCertificationMutation>('/admin/training/certifications', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'grant', ...input }),
+      }),
+    revokeCertification: (input: { userId: number; reason: string }) =>
+      request<TrainingCertificationMutation>('/admin/training/certifications', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'revoke', ...input }),
+      }),
+  },
 
   // ---- Terrain (P5) ----
   /** Charge utile compacte pour l'usage hors-ligne (1 requête groupée). */
@@ -1748,15 +4217,56 @@ export const api = {
      * atteint). Ce n'est pas une erreur : le poste d'appel affiche un état vide
      * et propose de réessayer, jamais un écran rouge.
      */
-    next: (params: { campaignId?: number; ttlSeconds?: number } = {}) => {
+    next: (params: { campaignId?: number; ttlSeconds?: number; contactId?: number } = {}) => {
       const q = new URLSearchParams();
       if (typeof params.campaignId === 'number') q.set('campaignId', String(params.campaignId));
       if (typeof params.ttlSeconds === 'number') q.set('ttlSeconds', String(params.ttlSeconds));
+      if (typeof params.contactId === 'number') q.set('contactId', String(params.contactId));
       const s = q.toString();
       return request<QueueNextResult>(`/queue/next${s ? '?' + s : ''}`, {}, { allowEmpty: true });
     },
+    /**
+     * Variante qui conserve le MOTIF du 204 (`X-Queue-Reason`).
+     *
+     * `next()` reste le contrat historique (`null` = rien à prendre) ; le poste
+     * d'appel utilise celle-ci pour afficher « quota atteint » ou « distribution
+     * manuelle » au lieu d'un « file vide » trompeur.
+     */
+    nextDetailed: async (
+      params: { campaignId?: number; ttlSeconds?: number; contactId?: number } = {},
+    ): Promise<QueueNextOutcome> => {
+      const meta: { reason: QueueReason | null } = { reason: null };
+      const q = new URLSearchParams();
+      if (typeof params.campaignId === 'number') q.set('campaignId', String(params.campaignId));
+      if (typeof params.ttlSeconds === 'number') q.set('ttlSeconds', String(params.ttlSeconds));
+      if (typeof params.contactId === 'number') q.set('contactId', String(params.contactId));
+      const s = q.toString();
+      const result = await request<QueueNextResult>(`/queue/next${s ? '?' + s : ''}`, {}, {
+        allowEmpty: true,
+        onResponseHeaders: (headers) => {
+          const raw = headers.get('X-Queue-Reason');
+          if (raw) meta.reason = raw as QueueReason;
+        },
+      });
+      return { result, reason: meta.reason };
+    },
     /** Fiches déjà réservées par l'agent (travail en cours, non expiré). */
     mine: () => request<{ claims: AgentClaim[] }>('/queue/mine'),
+    /**
+     * APERÇU EN LECTURE SEULE de la file.
+     *
+     * Un agent en formation doit VOIR ce qui l'attend sans le prendre :
+     * l'endpoint ne crée aucun claim, ne réserve aucune fiche et n'écrit
+     * rien. Il accompagne le refus 403 `training_required` du gate — d'où sa
+     * présence dans le CLIENT D'API : le poste d'appel ne doit plus appeler
+     * `/queue/preview` en dehors du contrat partagé.
+     */
+    preview: (params: { limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (typeof params.limit === 'number') q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<QueuePreview>(`/queue/preview${s ? '?' + s : ''}`);
+    },
     /** Prise en charge explicite d'une fiche réservée / distribuée en manuel. */
     claim: (itemId: number) =>
       request<QueueNextResult>(`/queue/${itemId}/claim`, { method: 'POST' }),
@@ -1871,6 +4381,20 @@ export const api = {
    */
   chat: {
     channels: () => request<{ channels: ChatChannel[] }>('/chat/channels'),
+    /**
+     * Personnes actives avec qui ouvrir un message direct. Le serveur exclut
+     * l'appelant et ne renvoie que id, nom et rôle (jamais email/mot de passe).
+     */
+    people: () => request<{ people: ChatPerson[] }>('/chat/people'),
+    /**
+     * Ouvre ou retrouve le fil 1:1. Idempotent dans les deux sens : A→B et
+     * B→A renvoient le même canal. Un admin non participant n'y a pas accès.
+     */
+    direct: (userId: number) =>
+      request<{ channel: ChatChannelRef }>('/chat/direct', {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      }),
     /** Pagination par curseur : `before` = plus petit id déjà affiché. */
     messages: (channelId: number, params: { before?: number; limit?: number } = {}) => {
       const q = new URLSearchParams();
@@ -1884,12 +4408,49 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /** Modification par l'auteur uniquement, tant que le message est actif. */
+    editMessage: (messageId: number, body: string) =>
+      request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ body }),
+      }),
+    /**
+     * Suppression logique (tombstone). L'auteur ou un admin ; la ligne reste
+     * dans le fil, le corps n'est plus renvoyé.
+     */
+    deleteMessage: (messageId: number) =>
+      request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {
+        method: 'DELETE',
+      }),
     markRead: (channelId: number) =>
       request<{ channelId: number; lastReadAt: string; unread: number }>(
         `/chat/channels/${channelId}/read`,
         { method: 'POST' },
       ),
     unread: () => request<ChatUnreadSummary>('/chat/unread'),
+    /** Administration des canaux de travail — réservée aux admins (403 sinon). */
+    admin: {
+      createChannel: (data: { name: string; memberIds: number[] }) =>
+        request<{ channel: ChatChannelRef }>('/admin/chat/channels', {
+          method: 'POST',
+          body: JSON.stringify(data),
+        }),
+      updateChannel: (channelId: number, data: { name?: string; archived?: boolean }) =>
+        request<{ channel: ChatChannelRef }>(`/admin/chat/channels/${channelId}`, {
+          method: 'PATCH',
+          body: JSON.stringify(data),
+        }),
+      /** Canaux custom archivés : seule porte de restauration. */
+      archivedChannels: () =>
+        request<{ channels: ChatChannelRef[] }>('/admin/chat/channels/archived'),
+      setChannelMembers: (channelId: number, memberIds: number[]) =>
+        request<{ members: ChatMember[] }>(`/admin/chat/channels/${channelId}/members`, {
+          method: 'PUT',
+          body: JSON.stringify({ memberIds }),
+        }),
+      /** Métadonnées uniquement : participants, volume, dernière activité. */
+      directs: () => request<{ directs: ChatAdminDirectMetadata[] }>('/admin/chat/directs'),
+    },
   },
 
   // ---- Sessions d'appel (P1.2) ----
@@ -1938,6 +4499,21 @@ export const api = {
       request<PersonalKpis>(`/me/kpis?period=${period}`),
     /** Les trois périodes en un appel (en-tête du poste d'appel). */
     summary: () => request<PersonalKpiSummary>('/me/summary'),
+    /**
+     * Mon suivi — historique strictement personnel sur 7, 14 ou 30 jours.
+     *
+     * Le serveur refuse tout `userId`/`agentId` : l'écran ne propose donc que
+     * la fenêtre, jamais un sélecteur de personne.
+     */
+    tracking: (days: TrackingDays = 14) =>
+      request<PersonalTracking>(`/me/tracking?days=${days}`),
+    /**
+     * Les briefs DU LECTEUR, en cartes lisibles (E1.1).
+     *
+     * Portée strictement personnelle : ni le nombre de destinataires, ni le
+     * nombre de colleagues qui ont lu — ce sont des chiffres d'équipe.
+     */
+    briefs: () => request<{ briefs: AgentBriefCard[]; pending: number; generatedAt: string }>('/me/briefs'),
   },
 
   // ---- Pilotage & qualité (P4) ----
@@ -1951,8 +4527,21 @@ export const api = {
       missing: { phone: number; email: number; city: number; unassigned: number };
       undeterminedLanguage: number;
       staleNotes: number;
+      /** D14 — indicateur informatif, jamais bloquant. */
+      cityCoverage: CityCoverage;
       generatedAt: string;
     }>('/admin/data-quality'),
+  cityAliases: () => request<{ aliases: CityAlias[] }>('/admin/city-aliases'),
+  createCityAlias: (data: { alias: string; canonical: string }) =>
+    request<{ alias: CityAlias; updatedContacts: number }>('/admin/city-aliases', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  deleteCityAlias: (aliasKey: string) =>
+    request<{ deleted: boolean; aliasKey: string }>(
+      `/admin/city-aliases/${encodeURIComponent(aliasKey)}`,
+      { method: 'DELETE' },
+    ),
   mergeContact: (contactId: number, survivorId: number) =>
     request<{ ok: boolean; inherited: string[] }>('/admin/data-quality/merge', {
       method: 'POST', body: JSON.stringify({ contactId, survivorId }),
@@ -2156,6 +4745,14 @@ export const api = {
   // ---- Poste de commandement (admin) ----
   teamsLive: () =>
     request<{ members: TeamLiveMember[]; generatedAt: string }>('/teams/live'),
+  /**
+   * Vue agent en LECTURE SEULE (`/admin/agents/:id`).
+   *
+   * Route admin stricte : un agent reçoit 403. Chaque appel est audité côté
+   * serveur ; aucune méthode de mutation n'est exposée ici.
+   */
+  adminAgentWorkspace: (id: number) =>
+    request<AdminAgentWorkspace>(`/admin/agents/${id}/workspace`),
   adminAlerts: (status = 'open') => request<{ alerts: AlertRow[] }>(`/admin/alerts?status=${status}`),
   ackAlert: (id: number) => request<AlertRow>(`/admin/alerts/${id}/ack`, { method: 'POST' }),
   alertRules: () => request<{ rules: Array<{ code: string; label: string; severity: string; enabled: number }> }>('/admin/alerts/rules'),
@@ -2222,6 +4819,8 @@ export const api = {
       password: string;
       role: CanonicalRole | string;
       teamId?: number | null;
+      departmentId?: number | null;
+      country?: string | null;
     }) => {
       const created = await request<AuthUser>('/auth/register', {
         method: 'POST',
@@ -2230,6 +4829,8 @@ export const api = {
           email: data.email,
           password: data.password,
           role: data.role,
+          departmentId: data.departmentId ?? null,
+          country: data.country ?? undefined,
         }),
       });
       if (data.teamId === undefined || data.teamId === null) return created;
@@ -2240,7 +4841,10 @@ export const api = {
     },
     updateUser: (
       id: number,
-      data: { name?: string; email?: string; role?: CanonicalRole | string; password?: string; teamId?: number | null },
+      data: {
+        name?: string; email?: string; role?: CanonicalRole | string; password?: string;
+        teamId?: number | null; canClose?: boolean; departmentId?: number | null; country?: string | null;
+      },
     ) =>
       request<AuthUser>(`/auth/users/${id}`, {
         method: 'PUT',
@@ -2297,6 +4901,13 @@ export const api = {
 
     // ---- Équipes (admin) ----
     teams: () => request<Team[]>('/auth/teams'),
+    departments: () => request<Department[]>('/auth/departments'),
+    createDepartment: (name: string) =>
+      request<Department>('/auth/departments', { method: 'POST', body: JSON.stringify({ name }) }),
+    updateDepartment: (id: number, name: string) =>
+      request<Department>(`/auth/departments/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
+    deleteDepartment: (id: number) =>
+      request<{ deleted: boolean; id: number }>(`/auth/departments/${id}`, { method: 'DELETE' }),
     createTeam: (name: string) =>
       request<Team>('/auth/teams', { method: 'POST', body: JSON.stringify({ name }) }),
     updateTeam: (id: number, name: string) =>
@@ -2322,25 +4933,50 @@ export const api = {
     },
     activities: () => request<string[]>('/contacts/activities'),
     cities: () => request<string[]>('/contacts/cities'),
-    /**
-     * Taille du PORTEFEUILLE de l'appelant : le nombre de prospects de son
-     * périmètre, sans aucun filtre.
-     *
-     * Sert à distinguer deux vides qu'il ne faut surtout pas confondre :
-     * « je n'ai aucun prospect » (un rep qui n'a encore rien reçu) et « mes
-     * filtres ne rendent rien » (un rep qui en a, mais que la vue courante
-     * cache). Le second se corrige en retirant un filtre ; le premier non.
-     *
-     * `limit=1` : on ne veut qu'un nombre, pas les lignes. Le serveur
-     * applique déjà la règle de portée — un rep ne reçoit que son
-     * portefeuille, l'admin reçoit tout.
-     */
-    portfolioSize: () => request<{ contacts: any[]; total: number }>('/contacts?limit=1'),
     pipeline: (includeTerminal?: boolean) =>
-      request<{ buckets: Record<string, { total: number; cards: any[] }>; total: number }>(
+      request<{
+        buckets: Record<string, { total: number; cards: any[] }>;
+        total: number;
+        includeTerminal: boolean;
+        cardLimit: number;
+        /** Contrat unique : totaux complets, jamais dérivés des cartes. */
+        metrics: ContactMetrics;
+        exclusions: ContactMetrics['exclusions'];
+      }>(
         `/contacts/pipeline${includeTerminal ? '?includeTerminal=1' : ''}`,
       ),
     get: (id: number) => request<any>(`/contacts/${id}`),
+    /**
+     * Dossier complet du panneau latéral : identité, appels, notes, campagne
+     * et coaching en UN appel. La route applique la politique de champs P1.5.
+     */
+    dossier: (id: number) => request<ContactDossier>(`/contacts/${id}/dossier`),
+    /**
+     * Masquer / réafficher un prospect POUR MOI.
+     *
+     * Ce sont des préférences de vue côté serveur, pas des modifications de la
+     * fiche : aucun KPI, pipeline ou métrique ne bouge. Les prospects masqués
+     * sont exclus de la liste par défaut et restent visibles pour l'admin.
+     */
+    hide: (id: number) =>
+      request<{ contactId: number; hidden: true; hiddenAt: string }>(`/contacts/${id}/hide`, { method: 'POST' }),
+    unhide: (id: number) =>
+      request<{ contactId: number; hidden: false; changed: boolean }>(`/contacts/${id}/unhide`, { method: 'POST' }),
+    /** Les prospects que J'AI masqués (les préférences d'un pair sont invisibles). */
+    hidden: () =>
+      request<{ contactIds: number[]; hidden: Array<{ contactId: number; hiddenAt: string }>; total: number }>(
+        '/contacts/preferences/hidden',
+      ),
+    /** Vues de l'écran Prospects, stockées par utilisateur côté serveur. */
+    savedViews: () => request<{ views: ContactSavedView[] }>('/contacts/saved-views'),
+    createSavedView: (data: { name: string; filters: Record<string, string>; isDefault?: boolean }) =>
+      request<ContactSavedView>('/contacts/saved-views', { method: 'POST', body: JSON.stringify(data) }),
+    updateSavedView: (
+      id: number,
+      data: { name?: string; filters?: Record<string, string>; isDefault?: boolean },
+    ) => request<ContactSavedView>(`/contacts/saved-views/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    deleteSavedView: (id: number) =>
+      request<{ success: true; id: number }>(`/contacts/saved-views/${id}`, { method: 'DELETE' }),
     history: (id: number) =>
       request<Array<{ id: number; fromStage: string | null; toStage: string; changedBy: number | null; changedByName: string | null; createdAt: string }>>(`/contacts/${id}/history`),
     create: (data: any) => request<any>('/contacts', { method: 'POST', body: JSON.stringify(data) }),
@@ -2390,7 +5026,8 @@ export const api = {
       request<{ success: true; total: number; updated: number; changed: number; avertissement: string | null }>(
         '/contacts/portfolio-reset',
         { method: 'PUT', body: JSON.stringify({ confirm: true, expectedCount }) },
-      ),    archive: (id: number) =>
+      ),
+    archive: (id: number) =>
       request<any>(`/contacts/${id}/archive`, { method: 'POST' }),
     restore: (id: number) =>
       request<any>(`/contacts/${id}/restore`, { method: 'POST' }),
@@ -2430,6 +5067,52 @@ export const api = {
     create: (data: any) => request<any>('/deals', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/deals/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     delete: (id: number) => request<any>(`/deals/${id}`, { method: 'DELETE' }),
+    lines: (id: number) =>
+      request<{ lines: DealLineItem[]; amount: number | null }>(`/deals/${id}/lines`),
+    addLine: (id: number, data: {
+      offerId?: number | null;
+      label?: string;
+      description?: string | null;
+      quantity?: number;
+      unitPrice?: number;
+    }) =>
+      request<{ lines: DealLineItem[]; amount: number | null; line: DealLineItem }>(`/deals/${id}/lines`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    updateLine: (id: number, lineId: number, data: {
+      label?: string;
+      description?: string | null;
+      quantity?: number;
+      unitPrice?: number;
+    }) =>
+      request<{ lines: DealLineItem[]; amount: number | null; line: DealLineItem }>(`/deals/${id}/lines/${lineId}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
+    deleteLine: (id: number, lineId: number) =>
+      request<{ lines: DealLineItem[]; amount: number | null }>(`/deals/${id}/lines/${lineId}`, {
+        method: 'DELETE',
+      }),
+  },
+
+  offers: {
+    list: (includeInactive = false) =>
+      request<{ offers: Offer[] }>(`/offers${includeInactive ? '?includeInactive=1' : ''}`),
+    create: (data: {
+      name: string;
+      description?: string | null;
+      unitPrice: number;
+      active?: boolean;
+    }) =>
+      request<{ offer: Offer }>('/offers', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id: number, data: {
+      name?: string;
+      description?: string | null;
+      unitPrice?: number;
+      active?: boolean;
+    }) =>
+      request<{ offer: Offer }>(`/offers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
 
   referrals: {

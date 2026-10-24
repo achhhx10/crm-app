@@ -60,7 +60,7 @@ const RULES: Record<string, RuleDef> = {
         WHERE d.status = 'signe' AND d.signed_at > now() - interval '24 hours'
         LIMIT 50`);
       return rows.map((r) => ({
-        summary: `Contrat signé — « ${r.business_name} »${r.amount != null ? ` · ${r.amount} CHF` : ''}`,
+        summary: `Contrat signé — « ${r.business_name} »${r.amount != null ? ` · ${r.amount} EUR` : ''}`,
         dedupeKey: `deal_signe:${r.deal_id}`,
         contactId: r.contact_id,
       }));
@@ -175,7 +175,7 @@ const RULES: Record<string, RuleDef> = {
           AND c.archived_at IS NULL
         LIMIT 50`);
       return rows.map((r) => ({
-        summary: `Devis sans réponse depuis ${days} jours — « ${r.business_name} »${r.amount != null ? ` · ${r.amount} CHF` : ''}`,
+        summary: `Devis sans réponse depuis ${days} jours — « ${r.business_name} »${r.amount != null ? ` · ${r.amount} EUR` : ''}`,
         dedupeKey: `devis5j:${r.id}:${today()}`,
         contactId: r.contact_id,
       }));

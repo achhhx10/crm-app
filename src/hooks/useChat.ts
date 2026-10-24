@@ -158,7 +158,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     if (fresh.length === 0) return;
     seenRef.current = fresh.reduce((max, event) => Math.max(max, event.id), seenRef.current);
 
-    const chatEvents = fresh.filter((event) => event.kind === 'chat.message');
+    const chatEvents = fresh.filter((event) => event.kind.startsWith('chat.message'));
     if (chatEvents.length === 0) return;
 
     // Le badge et la liste des canaux suivent tous les canaux, pas seulement
@@ -172,9 +172,14 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     );
     if (!concernsActive) return;
 
+    // Une édition ou un tombstone ne crée pas de non-lu : le message existait
+    // déjà. Seul un vrai `chat.message` avance le curseur.
+    const hasNewMessage = chatEvents.some((event) => event.kind === 'chat.message');
     void loadTail(activeChannelId).catch(() => {
       /* le polling suivant couvre */
     });
+    if (!hasNewMessage) return;
+
     void api.chat
       .markRead(activeChannelId)
       .then(() => {

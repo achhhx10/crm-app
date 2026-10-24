@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgent } from '../helpers/training.js';
 
 /**
  * Conformité par prospect — export JSON et anonymisation irréversible.
@@ -126,6 +127,11 @@ beforeAll(async () => {
 
   adminId = await insertUser('Admin Conformité', 'admin-compliance@test.ch', 'admin');
   agentId = await insertUser('Agent Conformité', 'agent-compliance@test.ch', 'agent');
+  // Gate de formation (V2 lot 2) : la N1 conditionne la prise de fiche et
+  // le démarrage d'appel. Ces agents sont des commerciaux en activité :
+  // ils reçoivent la certification legacy (comme la migration 0013). Le
+  // gate n'est JAMAIS affaibli pour un test.
+  await certifyLegacyAgent(db, agentId);
 
   const [target] = await db
     .insert(schema.contacts)
