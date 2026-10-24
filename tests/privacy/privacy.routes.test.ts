@@ -154,8 +154,9 @@ beforeAll(async () => {
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
   // Appels d'A : 3 aujourd'hui. Le dernier appel du prospect A1 porte une
-  // relance échue, et un ancien appel du même prospect aussi — une seule
-  // relance doit être comptée (dernier appel par prospect).
+  // relance échue, mais l'affaire d'A1 est SIGNÉE : la définition unique des
+  // relances exclut les affaires closes. La relance ne doit donc pas compter
+  // (voir l'assertion `dueFollowUps: 0` plus bas).
   await db.insert(schema.calls).values([
     { contactId: contactA1, userId: agentAId, date: now, duration: 120, result: 'rdv_obtenu', nextStepAt: null },
     { contactId: contactA1, userId: agentAId, date: now, duration: 90, result: 'interesse', nextStepAt: yesterday },
@@ -335,7 +336,10 @@ describe('P1.5 — KPI personnels', () => {
       rdv: 1,
       deals: 1,
       conversionRate: expect.closeTo(1 / 3, 6),
-      dueFollowUps: 1,
+      // L'affaire d'A1 est SIGNÉE : la définition unique des relances exclut
+      // les affaires closes. Le prospect n'est donc plus « à relancer » même
+      // si son dernier appel portait une date dépassée.
+      dueFollowUps: 0,
       avgDurationSeconds: 100,
     });
     expect(res.body.conversionRate).toBeGreaterThanOrEqual(0);

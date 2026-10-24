@@ -10,6 +10,7 @@ import { Badge } from '../components/ui/badge';
 import { Select } from '../components/ui/select';
 import { Input } from '../components/ui/input';
 import { ErrorState } from '../components/ui/error-state';
+import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useToast } from '../components/ui/toast';
 import { TeamLiveTable, TeamLiveTotals } from '../components/supervision/TeamLiveTable';
 import { BriefReceiptList } from '../components/collab/BriefBanner';
@@ -73,9 +74,6 @@ const EMPTY_BRIEF_SECTIONS: Record<BriefSectionKey, string> = {
 
 export interface SupervisionHeaderProps {
   memberCount: number;
-  calls: number;
-  rdv: number;
-  revenue: number;
   /** Une lecture de `/admin/teams/live` a-t-elle déjà réussi ? */
   teamLoaded: boolean;
   teamError: string | null;
@@ -84,29 +82,33 @@ export interface SupervisionHeaderProps {
   generatedAt: string | null;
   busy: boolean;
   onEvaluate: () => void;
+  /** Ouvre le tiroir « Communication » (briefs, aperçu, digest). */
+  onOpenCommunication?: () => void;
 }
 
 /**
  * En-tête PUR de la Supervision.
  *
  * Deux sophismes sont interdits ici :
- *   - afficher « 0 commercial · 0 appel » quand la lecture a ÉCHOUÉ (ce n'est
- *     pas une équipe vide, c'est une panne) ;
+ *   - afficher « 0 commercial » quand la lecture a ÉCHOUÉ (ce n'est pas une
+ *     équipe vide, c'est une panne) ;
  *   - garder le badge vert « Direct » alors que les données ne se chargent
  *     plus. Le badge passe « Hors ligne » dès qu'une lecture échoue, et
  *     « Polling » quand seul le SSE est tombé.
+ *
+ * Les TOTAUX ne sont volontairement pas calculés ici : `TeamLiveTotals` est
+ * l'unique somme de l'écran. Un second reduce dans l'en-tête pouvait afficher
+ * un chiffre différent de celui du tableau.
  */
 export function SupervisionHeader({
   memberCount,
-  calls,
-  rdv,
-  revenue,
   teamLoaded,
   teamError,
   connected,
   generatedAt,
   busy,
   onEvaluate,
+  onOpenCommunication,
 }: SupervisionHeaderProps) {
   const hasSnapshot = teamLoaded || memberCount > 0;
   const status = teamError
@@ -133,18 +135,23 @@ export function SupervisionHeader({
           </p>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {memberCount} commercial{memberCount > 1 ? 's' : ''} · {calls} appel{calls > 1 ? 's' : ''} aujourd&apos;hui ·{' '}
-            {rdv} RDV · {revenue.toLocaleString('fr-CH')} EUR signés ce mois
+            {memberCount} commercial{memberCount > 1 ? 's' : ''} en direct
             {snapshotTime ? ` · instantané de ${snapshotTime}` : ''}
             {teamError ? ' · mise à jour en échec, chiffres conservés' : ''}
           </p>
         )}
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Badge variant={status.variant}>
           <Radio className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {status.label}
         </Badge>
+        {onOpenCommunication && (
+          <Button variant="outline" onClick={onOpenCommunication}>
+            <Megaphone className="mr-2 h-4 w-4" aria-hidden="true" />
+            Communication
+          </Button>
+        )}
         {/* Diagnostic contextuel : la santé du service est le prolongement
             naturel de la supervision, sans nouvelle entrée de menu. */}
         <Button asChild variant="outline">
@@ -158,6 +165,77 @@ export function SupervisionHeader({
           {busy ? 'Vérification…' : 'Vérifier maintenant'}
         </Button>
       </div>
+    </div>
+  );
+}
+
+export interface SupervisionViewProps {
+  header: React.ReactNode;
+  errorBanner?: React.ReactNode;
+  /** Table d'équipe : TOUJOURS le premier bloc métier de l'écran. */
+  team: React.ReactNode;
+  activity: React.ReactNode;
+  alerts: React.ReactNode;
+  requests: React.ReactNode;
+  communication: React.ReactNode;
+  communicationOpen: boolean;
+  onCloseCommunication: () => void;
+}
+
+/**
+ * Rendu PUR de la Supervision, dans l'ordre de lecture voulu :
+ * équipe en direct (au-dessus de la ligne de flottaison) → fil + alertes →
+ * demandes. La communication (briefs, aperçu, digest) est un tiroir : elle ne
+ * dispute plus la place au métier temps réel.
+ */
+export function SupervisionView({
+  header,
+  errorBanner,
+  team,
+  activity,
+  alerts,
+  requests,
+  communication,
+  communicationOpen,
+  onCloseCommunication,
+}: SupervisionViewProps) {
+  return (
+    <div className="space-y-6">
+      {header}
+      {errorBanner}
+
+      <section data-testid="supervision-team">{team}</section>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="lg:col-span-2" data-testid="supervision-activity">{activity}</div>
+        <div data-testid="supervision-alerts">{alerts}</div>
+      </div>
+
+      <div data-testid="supervision-requests">{requests}</div>
+
+      <Dialog
+        open={communicationOpen}
+        onClose={onCloseCommunication}
+        className="max-w-3xl"
+        aria-label="Communication"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Megaphone className="h-5 w-5 text-primary" aria-hidden="true" />
+            Communication
+          </DialogTitle>
+          <p className="text-sm text-muted-foreground">
+            Briefs de l’équipe, aperçu avant publication et digest du jour. La supervision
+            continue de tourner derrière ce tiroir.
+          </p>
+        </DialogHeader>
+        <div className="mt-4" data-testid="communication-content">{communication}</div>
+      </Dialog>
+
+      <p className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
+        <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
+        Compteurs = journée en cours (heure locale) ; CA = contrats signés du mois en cours.
+      </p>
     </div>
   );
 }
@@ -209,6 +287,7 @@ export function AdminLivePage() {
   const [receiptsByBrief, setReceiptsByBrief] = useState<Record<number, BriefReceipts>>({});
   const [loadingReceipts, setLoadingReceipts] = useState<number | null>(null);
   const [digestHtml, setDigestHtml] = useState<string | null>(null);
+  const [communicationOpen, setCommunicationOpen] = useState(false);
   const { events, connected } = useLiveEvents(200);
 
   const loadTeam = useCallback(async () => {
@@ -547,13 +626,6 @@ export function AdminLivePage() {
     [events, kind, actor],
   );
 
-  const totals = useMemo(() => members.reduce((acc, m) => ({
-    calls: acc.calls + m.callsToday,
-    rdv: acc.rdv + m.rdvToday,
-    revenue: acc.revenue + m.revenue,
-    overdue: acc.overdue + m.dueFollowUps,
-  }), { calls: 0, rdv: 0, revenue: 0, overdue: 0 }), [members]);
-
   // Garde de rôle APRÈS tous les hooks : les hooks ne doivent jamais être
   // conditionnels (crash React si le rôle change en cours de session).
   if (!isAdmin) {
@@ -578,21 +650,20 @@ export function AdminLivePage() {
     : uniqueReadErrors;
 
   return (
-    <div className="space-y-6">
-      <SupervisionHeader
-        memberCount={members.length}
-        calls={totals.calls}
-        rdv={totals.rdv}
-        revenue={totals.revenue}
-        teamLoaded={teamLoaded}
-        teamError={teamError}
-        connected={connected}
-        generatedAt={generatedAt}
-        busy={busy}
-        onEvaluate={() => void evaluate()}
-      />
-
-      {bannerMessages.length > 0 && (
+    <SupervisionView
+      header={(
+        <SupervisionHeader
+          memberCount={members.length}
+          teamLoaded={teamLoaded}
+          teamError={teamError}
+          connected={connected}
+          generatedAt={generatedAt}
+          busy={busy}
+          onEvaluate={() => void evaluate()}
+          onOpenCommunication={() => setCommunicationOpen(true)}
+        />
+      )}
+      errorBanner={bannerMessages.length > 0 ? (
         <ErrorState
           variant="inline"
           title={
@@ -608,11 +679,71 @@ export function AdminLivePage() {
           }
           onRetry={reloadAll}
         />
+      ) : null}
+      team={(
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-primary" aria-hidden="true" />
+              Équipe en direct
+            </CardTitle>
+            <CardDescription>
+              {generatedAt
+                ? `Instantané de ${timeFmt.format(new Date(generatedAt))}`
+                : teamError
+                  ? 'Instantané indisponible — aucune valeur inventée.'
+                  : 'Chargement…'}
+              {teamError && generatedAt ? ' · mise à jour en échec, instantané conservé' : ''}
+            </CardDescription>
+            {(teamLoaded || members.length > 0) && <TeamLiveTotals members={members} />}
+          </CardHeader>
+          <CardContent className="p-0">
+            {teamError && !teamLoaded && members.length === 0 ? (
+              <div className="p-6">
+                <ErrorState
+                  variant="inline"
+                  title="Équipe indisponible"
+                  description={`${teamError} Aucun compteur n’est affiché à la place d’une équipe qui n’a pas pu être lue.`}
+                  onRetry={() => void loadTeam()}
+                />
+              </div>
+            ) : (
+              <TeamLiveTable
+                members={members}
+                emptyMessage={
+                  teamLoaded
+                    ? 'Aucun commercial avec le rôle « agent ». Créez-les dans Utilisateurs.'
+                    : 'Chargement de l’équipe…'
+                }
+                renderContact={({ contactId, contactName }) => (
+                  <Link
+                    to={`/contacts/${contactId}`}
+                    className="underline-offset-2 hover:underline"
+                    title={`Ouvrir la fiche de ${contactName ?? `prospect #${contactId}`}`}
+                  >
+                    {contactName ?? `Prospect #${contactId}`}
+                  </Link>
+                )}
+                renderAction={(member) => (
+                  <Button asChild size="sm" variant="outline">
+                    <Link
+                      to={`/admin/agents/${member.userId}`}
+                      title={`Voir ${member.name} en lecture seule`}
+                      aria-label={`Voir ${member.name} en lecture seule`}
+                      className="whitespace-nowrap"
+                    >
+                      <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                      Vue agent
+                    </Link>
+                  </Button>
+                )}
+              />
+            )}
+          </CardContent>
+        </Card>
       )}
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        {/* Zone (a) — fil d'activité live */}
-        <Card className="lg:col-span-2">
+      activity={(
+        <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2">
@@ -652,8 +783,8 @@ export function AdminLivePage() {
             </ul>
           </CardContent>
         </Card>
-
-        {/* Zone (c) — alertes actives */}
+      )}
+      alerts={(
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -701,11 +832,9 @@ export function AdminLivePage() {
             )}
           </CardContent>
         </Card>
-      </div>
-
-      {/* Zone (d) — demandes des reps + briefs + digest */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+      )}
+      requests={(
+        <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
               <MessageCircleQuestion className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -761,346 +890,286 @@ export function AdminLivePage() {
             )}
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
+      )}
+      communication={(
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
               <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
               Briefs & digest
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <Input placeholder="Titre du brief" value={briefTitle} onChange={(e) => setBriefTitle(e.target.value)} aria-label="Titre du brief" />
+            </h3>
+            <Input placeholder="Titre du brief" value={briefTitle} onChange={(e) => setBriefTitle(e.target.value)} aria-label="Titre du brief" />
 
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label htmlFor="brief-priority" className="text-xs font-medium text-muted-foreground">Priorité</label>
-                  <Select
-                    id="brief-priority"
-                    className="w-full"
-                    value={briefPriority}
-                    onChange={(e) => setBriefPriority(e.target.value as BriefPriority)}
-                  >
-                    <option value="normal">Normale</option>
-                    <option value="important">Importante</option>
-                    <option value="urgent">Urgente</option>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="brief-expiry" className="text-xs font-medium text-muted-foreground">Expiration</label>
-                  <Input
-                    id="brief-expiry"
-                    type="datetime-local"
-                    value={briefExpiresAt}
-                    onChange={(e) => setBriefExpiresAt(e.target.value)}
-                    aria-label="Date d'expiration du brief"
-                  />
-                </div>
-              </div>
-
-              {/* Les cinq rubriques : le brief est une fiche, pas un pavé. */}
-              <fieldset className="space-y-2 rounded-md border border-border p-2">
-                <legend className="px-1 text-xs font-medium text-muted-foreground">Rubriques du brief</legend>
-                {BRIEF_FORM_SECTIONS.map((section) => (
-                  <div key={section.key} className="space-y-0.5">
-                    <label htmlFor={`brief-section-${section.key}`} className="text-xs font-medium text-muted-foreground">
-                      {section.label}
-                    </label>
-                    {section.multiline ? (
-                      <textarea
-                        id={`brief-section-${section.key}`}
-                        className="min-h-[52px] w-full rounded-md border border-input bg-background p-2 text-sm"
-                        placeholder={section.placeholder}
-                        value={briefSections[section.key]}
-                        onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
-                        aria-label={section.label}
-                      />
-                    ) : (
-                      <Input
-                        id={`brief-section-${section.key}`}
-                        placeholder={section.placeholder}
-                        value={briefSections[section.key]}
-                        onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
-                        aria-label={section.label}
-                      />
-                    )}
-                  </div>
-                ))}
-                <div className="space-y-0.5">
-                  <label htmlFor="brief-note" className="text-xs font-medium text-muted-foreground">
-                    Note complémentaire (optionnelle)
-                  </label>
-                  <textarea
-                    id="brief-note"
-                    className="min-h-[44px] w-full rounded-md border border-input bg-background p-2 text-sm"
-                    placeholder="Précision libre, affichée à part sur la carte"
-                    value={briefNote}
-                    onChange={(e) => setBriefNote(e.target.value)}
-                    aria-label="Note complémentaire"
-                  />
-                </div>
-              </fieldset>
-
-              {/* Ciblage Briefs 2.0 : toute l'équipe, des équipes, ou des agents. */}
-              <div className="space-y-1.5">
-                <label htmlFor="brief-target-mode" className="text-xs font-medium text-muted-foreground">
-                  Destinataires
-                </label>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label htmlFor="brief-priority" className="text-xs font-medium text-muted-foreground">Priorité</label>
                 <Select
-                  id="brief-target-mode"
+                  id="brief-priority"
                   className="w-full"
-                  value={briefMode}
-                  onChange={(e) => {
-                    setBriefMode(e.target.value as 'all' | 'teams' | 'users');
-                    setBriefError(null);
-                  }}
+                  value={briefPriority}
+                  onChange={(e) => setBriefPriority(e.target.value as BriefPriority)}
                 >
-                  <option value="all">Toute l&apos;équipe</option>
-                  <option value="teams">Équipes</option>
-                  <option value="users">Agents</option>
+                  <option value="normal">Normale</option>
+                  <option value="important">Importante</option>
+                  <option value="urgent">Urgente</option>
                 </Select>
-
-                {briefMode === 'teams' && (
-                  <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-                    <legend className="sr-only">Équipes destinataires</legend>
-                    {referenceError ? (
-                      <p className="text-xs text-destructive">Liste des équipes indisponible.</p>
-                    ) : teams.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">Aucune équipe disponible.</p>
-                    ) : teams.map((team) => (
-                      <label key={team.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded border-input accent-primary"
-                          checked={selectedTeamIds.includes(team.id)}
-                          onChange={() => toggleTeam(team.id)}
-                          aria-label={`Cibler l'équipe ${team.name}`}
-                        />
-                        <span className="min-w-0 truncate">{team.name}</span>
-                        {team.members && (
-                          <span className="ml-auto text-xs text-muted-foreground">{team.members.length}</span>
-                        )}
-                      </label>
-                    ))}
-                  </fieldset>
-                )}
-
-                {briefMode === 'users' && (
-                  <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
-                    <legend className="sr-only">Agents destinataires</legend>
-                    {referenceError ? (
-                      <p className="text-xs text-destructive">Liste des agents indisponible.</p>
-                    ) : agents.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">Aucun agent actif.</p>
-                    ) : agents.map((agent) => (
-                      <label key={agent.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded border-input accent-primary"
-                          checked={selectedUserIds.includes(agent.id)}
-                          onChange={() => toggleAgent(agent.id)}
-                          aria-label={`Cibler ${agent.name}`}
-                        />
-                        <span className="min-w-0 truncate">{agent.name}</span>
-                        {agent.teamId != null && (
-                          <span className="ml-auto text-xs text-muted-foreground">
-                            {teams.find((team) => team.id === agent.teamId)?.name ?? ''}
-                          </span>
-                        )}
-                      </label>
-                    ))}
-                  </fieldset>
-                )}
-
-                {referenceError ? (
-                  <ErrorState
-                    variant="inline"
-                    title="Destinataires indisponibles"
-                    description={referenceError}
-                    onRetry={() => void loadBriefReferenceData()}
-                  />
-                ) : (
-                  <p data-testid="brief-target-summary" className="text-xs text-muted-foreground">
-                    {briefMode === 'all'
-                      ? `${agents.length} agent${agents.length > 1 ? 's' : ''} actif${agents.length > 1 ? 's' : ''} — toute l'équipe`
-                      : briefMode === 'teams'
-                        ? `${selectedTeamIds.length} équipe${selectedTeamIds.length > 1 ? 's' : ''} sélectionnée${selectedTeamIds.length > 1 ? 's' : ''}`
-                        : `${selectedUserIds.length} agent${selectedUserIds.length > 1 ? 's' : ''} sélectionné${selectedUserIds.length > 1 ? 's' : ''}`}
-                  </p>
-                )}
               </div>
+              <div className="space-y-1">
+                <label htmlFor="brief-expiry" className="text-xs font-medium text-muted-foreground">Expiration</label>
+                <Input
+                  id="brief-expiry"
+                  type="datetime-local"
+                  value={briefExpiresAt}
+                  onChange={(e) => setBriefExpiresAt(e.target.value)}
+                  aria-label="Date d'expiration du brief"
+                />
+              </div>
+            </div>
 
-              {briefError && (
-                <p role="alert" className="text-xs text-destructive">{briefError}</p>
-              )}
-              <Button
-                size="sm"
-                onClick={() => void publishBrief()}
-                disabled={!briefTitle.trim() || (briefMode !== 'all' && targetCount === 0)}
-              >
-                Publier le brief
-              </Button>
-
-              {/* Aperçu live : MÊME projection et MÊME composant que l'agent. */}
-              {hasPreviewContent && (
-                <div className="space-y-1.5 border-t border-border pt-3" data-testid="brief-live-preview">
-                  <p className="text-xs font-medium text-muted-foreground">Aperçu — ce que le commercial lira</p>
-                  <BriefCardView brief={previewCard} preview />
+            {/* Les cinq rubriques : le brief est une fiche, pas un pavé. */}
+            <fieldset className="space-y-2 rounded-md border border-border p-2">
+              <legend className="px-1 text-xs font-medium text-muted-foreground">Rubriques du brief</legend>
+              {BRIEF_FORM_SECTIONS.map((section) => (
+                <div key={section.key} className="space-y-0.5">
+                  <label htmlFor={`brief-section-${section.key}`} className="text-xs font-medium text-muted-foreground">
+                    {section.label}
+                  </label>
+                  {section.multiline ? (
+                    <textarea
+                      id={`brief-section-${section.key}`}
+                      className="min-h-[52px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                      placeholder={section.placeholder}
+                      value={briefSections[section.key]}
+                      onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
+                      aria-label={section.label}
+                    />
+                  ) : (
+                    <Input
+                      id={`brief-section-${section.key}`}
+                      placeholder={section.placeholder}
+                      value={briefSections[section.key]}
+                      onChange={(e) => setBriefSections((prev) => ({ ...prev, [section.key]: e.target.value }))}
+                      aria-label={section.label}
+                    />
+                  )}
                 </div>
-              )}
-            </div>
+              ))}
+              <div className="space-y-0.5">
+                <label htmlFor="brief-note" className="text-xs font-medium text-muted-foreground">
+                  Note complémentaire (optionnelle)
+                </label>
+                <textarea
+                  id="brief-note"
+                  className="min-h-[44px] w-full rounded-md border border-input bg-background p-2 text-sm"
+                  placeholder="Précision libre, affichée à part sur la carte"
+                  value={briefNote}
+                  onChange={(e) => setBriefNote(e.target.value)}
+                  aria-label="Note complémentaire"
+                />
+              </div>
+            </fieldset>
 
-            {/* Briefs 2.0 — accusés de lecture des derniers briefs. */}
-            <div className="space-y-2 border-t border-border pt-3">
-              <p className="text-xs font-medium text-muted-foreground">Derniers briefs — accusés de lecture</p>
-              {briefsError && !briefsLoaded ? (
+            {/* Ciblage Briefs 2.0 : toute l'équipe, des équipes, ou des agents. */}
+            <div className="space-y-1.5">
+              <label htmlFor="brief-target-mode" className="text-xs font-medium text-muted-foreground">
+                Destinataires
+              </label>
+              <Select
+                id="brief-target-mode"
+                className="w-full"
+                value={briefMode}
+                onChange={(e) => {
+                  setBriefMode(e.target.value as 'all' | 'teams' | 'users');
+                  setBriefError(null);
+                }}
+              >
+                <option value="all">Toute l&apos;équipe</option>
+                <option value="teams">Équipes</option>
+                <option value="users">Agents</option>
+              </Select>
+
+              {briefMode === 'teams' && (
+                <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                  <legend className="sr-only">Équipes destinataires</legend>
+                  {referenceError ? (
+                    <p className="text-xs text-destructive">Liste des équipes indisponible.</p>
+                  ) : teams.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">Aucune équipe disponible.</p>
+                  ) : teams.map((team) => (
+                    <label key={team.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-input accent-primary"
+                        checked={selectedTeamIds.includes(team.id)}
+                        onChange={() => toggleTeam(team.id)}
+                        aria-label={`Cibler l'équipe ${team.name}`}
+                      />
+                      <span className="min-w-0 truncate">{team.name}</span>
+                      {team.members && (
+                        <span className="ml-auto text-xs text-muted-foreground">{team.members.length}</span>
+                      )}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+
+              {briefMode === 'users' && (
+                <fieldset className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border p-2">
+                  <legend className="sr-only">Agents destinataires</legend>
+                  {referenceError ? (
+                    <p className="text-xs text-destructive">Liste des agents indisponible.</p>
+                  ) : agents.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">Aucun agent actif.</p>
+                  ) : agents.map((agent) => (
+                    <label key={agent.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-input accent-primary"
+                        checked={selectedUserIds.includes(agent.id)}
+                        onChange={() => toggleAgent(agent.id)}
+                        aria-label={`Cibler ${agent.name}`}
+                      />
+                      <span className="min-w-0 truncate">{agent.name}</span>
+                      {agent.teamId != null && (
+                        <span className="ml-auto text-xs text-muted-foreground">
+                          {teams.find((team) => team.id === agent.teamId)?.name ?? ''}
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+
+              {referenceError ? (
                 <ErrorState
                   variant="inline"
-                  title="Briefs indisponibles"
-                  description={briefsError}
-                  onRetry={() => void loadBriefs()}
+                  title="Destinataires indisponibles"
+                  description={referenceError}
+                  onRetry={() => void loadBriefReferenceData()}
                 />
-              ) : briefs.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Aucun brief publié.</p>
               ) : (
-                <ul className="max-h-64 divide-y overflow-y-auto">
-                  {briefs.slice(0, 8).map((brief) => {
-                    const open = expandedBrief === brief.id;
-                    return (
-                      <li key={brief.id} className="py-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="truncate text-sm font-medium">{brief.title}</p>
-                              {brief.priority === 'urgent' && <Badge variant="destructive">Urgent</Badge>}
-                              {brief.priority === 'important' && <Badge variant="default">Important</Badge>}
-                              {brief.expired && <Badge variant="outline">Expiré</Badge>}
-                            </div>
-                            <p className="text-xs text-muted-foreground">
-                              {brief.ackedBy}/{brief.targetCount} ont lu
-                              {brief.targetCount > brief.ackedBy ? ` · ${brief.targetCount - brief.ackedBy} en attente` : ''}
-                            </p>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-expanded={open}
-                            onClick={() => void toggleReceipts(brief.id)}
-                          >
-                            {open ? (
-                              <ChevronDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <ChevronRight className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                            )}
-                            Détails
-                          </Button>
-                        </div>
-                        {open && (
-                          receiptsError[brief.id] ? (
-                            <div className="mt-2">
-                              <ErrorState
-                                variant="inline"
-                                title="Accusés de lecture indisponibles"
-                                description={receiptsError[brief.id]}
-                                onRetry={() => void loadReceipts(brief.id)}
-                              />
-                            </div>
-                          ) : (
-                            <BriefReceiptList
-                              receipts={receiptsByBrief[brief.id] ?? null}
-                              loading={loadingReceipts === brief.id}
-                            />
-                          )
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                <p data-testid="brief-target-summary" className="text-xs text-muted-foreground">
+                  {briefMode === 'all'
+                    ? `${agents.length} agent${agents.length > 1 ? 's' : ''} actif${agents.length > 1 ? 's' : ''} — toute l'équipe`
+                    : briefMode === 'teams'
+                      ? `${selectedTeamIds.length} équipe${selectedTeamIds.length > 1 ? 's' : ''} sélectionnée${selectedTeamIds.length > 1 ? 's' : ''}`
+                      : `${selectedUserIds.length} agent${selectedUserIds.length > 1 ? 's' : ''} sélectionné${selectedUserIds.length > 1 ? 's' : ''}`}
+                </p>
               )}
             </div>
 
-            <div className="space-y-2 border-t border-border pt-3">
-              <Button size="sm" variant="outline" onClick={() => void previewDigest()}>Aperçu du digest du jour</Button>
-              <Button size="sm" variant="ghost" onClick={() => void sendDigest()}>Envoyer le digest</Button>
-              {digestError && (
-                <ErrorState
-                  variant="inline"
-                  title="Digest indisponible"
-                  description={digestError}
-                  onRetry={() => void previewDigest()}
-                />
-              )}
-              {digestHtml && (
-                <iframe
-                  title="Aperçu du digest"
-                  className="h-72 w-full rounded-md border border-border bg-white"
-                  srcDoc={digestHtml}
-                />
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+            {briefError && (
+              <p role="alert" className="text-xs text-destructive">{briefError}</p>
+            )}
+            <Button
+              size="sm"
+              onClick={() => void publishBrief()}
+              disabled={!briefTitle.trim() || (briefMode !== 'all' && targetCount === 0)}
+            >
+              Publier le brief
+            </Button>
 
-      {/* Zone (b) — tableau d'équipe */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-primary" aria-hidden="true" />
-            Équipe en direct
-          </CardTitle>
-          <CardDescription>
-            {generatedAt
-              ? `Instantané de ${timeFmt.format(new Date(generatedAt))}`
-              : teamError
-                ? 'Instantané indisponible — aucune valeur inventée.'
-                : 'Chargement…'}
-            {totals.overdue > 0 && ` · ${totals.overdue} relances échues en cours`}
-            {teamError && generatedAt ? ' · mise à jour en échec, instantané conservé' : ''}
-          </CardDescription>
-          {(teamLoaded || members.length > 0) && <TeamLiveTotals members={members} />}
-        </CardHeader>
-        <CardContent className="p-0">
-          {teamError && !teamLoaded && members.length === 0 ? (
-            <div className="p-6">
+            {/* Aperçu live : MÊME projection et MÊME composant que l'agent. */}
+            {hasPreviewContent && (
+              <div className="space-y-1.5 border-t border-border pt-3" data-testid="brief-live-preview">
+                <p className="text-xs font-medium text-muted-foreground">Aperçu — ce que le commercial lira</p>
+                <BriefCardView brief={previewCard} preview />
+              </div>
+            )}
+          </div>
+
+          {/* Briefs 2.0 — accusés de lecture des derniers briefs. */}
+          <div className="space-y-2 border-t border-border pt-3">
+            <p className="text-xs font-medium text-muted-foreground">Derniers briefs — accusés de lecture</p>
+            {briefsError && !briefsLoaded ? (
               <ErrorState
                 variant="inline"
-                title="Équipe indisponible"
-                description={`${teamError} Aucun compteur n’est affiché à la place d’une équipe qui n’a pas pu être lue.`}
-                onRetry={() => void loadTeam()}
+                title="Briefs indisponibles"
+                description={briefsError}
+                onRetry={() => void loadBriefs()}
               />
-            </div>
-          ) : (
-            <TeamLiveTable
-              members={members}
-              emptyMessage={
-                teamLoaded
-                  ? 'Aucun commercial avec le rôle « agent ». Créez-les dans Utilisateurs.'
-                  : 'Chargement de l’équipe…'
-              }
-              renderAction={(member) => (
-                <Button asChild size="sm" variant="outline">
-                  <Link
-                    to={`/admin/agents/${member.userId}`}
-                    title={`Voir ${member.name} en lecture seule`}
-                    aria-label={`Voir ${member.name} en lecture seule`}
-                    className="whitespace-nowrap"
-                  >
-                    <Eye className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                    Vue agent
-                  </Link>
-                </Button>
-              )}
-            />
-          )}
-        </CardContent>
-      </Card>
+            ) : briefs.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Aucun brief publié.</p>
+            ) : (
+              <ul className="max-h-64 divide-y overflow-y-auto">
+                {briefs.slice(0, 8).map((brief) => {
+                  const open = expandedBrief === brief.id;
+                  return (
+                    <li key={brief.id} className="py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-sm font-medium">{brief.title}</p>
+                            {brief.priority === 'urgent' && <Badge variant="destructive">Urgent</Badge>}
+                            {brief.priority === 'important' && <Badge variant="default">Important</Badge>}
+                            {brief.expired && <Badge variant="outline">Expiré</Badge>}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {brief.ackedBy}/{brief.targetCount} ont lu
+                            {brief.targetCount > brief.ackedBy ? ` · ${brief.targetCount - brief.ackedBy} en attente` : ''}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={open}
+                          onClick={() => void toggleReceipts(brief.id)}
+                        >
+                          {open ? (
+                            <ChevronDown className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronRight className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          Détails
+                        </Button>
+                      </div>
+                      {open && (
+                        receiptsError[brief.id] ? (
+                          <div className="mt-2">
+                            <ErrorState
+                              variant="inline"
+                              title="Accusés de lecture indisponibles"
+                              description={receiptsError[brief.id]}
+                              onRetry={() => void loadReceipts(brief.id)}
+                            />
+                          </div>
+                        ) : (
+                          <BriefReceiptList
+                            receipts={receiptsByBrief[brief.id] ?? null}
+                            loading={loadingReceipts === brief.id}
+                          />
+                        )
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
 
-      <p className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-        <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
-        Compteurs = journée en cours (heure locale) ; CA = contrats signés du mois en cours.
-      </p>
-    </div>
+          <div className="space-y-2 border-t border-border pt-3">
+            <Button size="sm" variant="outline" onClick={() => void previewDigest()}>Aperçu du digest du jour</Button>
+            <Button size="sm" variant="ghost" onClick={() => void sendDigest()}>Envoyer le digest</Button>
+            {digestError && (
+              <ErrorState
+                variant="inline"
+                title="Digest indisponible"
+                description={digestError}
+                onRetry={() => void previewDigest()}
+              />
+            )}
+            {digestHtml && (
+              <iframe
+                title="Aperçu du digest"
+                className="h-72 w-full rounded-md border border-border bg-white"
+                srcDoc={digestHtml}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      communicationOpen={communicationOpen}
+      onCloseCommunication={() => setCommunicationOpen(false)}
+    />
   );
 }

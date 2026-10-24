@@ -25,6 +25,7 @@ import {
 } from '../services/calls.js';
 import { projectContact } from '../middleware/fieldPolicy.js';
 import { CALL_DISPOSITIONS } from '../db/schema.js';
+import { getFollowUpSummary } from '../services/followUps.js';
 
 // `decroche` reste accepté sur l'historique mobile (0004) mais n'est pas une
 // disposition de fin de session P1.2. Fermer l'enum ici évite qu'une valeur
@@ -441,86 +442,111 @@ router.get('/stats', authMiddleware, async (req: AuthRequest, res: Response) => 
 });
 
 /**
- * Leads awaiting a callback.
+ * Relances dues — DÉFINITION UNIQUE (`services/followUps.ts`).
  *
- * A scheduled follow-up stops being due as soon as the rep called the lead
- * again: the newest call for a contact is the only one that counts, otherwise a
- * follow-up set three weeks ago keeps resurfacing after every new conversation.
+ * `GET /api/calls/due` et son compteur `GET /api/calls/due-count` ne
+ * réécrivent plus la règle : ils sérialisent `getFollowUpSummary(userId)`.
+ * Le badge de la barre latérale et l'écran « Relances & suivi » lisent donc
+ * exactement le même total que le KPI `dueFollowUps` et que `me.tracking`.
+ *
+ * PÉRIMÈTRE : `req.user.userId`, admin compris — « mes relances », comme
+ * `/api/me/*`. La vue d'équipe de l'admin vit dans la supervision.
  */
-
-
 router.get('/due', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.userId;
-    const rows = await db.execute(sql`
-      WITH last_call AS (
-        SELECT DISTINCT ON (c.contact_id)
-          c.id, c.contact_id, c.date, c.next_step, c.next_step_at
-        FROM calls c
-        WHERE c.contact_id IS NOT NULL
-          AND c.next_step_at IS NOT NULL
-          AND c.next_step_at <= NOW()
-          ${isAdmin(req) ? sql`` : sql`AND c.user_id = ${userId}`}
-        ORDER BY c.contact_id, c.date DESC
-      )
-      SELECT
-        last_call.id,
-        last_call.contact_id   AS "contactId",
-        last_call.date          AS "callDate",
-        last_call.next_step     AS "nextStep",
-        last_call.next_step_at  AS "nextStepAt",
-        contacts.business_name  AS "businessName",
-        contacts.city           AS "city",
-        contacts.phone          AS "phone"
-      FROM last_call
-      LEFT JOIN contacts ON contacts.id = last_call.contact_id
-      ORDER BY last_call.next_step_at ASC
-      LIMIT 200
-    `);
-
-    const now = Date.now();
-    const items = (rows.rows as any[]).map(r => ({
-      id: r.id,
-      contactId: r.contactId,
-      callDate: r.callDate,
-      nextStep: r.nextStep,
-      nextStepAt: r.nextStepAt,
-      businessName: r.businessName,
-      city: r.city,
-      phone: r.phone,
-      overdue: new Date(r.nextStepAt).getTime() < now,
-    }));
-
-    res.json({ due: items.length, overdue: items.filter(i => i.overdue).length, items });
+    const summary = await getFollowUpSummary(req.user!.userId, { limit: 200 });
+    res.json({
+      ...summary,
+      // Compat : `due` était le nombre de lignes renvoyées. Il vaut désormais
+      // le total de la définition unique (qui peut dépasser la liste plafonnée).
+      due: summary.total,
+    });
   } catch (error) {
     console.error('Due follow-ups error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
 
-/** Badge counter for the sidebar: how many callbacks are waiting. */
+/** Badge counter for the sidebar: same source, same total. */
 router.get('/due-count', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const userId = req.user!.userId;
-    const row = await db.execute(sql`
-      WITH last_call AS (
-        SELECT DISTINCT ON (c.contact_id) c.next_step_at
-        FROM calls c
-        WHERE c.contact_id IS NOT NULL
-          AND c.next_step_at IS NOT NULL
-          AND c.next_step_at <= NOW()
-          ${isAdmin(req) ? sql`` : sql`AND c.user_id = ${userId}`}
-        ORDER BY c.contact_id, c.date DESC
-      )
-      SELECT
-        COUNT(*)::int AS total,
-        COUNT(*) FILTER (WHERE next_step_at < NOW() - INTERVAL '1 day')::int AS overdue
-      FROM last_call
-    `);
-    const r = (row.rows as any[])[0] || {};
-    res.json({ total: Number(r.total || 0), overdue: Number(r.overdue || 0) });
+    const summary = await getFollowUpSummary(req.user!.userId, { limit: 0 });
+    res.json({
+      total: summary.total,
+      overdue: summary.overdue,
+      today: summary.today,
+      definition: summary.definition,
+    });
   } catch (error) {
     console.error('Due follow-up count error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * REPORTER UNE RELANCE — « demain » / « +3 j » depuis la worklist.
+ *
+ * `:id` est l'identifiant de l'appel porteur (celui que renvoie la liste).
+ * La date est recalée à 09:00 (Zurich) sur le jour visé : une relance « de
+ * demain » doit être visible toute la journée de demain, pas à minuit UTC.
+ * Seul le dernier appel du prospect peut être repoussé : repousser un appel
+ * ancien ne changerait rien à la relance affichée.
+ */
+const postponeFollowUpSchema = z.object({
+  days: z.number().int().min(1).max(30),
+});
+
+router.post('/follow-ups/:id/postpone', authMiddleware, validate(postponeFollowUpSchema), async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Relance introuvable' });
+      return;
+    }
+    const { days } = req.body as z.infer<typeof postponeFollowUpSchema>;
+    const userId = req.user!.userId;
+
+    const updateResult = (await db.execute(sql`
+      UPDATE calls AS c
+      SET next_step_at = (
+        (
+          (date_trunc('day', now() AT TIME ZONE 'Europe/Zurich') + (${days}::int * interval '1 day') + interval '9 hours')
+          AT TIME ZONE 'Europe/Zurich'
+        ) AT TIME ZONE 'UTC'
+      )
+      WHERE c.id = ${id}
+        AND c.user_id = ${userId}
+        AND c.next_step_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM calls newer
+          WHERE newer.contact_id = c.contact_id
+            AND newer.next_step_at IS NOT NULL
+            AND (newer.date > c.date OR (newer.date = c.date AND newer.id > c.id))
+        )
+      RETURNING c.id, c.next_step_at AS "nextStepAt"
+    `)) as unknown as { rows?: any[] };
+
+    const updated = updateResult.rows?.[0];
+    if (!updated) {
+      // Distinguer « pas à moi / inexistante » (404, pas de fuite) de
+      // « ce n'est plus le dernier appel » (409, la worklist est périmée).
+      const ownResult = (await db.execute(sql`
+        SELECT id FROM calls WHERE id = ${id} AND user_id = ${userId}
+      `)) as unknown as { rows?: any[] };
+      if (!ownResult.rows?.[0]) {
+        res.status(404).json({ error: 'Relance introuvable' });
+        return;
+      }
+      res.status(409).json({
+        error: 'Relance périmée : un appel plus récent existe déjà pour ce prospect',
+        code: 'stale_follow_up',
+      });
+      return;
+    }
+
+    res.json({ id: Number(updated.id), nextStepAt: updated.nextStepAt, days });
+  } catch (error) {
+    console.error('Postpone follow-up error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

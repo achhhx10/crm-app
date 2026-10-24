@@ -1,13 +1,13 @@
 import React from 'react';
 import { ShieldCheck } from 'lucide-react';
-import { ComplianceTab } from './AdminPilotagePage';
+import { CompliancePage } from './admin/CompliancePage';
 
 /**
  * CONFORMITÉ — page canonique `/admin/conformite`.
  *
  * Elle vivait dans un onglet de Pilotage (`?tab=conformite`), ce qui activait
  * deux entrées de navigation à la fois. La page a maintenant une URL stable,
- * un titre propre et une seule porte d'entrée.
+ * un titre propre et un seul métier : prouver et configurer la conservation.
  */
 export function AdminCompliancePage() {
   return (
@@ -22,7 +22,7 @@ export function AdminCompliancePage() {
           Chaque action est tracée.
         </p>
       </div>
-      <ComplianceTab />
+      <CompliancePage />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router-dom';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -326,5 +327,92 @@ describe('P2 admin live — rendu du tableau (api.teamsLive mocké)', () => {
     // Une occurrence mobile + une occurrence desktop.
     expect(html.match(/\/admin\/agents\/42/g)).toHaveLength(2);
     expect(html).toContain('Voir en lecture seule');
+  });
+});
+
+describe('VAGUE 2 — Supervision : équipe d’abord, communication en tiroir', () => {
+  it('place la table d’équipe au-dessus du fil, des alertes et des demandes', async () => {
+    const { SupervisionView, SupervisionHeader } = await import('../../src/pages/AdminLivePage.js');
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(SupervisionView as any, {
+          header: React.createElement(SupervisionHeader as any, {
+            memberCount: 1,
+            teamLoaded: true,
+            teamError: null,
+            connected: true,
+            generatedAt: '2026-10-24T12:30:00.000Z',
+            busy: false,
+            onEvaluate: () => {},
+            onOpenCommunication: () => {},
+          }),
+          team: React.createElement('div', { 'data-testid': 'team-marker' }, 'ÉQUIPE'),
+          activity: React.createElement('div', { 'data-testid': 'activity-marker' }, 'FIL'),
+          alerts: React.createElement('div', { 'data-testid': 'alerts-marker' }, 'ALERTES'),
+          requests: React.createElement('div', { 'data-testid': 'requests-marker' }, 'DEMANDES'),
+          communication: React.createElement('div', { 'data-testid': 'briefs-marker' }, 'BRIEFS'),
+          communicationOpen: true,
+          onCloseCommunication: () => {},
+        }),
+      ),
+    );
+
+    const team = html.indexOf('data-testid="supervision-team"');
+    const activity = html.indexOf('data-testid="supervision-activity"');
+    const alerts = html.indexOf('data-testid="supervision-alerts"');
+    const requests = html.indexOf('data-testid="supervision-requests"');
+    expect(team).toBeGreaterThan(-1);
+    expect(team).toBeLessThan(activity);
+    expect(activity).toBeLessThan(alerts);
+    expect(alerts).toBeLessThan(requests);
+
+    // Le composeur de briefs vit dans le dialogue « Communication », pas
+    // entre l'équipe et les alertes.
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-label="Communication"');
+    expect(html.indexOf('BRIEFS')).toBeGreaterThan(requests);
+    expect(html).toContain('data-testid="communication-content"');
+    // L'en-tête expose le déclencheur, et n'affiche plus de totaux concurrents.
+    expect(html).toContain('Communication');
+    expect(html).toContain('1 commercial en direct');
+    expect(html).not.toContain('0 appel');
+  });
+
+  it('rend le prospect de l’appel en cours cliquable dans les deux formats', async () => {
+    const { api } = await import('../../src/lib/api.js');
+    const snapshot = await api.teamsLive();
+
+    const { TeamLiveTable } = await import('../../src/components/supervision/TeamLiveTable.js');
+    const html = renderToStaticMarkup(
+      React.createElement(TeamLiveTable as any, {
+        members: snapshot.members,
+        renderContact: (contact: any) => (
+          React.createElement(
+            'a',
+            { href: `/contacts/${contact.contactId}` },
+            contact.contactName ?? `Prospect #${contact.contactId}`,
+          )
+        ),
+      }),
+    );
+
+    // Une occurrence mobile + une occurrence desktop.
+    expect(html.match(/href="\/contacts\/7"/g)).toHaveLength(2);
+    expect(html).toContain('Appel En Cours SA');
+  });
+
+  it('garde TeamLiveTotals comme seule source des totaux', async () => {
+    const { api } = await import('../../src/lib/api.js');
+    const snapshot = await api.teamsLive();
+    const { TeamLiveTotals } = await import('../../src/components/supervision/TeamLiveTable.js');
+
+    const html = renderToStaticMarkup(
+      React.createElement(TeamLiveTotals as any, { members: snapshot.members }),
+    );
+    expect(html).toContain('4 appels');
+    expect(html).toContain('2 RDV');
   });
 });

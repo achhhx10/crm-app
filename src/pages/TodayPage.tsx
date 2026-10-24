@@ -188,7 +188,9 @@ function AgentTodayPage() {
 
       {/* (b) Mes prochaines actions */}
       <NextActionsPanel
-        dueFollowUps={today?.dueFollowUps ?? null}
+        // Même source serveur que `/followups` et que le badge : le compteur
+        // de la file (`followUps.total`) prime sur le KPI (qui en dérive).
+        dueFollowUps={data?.followUps?.total ?? today?.dueFollowUps ?? null}
         pendingBriefs={pendingBriefs}
         queueCount={data?.remaining ?? null}
         portfolio={portfolio}

@@ -1,13 +1,16 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { ownedContactsAliased } from './ownership.js';
+import { getFollowUpSummary } from '../services/followUps.js';
 
 /**
  * « Ma journée » (cahier des charges §3 D-P0-1, P2).
  *
- * Une file unique triée par priorité : RDV à préparer > relance échue >
- * devis sans réponse > lead chaud sans site. Quatre requêtes bornées, zéro
- * N+1, et des compteurs « fait / reste » pour que le rep sache où il en est.
+ * Une file unique triée par priorité : RDV à préparer > relance due >
+ * devis sans réponse > lead chaud sans site. Les relances viennent de
+ * `services/followUps.ts` (définition unique, comme le KPI et le badge) ;
+ * les autres populations restent bornées, zéro N+1, avec des compteurs
+ * « fait / reste » pour que le rep sache où il en est.
  */
 
 export interface TodayItem {
@@ -54,6 +57,17 @@ function ownership(userId: number, admin: boolean) {
 export async function buildToday(userId: number, admin: boolean): Promise<{
   items: TodayItem[];
   done: { calls: number; rdv: number };
+  /**
+   * Relances — MÊME source que le KPI `dueFollowUps`, que `me.tracking` et que
+   * le badge de la barre latérale. La file n'en affiche que les 25 plus
+   * urgentes ; `total` reste le compte complet de la définition unique.
+   */
+  followUps: {
+    definition: string;
+    total: number;
+    overdue: number;
+    today: number;
+  };
   generatedAt: string;
 }> {
   const own = ownership(userId, admin);
@@ -63,7 +77,7 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
   const dayStart = sql`date_trunc('day', now())`;
   const dayEnd = sql`(date_trunc('day', now()) + interval '1 day')`;
 
-  const [rdvRows, relanceRows, devisRows, leadRows, doneRow] = await Promise.all([
+  const [rdvRows, followUps, devisRows, leadRows, doneRow] = await Promise.all([
     // 1. RDV du jour (ou en retard non honoré) : à préparer.
     run(sql`
       SELECT m.id, m.at, m.mode, c.id AS contact_id, c.business_name, c.city, c.phone
@@ -76,25 +90,10 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
       ORDER BY m.at
       LIMIT 20`),
 
-    // 2. Relances echues : le DERNIER appel du contact porte une promesse
-    // (next_step_at) deja depassee, et aucun appel n'a suivi.
-    // Prendre le dernier appel plutot que la derniere date de relance evite le
-    // piege ou l'appel qui porte la promesse l'annule lui-meme.
-    run(sql`
-      WITH last_call AS (
-        SELECT DISTINCT ON (contact_id) contact_id, next_step_at, next_step
-        FROM calls
-        WHERE next_step_at IS NOT NULL
-        ORDER BY contact_id, date DESC
-      )
-      SELECT l.contact_id, c.business_name, c.city, c.phone, l.next_step_at, l.next_step
-      FROM last_call l
-      JOIN contacts c ON c.id = l.contact_id
-      WHERE l.next_step_at < now()
-        AND c.archived_at IS NULL
-        AND ${own}
-      ORDER BY l.next_step_at
-      LIMIT 25`),
+    // 2. Relances dues : la définition UNIQUE vit dans
+    // `services/followUps.ts` (dernier appel, fin de journée Zurich, prospect
+    // actif non signé/perdu). « Ma journée » ne réécrit plus la règle.
+    getFollowUpSummary(userId, { limit: 25 }),
 
     // 3. Devis en cours sans réponse depuis 5 j.
     run(sql`
@@ -149,17 +148,17 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
     });
   }
 
-  for (const r of relanceRows) {
+  for (const r of followUps.items) {
     items.push({
       kind: 'relance',
-      contactId: r.contact_id,
-      businessName: r.business_name,
+      contactId: r.contactId,
+      businessName: r.businessName,
       city: r.city,
       phone: r.phone,
       priority: 90,
-      label: r.next_step || 'Relance à faire',
-      ageDays: age(r.next_step_at),
-      link: `/contacts/${r.contact_id}`,
+      label: r.nextStep || 'Relance à faire',
+      ageDays: age(r.nextStepAt),
+      link: `/contacts/${r.contactId}`,
     });
   }
 
@@ -198,6 +197,12 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
     done: {
       calls: Number(doneRow[0]?.calls_today ?? 0),
       rdv: Number(doneRow[0]?.rdv_today ?? 0),
+    },
+    followUps: {
+      definition: followUps.definition,
+      total: followUps.total,
+      overdue: followUps.overdue,
+      today: followUps.today,
     },
     generatedAt: new Date().toISOString(),
   };

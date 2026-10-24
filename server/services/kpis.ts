@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { getFollowUpSummary } from './followUps.js';
 
 /**
  * KPI PERSONNELS — P1.5
@@ -26,7 +27,11 @@ import { db } from '../db/index.js';
  *   rdv                  : appels dont la disposition est `rdv_obtenu` ;
  *   deals                : affaires signées dans la période ;
  *   conversionRate       : rdv / calls, borné à [0, 1] ;
- *   dueFollowUps         : relances échues, une par prospect (dernier appel) ;
+ *   dueFollowUps         : relances dues (définition unique dans
+ *                          `services/followUps.ts` : échéance <= fin de la
+ *                          journée Zurich, dernier appel portant une promesse,
+ *                          prospect actif dont l'affaire n'est ni signée ni
+ *                          perdue) ;
  *   avgDurationSeconds   : durée moyenne des sessions d'appel de la période,
  *                          avec repli sur `calls.duration` pour l'historique
  *                          antérieur à P1.2.
@@ -76,7 +81,6 @@ interface KpiRow {
   conversations?: number | string | null;
   rdv?: number | string | null;
   deals?: number | string | null;
-  due_follow_ups?: number | string | null;
   session_count?: number | string | null;
   avg_session_duration?: number | string | null;
   avg_call_duration?: number | string | null;
@@ -94,11 +98,19 @@ function toNullableInt(value: unknown): number | null {
 }
 
 /**
- * Agrégats personnels pour une période. Une seule requête SQL : les
- * sous-sélections partagent les mêmes bornes, donc « today » ne peut pas
- * désigner deux instants différents entre deux compteurs.
+ * Agrégats personnels pour une période.
+ *
+ * Les appels, RDV et affaires tiennent dans une seule requête (les
+ * sous-sélections partagent les mêmes bornes). Les relances, elles, viennent
+ * de `getFollowUpSummary` — la définition unique : le KPI ne peut pas
+ * contredire la worklist ni le badge.
  */
-export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today'): Promise<PersonalKpis> {
+export async function getPersonalKpis(
+  userId: number,
+  period: KpiPeriod = 'today',
+  /** Total de relances déjà calculé (évite de refaire la même requête 3×). */
+  knownDueFollowUps?: number,
+): Promise<PersonalKpis> {
   if (!Number.isInteger(userId) || userId <= 0) {
     throw new Error('userId invalide');
   }
@@ -111,7 +123,8 @@ export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today
   // les colonnes métier sont des timestamps UTC naïfs.
   const nowUtc = sql`(now() AT TIME ZONE 'UTC')`;
 
-  const result = await db.execute(sql`
+  const [result, followUps] = await Promise.all([
+    db.execute(sql`
     WITH bounds AS (
       SELECT ${start} AS start_at
     )
@@ -157,18 +170,6 @@ export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today
       ) AS deals,
       (
         SELECT count(*)::int
-        FROM (
-          SELECT DISTINCT ON (c.contact_id) c.next_step_at
-          FROM calls c
-          WHERE c.user_id = ${userId}
-            AND c.contact_id IS NOT NULL
-            AND c.next_step_at IS NOT NULL
-            AND c.next_step_at <= ${nowUtc}
-          ORDER BY c.contact_id, c.date DESC, c.id DESC
-        ) due
-      ) AS due_follow_ups,
-      (
-        SELECT count(*)::int
         FROM call_sessions cs
         WHERE cs.user_id = ${userId}
           AND cs.started_at >= b.start_at
@@ -192,7 +193,10 @@ export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today
           AND c.duration >= 0
       ) AS avg_call_duration
     FROM bounds b
-  `);
+  `),
+    // Définition UNIQUE des relances : le KPI ne recompte plus une variante.
+    knownDueFollowUps === undefined ? getFollowUpSummary(userId, { limit: 0 }) : Promise.resolve(null),
+  ]);
 
   const row = ((result as unknown as { rows?: KpiRow[] })?.rows?.[0] ?? {}) as KpiRow;
 
@@ -201,7 +205,7 @@ export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today
   const conversations = toInt(row.conversations);
   const rdv = toInt(row.rdv);
   const deals = toInt(row.deals);
-  const dueFollowUps = toInt(row.due_follow_ups);
+  const dueFollowUps = knownDueFollowUps ?? followUps!.total;
 
   // Borné par construction : un `rdv_obtenu` est un appel, donc rdv <= calls.
   // Le clamp protège néanmoins le contrat contre une donnée historique
@@ -235,10 +239,14 @@ export async function getPersonalKpis(userId: number, period: KpiPeriod = 'today
 export async function getPersonalKpiSummary(
   userId: number,
 ): Promise<Record<KpiPeriod, PersonalKpis>> {
+  // Les relances ne dépendent pas de la période : on les compte UNE fois et on
+  // passe le total aux trois requêtes. Sans cela, `/me/summary` interrogerait
+  // trois fois la même population pour afficher trois fois le même nombre.
+  const followUps = await getFollowUpSummary(userId, { limit: 0 });
   const [today, week, month] = await Promise.all([
-    getPersonalKpis(userId, 'today'),
-    getPersonalKpis(userId, 'week'),
-    getPersonalKpis(userId, 'month'),
+    getPersonalKpis(userId, 'today', followUps.total),
+    getPersonalKpis(userId, 'week', followUps.total),
+    getPersonalKpis(userId, 'month', followUps.total),
   ]);
   return { today, week, month };
 }
@@ -473,64 +481,34 @@ async function fetchTrackingSeries(
 }
 
 /**
- * Relances dues de l'utilisateur, avec le MÊME contrat que `GET /api/calls/due`.
+ * Relances dues de l'utilisateur, depuis la DÉFINITION UNIQUE
+ * (`services/followUps.ts`).
  *
- * La logique est volontairement recopiée à l'identique (dernier appel par
- * prospect, `next_step_at` échu) : la route d'origine n'a pas été modifiée par
- * ce lot, et importer une route depuis un service inverserait les dépendances.
- * Le périmètre est TOUJOURS `c.user_id = userId`, admin compris — un admin qui
- * ouvre « Mon suivi » voit ses relances, pas celles de l'équipe.
+ * Il n'y a plus de seconde requête SQL ici : `me.tracking.nextActions` est la
+ * même population que le KPI `dueFollowUps`, que la worklist `/followups` et
+ * que le badge de la barre latérale. Le périmètre est TOUJOURS
+ * `c.user_id = userId`, admin compris.
  */
 async function fetchTrackingNextActions(
   userId: number,
   limit: number,
 ): Promise<{ count: number; items: TrackingNextAction[] }> {
-  const result = await db.execute(sql`
-    WITH last_call AS (
-      SELECT DISTINCT ON (c.contact_id)
-        c.id, c.contact_id, c.date, c.next_step, c.next_step_at
-      FROM calls c
-      WHERE c.contact_id IS NOT NULL
-        AND c.next_step_at IS NOT NULL
-        AND c.next_step_at <= (now() AT TIME ZONE 'UTC')
-        AND c.user_id = ${userId}
-      ORDER BY c.contact_id, c.date DESC, c.id DESC
-    ),
-    ranked AS (
-      SELECT lc.*, (count(*) OVER ())::int AS total_count
-      FROM last_call lc
-    )
-    SELECT
-      r.id,
-      r.contact_id AS "contactId",
-      r.date AS "callDate",
-      r.next_step AS "nextStep",
-      r.next_step_at AS "nextStepAt",
-      contacts.business_name AS "businessName",
-      contacts.city AS "city",
-      contacts.phone AS "phone",
-      r.total_count AS "totalCount"
-    FROM ranked r
-    LEFT JOIN contacts ON contacts.id = r.contact_id
-    ORDER BY r.next_step_at ASC, r.id ASC
-    LIMIT ${limit}
-  `);
+  const summary = await getFollowUpSummary(userId, { limit });
 
-  const rows = ((result as unknown as { rows?: any[] })?.rows ?? []) as any[];
-  const now = Date.now();
-  const items: TrackingNextAction[] = rows.map((row) => ({
-    id: Number(row.id),
-    contactId: Number(row.contactId),
-    callDate: row.callDate ?? null,
-    nextStep: row.nextStep ?? null,
-    nextStepAt: row.nextStepAt,
-    businessName: row.businessName ?? null,
-    city: row.city ?? null,
-    phone: row.phone ?? null,
-    overdue: new Date(row.nextStepAt).getTime() < now,
-  }));
-
-  return { count: rows.length > 0 ? toInt(rows[0].totalCount) : 0, items };
+  return {
+    count: summary.total,
+    items: summary.items.map((item) => ({
+      id: item.callId,
+      contactId: item.contactId,
+      callDate: item.lastCallAt,
+      nextStep: item.nextStep,
+      nextStepAt: item.nextStepAt,
+      businessName: item.businessName,
+      city: item.city,
+      phone: item.phone,
+      overdue: item.overdue,
+    })),
+  };
 }
 
 /**

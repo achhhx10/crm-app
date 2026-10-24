@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   activityEvents, auditLog, contactNotes, contacts, deals, meetings, repTargets,
@@ -695,7 +695,7 @@ router.get('/admin/targets/board', ...admin, async (_req: AuthRequest, res: Resp
   }
 });
 
-// ---------- Conformité : export opt-out (preuve LOPD) ----------
+// ---------- Conformité : export opt-out (preuve LPD) ----------
 
 const csvCell = (v: unknown) => {
   const s = v == null ? '' : String(v);
@@ -796,16 +796,47 @@ const AUDIT_COLUMNS = {
  * `?entity=contact&entityId=<id>`, et la réponse renvoie toujours les
  * filtres réellement appliqués (`filters`) pour que l'appelant puisse le
  * vérifier plutôt que le supposer.
+ *
+ * L'écran de conformité ajoute deux dimensions sans changer la preuve : QUI a
+ * agi (`actorUserId`) et QUAND (`from`/`to`). Les dates nues (`YYYY-MM-DD`)
+ * sont interprétées en UTC, la borne haute couvrant toute la journée — sinon
+ * un filtre « jusqu'au 24 » exclurait les actions du 24 après minuit.
  */
+function auditDate(value: unknown, endOfDay: boolean): Date | null {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (raw === '') return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const date = new Date(`${raw}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}Z`);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
 function auditFilters(query: Record<string, unknown>) {
   const conditions = [];
   const entity = typeof query.entity === 'string' && query.entity.trim() !== '' ? query.entity.trim() : null;
   const entityId = parseId(query.entityId);
   const action = typeof query.action === 'string' && query.action.trim() !== '' ? query.action.trim() : null;
+  const actorUserId = parseId(query.actorUserId ?? query.actor);
+  const from = auditDate(query.from, false);
+  const to = auditDate(query.to, true);
   if (entity) conditions.push(eq(auditLog.entity, entity));
   if (entityId !== null) conditions.push(eq(auditLog.entityId, entityId));
   if (action) conditions.push(eq(auditLog.action, action));
-  return { conditions, entity, entityId, action };
+  if (actorUserId !== null) conditions.push(eq(auditLog.actorUserId, actorUserId));
+  if (from) conditions.push(gte(auditLog.createdAt, from));
+  if (to) conditions.push(lte(auditLog.createdAt, to));
+  return {
+    conditions,
+    entity,
+    entityId,
+    action,
+    actorUserId,
+    from: from ? from.toISOString() : null,
+    to: to ? to.toISOString() : null,
+  };
 }
 
 /**
@@ -939,7 +970,7 @@ router.get('/admin/audit.csv', ...admin, async (req: AuthRequest, res: Response)
 
 router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => {
   try {
-    const { conditions, entity, entityId, action } = auditFilters(req.query);
+    const { conditions, entity, entityId, action, actorUserId, from, to } = auditFilters(req.query);
     const limit = Math.min(AUDIT_PAGE_LIMIT_MAX, Math.max(1, Number(req.query.limit) || AUDIT_PAGE_LIMIT_DEFAULT));
 
     // PAGINATION PAR CURSEUR (keyset) sur audit_log.id — pas d'offset.
@@ -985,7 +1016,7 @@ router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => 
       hasMore,
       // `null` = fin du journal : plus rien à lire, pas de troncature muette.
       nextCursor: hasMore ? String(page[page.length - 1].id) : null,
-      filters: { entity, entityId, action },
+      filters: { entity, entityId, action, actorUserId, from, to },
     });
   } catch (error) {
     console.error('Audit list error:', error);

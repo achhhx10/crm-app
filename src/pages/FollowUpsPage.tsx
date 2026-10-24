@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
   BellRing,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
-  ChevronDown,
   Compass,
   ExternalLink,
   ListChecks,
@@ -15,39 +15,39 @@ import {
   Phone,
   PhoneCall,
   RefreshCw,
-  Target,
   TrendingUp,
 } from 'lucide-react';
 import {
   api,
+  FOLLOWUPS_CHANGED_EVENT,
   TRACKING_DAYS,
+  type FollowUpSummary,
+  type FollowUpSummaryItem,
   type PersonalTracking,
   type TrackingCoachingAxis,
   type TrackingDays,
   type TrackingDayPoint,
   type TrackingMetricComparison,
-  type TrackingNextAction,
 } from '../lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
-import { CallFormDialog } from '../components/ui/call-form-dialog';
 import { useToast } from '../components/ui/toast';
-import { formatDate } from '../lib/utils';
-import type { DueFollowUp } from '../types';
+import { formatDate, STAGES } from '../lib/utils';
 
 /**
  * « Mon suivi » — L'HISTORIQUE PERSONNEL DE L'AGENT (V2).
  *
- * Deux idées, un seul écran :
- *   1. ce que l'agent a PRODUIT sur les derniers jours (appels, décrochés,
- *      RDV, affaires, conversion), sa tendance et ses axes de coaching ;
- *   2. ce qu'il lui reste à FAIRE (relances d'échues), avec le même appel à
- *      l'action que le poste de phoning.
+ * Deux idées, un seul écran, dans cet ordre :
+ *   1. ce qu'il lui reste à FAIRE — la worklist des relances, avec la même
+ *      définition serveur (`getFollowUpSummary`) que le KPI, la file de
+ *      « Ma journée » et le badge de la barre latérale ;
+ *   2. ce que l'agent a PRODUIT sur les derniers jours (appels, décrochés,
+ *      RDV, affaires, conversion), sa tendance et ses axes de coaching.
  *
- * Aucun chiffre d'un pair, aucun agrégat d'équipe, aucun classement : le
- * serveur ne renvoie que les lignes de `req.user.userId`, et l'écran ne
- * recalcule aucun total (il affiche `GET /api/me/tracking`).
+ * La worklist passe AVANT les statistiques : on ouvre cet écran pour agir,
+ * pas pour contempler un graphique. Aucun chiffre d'un pair, aucun agrégat
+ * d'équipe, aucun classement.
  *
  * « Aujourd'hui » (`/today`) reste l'accueil du jour ; « Mon suivi » est le
  * passé, pas un doublon de l'accueil.
@@ -340,15 +340,19 @@ export function TrackingTrend({ series, days }: TrackingTrendProps) {
 
 export interface TrackingNextActionsProps {
   nextActions: PersonalTracking['nextActions'] | null;
-  onCall?: (item: TrackingNextAction) => void;
 }
 
 /**
- * Les relances les plus urgentes, avec deux portes de sortie : le cockpit de
- * phoning (reprendre l'appel dans le poste) et la fiche prospect. Le compteur
- * est celui du SERVEUR — la liste est plafonnée à cinq, le compteur non.
+ * Les relances les plus urgentes, avec deux portes de sortie : le poste
+ * d'appel (reprendre l'appel là où le rep travaille) et la fiche prospect. Le
+ * compteur est celui du SERVEUR — la liste est plafonnée à cinq, le compteur
+ * non.
+ *
+ * « Rappeler » n'ouvre PAS un formulaire d'enregistrement : il mène au poste
+ * d'appel avec le contact pré-sélectionné. Saisir un compte rendu avant même
+ * d'avoir composé le numéro était un contresens.
  */
-export function TrackingNextActions({ nextActions, onCall }: TrackingNextActionsProps) {
+export function TrackingNextActions({ nextActions }: TrackingNextActionsProps) {
   const count = nextActions?.count ?? null;
   const items = nextActions?.items ?? [];
 
@@ -414,15 +418,15 @@ export function TrackingNextActions({ nextActions, onCall }: TrackingNextActions
                     </div>
 
                     <div className="flex gap-1">
-                      {onCall && (
-                        <Button size="sm" variant="outline" onClick={() => onCall(item)}>
+                      <Link to={`/phoning?contact=${item.contactId}`}>
+                        <Button size="sm" variant="outline" className="gap-1">
+                          <PhoneCall className="h-4 w-4" aria-hidden="true" />
                           Rappeler
                         </Button>
-                      )}
-                      <Link to={`/phoning?contact=${item.contactId}`}>
+                      </Link>
+                      <Link to={`/contacts/${item.contactId}`}>
                         <Button size="sm" variant="ghost" className="gap-1">
-                          <PhoneCall className="h-4 w-4" aria-hidden="true" />
-                          Cockpit
+                          Fiche
                         </Button>
                       </Link>
                     </div>
@@ -510,23 +514,252 @@ export function CoachingAxes({ coaching }: CoachingAxesProps) {
 }
 
 /* ------------------------------------------------------------------ *
- * (e) Écran
+ * (e) Worklist — la définition UNIQUE, avant les statistiques
+ * ------------------------------------------------------------------ */
+
+/**
+ * Destination de « Rappeler » : le POSTE D'APPEL avec le contact déjà choisi.
+ * Jamais un formulaire de compte rendu — on ne saisit pas un appel avant de
+ * l'avoir passé.
+ */
+export function followUpCallHref(item: Pick<FollowUpSummaryItem, 'contactId'>): string {
+  return `/phoning?contact=${item.contactId}`;
+}
+
+export function followUpStageLabel(stage: string | null | undefined): string {
+  if (!stage) return '—';
+  return STAGES[stage]?.label ?? stage;
+}
+
+/** « En retard », « Aujourd'hui » ou la date, toujours lisible sans calcul. */
+export function followUpDueLabel(
+  item: Pick<FollowUpSummaryItem, 'nextStepAt' | 'overdue' | 'dueToday'>,
+): string {
+  if (item.overdue) return `En retard — ${formatDate(item.nextStepAt)}`;
+  if (item.dueToday) return `Aujourd’hui — ${formatDate(item.nextStepAt)}`;
+  return formatDate(item.nextStepAt);
+}
+
+export interface FollowUpsWorklistProps {
+  summary: FollowUpSummary | null;
+  loading?: boolean;
+  error?: string | null;
+  onlyOverdue?: boolean;
+  onToggleOverdue?: () => void;
+  onPostpone?: (item: FollowUpSummaryItem, days: 1 | 3) => void;
+  postponingId?: number | null;
+  onRefresh?: () => void;
+}
+
+/**
+ * La worklist complète — PREMIER bloc de l'écran.
+ *
+ * Tous les compteurs viennent du même `summary` serveur : `total` n'est jamais
+ * `items.length`, et la liste ne peut donc pas contredire le badge ni le KPI.
+ * Trois actions par ligne : composer (`tel:`), ouvrir le poste d'appel
+ * (« Rappeler ») et reporter la relance (« Demain » / « +3 j »).
+ */
+export function FollowUpsWorklist({
+  summary,
+  loading = false,
+  error = null,
+  onlyOverdue = false,
+  onToggleOverdue,
+  onPostpone,
+  postponingId = null,
+  onRefresh,
+}: FollowUpsWorklistProps) {
+  const items = summary?.items ?? [];
+  const visible = onlyOverdue ? items.filter((item) => item.overdue) : items;
+  const total = summary?.total ?? null;
+  const overdue = summary?.overdue ?? 0;
+  const today = summary?.today ?? 0;
+
+  return (
+    <section id="relances" aria-labelledby="followups-worklist" data-testid="followups-worklist">
+      <Card>
+        <CardHeader>
+          <CardTitle id="followups-worklist" className="flex items-center gap-2">
+            <BellRing className="h-4 w-4 text-primary" aria-hidden="true" />
+            Toutes mes relances
+          </CardTitle>
+          <CardDescription>
+            La worklist d&apos;abord : ce qui est dû aujourd&apos;hui ou déjà en retard.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {summary && (
+            <p className="mb-3 text-xs text-muted-foreground" data-testid="followup-definition">
+              {summary.definition}
+            </p>
+          )}
+
+          <dl className="mb-4 grid grid-cols-3 gap-2" data-testid="followup-counters">
+            <div data-testid="followup-total" className="rounded-lg border border-border bg-muted/20 p-3">
+              <dt className="text-xs font-medium text-muted-foreground">Relances dues</dt>
+              <dd className="mt-1 font-mono text-2xl font-semibold tabular-nums">{total ?? '—'}</dd>
+            </div>
+            <div data-testid="followup-overdue" className="rounded-lg border border-border bg-muted/20 p-3">
+              <dt className="text-xs font-medium text-muted-foreground">En retard</dt>
+              <dd className="mt-1 font-mono text-2xl font-semibold tabular-nums text-destructive">{overdue}</dd>
+            </div>
+            <div data-testid="followup-today" className="rounded-lg border border-border bg-muted/20 p-3">
+              <dt className="text-xs font-medium text-muted-foreground">Aujourd&apos;hui</dt>
+              <dd className="mt-1 font-mono text-2xl font-semibold tabular-nums">{today}</dd>
+            </div>
+          </dl>
+
+          {total !== null && items.length < total && (
+            <p className="mb-3 text-xs text-muted-foreground">
+              Les {items.length} relances les plus urgentes sont affichées sur {total}.
+            </p>
+          )}
+
+          {error ? (
+            <p role="alert" className="text-sm text-destructive">{error}</p>
+          ) : loading ? (
+            <p className="text-sm text-muted-foreground">Chargement de vos relances…</p>
+          ) : total === null ? (
+            <p className="text-sm text-muted-foreground">Relances indisponibles pour le moment.</p>
+          ) : total === 0 ? (
+            <div className="flex flex-col items-center gap-2 py-6 text-center" data-testid="followups-worklist-empty">
+              <CheckCircle2 className="h-8 w-8 text-success" aria-hidden="true" />
+              <p className="font-medium">Rien à relancer</p>
+              <p className="max-w-md text-sm text-muted-foreground">
+                Depuis le phoning, renseignez une date de rappel en enregistrant un appel : le
+                prospect apparaîtra ici à l&apos;échéance.
+              </p>
+              <Link to="/phoning" className="mt-2">
+                <Button variant="outline">
+                  <PhoneCall className="mr-2 h-4 w-4" aria-hidden="true" /> Ouvrir le phoning
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <label className="flex min-h-[40px] items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={onlyOverdue}
+                    onChange={() => onToggleOverdue?.()}
+                    className="h-4 w-4 rounded border-input"
+                  />
+                  En retard uniquement
+                </label>
+                {onRefresh && (
+                  <Button variant="ghost" size="sm" onClick={onRefresh}>
+                    <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Actualiser la liste
+                  </Button>
+                )}
+              </div>
+
+              <ul className="divide-y divide-border">
+                {visible.map((item) => (
+                  <li
+                    key={item.id}
+                    data-testid={`followup-row-${item.id}`}
+                    className="flex flex-wrap items-center gap-3 py-3"
+                  >
+                    <div className="min-w-[200px] flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          to={`/contacts/${item.contactId}`}
+                          className="font-medium underline-offset-2 hover:underline"
+                        >
+                          {item.businessName || `#${item.contactId}`}
+                        </Link>
+                        {item.overdue && <Badge variant="destructive">En retard</Badge>}
+                        <Badge variant="secondary">{followUpStageLabel(item.stage)}</Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {[item.city, item.phone].filter(Boolean).join(' · ') || '—'}
+                      </p>
+                      <p className="text-xs text-muted-foreground" data-testid={`followup-last-call-${item.id}`}>
+                        Dernier appel : {formatDate(item.lastCallAt)}
+                      </p>
+                    </div>
+
+                    <div className="min-w-[210px]">
+                      <p className="flex items-center gap-1 text-sm">
+                        <CalendarClock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                        {followUpDueLabel(item)}
+                      </p>
+                      {item.nextStep && <p className="text-xs text-muted-foreground">{item.nextStep}</p>}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {item.phone && (
+                        <a href={`tel:${item.phone.replace(/\s/g, '')}`} aria-label={`Appeler ${item.businessName ?? ''}`}>
+                          <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" title={item.phone}>
+                            <Phone className="h-4 w-4 text-success" />
+                          </Button>
+                        </a>
+                      )}
+                      <Button asChild size="sm" variant="outline">
+                        <Link to={followUpCallHref(item)}>Rappeler</Link>
+                      </Button>
+                      <span className="flex items-center gap-1">
+                        <CalendarPlus className="ml-1 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                        <span className="text-xs text-muted-foreground">Reporter</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={postponingId === item.id}
+                          onClick={() => onPostpone?.(item, 1)}
+                        >
+                          Demain
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={postponingId === item.id}
+                          onClick={() => onPostpone?.(item, 3)}
+                        >
+                          +3 j
+                        </Button>
+                      </span>
+                      <Link to={`/contacts/${item.contactId}`}>
+                        <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" aria-label="Ouvrir la fiche">
+                          <ExternalLink className="h-4 w-4" />
+                        </Button>
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              {visible.length === 0 && (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  Aucune relance en retard. Décochez le filtre pour voir toutes les relances.
+                </p>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * (f) Écran
  * ------------------------------------------------------------------ */
 
 export function FollowUpsPage() {
   const { toast } = useToast();
-  const navigate = useNavigate();
 
   const [days, setDays] = useState<TrackingDays>(14);
   const [tracking, setTracking] = useState<PersonalTracking | null>(null);
   const [trackingLoading, setTrackingLoading] = useState(true);
   const [trackingError, setTrackingError] = useState<string | null>(null);
 
-  const [items, setItems] = useState<DueFollowUp[]>([]);
+  const [summary, setSummary] = useState<FollowUpSummary | null>(null);
   const [dueLoading, setDueLoading] = useState(true);
+  const [dueError, setDueError] = useState<string | null>(null);
   const [onlyOverdue, setOnlyOverdue] = useState(false);
-
-  const [calling, setCalling] = useState<DueFollowUp | null>(null);
+  const [postponingId, setPostponingId] = useState<number | null>(null);
 
   const loadTracking = useCallback(async (windowDays: TrackingDays) => {
     setTrackingLoading(true);
@@ -549,10 +782,14 @@ export function FollowUpsPage() {
   const loadDue = useCallback(async () => {
     setDueLoading(true);
     try {
+      // UNE requête : la worklist, le total et les compteurs viennent du même
+      // `getFollowUpSummary` serveur. Aucun recomptage dans le navigateur.
       const res = await api.calls.due();
-      setItems(res.items || []);
+      setSummary(res);
+      setDueError(null);
     } catch (err) {
       console.error('Follow-ups load error:', err);
+      setDueError('Impossible de charger vos relances');
       toast('Impossible de charger les relances', 'error');
     } finally {
       setDueLoading(false);
@@ -560,33 +797,36 @@ export function FollowUpsPage() {
   }, [toast]);
 
   useEffect(() => {
-    void loadTracking(days);
-  }, [days, loadTracking]);
-
-  useEffect(() => {
     void loadDue();
   }, [loadDue]);
 
-  const visible = onlyOverdue ? items.filter((item) => item.overdue) : items;
-  const overdueCount = items.filter((item) => item.overdue).length;
+  useEffect(() => {
+    void loadTracking(days);
+  }, [days, loadTracking]);
 
   const refreshAll = () => {
-    void loadTracking(days);
     void loadDue();
+    void loadTracking(days);
   };
 
-  const callFromNextAction = (item: TrackingNextAction) => {
-    setCalling({
-      id: item.id,
-      contactId: item.contactId,
-      callDate: item.callDate,
-      nextStep: item.nextStep,
-      nextStepAt: item.nextStepAt as DueFollowUp['nextStepAt'],
-      businessName: item.businessName,
-      city: item.city,
-      phone: item.phone,
-      overdue: item.overdue,
-    });
+  const postpone = async (item: FollowUpSummaryItem, daysToAdd: 1 | 3) => {
+    setPostponingId(item.id);
+    try {
+      await api.calls.postpone(item.id, daysToAdd);
+      // Le badge de la barre latérale est monté ailleurs : il se resynchronise
+      // sur le MÊME total dès qu'une relance est repoussée.
+      window.dispatchEvent(new Event(FOLLOWUPS_CHANGED_EVENT));
+      await loadDue();
+      toast(
+        daysToAdd === 1 ? 'Relance reportée à demain' : `Relance reportée de ${daysToAdd} jours`,
+        'success',
+      );
+    } catch (err) {
+      console.error('Postpone follow-up error:', err);
+      toast('Impossible de reporter cette relance', 'error');
+    } finally {
+      setPostponingId(null);
+    }
   };
 
   return (
@@ -595,12 +835,11 @@ export function FollowUpsPage() {
         <div>
           <h1 className="text-2xl font-bold">Relances &amp; suivi</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
-            Vos chiffres, votre tendance et vos prochaines actions. Uniquement les vôtres — cet
-            écran ne montre ni les chiffres d&apos;un collègue ni un total d&apos;équipe.
+            La worklist d&apos;abord, puis vos chiffres. Uniquement les vôtres — cet écran ne montre
+            ni les chiffres d&apos;un collègue ni un total d&apos;équipe.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <TrackingPeriodSelector days={days} onChange={setDays} disabled={trackingLoading} />
           {/* Le journal complet des appels reste accessible sans repasser par
               la barre latérale (route sans entrée de menu dédiée). */}
           <Button asChild variant="outline">
@@ -610,169 +849,66 @@ export function FollowUpsPage() {
             </Link>
           </Button>
           <Button variant="outline" onClick={refreshAll} disabled={trackingLoading || dueLoading}>
-            <RefreshCw className={`mr-2 h-4 w-4 ${trackingLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw className={`mr-2 h-4 w-4 ${dueLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Actualiser
           </Button>
         </div>
       </div>
 
-      {trackingError && !tracking ? (
-        <Card>
-          <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
-            <AlertTriangle className="h-7 w-7 text-destructive" aria-hidden="true" />
-            <p className="font-medium">{trackingError}</p>
-            <p className="text-sm text-muted-foreground">
-              Vos chiffres n&apos;ont pas pu être chargés. Réessayez : rien n&apos;a été inventé.
-            </p>
-            <Button variant="outline" onClick={() => void loadTracking(days)}>
-              Réessayer
-            </Button>
-          </CardContent>
-        </Card>
-      ) : (
-        <>
-          <TrackingKpiTiles tracking={tracking} loading={trackingLoading} />
-          {tracking && tracking.series.length > 0 && (
-            <Card>
-              <CardContent className="pt-6">
-                <TrackingTrend series={tracking.series} days={tracking.days} />
-              </CardContent>
-            </Card>
-          )}
-          <TrackingNextActions nextActions={tracking?.nextActions ?? null} onCall={callFromNextAction} />
-          <CoachingAxes coaching={tracking?.coaching ?? null} />
-        </>
-      )}
-
-      <section id="relances" aria-labelledby="tracking-all-followups" data-testid="tracking-all-followups">
-        <Card>
-          <CardHeader>
-            <CardTitle id="tracking-all-followups" className="flex items-center gap-2">
-              <BellRing className="h-4 w-4 text-primary" aria-hidden="true" />
-              Toutes mes relances
-            </CardTitle>
-            <CardDescription>
-              La liste complète des rappels échus, avec le filtre « en retard uniquement ».
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {dueLoading ? (
-              <p className="text-sm text-muted-foreground">Chargement de vos relances…</p>
-            ) : items.length === 0 ? (
-              <div className="flex flex-col items-center gap-2 py-6 text-center" data-testid="tracking-all-followups-empty">
-                <CheckCircle2 className="h-8 w-8 text-success" aria-hidden="true" />
-                <p className="font-medium">Rien à relancer</p>
-                <p className="max-w-md text-sm text-muted-foreground">
-                  Depuis le phoning, renseignez une date de rappel en enregistrant un appel : le
-                  prospect apparaîtra ici à l&apos;échéance.
-                </p>
-                <Button variant="outline" className="mt-2" onClick={() => navigate('/phoning')}>
-                  <PhoneCall className="mr-2 h-4 w-4" aria-hidden="true" /> Ouvrir le phoning
-                </Button>
-              </div>
-            ) : (
-              <details className="group" open={items.length <= 5}>
-                <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-muted/40">
-                  <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true" />
-                  <span className="flex-1">
-                    {items.length} relance{items.length > 1 ? 's' : ''} échue{items.length > 1 ? 's' : ''}
-                  </span>
-                  {overdueCount > 0 && <Badge variant="destructive">{overdueCount} en retard</Badge>}
-                </summary>
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex min-h-[40px] items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={onlyOverdue}
-                      onChange={(event) => setOnlyOverdue(event.target.checked)}
-                      className="h-4 w-4 rounded border-input"
-                    />
-                    En retard uniquement
-                  </label>
-                  <Button variant="ghost" size="sm" onClick={() => void loadDue()}>
-                    Actualiser la liste
-                  </Button>
-                </div>
-
-                <ul className="divide-y divide-border">
-                  {visible.map((item) => (
-                    <li key={item.id} className="flex flex-wrap items-center gap-3 py-3">
-                      <div className="min-w-[180px] flex-1">
-                        <div className="flex items-center gap-2">
-                          <Link
-                            to={`/contacts/${item.contactId}`}
-                            className="font-medium underline-offset-2 hover:underline"
-                          >
-                            {item.businessName || `#${item.contactId}`}
-                          </Link>
-                          {item.overdue && <Badge variant="destructive">En retard</Badge>}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {[item.city, item.phone].filter(Boolean).join(' · ') || '—'}
-                        </p>
-                      </div>
-
-                      <div className="min-w-[200px]">
-                        <p className="text-sm">
-                          <span className="text-muted-foreground">Rappel : </span>
-                          {formatDate(item.nextStepAt)}
-                        </p>
-                        {item.nextStep && <p className="text-xs text-muted-foreground">{item.nextStep}</p>}
-                      </div>
-
-                      <div className="flex gap-1">
-                        {item.phone && (
-                          <a href={`tel:${item.phone.replace(/\s/g, '')}`} aria-label={`Appeler ${item.businessName}`}>
-                            <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" title={item.phone}>
-                              <Phone className="h-4 w-4 text-success" />
-                            </Button>
-                          </a>
-                        )}
-                        <Button size="sm" variant="outline" onClick={() => setCalling(item)}>
-                          Rappeler
-                        </Button>
-                        <Link to={`/phoning?contact=${item.contactId}`}>
-                          <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" aria-label="Ouvrir le cockpit">
-                            <Target className="h-4 w-4" />
-                          </Button>
-                        </Link>
-                        <Link to={`/contacts/${item.contactId}`}>
-                          <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px]" aria-label="Ouvrir la fiche">
-                            <ExternalLink className="h-4 w-4" />
-                          </Button>
-                        </Link>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-
-                {visible.length === 0 && (
-                  <p className="py-8 text-center text-sm text-muted-foreground">
-                    Aucune relance en retard. Décochez le filtre pour voir toutes les relances.
-                  </p>
-                )}
-              </details>
-            )}
-          </CardContent>
-        </Card>
-      </section>
-
-      <CallFormDialog
-        open={!!calling}
-        contact={calling ? {
-          id: calling.contactId,
-          businessName: calling.businessName,
-          phone: calling.phone,
-          nextStep: calling.nextStep,
-        } : null}
-        defaultResult="interesse"
-        onClose={() => setCalling(null)}
-        onSaved={() => {
-          void loadDue();
-          void loadTracking(days);
-        }}
+      {/* 1. LA WORKLIST — avant les statistiques, avec la définition unique. */}
+      <FollowUpsWorklist
+        summary={summary}
+        loading={dueLoading}
+        error={dueError}
+        onlyOverdue={onlyOverdue}
+        onToggleOverdue={() => setOnlyOverdue((value) => !value)}
+        onPostpone={postpone}
+        postponingId={postponingId}
+        onRefresh={() => void loadDue()}
       />
+
+      {/* 2. LES STATISTIQUES — second bloc, jamais l'inverse. */}
+      <section id="statistiques" aria-labelledby="followups-stats" data-testid="followups-stats" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="followups-stats" className="flex items-center gap-2 text-lg font-semibold">
+              <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+              Mes statistiques
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              Le passé de la période. Les relances, elles, restent en haut de l&apos;écran.
+            </p>
+          </div>
+          <TrackingPeriodSelector days={days} onChange={setDays} disabled={trackingLoading} />
+        </div>
+
+        {trackingError && !tracking ? (
+          <Card>
+            <CardContent className="flex flex-col items-center gap-2 py-10 text-center">
+              <AlertTriangle className="h-7 w-7 text-destructive" aria-hidden="true" />
+              <p className="font-medium">{trackingError}</p>
+              <p className="text-sm text-muted-foreground">
+                Vos chiffres n&apos;ont pas pu être chargés. Réessayez : rien n&apos;a été inventé.
+              </p>
+              <Button variant="outline" onClick={() => void loadTracking(days)}>
+                Réessayer
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <>
+            <TrackingKpiTiles tracking={tracking} loading={trackingLoading} />
+            {tracking && tracking.series.length > 0 && (
+              <Card>
+                <CardContent className="pt-6">
+                  <TrackingTrend series={tracking.series} days={tracking.days} />
+                </CardContent>
+              </Card>
+            )}
+            <CoachingAxes coaching={tracking?.coaching ?? null} />
+          </>
+        )}
+      </section>
     </div>
   );
 }

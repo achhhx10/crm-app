@@ -42,10 +42,23 @@ function PresenceDot({ member }: { member: TeamLiveMember }) {
   );
 }
 
-function CurrentState({ member }: { member: TeamLiveMember }) {
+/** Prospect affiché dans une cellule « appel en cours », cliquable si la page le permet. */
+export interface LiveContactTarget {
+  contactId: number;
+  contactName: string | null;
+}
+
+function CurrentState({
+  member,
+  renderContact,
+}: {
+  member: TeamLiveMember;
+  renderContact?: (contact: LiveContactTarget) => ReactNode;
+}) {
   const call = member.currentCall;
   if (call) {
     const since = call.connectedAt ?? call.startedAt;
+    const name = call.contactName ?? 'Prospect inconnu';
     return (
       <div className="space-y-0.5" data-testid={`current-state-${member.userId}`}>
         <div className="flex items-center gap-1.5 text-sm font-medium text-success">
@@ -54,7 +67,9 @@ function CurrentState({ member }: { member: TeamLiveMember }) {
           <LiveTimer since={since} />
         </div>
         <p className="text-xs text-muted-foreground">
-          {call.contactName ?? 'Prospect inconnu'}
+          {renderContact
+            ? renderContact({ contactId: call.contactId, contactName: call.contactName })
+            : name}
           {call.campaignName ? ` · ${call.campaignName}` : ''}
         </p>
       </div>
@@ -122,12 +137,18 @@ export interface TeamLiveTableProps {
    * il rend simplement ce que la page lui confie.
    */
   renderAction?: (member: TeamLiveMember) => ReactNode;
+  /**
+   * Rend le prospect de l'appel en cours cliquable. Le composant ne connaît
+   * ni le routeur ni les droits : la page fournit le lien.
+   */
+  renderContact?: (contact: LiveContactTarget) => ReactNode;
 }
 
 export function TeamLiveTable({
   members,
   emptyMessage = "Aucun commercial avec le rôle « agent ». Créez-les dans Utilisateurs.",
   renderAction,
+  renderContact,
 }: TeamLiveTableProps) {
   return (
     <>
@@ -144,7 +165,7 @@ export function TeamLiveTable({
             </div>
             {member.presence.note && <p className="mt-1 text-xs italic text-muted-foreground">« {member.presence.note} »</p>}
             <div className="mt-3 space-y-2">
-              <CurrentState member={member} />
+              <CurrentState member={member} renderContact={renderContact} />
               <div>
                 <p className="text-[10px] uppercase tracking-wide text-muted-foreground">File en cours</p>
                 <CurrentQueue member={member} />
@@ -227,7 +248,7 @@ export function TeamLiveTable({
                   )}
                 </td>
                 <td className="px-3 py-2.5">
-                  <CurrentState member={member} />
+                  <CurrentState member={member} renderContact={renderContact} />
                 </td>
                 <td className="px-3 py-2.5">
                   <CurrentQueue member={member} />

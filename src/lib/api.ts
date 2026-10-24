@@ -2357,6 +2357,47 @@ export interface PersonalKpiSummary {
 }
 
 /* ------------------------------------------------------------------ *
+ * Relances — définition UNIQUE côté serveur (Vague 2)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Une relance due, telle que renvoyée par `GET /api/calls/due`.
+ *
+ * `id` et `callId` sont l'appel porteur (contrat historique) ; `lastCallAt` est
+ * la date de ce dernier appel et `stage` l'étape du prospect. Le nombre total
+ * de relances n'est jamais `items.length` : la liste peut être plafonnée.
+ */
+export interface FollowUpSummaryItem {
+  id: number;
+  callId: number;
+  contactId: number;
+  lastCallAt: string | number | Date | null;
+  callDate: string | number | Date | null;
+  nextStep: string | null;
+  nextStepAt: string | number | Date;
+  businessName: string | null;
+  city: string | null;
+  phone: string | null;
+  stage: string | null;
+  overdue: boolean;
+  dueToday: boolean;
+}
+
+/** Réponse de `GET /api/calls/due` — compteurs + liste ordonnée. */
+export interface FollowUpSummary {
+  definition: string;
+  total: number;
+  overdue: number;
+  today: number;
+  /** Compat : même valeur que `total`. */
+  due: number;
+  items: FollowUpSummaryItem[];
+}
+
+/** Événement fenêtre : une relance a été reportée/traitée, le badge se met à jour. */
+export const FOLLOWUPS_CHANGED_EVENT = 'crm:followups-changed';
+
+/* ------------------------------------------------------------------ *
  * Mon suivi (V2) — historique personnel, tendance, axes de coaching
  * ------------------------------------------------------------------ */
 
@@ -5227,6 +5268,8 @@ export const api = {
         priority: number; label: string; ageDays: number | null; link: string;
       }>;
       done: { calls: number; rdv: number };
+      /** Compteurs de relances — même définition que le KPI et `/calls/due`. */
+      followUps: { definition: string; total: number; overdue: number; today: number };
       remaining: number;
       generatedAt: string;
     }>('/me/today'),
@@ -5559,8 +5602,14 @@ export const api = {
       return request<{ calls: any[]; total: number }>(`/calls${query}`);
     },
     byContact: (contactId: number) => request<any[]>(`/calls/contact/${contactId}`),
-    due: () => request<{ due: number; overdue: number; items: any[] }>('/calls/due'),
-    dueCount: () => request<{ total: number; overdue: number }>('/calls/due-count'),
+    due: () => request<FollowUpSummary>('/calls/due'),
+    dueCount: () => request<{ total: number; overdue: number; today: number; definition: string }>('/calls/due-count'),
+    /** Reporte une relance de `days` jours (1 = demain, 3 = +3 j). */
+    postpone: (id: number, days: number) =>
+      request<{ id: number; nextStepAt: string; days: number }>(
+        `/calls/follow-ups/${id}/postpone`,
+        { method: 'POST', body: JSON.stringify({ days }) },
+      ),
     stats: (params?: Record<string, string>) => {
       const q = params ? '?' + new URLSearchParams(params).toString() : '';
       return request<any>(`/calls/stats${q}`);

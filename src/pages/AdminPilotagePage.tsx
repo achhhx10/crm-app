@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
-  AlertTriangle, BarChart3, CircuitBoard, Database, Download, Gauge, GraduationCap,
+  AlertTriangle, BarChart3, CircuitBoard, Database, Gauge, GraduationCap,
   MapPin, Merge, Radar, Target, Trash2, TrendingUp, Undo2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -132,6 +132,18 @@ export function PilotageTabError({
   );
 }
 
+/**
+ * Redirection des anciennes URLs de Pilotage.
+ *
+ * `?tab=conformite` appartenait à un onglet supprimé : les signets et les liens
+ * de la sidebar historique doivent atterrir sur la page dédiée. Fonction pure
+ * pour être figée en test sans monter le routeur.
+ */
+export function pilotageRedirect(search: string): string | null {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  return params.get('tab') === 'conformite' ? ADMIN_COMPLIANCE_PATH : null;
+}
+
 export function AdminPilotagePage() {
   const user = JSON.parse(localStorage.getItem('crm_user') || '{}');
   const [searchParams, setSearchParams] = useSearchParams();
@@ -139,13 +151,14 @@ export function AdminPilotagePage() {
   // L'onglet vit dans L'URL, pas dans un état local : la sidebar pointe
   // « Conformité » vers `/admin/pilotage?tab=conformite`, et le sélecteur de
   // période du pilotage écrit aussi dans la même URL. Un état local ferait
-  //rebondir l'utilisateur sur l'onglet « Conformité » dès qu'il changeait de
+  // rebondir l'utilisateur sur l'onglet « Conformité » dès qu'il changeait de
   // période. Source unique : l'URL.
   const requestedTab = searchParams.get('tab');
   // Ancienne URL `?tab=conformite` : une seule porte désormais, la page
   // dédiée. On redirige pour ne pas casser les liens et les signets.
-  if (requestedTab === 'conformite') {
-    return <Navigate to={ADMIN_COMPLIANCE_PATH} replace />;
+  const redirectTo = pilotageRedirect(searchParams.toString());
+  if (redirectTo) {
+    return <Navigate to={redirectTo} replace />;
   }
   // Ancienne valeur `pilotage` (onglet par défaut historique) : elle pointe
   // désormais vers la Synthèse, sans casser les signets.
@@ -2350,284 +2363,6 @@ function ConversionTab() {
       )}
       <ConversionReportView report={report} preset={preset} onPresetChange={setPreset} />
     </div>
-  );
-}
-
-export interface RetentionPreview {
-  events: number;
-  audit: number;
-  eventsDays: number;
-  auditDays: number;
-}
-
-export type AuditRows = Awaited<ReturnType<typeof api.auditLog>>['audit'];
-
-export interface ComplianceViewProps {
-  preview: RetentionPreview | null;
-  /** `null` = journal jamais chargé (≠ « aucune entrée »). */
-  auditRows: AuditRows | null;
-  loading: boolean;
-  /** Erreur de LECTURE : les données déjà chargées restent affichées. */
-  error: string | null;
-  /** Erreur d'ACTION (export, purge) : message persistant. */
-  actionError: string | null;
-  lastUpdated: string | null;
-  exporting: 'optouts' | 'audit' | null;
-  busy: boolean;
-  onRetry: () => void;
-  onExport: (kind: 'optouts' | 'audit') => void;
-  onPurge: () => void;
-}
-
-/**
- * Rendu PUR de la Conformité.
- *
- * Une panne ne doit JAMAIS emprunter les valeurs de secours de la politique
- * (90 / 365 jours) ni afficher « Aucune entrée » : ces deux textes
- * ressemblent à des faits. Ils ne sont rendus qu'après une lecture réussie.
- */
-export function ComplianceView({
-  preview,
-  auditRows,
-  loading,
-  error,
-  actionError,
-  lastUpdated,
-  exporting,
-  busy,
-  onRetry,
-  onExport,
-  onPurge,
-}: ComplianceViewProps) {
-  if (loading && !preview && !auditRows) {
-    return <p className="text-sm text-muted-foreground">Chargement de la conformité…</p>;
-  }
-
-  if (error && !preview && !auditRows) {
-    return (
-      <ErrorState
-        variant="page"
-        title="Impossible de charger la conformité"
-        description={error}
-        onRetry={onRetry}
-      />
-    );
-  }
-
-  const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
-
-  return (
-    <div className="space-y-4">
-      {error && (
-        <ErrorState
-          variant="inline"
-          title="Mise à jour impossible — données conservées"
-          description={
-            lastUpdatedLabel
-              ? `${error} Dernière mise à jour réussie : ${lastUpdatedLabel}.`
-              : error
-          }
-          onRetry={onRetry}
-        />
-      )}
-      {actionError && (
-        <ErrorState
-          variant="inline"
-          title="Dernière action non appliquée"
-          description={actionError}
-        />
-      )}
-      {lastUpdatedLabel && (
-        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
-      )}
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Download className="h-4 w-4 text-primary" aria-hidden="true" />
-              Preuves d&apos;opt-out (LOPD)
-            </CardTitle>
-            <CardDescription>Export CSV : motif et date pour chaque prospect ayant refusé le contact.</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              onClick={() => onExport('optouts')}
-              disabled={exporting !== null}
-              aria-busy={exporting === 'optouts'}
-            >
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              {exporting === 'optouts' ? 'Export…' : 'Opt-outs.csv'}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => onExport('audit')}
-              disabled={exporting !== null}
-              aria-busy={exporting === 'audit'}
-            >
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              {exporting === 'audit' ? 'Export…' : 'Audit.csv'}
-            </Button>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Trash2 className="h-4 w-4 text-primary" aria-hidden="true" />
-              Politique de rétention
-            </CardTitle>
-            <CardDescription>
-              {preview
-                ? `Événements ${preview.eventsDays} j · audit ${preview.auditDays} j.`
-                : 'Politique de rétention indisponible — aucune valeur par défaut affichée.'}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {preview ? (
-              <p className="mb-3 text-sm text-muted-foreground">
-                {preview.events} événements et {preview.audit} entrées d&apos;audit dépasseraient la période.
-              </p>
-            ) : (
-              <p className="mb-3 text-sm text-muted-foreground">
-                Le nombre d&apos;enregistrements à purger est inconnu tant que la politique n&apos;a pas été lue.
-              </p>
-            )}
-            <Button
-              variant="outline"
-              onClick={onPurge}
-              disabled={busy || !preview || (preview.events + preview.audit === 0)}
-            >
-              {busy ? 'Purge…' : 'Purger maintenant'}
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Journal d&apos;audit (100 dernières entrées)</CardTitle>
-        </CardHeader>
-        <CardContent className="p-0">
-          {auditRows === null ? (
-            error ? (
-              <div className="p-6">
-                <ErrorState
-                  variant="inline"
-                  title="Journal d’audit indisponible"
-                  description={error}
-                  onRetry={onRetry}
-                />
-              </div>
-            ) : (
-              <p className="p-6 text-sm text-muted-foreground">Chargement du journal d’audit…</p>
-            )
-          ) : auditRows.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">
-              {error
-                ? 'Aucune entrée lors de la dernière lecture réussie.'
-                : 'Aucune entrée pour l’instant.'}
-            </p>
-          ) : (
-            <ul className="max-h-96 divide-y overflow-y-auto text-sm">
-              {auditRows.map((a) => (
-                <li key={a.id} className="flex flex-wrap items-center gap-2 px-6 py-2">
-                  <span className="tabular-nums text-xs text-muted-foreground">
-                    {new Date(a.createdAt).toLocaleString('fr-CH')}
-                  </span>
-                  <Badge variant="secondary">{a.action}</Badge>
-                  <span className="text-muted-foreground">{a.entity}{a.entityId ? ` #${a.entityId}` : ''}</span>
-                  {a.actorName && <span className="ml-auto text-xs text-muted-foreground">par {a.actorName}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-export function ComplianceTab() {
-  const { toast } = useToast();
-  const [preview, setPreview] = useState<RetentionPreview | null>(null);
-  const [auditRows, setAuditRows] = useState<AuditRows | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [exporting, setExporting] = useState<'optouts' | 'audit' | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [pv, au] = await Promise.all([api.retentionPreview(), api.auditLog()]);
-      setPreview(pv);
-      setAuditRows(au.audit || []);
-      setError(null);
-      setLastUpdated(new Date().toISOString());
-    } catch (err) {
-      // `preview` / `auditRows` restent intacts : aucune valeur 90/365 n'est
-      // inventée, et le journal déjà lu n'est pas remplacé par du vide.
-      setError(pilotageErrorMessage(err, 'Impossible de charger la conformité.'));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  const purge = async () => {
-    if (!window.confirm('Supprimer définitivement les enregistrements au-delà de la politique de rétention ?')) return;
-    setBusy(true);
-    setActionError(null);
-    try {
-      await api.retentionPurge({ confirm: true });
-      await load();
-      toast('Purge de rétention effectuée.', 'success');
-    } catch (err) {
-      const message = pilotageErrorMessage(err, 'Purge impossible.');
-      setActionError(message);
-      toast(message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
-  const runExport = async (kind: 'optouts' | 'audit') => {
-    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l\'audit';
-    setExporting(kind);
-    setActionError(null);
-    try {
-      const { filename } = kind === 'optouts'
-        ? await api.exportOptoutsCsv()
-        : await api.exportAuditCsv();
-      toast(`${label} téléchargé (${filename})`, 'success');
-    } catch (err) {
-      const message = `${label} impossible : ${pilotageErrorMessage(err, 'erreur inconnue.')}`;
-      setActionError(message);
-      toast(message, 'error');
-    } finally {
-      setExporting(null);
-    }
-  };
-
-  return (
-    <ComplianceView
-      preview={preview}
-      auditRows={auditRows}
-      loading={loading}
-      error={error}
-      actionError={actionError}
-      lastUpdated={lastUpdated}
-      exporting={exporting}
-      busy={busy}
-      onRetry={() => void load()}
-      onExport={(kind) => void runExport(kind)}
-      onPurge={() => void purge()}
-    />
   );
 }
 

@@ -3,7 +3,7 @@ import { NavLink, Link, useNavigate } from 'react-router-dom';
 import { FileText, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
-import { api } from '../../lib/api';
+import { api, FOLLOWUPS_CHANGED_EVENT } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { navigationForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
@@ -98,11 +98,15 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
     };
     window.addEventListener('focus', onFocus);
     window.addEventListener(CHAT_UNREAD_EVENT, loadChatUnread);
+    // Une relance reportée/traitée sur `/followups` met le badge à jour sans
+    // attendre le prochain polling. Une seule requête, même total serveur.
+    window.addEventListener(FOLLOWUPS_CHANGED_EVENT, loadDueCount);
     return () => {
       clearInterval(timer);
       clearInterval(chatTimer);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener(CHAT_UNREAD_EVENT, loadChatUnread);
+      window.removeEventListener(FOLLOWUPS_CHANGED_EVENT, loadDueCount);
     };
   }, [loadDueCount, loadChatUnread]);
 

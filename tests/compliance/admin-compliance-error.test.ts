@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
-import { ComplianceView } from '../../src/pages/AdminPilotagePage';
+import { ComplianceView } from '../../src/pages/admin/CompliancePage';
 
 /**
  * V1-E — CONFORMITÉ : UNE PANNE N'INVENTE NI POLITIQUE NI JOURNAL.
