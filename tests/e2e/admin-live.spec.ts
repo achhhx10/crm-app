@@ -47,7 +47,9 @@ vi.mock('../../server/db/index.js', () => {
 });
 
 const liveFixture = vi.hoisted(() => {
-  const now = Date.now();
+  // Même instant que l'horloge figée de `beforeAll` : le fixture est construit
+  // avant les hooks, donc `Date.now()` n'est pas encore simulé ici.
+  const now = new Date('2026-10-25T11:00:00.000Z').getTime();
   return {
     generatedAt: new Date(now).toISOString(),
     members: [
@@ -143,6 +145,15 @@ async function login(email: string): Promise<string> {
 }
 
 beforeAll(async () => {
+  // HORLOGE FIGÉE : `getTeamLive` compare `calls.date` (UTC naïf) à
+  // `date_trunc('day', now())`, évalué dans le fuseau de session PGlite
+  // (Etc/GMT-1). Entre 00:00 et 02:00 Zurich, les appels créés à `new Date()`
+  // sortent du jour de la session : `callsToday` tombe à 0 et la conversion
+  // aussi. Figer Date (PGlite lit Date.now() pour now()) rend l'e2e déterministe
+  // sans modifier une seule assertion.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-25T11:00:00.000Z')); // midi à Zurich
+
   pg = new PGlite();
   await pg.waitReady;
   await runMigrations(
@@ -241,6 +252,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pg?.close();
+  vi.useRealTimers();
 });
 
 describe('P2 admin live — contrat serveur', () => {

@@ -139,6 +139,15 @@ async function activeClaimsFor(userId: number): Promise<any[]> {
 }
 
 beforeAll(async () => {
+  // HORLOGE FIGÉE : les quotas « du jour » et l'exclusion des prospects déjà
+  // appelés aujourd'hui comparent `calls.date` (timestamp UTC naïf) à
+  // `date_trunc('day', NOW())`, évalué dans le fuseau de session PGlite
+  // (Etc/GMT-1). Entre 00:00 et 02:00 CEST, les deux « jours » diffèrent et
+  // les fixtures `new Date()` sortent du jour. Figer Date (PGlite lit
+  // Date.now() pour now()) rend le test déterministe sans toucher au métier.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-25T11:00:00.000Z')); // midi à Zurich
+
   pg = new PGlite();
   await pg.waitReady;
   await runMigrations(
@@ -196,6 +205,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pg?.close();
+  vi.useRealTimers();
 });
 
 afterEach(() => {

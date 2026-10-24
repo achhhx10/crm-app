@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
   scopeSuffix, SHARED_QUEUE_FILTER_VALUE,
@@ -21,7 +21,7 @@ import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
   MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert, Hash,
-  Bookmark, Save, Trash2, Upload,
+  Bookmark, Save, Trash2, Upload, Phone,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, cn } from '../lib/utils';
@@ -137,26 +137,32 @@ function ResizableTh({
   );
 }
 
-function RowActionsMenu({
+export function RowActionsMenu({
   contact,
   isHidden,
   isAdmin,
+  onCall,
   onView,
   onEdit,
   onHide,
   onArchive,
   onRestore,
+  initialOpen = false,
 }: {
   contact: Contact;
   isHidden: boolean;
   isAdmin: boolean;
+  /** Ouvre le menu au premier rendu (tests de rendu ; jamais utilisé en prod). */
+  initialOpen?: boolean;
+  /** Ouvre le poste d'appel sur CE prospect (`/phoning?contact=<id>`). */
+  onCall: () => void;
   onView: () => void;
   onEdit: () => void;
   onHide: () => void;
   onArchive: () => void;
   onRestore: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -175,10 +181,17 @@ function RowActionsMenu({
     };
   }, [open]);
 
-  const item = (label: string, icon: React.ReactNode, action: () => void, className = '') => (
+  const item = (
+    label: string,
+    icon: React.ReactNode,
+    action: () => void,
+    className = '',
+    testId?: string,
+  ) => (
     <button
       type="button"
-      className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
+      data-testid={testId}
+      className={`flex min-h-[44px] w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
       onClick={() => { setOpen(false); action(); }}
     >
       {icon}
@@ -200,6 +213,9 @@ function RowActionsMenu({
       </Button>
       {open && (
         <div className="absolute right-0 top-8 z-20 w-52 rounded-md border bg-card py-1 shadow-lg">
+          {/* Appeler reste la PREMIÈRE action : c'est le geste métier de cet
+              écran, avant toute consultation de fiche. */}
+          {item('Appeler', <Phone className="h-4 w-4 text-primary" />, onCall, '', 'contact-row-call')}
           {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, onView)}
           {item('Modifier le prospect', <Edit className="h-4 w-4" />, onEdit)}
           {item(
@@ -1195,6 +1211,7 @@ export function ProspectsListErrorBanner({
 
 export function ContactsPage() {
   const { toast } = useToast();
+  const navigate = useNavigate();
   const user = currentUser() || {};
   const isAdmin = isAdminUser();
   const defaultReach: 'all' | 'true' | 'false' = isAdmin ? 'all' : 'true';
@@ -1422,7 +1439,16 @@ export function ContactsPage() {
     setLoading(true);
     setListError(null);
     try {
-      const params: Record<string, string> = { page: String(page), limit: '100' };
+      // « Aujourd'hui » est filtré PAR LE SERVEUR (`dueTodayCondition`) :
+      // étapes terminales et affaires closes en sont déjà exclues. L'écran
+      // n'applique donc plus de filtre de défense et peut paginer directement
+      // sur la réponse — le total et les pages restent ceux du serveur, même
+      // au-delà de 500 lignes.
+      const PAGE_SIZE = 100;
+      const params: Record<string, string> = {
+        page: String(page),
+        limit: String(PAGE_SIZE),
+      };
       if (stageFilter !== 'all') params.stage = stageFilter;
       if (activityFilter !== 'all') params.activity = activityFilter;
       if (minRating) params.minRating = minRating;
@@ -1452,6 +1478,8 @@ export function ContactsPage() {
         api.contacts.list(params),
         api.metrics.contacts().catch(() => null),
       ]);
+      // Le serveur a déjà appliqué « Aujourd'hui » : compteur et liste parlent
+      // de la même population, sans fenêtre locale à 500 lignes.
       setContacts(result.contacts);
       setTotal(result.total);
       if (contract) setMetrics(contract);
@@ -2393,6 +2421,7 @@ export function ContactsPage() {
                         contact={contact}
                         isHidden={isHidden}
                         isAdmin={isAdmin}
+                        onCall={() => navigate(`/phoning?contact=${contact.id}`)}
                         onView={() => openDrawer(contact)}
                         onEdit={() => handleEdit(contact)}
                         onHide={() => handleHideFromRow(contact)}

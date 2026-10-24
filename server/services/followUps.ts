@@ -40,7 +40,18 @@ import { db } from '../db/index.js';
  */
 
 export const FOLLOW_UP_DEFINITION =
-  'Relance due = prochaine action (calls.next_step_at) prévue au plus tard à la fin de la journée (Europe/Zurich), sur le dernier appel portant une promesse, avec un prospect actif dont l’affaire n’est ni signée ni perdue.';
+  'Relance due = prochaine action (calls.next_step_at) prévue au plus tard à la fin de la journée (Europe/Zurich), sur le dernier appel portant une promesse, avec un prospect actif dont l’affaire n’est ni signée, ni perdue, ni déjà convertie en rendez-vous (étape rdv_programme).';
+
+/**
+ * Étapes terminales pour une relance : le prospect n'a plus d'appel à recevoir.
+ *
+ * `rdv_programme` rejoint `signe` et `perdu` : le rendez-vous est la suite
+ * attendue de la prospection, donc re-proposer un appel le jour même
+ * contredirait l'action déjà obtenue. La même liste doit être appliquée par
+ * « Aujourd'hui », `calls/due` et le filtre `dueToday` de la liste des
+ * prospects — sinon les surfaces divergent à nouveau.
+ */
+export const TERMINAL_FOLLOW_UP_STAGES = ['signe', 'perdu', 'rdv_programme'] as const;
 
 export interface FollowUpItem {
   /** Identifiant de l'appel porteur de la relance (contrat historique). */
@@ -128,7 +139,10 @@ function dueCte(userId: number) {
         AND l.next_step_at <= ${endOfTodaySql}
         AND ct.archived_at IS NULL
         AND ct.merged_into IS NULL
-        AND COALESCE(ct.stage, 'identifie') NOT IN ('signe', 'perdu')
+        AND COALESCE(ct.stage, 'identifie') NOT IN (${sql.join(
+          TERMINAL_FOLLOW_UP_STAGES.map((stage) => sql`${stage}`),
+          sql`, `,
+        )})
         AND NOT EXISTS (
           SELECT 1
           FROM deals d

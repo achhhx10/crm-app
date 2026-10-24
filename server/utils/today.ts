@@ -92,7 +92,8 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
 
     // 2. Relances dues : la définition UNIQUE vit dans
     // `services/followUps.ts` (dernier appel, fin de journée Zurich, prospect
-    // actif non signé/perdu). « Ma journée » ne réécrit plus la règle.
+    // actif hors étapes terminales signé/perdu/RDV programmé). « Ma journée »
+    // ne réécrit plus la règle.
     getFollowUpSummary(userId, { limit: 25 }),
 
     // 3. Devis en cours sans réponse depuis 5 j.
@@ -108,12 +109,14 @@ export async function buildToday(userId: number, admin: boolean): Promise<{
       LIMIT 15`),
 
     // 4. Leads chauds sans site et joignables, non appelés depuis 30 j.
+    //    `rdv_programme` est terminal pour la prospection : le rendez-vous est
+    //    déjà la suite attendue, inutile de le reproposer en « lead à appeler ».
     run(sql`
       SELECT c.id AS contact_id, c.business_name, c.city, c.phone, c.google_rating
       FROM contacts c
       WHERE c.archived_at IS NULL
         AND COALESCE(c.dnc, 0) = 0
-        AND c.stage NOT IN ('signe', 'perdu')
+        AND COALESCE(c.stage, 'identifie') NOT IN ('signe', 'perdu', 'rdv_programme')
         AND c.phone IS NOT NULL AND c.phone != ''
         AND COALESCE(c.site_status, 'pas_de_site') = 'pas_de_site'
         AND ${own}

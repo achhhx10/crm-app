@@ -93,6 +93,14 @@ async function insertContact(businessName: string): Promise<number> {
 }
 
 beforeAll(async () => {
+  // HORLOGE FIGÉE : les KPI `today` sont calculés par la base sur `now()`.
+  // PGlite lit `Date.now()` pour `now()` ; figer Date rend donc déterministes
+  // les fixtures (`new Date()`, `now - 1 h`) ET les bornes SQL. Sans cela, une
+  // exécution après minuit Zurich faisait sortir l'appel « now - 1 h » du jour
+  // courant (échec `kpis.today.calls` du 25/10/2026). 11:00 UTC = midi Zurich.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-25T11:00:00.000Z'));
+
   pg = new PGlite();
   await pg.waitReady;
   await runMigrations(
@@ -207,6 +215,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pg?.close();
+  vi.useRealTimers();
 });
 
 describe('E0.3 — GET /api/admin/agents/:id/workspace', () => {

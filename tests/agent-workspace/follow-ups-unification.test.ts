@@ -67,6 +67,7 @@ let todayContact = 0;
 let futureContact = 0;
 let signedContact = 0;
 let lostDealContact = 0;
+let rdvContact = 0;
 let archivedContact = 0;
 let newerCallContact = 0;
 let staleFollowUpContact = 0;
@@ -227,6 +228,18 @@ function expectAllSurfacesEqual(surfaces: Surfaces, expected: { total: number; o
 }
 
 beforeAll(async () => {
+  // HORLOGE FIGÉE — source unique du déterminisme.
+  //
+  // Toute la suite raisonne en « aujourd'hui » (relances dues, en retard,
+  // report à J+1). Avec l'heure réelle, un lancement après minuit Zurich
+  // transformait `now - 1 h` en relance de la VEILLE : les buckets changeaient
+  // et les assertions échouaient (5 échecs du 25/10/2026). PGlite est un WASM
+  // qui lit `Date.now()` pour `now()` : figer Date fige donc AUSSI les bornes
+  // SQL, et la suite ne peut plus basculer de jour en cours d'exécution.
+  // 11:00 UTC = midi à Zurich (CET) : `now - 1 h` reste le même jour Zurich.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-10-25T11:00:00.000Z'));
+
   pg = new PGlite();
   await pg.waitReady;
   await runMigrations(
@@ -250,6 +263,7 @@ beforeAll(async () => {
   futureContact = await insertContact('Futur SA', agentAId);
   signedContact = await insertContact('Signé SA', agentAId, { stage: 'signe' });
   lostDealContact = await insertContact('Perdu SA', agentAId);
+  rdvContact = await insertContact('RDV programmé SA', agentAId, { stage: 'rdv_programme' });
   archivedContact = await insertContact('Archivé SA', agentAId, { archivedAt: new Date() });
   newerCallContact = await insertContact('Rappelé depuis SA', agentAId);
   staleFollowUpContact = await insertContact('Dernier appel dû SA', agentAId);
@@ -298,6 +312,13 @@ beforeAll(async () => {
     assignedTo: agentAId,
   });
 
+  // 5 bis. RDV déjà programmé : étape terminale pour la prospection, exclue
+  //        de « Aujourd'hui » et de `calls/due` même avec une promesse due.
+  await insertCall({
+    contactId: rdvContact, userId: agentAId,
+    date: now, nextStepAt: twoDaysAgo,
+  });
+
   // 6. Archivé : hors population active.
   await insertCall({
     contactId: archivedContact, userId: agentAId,
@@ -342,6 +363,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await pg?.close();
+  vi.useRealTimers();
 });
 
 /* ------------------------------------------------------------------ *
@@ -379,6 +401,9 @@ describe('Relances — définition unique et égalité des surfaces', () => {
     const contactIds = items.map((item) => item.contactId);
     expect(contactIds).not.toContain(signedContact);
     expect(contactIds).not.toContain(lostDealContact);
+    // `rdv_programme` est une étape terminale : le rendez-vous obtenu est la
+    // suite attendue, pas une relance à refaire.
+    expect(contactIds).not.toContain(rdvContact);
     expect(contactIds).not.toContain(archivedContact);
     expect(contactIds).not.toContain(agentBContact);
     expect(contactIds).toContain(newerCallContact);

@@ -76,14 +76,13 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
   const dnc = isDnc(contact);
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
   const phoneHref = telHref(contact.phone);
-  const canDial = Boolean(phoneHref) && !dnc && !callActive;
-  const disabled = !online || busy || dnc || callActive;
+  const disabled = !online || busy || dnc || callActive || !phoneHref;
   const lastOutcome = dispositionMeta(item.lastOutcome)?.label ?? item.lastOutcome ?? null;
   // `item.id = 0` signale une fiche de portefeuille (aucun item/claim réel).
   const queueBacked = item.id > 0;
 
   return (
-    <Card className="overflow-hidden">
+    <Card className="overflow-hidden" data-testid="lead-card">
       <CardHeader className="gap-3 border-b bg-muted/20 p-5">
         <div className="flex flex-wrap items-center gap-2">
           <StageBadge stage={contact.stage} />
@@ -170,37 +169,39 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {phoneHref ? (
-            <a
-              href={canDial ? phoneHref : undefined}
-              aria-disabled={!canDial || undefined}
-              className={
-                canDial
-                  ? 'inline-flex h-12 items-center justify-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-5 text-base font-semibold text-primary transition-colors hover:bg-primary/20 sm:min-w-56'
-                  : 'pointer-events-none inline-flex h-12 items-center justify-center gap-2 rounded-md bg-muted px-5 text-base font-medium text-muted-foreground opacity-60 sm:min-w-56'
-              }
-            >
-              <Phone className="h-5 w-5" />
-              {contact.phone || 'Numéro absent'}
-            </a>
-          ) : (
-            <span className="inline-flex h-12 items-center gap-2 rounded-md bg-muted px-5 text-sm text-muted-foreground">
-              <Phone className="h-4 w-4" /> Numéro absent
-            </span>
-          )}
-
+        {/* UN SEUL CTA : il démarre la session ET compose le numéro. L'ancien
+            écran séparait `tel:` de « Démarrer l'appel », ce qui permettait
+            d'appeler sans chrono ou de démarrer sans composer. */}
+        <div>
           <Button
             type="button"
             size="lg"
-            className="h-12 px-6 text-base"
+            className="min-h-[48px] w-full gap-2 px-6 text-base sm:w-auto sm:min-w-64"
             onClick={onStart}
-            disabled={disabled || !phoneHref}
-            title={!online ? 'Hors ligne — écriture désactivée' : undefined}
+            disabled={disabled}
+            data-testid="lead-call"
+            title={
+              !online
+                ? 'Hors ligne — écriture désactivée'
+                : dnc
+                  ? 'Ce prospect a demandé à ne plus être appelé'
+                  : !phoneHref
+                    ? 'Aucun numéro composable'
+                    : 'Démarre la session puis compose le numéro'
+            }
           >
             <Phone className="h-5 w-5" />
-            Démarrer l’appel
+            {callActive
+              ? 'Appel en cours'
+              : phoneHref
+                ? `Appeler · ${contact.phone}`
+                : 'Numéro absent'}
           </Button>
+          {!callActive && phoneHref && !dnc && online && (
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              Démarre le chrono puis ouvre le composeur téléphonique.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 text-sm">

@@ -3,7 +3,7 @@ import { NavLink, Link, useNavigate } from 'react-router-dom';
 import { FileText, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
-import { api, FOLLOWUPS_CHANGED_EVENT } from '../../lib/api';
+import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { navigationForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
@@ -43,6 +43,68 @@ const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'admin-compliance': ShieldCheck,
 };
 
+/**
+ * BADGE N1 DE LA BARRE LATÉRALE.
+ *
+ * Il ne raconte pas une histoire différente du gate : `canCall` est la valeur
+ * EXACTE que le middleware de phoning vérifie. Tant qu'elle est fausse, le
+ * badge affiche la progression du parcours (et non un « N1 » trompeur) ;
+ * quand elle est vraie, il l'annonce comme validée même si des modules ont été
+ * validés par équivalence (`admin_override`).
+ */
+export interface TrainingBadgeModel {
+  label: string;
+  ariaLabel: string;
+  title: string;
+  tone: 'success' | 'progress' | 'unknown';
+  chipClass: string;
+  dotClass: string;
+}
+
+export function trainingBadgeFor(
+  status: TrainingMyTraining['status'] | null,
+): TrainingBadgeModel {
+  if (!status) {
+    return {
+      label: 'N1',
+      ariaLabel: 'Formation N1 : état en cours de chargement',
+      title: 'Formation N1',
+      tone: 'unknown',
+      chipClass: 'border-border bg-muted/50 text-muted-foreground',
+      dotClass: 'bg-muted-foreground/50',
+    };
+  }
+
+  if (status.canCall) {
+    return {
+      label: 'N1 ✓',
+      ariaLabel: 'Formation N1 validée — poste d’appel ouvert',
+      title: 'N1 validée — le poste d’appel est ouvert',
+      tone: 'success',
+      chipClass: 'border-success/40 bg-success/10 text-success',
+      dotClass: 'bg-success',
+    };
+  }
+
+  const total = status.modules.total;
+  const completed = status.modules.completed;
+  const percent = total > 0 ? Math.min(100, Math.max(0, Math.round((completed / total) * 100))) : 0;
+  return {
+    label: total > 0 ? `N1 ${percent} %` : 'N1',
+    ariaLabel:
+      total > 0
+        ? `Formation N1 : ${percent} % du parcours, ${completed} module${completed > 1 ? 's' : ''} sur ${total} — poste d’appel fermé`
+        : 'Formation N1 à commencer — poste d’appel fermé',
+    title:
+      total > 0
+        ? `N1 en cours — ${completed}/${total} modules. Le poste d’appel reste fermé.`
+        : 'N1 à commencer — le poste d’appel reste fermé.',
+    tone: 'progress',
+    chipClass: 'border-warning/40 bg-warning/10 text-warning',
+    dotClass: 'bg-warning',
+  };
+}
+
 interface SidebarProps {
   isOpen?: boolean;
   onClose?: () => void;
@@ -65,6 +127,11 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
 
   const [dueCount, setDueCount] = useState(0);
   const [chatUnread, setChatUnread] = useState(0);
+  /**
+   * État N1 de l'agent. Un admin ne le demande jamais : la navigation admin
+   * n'a pas d'entrée Formation agent, et son propre statut n'a pas de sens ici.
+   */
+  const [trainingStatus, setTrainingStatus] = useState<TrainingMyTraining['status'] | null>(null);
 
   // Pendant une fenêtre de quota (429), les badges ne tirent PAS : le serveur a
   // demandé une pause globale, et un compteur légèrement périmé vaut mieux
@@ -83,6 +150,37 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       .then(res => setChatUnread(res?.total ?? 0))
       .catch(() => setChatUnread(0));
   }, []);
+
+  /**
+   * Le badge N1 se rafraîchit lentement (5 min) : une certification change à
+   * l'échelle de la journée, pas de la seconde. Aucun tir pendant une fenêtre
+   * de quota, comme les autres badges.
+   */
+  useEffect(() => {
+    if (role !== 'agent') {
+      setTrainingStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const loadTraining = () => {
+      if (api.isRateLimited()) return;
+      api.training.me()
+        .then((res) => {
+          if (!cancelled) setTrainingStatus(res.status);
+        })
+        .catch(() => {
+          if (!cancelled) setTrainingStatus(null);
+        });
+    };
+    loadTraining();
+    const timer = window.setInterval(loadTraining, 300_000);
+    window.addEventListener('focus', loadTraining);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', loadTraining);
+    };
+  }, [role]);
 
   useEffect(() => {
     loadDueCount();
@@ -139,6 +237,9 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       item.to === '/chat'
         ? `${rawBadge} message${rawBadge > 1 ? 's' : ''} non lu${rawBadge > 1 ? 's' : ''}`
         : `${rawBadge} relance${rawBadge > 1 ? 's' : ''} à faire`;
+    // Le badge N1 n'est PAS un compteur : il vit sur l'entrée Formation et
+    // reflète le gate `canCall`, jamais un total d'équipe.
+    const trainingBadge = item.key === 'agent-training' ? trainingBadgeFor(trainingStatus) : null;
     return (
     <NavLink
       key={item.to}
@@ -183,6 +284,31 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
                 aria-label={badgeAria}
               >
                 {chatBadgeLabel(badge)}
+              </span>
+            )
+          )}
+          {trainingBadge && (
+            collapsed ? (
+              <span
+                data-testid="sidebar-n1-dot"
+                className={cn(
+                  'absolute right-2.5 top-2 hidden h-2.5 w-2.5 rounded-full lg:block',
+                  trainingBadge.dotClass,
+                )}
+                aria-label={trainingBadge.ariaLabel}
+                title={trainingBadge.title}
+              />
+            ) : (
+              <span
+                data-testid="sidebar-n1-badge"
+                className={cn(
+                  'ml-auto rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+                  trainingBadge.chipClass,
+                )}
+                aria-label={trainingBadge.ariaLabel}
+                title={trainingBadge.title}
+              >
+                {trainingBadge.label}
               </span>
             )
           )}

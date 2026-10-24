@@ -267,15 +267,27 @@ function hiddenByUser(userId: number) {
  *      locale) ;
  *   2. le prospect n'a JAMAIS été appelé par moi.
  *
+ * Les étapes terminales (`signe`, `perdu`, `rdv_programme`) sont exclues des
+ * DEUX cas : un dossier clos n'a plus d'appel à recevoir, et un rendez-vous
+ * déjà programmé est la suite de la prospection, pas une relance à refaire.
+ * Cette liste est la même que celle de `services/followUps.ts` (source unique
+ * de « Aujourd'hui » et de `calls/due`), sinon les trois surfaces divergent.
+ * Une affaire close (`deals.status` signé/perdu) exclut aussi le prospect,
+ * même si son étape n'a pas encore été mise à jour.
+ *
  * La journée est celle de `Europe/Zurich`, pas celle du process : un serveur
- * API déployé en Europe commence sa journée à Zurich, été comme hiver.
+ * API déployé en Europe commence sa journée à Zurich, été comme hiver. La
+ * borne est convertie en UTC naïf avant comparaison, car `calls.next_step_at`
+ * est un `timestamp` sans fuseau : sans cette conversion, la comparaison
+ * dépendrait du fuseau de SESSION PostgreSQL/PGlite (même précaution que
+ * `services/followUps.ts` et `services/kpis.ts`).
  *
  * Le périmètre des appels est celui de l'appelant : l'admin raisonne sur
  * l'ensemble des appels (comme `loadCallInfo`), l'agent sur les SIENS.
  */
 function dueTodayCondition(req: AuthRequest) {
   const uid = req.user!.userId;
-  const endOfToday = sql`(date_trunc('day', now() AT TIME ZONE 'Europe/Zurich') + interval '1 day') AT TIME ZONE 'Europe/Zurich'`;
+  const endOfToday = sql`(((date_trunc('day', now() AT TIME ZONE 'Europe/Zurich') + interval '1 day') AT TIME ZONE 'Europe/Zurich') AT TIME ZONE 'UTC')`;
   const callScope = isAdmin(req) ? sql`TRUE` : sql`c.user_id = ${uid}`;
 
   const dueFollowUp = sql`EXISTS (
@@ -290,7 +302,13 @@ function dueTodayCondition(req: AuthRequest) {
      WHERE c.contact_id = ${contacts.id}
        AND ${callScope}
   )`;
-  return sql`(${dueFollowUp} OR ${neverCalled})`;
+  const actionableStage = sql`COALESCE(${contacts.stage}, 'identifie') NOT IN ('signe', 'perdu', 'rdv_programme')`;
+  const openDeal = sql`NOT EXISTS (
+    SELECT 1 FROM deals d
+     WHERE d.contact_id = ${contacts.id}
+       AND d.status IN ('signe', 'perdu')
+  )`;
+  return sql`(${actionableStage} AND ${openDeal} AND (${dueFollowUp} OR ${neverCalled}))`;
 }
 
 /**

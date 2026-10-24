@@ -267,6 +267,14 @@ export function ProspectDrawer({
 
           {/* Actions utiles, toujours visibles sous l'en-tête */}
           <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5 sm:px-5">
+            {/* Appeler OUVRE LE POSTE sur ce prospect : le tiroir ne compose pas
+                lui-même, il remet l'agent dans le flux qui démarre le chrono.
+                Lien stylé en bouton (jamais un <button> imbriqué dans un <a>). */}
+            <Button asChild size="sm" className="min-h-[44px]">
+              <Link to={`/phoning?contact=${visible.id}`} data-testid="prospect-drawer-call">
+                <Phone className="mr-1 h-4 w-4" aria-hidden="true" /> Appeler
+              </Link>
+            </Button>
             <Button type="button" size="sm" variant="outline" onClick={() => onEdit(visible)}>
               <Edit className="mr-1 h-3.5 w-3.5" /> Modifier
             </Button>

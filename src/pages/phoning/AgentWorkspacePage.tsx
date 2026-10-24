@@ -13,6 +13,7 @@ import {
   PhoneOff,
   RefreshCw,
   ShieldAlert,
+  Target,
   TimerReset,
   WifiOff,
 } from 'lucide-react';
@@ -37,8 +38,7 @@ import {
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { KpiStrip } from './KpiStrip';
-import { TargetProgressCard } from './TargetProgressCard';
-import { LeadCard, Kbd, type CockpitLead } from './LeadCard';
+import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -238,9 +238,12 @@ export function AgentWorkspacePage() {
   const [kpis, setKpis] = useState<Record<KpiPeriod, PersonalKpis> | null>(null);
   const [kpiLoading, setKpiLoading] = useState(true);
   const [kpiError, setKpiError] = useState<string | null>(null);
-  // Incrémenté après chaque compte rendu : la carte « Objectif du mois » se
-  // recharge sans attendre son intervalle de 60 s.
-  const [targetRefreshKey, setTargetRefreshKey] = useState(0);
+  /**
+   * Point de départ de la SESSION, pas du mois : les compteurs du jour au
+   * moment où le poste s'ouvre. L'objectif affiché porte sur ce que l'agent
+   * fait maintenant, pas sur un cumul mensuel qu'il ne peut plus influencer.
+   */
+  const [sessionStart, setSessionStart] = useState<{ calls: number; rdv: number } | null>(null);
 
   const [draft, setDraft] = useState<DispositionDraft>(EMPTY_DRAFT);
   const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
@@ -267,6 +270,10 @@ export function AgentWorkspacePage() {
       // deux instants différents entre deux cartes.
       const summary = await api.me.summary();
       setKpis(summary.kpis);
+      setSessionStart((previous) => previous ?? {
+        calls: summary.kpis.today.calls,
+        rdv: summary.kpis.today.rdv,
+      });
     } catch (error) {
       setKpiError(errorMessage(error));
     } finally {
@@ -527,17 +534,17 @@ export function AgentWorkspacePage() {
    * Actions appel
    * ------------------------------------------------------------------ */
 
-  const handleStart = useCallback(async () => {
-    if (!lead) return;
+  const handleStart = useCallback(async (): Promise<boolean> => {
+    if (!lead) return false;
     // Garde locale du gate : le serveur refuse déjà (403 `training_required`),
     // mais le poste ne doit pas proposer une action qu'il sait impossible.
     if (trainingBlock) {
       toast('Formation requise : le poste d’appel est fermé tant que la N1 n’est pas validée.', 'error');
-      return;
+      return false;
     }
     if (!online) {
       toast('Hors ligne : impossible de démarrer un appel.', 'error');
-      return;
+      return false;
     }
     clearCallError();
     setDraft(EMPTY_DRAFT);
@@ -561,8 +568,24 @@ export function AgentWorkspacePage() {
         setQueueReason(null);
         void loadPreview();
       }
+      return false;
     }
+    return true;
   }, [lead, trainingBlock, online, clearCallError, startCall, toast, loadPreview]);
+
+  /**
+   * CTA UNIQUE « Appeler » : il démarre la session côté serveur, PUIS compose
+   * le numéro. L'ancien écran avait deux boutons (un `tel:` et « Démarrer ») :
+   * l'agent pouvait appeler sans chrono, ou démarrer sans composer. Ici l'ordre
+   * est garanti — pas de numéro composé sans session, pas de session sans appel.
+   */
+  const handleCall = useCallback(async () => {
+    if (!lead) return;
+    const href = telHref(lead.contact.phone);
+    const started = await handleStart();
+    if (!started || !href) return;
+    window.location.href = href;
+  }, [lead, handleStart]);
 
   const handleConnect = useCallback(async () => {
     if (!online) {
@@ -591,7 +614,8 @@ export function AgentWorkspacePage() {
   }, [cancelCall, toast]);
 
   const refreshAfterCall = useCallback(async () => {
-    setTargetRefreshKey((key) => key + 1);
+    // Après le compte rendu : le prospect SUIVANT est chargé automatiquement,
+    // et l'objectif de session se met à jour avec les KPI du jour.
     await Promise.allSettled([loadNext(), loadKpis()]);
   }, [loadNext, loadKpis]);
 
@@ -889,14 +913,6 @@ export function AgentWorkspacePage() {
         </div>
       </div>
 
-      {leadStatus !== 'forbidden' && (
-        <KpiStrip kpis={kpis} loading={kpiLoading} error={kpiError} onRetry={() => void loadKpis()} />
-      )}
-
-      {!isAdmin && leadStatus !== 'forbidden' && (
-        <TargetProgressCard refreshKey={targetRefreshKey} />
-      )}
-
       {callError && (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -996,17 +1012,23 @@ export function AgentWorkspacePage() {
           )}
 
           {lead && leadStatus === 'ready' && (
-            <LeadCard
-              lead={lead}
-              callPhase={callPhase}
-              // Bloqué par le gate : les boutons de prise en charge et d'appel
-              // sont désactivés, pas seulement inaccessibles.
-              busy={interactionBusy || Boolean(trainingBlock)}
-              online={online}
-              onStart={() => void handleStart()}
-              onSkip={() => void skipLead()}
-              onRelease={() => void releaseLead()}
-            />
+            <>
+              <LeadCard
+                lead={lead}
+                callPhase={callPhase}
+                // Bloqué par le gate : les boutons de prise en charge et d'appel
+                // sont désactivés, pas seulement inaccessibles.
+                busy={interactionBusy || Boolean(trainingBlock)}
+                online={online}
+                onStart={() => void handleCall()}
+                onSkip={() => void skipLead()}
+                onRelease={() => void releaseLead()}
+              />
+              <SessionGoalCard
+                calls={sessionStart && kpis ? Math.max(0, kpis.today.calls - sessionStart.calls) : 0}
+                rdv={sessionStart && kpis ? Math.max(0, kpis.today.rdv - sessionStart.rdv) : 0}
+              />
+            </>
           )}
 
           {/* Mobile : le compte rendu suit la fiche, jamais une modale qui
@@ -1052,6 +1074,21 @@ export function AgentWorkspacePage() {
         </aside>
       </div>
 
+      {/* Les KPI ne sont plus un péage avant la fiche : ils restent disponibles,
+          repliés, pour l'agent qui veut lire sa journée ou sa semaine. */}
+      {leadStatus !== 'forbidden' && (
+        <details data-testid="phoning-kpis" className="group rounded-lg border bg-card">
+          <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+            <Target className="h-4 w-4 text-primary" aria-hidden="true" />
+            Mes indicateurs (jour · semaine · mois)
+            <ArrowRight className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+          </summary>
+          <div className="border-t p-3">
+            <KpiStrip kpis={kpis} loading={kpiLoading} error={kpiError} onRetry={() => void loadKpis()} />
+          </div>
+        </details>
+      )}
+
       {scriptOpen && lead && (
         <div className="fixed inset-0 z-40 xl:hidden">
           <div
@@ -1082,6 +1119,75 @@ export function AgentWorkspacePage() {
 /* ------------------------------------------------------------------ *
  * Sous-composants d'écran
  * ------------------------------------------------------------------ */
+
+/** Objectifs de session : ce que l'agent peut encore faire MAINTENANT. */
+export const SESSION_GOAL_CALLS = 15;
+export const SESSION_GOAL_RDV = 2;
+
+/**
+ * OBJECTIF DE SESSION — remplace l'objectif mensuel dans le poste d'appel.
+ *
+ * Les compteurs sont des DELTAS depuis l'ouverture du poste (voir
+ * `sessionStart`) : « 3 appels sur 15 » décrit la session en cours, pas un
+ * cumul de mois que l'agent ne peut plus changer. Le serveur reste la source
+ * des KPI ; le navigateur ne fait que soustraire le point de départ.
+ */
+export function SessionGoalCard({
+  calls,
+  rdv,
+  goalCalls = SESSION_GOAL_CALLS,
+  goalRdv = SESSION_GOAL_RDV,
+}: {
+  calls: number;
+  rdv: number;
+  goalCalls?: number;
+  goalRdv?: number;
+}) {
+  const rows = [
+    { key: 'calls', label: 'Appels', done: calls, goal: goalCalls },
+    { key: 'rdv', label: 'RDV', done: rdv, goal: goalRdv },
+  ];
+
+  return (
+    <Card data-testid="session-goal" aria-label="Objectif de session">
+      <CardHeader className="p-4 pb-2">
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <Target className="h-4 w-4 text-primary" aria-hidden="true" />
+          Objectif de session
+          <span className="ml-auto text-xs font-normal text-muted-foreground">depuis l’ouverture</span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="grid grid-cols-2 gap-4 p-4 pt-1">
+        {rows.map((row) => {
+          const percent = row.goal > 0 ? Math.min(100, Math.round((row.done / row.goal) * 100)) : 0;
+          return (
+            <div key={row.key} data-testid={`session-goal-${row.key}`}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium text-muted-foreground">{row.label}</span>
+                <span className="text-sm font-semibold tabular-nums">
+                  {row.done} / {row.goal}
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={`${row.label} de la session`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+                className="mt-1 h-2 overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className={percent >= 100 ? 'h-full rounded-full bg-success' : 'h-full rounded-full bg-primary'}
+                  style={{ width: `${percent}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
 
 function CallTimerBar({
   phase,

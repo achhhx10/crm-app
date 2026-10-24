@@ -135,6 +135,16 @@ beforeAll(async () => {
     archivedBy: adminId,
   });
 
+  // Étapes terminales : un dossier clos ou déjà converti en RDV ne doit
+  // JAMAIS apparaître dans « à appeler aujourd'hui », même jamais appelé.
+  await insertContact({ businessName: 'Zeta Signé Sans Appel', stage: 'signe' });
+  await insertContact({ businessName: 'Eta Perdu Sans Appel', stage: 'perdu' });
+  await insertContact({ businessName: 'Theta RDV Sans Appel', stage: 'rdv_programme' });
+  const closedDealId = await insertContact({
+    businessName: 'Iota Affaire Close',
+    stage: 'contacte',
+  });
+
   await db.insert(schema.calls).values([
     {
       contactId: betaId,
@@ -164,7 +174,24 @@ beforeAll(async () => {
       duration: 60,
       result: 'pas_interesse',
     },
+    {
+      contactId: closedDealId,
+      userId: adminId,
+      userName: 'Admin Export',
+      date: new Date(Date.now() - 24 * 60 * 60 * 1000),
+      duration: 60,
+      result: 'interesse',
+      nextStep: 'Rappeler',
+      nextStepAt: new Date(Date.now() - 60 * 60 * 1000),
+    },
   ]);
+
+  await db.insert(schema.deals).values({
+    contactId: closedDealId,
+    amount: 2_500,
+    status: 'perdu',
+    assignedTo: adminId,
+  });
 
   const mod: any = await import('../../server/index.js');
   app = mod.default ?? mod.app;
@@ -202,6 +229,27 @@ describe('export Prospects — fidèle à la vue affichée', () => {
     expect(exported).not.toContain('Epsilon Archivé');
   });
 
+  it('exclut signé, perdu, RDV programmé et affaire close de « Aujourd’hui »', async () => {
+    const query = 'dueToday=true&dnc=exclude&archived=exclude';
+    const listed = await listedNames(query);
+    const exported = await exportedNames(query);
+
+    // Le total reste celui des deux seuls prospects actionnables (Alpha,
+    // jamais appelé, et Beta, relance due) : aucune étape terminale ne compte.
+    expect(listed.total).toBe(2);
+    expect(listed.names).toHaveLength(2);
+
+    for (const terminal of [
+      'Zeta Signé Sans Appel',
+      'Eta Perdu Sans Appel',
+      'Theta RDV Sans Appel',
+      'Iota Affaire Close',
+    ]) {
+      expect(listed.names, `${terminal} ne doit pas être dans « Aujourd’hui »`).not.toContain(terminal);
+      expect(exported, `${terminal} ne doit pas être exporté depuis « Aujourd’hui »`).not.toContain(terminal);
+    }
+  });
+
   it('sans le filtre, l’export contient bien les relances futures (le filtre est actif, pas décoratif)', async () => {
     const exported = await exportedNames('dnc=exclude&archived=exclude');
 
@@ -216,7 +264,14 @@ describe('export Prospects — fidèle à la vue affichée', () => {
     const exported = await exportedNames(query);
 
     expect(new Set(listed.names)).toEqual(
-      new Set(['Beta Relance Due', 'Gamma Relance Future', 'Delta Appelé Sans Suite']),
+      new Set([
+        'Beta Relance Due',
+        'Gamma Relance Future',
+        'Delta Appelé Sans Suite',
+        // Fixture « affaire close » : elle a bien été appelée, elle doit donc
+        // figurer dans « déjà appelés » (ce filtre n'est pas un filtre métier).
+        'Iota Affaire Close',
+      ]),
     );
     expect(exported).toHaveLength(listed.names.length);
     expect(new Set(exported)).toEqual(new Set(listed.names));
@@ -227,8 +282,19 @@ describe('export Prospects — fidèle à la vue affichée', () => {
     const listed = await listedNames(query);
     const exported = await exportedNames(query);
 
-    expect(listed.names).toEqual(['Alpha Jamais Appelé']);
-    expect(exported).toEqual(listed.names);
+    // Les trois étapes terminales jamais appelées sont bien présentes ici :
+    // `excludeCalled` est un filtre d'historique, pas le filtre « Aujourd'hui ».
+    expect(new Set(listed.names)).toEqual(
+      new Set([
+        'Alpha Jamais Appelé',
+        'Zeta Signé Sans Appel',
+        'Eta Perdu Sans Appel',
+        'Theta RDV Sans Appel',
+      ]),
+    );
+    // Même population que la liste, ni plus ni moins.
+    expect(exported).toHaveLength(listed.names.length);
+    expect(new Set(exported)).toEqual(new Set(listed.names));
   });
 });
 
