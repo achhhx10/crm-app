@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NAV_MATRIX,
+  NON_NAV_TITLES,
   canAccessAdmin,
   canAccessAgent,
   canAccessManager,
@@ -8,6 +9,7 @@ import {
   isAdmin,
   navigationForRole,
   normalizeRole,
+  pageTitleForPath,
   roleLabel,
   roleOf,
 } from '../../src/lib/permissions';
@@ -111,6 +113,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Pipeline',
       'Catalogue',
       'Campagnes & scripts',
+      'Argumentaires',
       'Équipe',
       'Formation',
       'Production & commissions',
@@ -167,6 +170,43 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(navigationForRole({ role: 'superadmin' }).map((entry) => entry.role)).toEqual(
       Array(navigationForRole({ role: 'agent' }).length).fill('agent'),
     );
+  });
+});
+
+describe('libellés d’écran — la matrice fait foi', () => {
+  it('chaque chemin de la matrice a un titre dérivé (jamais « CRM »)', () => {
+    const paths = new Set(NAV_MATRIX.map((entry) => entry.to.split('?')[0]));
+    for (const path of paths) {
+      expect(pageTitleForPath(path), path).toBeTruthy();
+      expect(pageTitleForPath(path)).not.toBe('CRM');
+    }
+  });
+
+  it('aligne les écrans dont le libellé divergeait', () => {
+    expect(pageTitleForPath('/chat')).toBe('Messagerie');
+    expect(pageTitleForPath('/settings')).toBe('Mon compte');
+    expect(pageTitleForPath('/today')).toBe('Ma journée');
+    expect(pageTitleForPath('/followups')).toBe('Relances & suivi');
+    expect(pageTitleForPath('/coaching')).toBe('Revues d’appels');
+    expect(pageTitleForPath('/admin/campaigns')).toBe('Campagnes & scripts');
+    expect(pageTitleForPath('/training')).toBe('Formation');
+    expect(pageTitleForPath('/pipeline')).toBe('Pipeline');
+    expect(pageTitleForPath('/import')).toBe('Import');
+    expect(pageTitleForPath('/admin/scripts')).toBe('Argumentaires');
+  });
+
+  it('titre les routes hors menu et les fiches dynamiques', () => {
+    expect(pageTitleForPath('/terrain')).toBe('Terrain');
+    expect(pageTitleForPath('/admin/health')).toBe('Santé du service');
+    expect(pageTitleForPath('/contacts/42')).toBe('Fiche prospect');
+    expect(pageTitleForPath('/admin/agents/7')).toBe('Vue agent — lecture seule');
+    expect(NON_NAV_TITLES['/deals']).toBe('Deals');
+    expect(NON_NAV_TITLES['/calls']).toBe('Appels');
+    expect(NON_NAV_TITLES['/referrals']).toBe('Recommandations');
+  });
+
+  it('une route inconnue n’affiche aucun titre inventé', () => {
+    expect(pageTitleForPath('/cette-route-nexiste-pas')).toBeNull();
   });
 });
 

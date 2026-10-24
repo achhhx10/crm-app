@@ -121,6 +121,11 @@ export interface NavEntry {
   role: CanonicalRole;
   to: string;
   label: string;
+  /**
+   * Titre d'écran (en-tête, h1) quand il doit différer du libellé de menu.
+   * Par défaut le libellé fait foi : `pageTitleForPath` dérive le titre.
+   */
+  title?: string;
   /** `NavLink.end` : n'activer l'entrée que sur le chemin exact. */
   end?: boolean;
 }
@@ -208,6 +213,9 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // page pour deux sujets sans rapport : l'admin ne trouvait ni la gestion
   // des comptes ni la console de certification.
   { key: 'admin-campaigns', role: 'admin', to: '/admin/campaigns', label: 'Campagnes & scripts' },
+  // P3.2 : la bibliothèque d'argumentaires est un écran admin à part entière,
+  // relié à la matrice plutôt qu'atteint par une URL devinée.
+  { key: 'admin-scripts', role: 'admin', to: '/admin/scripts', label: 'Argumentaires' },
   { key: 'admin-team', role: 'admin', to: '/users', label: 'Équipe' },
   { key: 'admin-training', role: 'admin', to: ADMIN_TRAINING_PATH, label: 'Formation' },
   // D20/D21 : le socle production/commissions est visible, mais inactif tant
@@ -224,6 +232,61 @@ export function navigationForRole(user: RoleBearer | null | undefined): NavEntry
   const role = roleOf(user);
   if (role === null) return [];
   return NAV_MATRIX.filter((entry) => entry.role === role);
+}
+
+/**
+ * Titres des écrans qui ne sont PAS des entrées de menu.
+ *
+ * La matrice couvre tout ce qui se clique dans la barre latérale ; ces routes
+ * restent accessibles par un lien contextuel (fiche, journal d'appels, mode
+ * terrain…). Elles n'ont pas de libellé de menu à réutiliser, donc leur titre
+ * vit ici — à côté de la matrice, jamais dupliqué dans le Header.
+ */
+export const NON_NAV_TITLES: Readonly<Record<string, string>> = {
+  '/contacts/:id': 'Fiche prospect',
+  '/deals': 'Deals',
+  '/calls': 'Appels',
+  '/referrals': 'Recommandations',
+  '/terrain': 'Terrain',
+  '/settings': 'Mon compte',
+  '/admin/health': 'Santé du service',
+  '/admin/agents/:id': 'Vue agent — lecture seule',
+};
+
+/** Préfixes dynamiques (`/contacts/42`, `/admin/agents/7`). */
+const DYNAMIC_TITLES: ReadonlyArray<readonly [prefix: string, title: string]> = [
+  ['/contacts/', NON_NAV_TITLES['/contacts/:id']],
+  ['/admin/agents/', NON_NAV_TITLES['/admin/agents/:id']],
+];
+
+/** Chemin d'une entrée de matrice, sans d'éventuels paramètres de requête. */
+function matrixPath(to: string): string {
+  return to.split('?')[0];
+}
+
+/**
+ * Titre d'écran d'un chemin — la matrice de navigation fait foi.
+ *
+ * Ordre de résolution :
+ *   1. une entrée de NAV_MATRIX ayant ce chemin (`title` puis `label`) ;
+ *   2. un titre explicite de route non navigable (`NON_NAV_TITLES`) ;
+ *   3. un titre dynamique (`/contacts/:id`, `/admin/agents/:id`) ;
+ *   4. `null` : le Header n'affiche aucun h1 plutôt que d'inventer « CRM ».
+ *
+ * Le Header ne possède donc plus sa propre table : changer un libellé de la
+ * matrice met à jour le menu ET l'en-tête, sans dérive possible.
+ */
+export function pageTitleForPath(pathname: string): string | null {
+  const entry = NAV_MATRIX.find((candidate) => matrixPath(candidate.to) === pathname);
+  if (entry) return entry.title ?? entry.label;
+
+  const exact = NON_NAV_TITLES[pathname];
+  if (exact) return exact;
+
+  for (const [prefix, title] of DYNAMIC_TITLES) {
+    if (pathname.startsWith(prefix)) return title;
+  }
+  return null;
 }
 
 /** Libellé humain d'un rôle (« Admin » / « Agent »). */

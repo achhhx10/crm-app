@@ -285,9 +285,16 @@ export function PipelinePage() {
           />
           Inclure les prospects signés et perdus
         </label>
-        <p className="text-sm text-muted-foreground">
-          {visibleCount} affiché{visibleCount > 1 ? 's' : ''} sur {total} prospect{total > 1 ? 's' : ''}
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-muted-foreground">
+            {visibleCount} affiché{visibleCount > 1 ? 's' : ''} sur {total} prospect{total > 1 ? 's' : ''}
+          </p>
+          {/* Les affaires signées ont leur propre écran : lien contextuel plutôt
+              qu'une entrée de menu supplémentaire. */}
+          <Button asChild variant="outline" size="sm">
+            <Link to="/deals">Voir les deals</Link>
+          </Button>
+        </div>
       </div>
 
       {/* Un rafraîchissement raté conserve les cartes déjà affichées : le

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock, CheckCircle2, CircleSlash, Coffee, Phone, Target, UserCheck, XCircle,
-  Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users,
+  Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users, MapPin,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -161,7 +161,7 @@ function AgentTodayPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Aujourd&apos;hui</h1>
+          <h1 className="text-2xl font-bold">Ma journée</h1>
           <p className="text-sm text-muted-foreground">
             {summary?.user?.name ? `Bonjour ${summary.user.name} · ` : ''}
             {new Date().toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' })}
@@ -552,6 +552,13 @@ export function ShortcutsRow() {
       title: 'Revues d’appels',
       description: 'Les retours de l’encadrant sur vos appels publiés.',
       icon: Headphones,
+    },
+    {
+      key: 'terrain',
+      to: '/terrain',
+      title: 'Mode terrain',
+      description: 'Vos tournées et visites, à emporter sur le téléphone.',
+      icon: MapPin,
     },
   ];
 

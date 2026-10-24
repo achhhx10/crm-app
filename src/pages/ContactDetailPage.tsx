@@ -1184,6 +1184,14 @@ export function ContactDetailPage() {
             {referralsData.signed > 0 && (
               <Badge className="bg-success/15 text-success ml-1">{referralsData.signed} signée(s)</Badge>
             )}
+            {/* Le carnet complet a son écran dédié : porte de sortie
+                contextuelle depuis la fiche, sans entrée de menu. */}
+            <Button asChild variant="ghost" size="sm" className="ml-auto">
+              <Link to="/referrals">
+                <ExternalLink className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Toutes les recommandations
+              </Link>
+            </Button>
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">

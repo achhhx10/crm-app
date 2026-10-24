@@ -581,7 +581,7 @@ export function AcademyV2CatalogView({
   return (
     <div className="space-y-6" data-testid="academy-v2-catalog">
       <div>
-        <h1 className="text-2xl font-bold">Académie de formation</h1>
+        <h1 className="text-2xl font-bold">Formation</h1>
         <p className="text-sm text-muted-foreground">
           {program.title} · version {program.version} · locale {program.locale.toUpperCase()}
         </p>

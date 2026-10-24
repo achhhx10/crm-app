@@ -91,6 +91,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onMenuClick={() => setSidebarOpen((prev) => !prev)}
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           collapsed={collapsed}
+          sidebarOpen={sidebarOpen}
         />
         {/* Quota serveur (429) — au-dessus de tout le reste, y compris les briefs. */}
         <RateLimitBanner />

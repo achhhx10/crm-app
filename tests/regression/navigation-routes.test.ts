@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
 import { agentRoutes } from '../../src/routes/agent';
@@ -37,6 +40,45 @@ const allRoutes = [
 
 const declaredPaths = new Set(allRoutes.map((route) => route.path));
 const pathOf = (to: string) => to.split('?')[0];
+
+/** Routes publiques déclarées hors `allRoutes` (assemblage de `routes/index.tsx`). */
+const publicPaths = ['/login'];
+
+const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
+const sourceRoot = join(projectRoot, 'src');
+
+function collectSourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) return collectSourceFiles(fullPath);
+    return /\.(ts|tsx)$/.test(entry.name) ? [fullPath] : [];
+  });
+}
+
+const sourceCorpus = collectSourceFiles(sourceRoot)
+  .map((file) => readFileSync(file, 'utf8'))
+  .join('\n');
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Une route a-t-elle un lien entrant littéral dans le code source ?
+ *
+ * On cherche `to="/route"` (les entrées de la matrice ne sont pas des liens
+ * JSX) et, pour les routes dynamiques, `to={`/contacts/${…}`}`. Les
+ * déclarations `path: '/route'` ne comptent jamais comme un lien entrant.
+ */
+function hasIncomingLink(routePath: string): boolean {
+  const normalized = pathOf(routePath);
+  if (!normalized.includes(':')) {
+    // `to="/x"` en JSX ou `to: '/x'` dans une configuration rendue par <Link>.
+    return new RegExp(`(?:to=|to:)\\s*["']${escapeRegExp(normalized)}["']`).test(sourceCorpus);
+  }
+  const prefix = normalized.slice(0, normalized.indexOf(':'));
+  return new RegExp(`to=\\{[\`'"]${escapeRegExp(prefix)}\\$\\{`).test(sourceCorpus);
+}
 
 describe('E0.3 — cohérence matrice / routes', () => {
   it('chaque entrée de la matrice pointe vers une route déclarée', () => {
@@ -86,5 +128,43 @@ describe('E0.3 — cohérence matrice / routes', () => {
       expect(pathOf(entry.to).startsWith('/admin')).toBe(false);
       expect(pathOf(entry.to)).not.toBe('/users');
     }
+  });
+
+  it('toute route déclarée a une entrée de menu ou un lien entrant', () => {
+    const menuPaths = new Set(NAV_MATRIX.map((entry) => pathOf(entry.to)));
+    const routes = [...declaredPaths, ...publicPaths].filter((route) => route !== '*');
+    for (const route of routes) {
+      expect(
+        menuPaths.has(route) || hasIncomingLink(route),
+        `route orpheline (aucun menu ni lien entrant) : ${route}`,
+      ).toBe(true);
+    }
+  });
+
+  it('l’admin voit la bibliothèque d’argumentaires dans son menu', () => {
+    const scripts = navigationForRole({ role: 'admin' }).find(
+      (entry) => entry.key === 'admin-scripts',
+    );
+    expect(scripts?.to).toBe('/admin/scripts');
+    expect(scripts?.label).toBe('Argumentaires');
+  });
+});
+
+describe('Header et menu mobile — sources uniques', () => {
+  const headerSource = readFileSync(join(sourceRoot, 'components/layout/Header.tsx'), 'utf8');
+  const sidebarSource = readFileSync(join(sourceRoot, 'components/layout/Sidebar.tsx'), 'utf8');
+
+  it('le Header ne duplique plus les libellés dans une table locale', () => {
+    expect(headerSource).not.toContain('pageTitles');
+    expect(headerSource).toContain('pageTitleForPath');
+    expect(headerSource).toContain("'/terrain'");
+    expect(headerSource).toContain("'/admin/health'");
+  });
+
+  it('le tiroir mobile expose son état réel et se ferme avec Échap', () => {
+    expect(headerSource).toContain('aria-expanded={sidebarOpen}');
+    expect(headerSource).toContain('aria-controls={SIDEBAR_ID}');
+    expect(sidebarSource).toContain('id={SIDEBAR_ID}');
+    expect(sidebarSource).toContain("event.key === 'Escape'");
   });
 });

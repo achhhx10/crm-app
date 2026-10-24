@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
+import { FileText, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
+import { SIDEBAR_ID } from './Header';
 import { api } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { navigationForRole, roleLabel, type NavEntry } from '../../lib/permissions';
@@ -37,6 +38,7 @@ const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'manager-home': UserCog,
   'admin-prospection': GitBranch,
   'admin-campaigns': Megaphone,
+  'admin-scripts': FileText,
   'admin-messages': MessageSquare,
   'admin-compliance': ShieldCheck,
 };
@@ -103,6 +105,17 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       window.removeEventListener(CHAT_UNREAD_EVENT, loadChatUnread);
     };
   }, [loadDueCount, loadChatUnread]);
+
+  // Tiroir mobile : Échap le ferme, comme un dialogue. L'écouteur n'existe que
+  // pendant l'ouverture — pas de handler permanent sur une sidebar fermée.
+  useEffect(() => {
+    if (!isOpen || !onClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   const handleLogout = () => {
     logout();
@@ -186,6 +199,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       )}
 
       <aside
+        id={SIDEBAR_ID}
+        aria-label="Navigation principale"
         className={cn(
           'fixed left-0 top-0 z-40 flex h-screen w-64 transition-[transform,width] duration-200 ease-in-out lg:translate-x-0 dark:glass dark:glass-edge',
           collapsed ? 'lg:w-[4.5rem]' : 'lg:w-64',

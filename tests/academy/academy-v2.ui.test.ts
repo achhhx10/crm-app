@@ -276,7 +276,8 @@ describe('Académie V2 — catalogue', () => {
       }),
     );
 
-    expect(html).toContain('Académie de formation');
+    // Libellé unifié avec la matrice de navigation (`/training` = « Formation »).
+    expect(html).toContain('Formation');
     expect(html).toContain('Préparer son appel');
     expect(html).toContain('Prochaine action');
     expect(html).toContain('Commencer le module');

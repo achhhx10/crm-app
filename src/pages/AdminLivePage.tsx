@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertTriangle, BellRing, CheckCircle2, RefreshCw, Radio, Users, TrendingUp,
+  Activity, AlertTriangle, BellRing, CheckCircle2, HeartPulse, RefreshCw, Radio, Users, TrendingUp,
   MessageCircleQuestion, Megaphone, ChevronDown, ChevronRight, Eye,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -145,6 +145,14 @@ export function SupervisionHeader({
           <Radio className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
           {status.label}
         </Badge>
+        {/* Diagnostic contextuel : la santé du service est le prolongement
+            naturel de la supervision, sans nouvelle entrée de menu. */}
+        <Button asChild variant="outline">
+          <Link to="/admin/health">
+            <HeartPulse className="mr-2 h-4 w-4" aria-hidden="true" />
+            Santé du service
+          </Link>
+        </Button>
         <Button variant="outline" onClick={onEvaluate} disabled={busy}>
           <RefreshCw className={`mr-2 h-4 w-4 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
           {busy ? 'Vérification…' : 'Vérifier maintenant'}

@@ -491,6 +491,8 @@ describe('E1.1 — raccourcis', () => {
     // restent accessibles, mais plus par l'entrée « Formation ».
     expect(html).toContain('href="/training"');
     expect(html).toContain('href="/coaching"');
+    // `/terrain` n'a pas d'entrée de menu : il reste joignable depuis l'accueil.
+    expect(html).toContain('href="/terrain"');
     expect(html).toContain('Aller au phoning');
     expect(html).toContain(shown('Ma formation'));
     expect(html).toContain(shown('Revues d’appels'));

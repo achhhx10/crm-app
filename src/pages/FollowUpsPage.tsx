@@ -593,7 +593,7 @@ export function FollowUpsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Mon suivi</h1>
+          <h1 className="text-2xl font-bold">Relances &amp; suivi</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
             Vos chiffres, votre tendance et vos prochaines actions. Uniquement les vôtres — cet
             écran ne montre ni les chiffres d&apos;un collègue ni un total d&apos;équipe.
@@ -601,6 +601,14 @@ export function FollowUpsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <TrackingPeriodSelector days={days} onChange={setDays} disabled={trackingLoading} />
+          {/* Le journal complet des appels reste accessible sans repasser par
+              la barre latérale (route sans entrée de menu dédiée). */}
+          <Button asChild variant="outline">
+            <Link to="/calls">
+              <PhoneCall className="mr-2 h-4 w-4" aria-hidden="true" />
+              Journal des appels
+            </Link>
+          </Button>
           <Button variant="outline" onClick={refreshAll} disabled={trackingLoading || dueLoading}>
             <RefreshCw className={`mr-2 h-4 w-4 ${trackingLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Actualiser

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   Banknote,
@@ -30,6 +31,7 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/ui/toast';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import { formatDateTime } from '../lib/utils';
 
 /**
@@ -61,10 +63,17 @@ const STATUS_BADGE: Record<ProductionStatus, 'secondary' | 'info' | 'success' | 
   maintenance: 'secondary',
 };
 
-type Tab = 'production' | 'payments' | 'commissions';
+export type Tab = TabOf<'production'>;
+
+/** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
+export const PRODUCTION_TABS = PAGE_TABS.production;
 
 export function AdminProductionPage() {
-  const [tab, setTab] = useState<Tab>('production');
+  // L'onglet vit dans l'URL : F5, Retour et partage conservent la même vue.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab('production', searchParams);
+  const selectTab = (next: Tab) =>
+    setSearchParams((prev) => withTab('production', prev, next));
   return (
     <div className="space-y-5" data-testid="admin-production-page">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -83,7 +92,7 @@ export function AdminProductionPage() {
           aria-selected={tab === 'production'}
           variant={tab === 'production' ? 'default' : 'outline'}
           size="sm"
-          onClick={() => setTab('production')}
+          onClick={() => selectTab('production')}
         >
           <Factory className="mr-1.5 h-3.5 w-3.5" /> Production
         </Button>
@@ -92,7 +101,7 @@ export function AdminProductionPage() {
           aria-selected={tab === 'payments'}
           variant={tab === 'payments' ? 'default' : 'outline'}
           size="sm"
-          onClick={() => setTab('payments')}
+          onClick={() => selectTab('payments')}
         >
           <Banknote className="mr-1.5 h-3.5 w-3.5" /> Encaissements
         </Button>
@@ -101,7 +110,7 @@ export function AdminProductionPage() {
           aria-selected={tab === 'commissions'}
           variant={tab === 'commissions' ? 'default' : 'outline'}
           size="sm"
-          onClick={() => setTab('commissions')}
+          onClick={() => selectTab('commissions')}
         >
           <Wallet className="mr-1.5 h-3.5 w-3.5" /> Commissions
         </Button>

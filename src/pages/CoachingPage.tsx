@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
@@ -18,6 +19,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/u
 import { Select } from '../components/ui/select';
 import { Skeleton } from '../components/ui/skeleton';
 import { useAuth } from '../lib/auth';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import {
   api,
   type CoachingCall,
@@ -48,6 +50,11 @@ export const SCORE_LABELS: Record<number, string> = {
   4: 'Solide',
   5: 'Excellent',
 };
+
+export type Tab = TabOf<'coaching'>;
+
+/** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
+export const COACHING_TABS = PAGE_TABS.coaching;
 
 /** Libellé lisible d'une note, ou « Non noté » si absente. */
 export function scoreLabel(score: number | null | undefined): string {
@@ -186,7 +193,11 @@ export function CoachingPage() {
   const [periodDays, setPeriodDays] = useState('30');
   const [agentFilter, setAgentFilter] = useState('');
   const [agents, setAgents] = useState<TeamUser[]>([]);
-  const [tab, setTab] = useState<'calls' | 'reviews'>('calls');
+  // L'onglet vit dans l'URL : F5, Retour et partage conservent la même vue.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab('coaching', searchParams);
+  const selectTab = (next: Tab) =>
+    setSearchParams((prev) => withTab('coaching', prev, next));
 
   const [summary, setSummary] = useState<CoachingSummary | null>(null);
   const [calls, setCalls] = useState<CoachingCall[]>([]);
@@ -344,7 +355,7 @@ export function CoachingPage() {
         <div className="px-1">
           <h1 className="flex items-center gap-2 text-2xl font-bold">
             <GraduationCap className="h-6 w-6 text-primary" aria-hidden="true" />
-            Coaching
+            Revues d’appels
           </h1>
           <p className="text-sm text-muted-foreground">
             {isAdmin
@@ -411,7 +422,7 @@ export function CoachingPage() {
               aria-selected={tab === 'calls'}
               variant={tab === 'calls' ? 'default' : 'outline'}
               size="sm"
-              onClick={() => setTab('calls')}
+              onClick={() => selectTab('calls')}
             >
               <PhoneCall className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Appels récents
@@ -422,7 +433,7 @@ export function CoachingPage() {
               aria-selected={tab === 'reviews'}
               variant={tab === 'reviews' ? 'default' : 'outline'}
               size="sm"
-              onClick={() => setTab('reviews')}
+              onClick={() => selectTab('reviews')}
             >
               <MessageSquareQuote className="mr-1.5 h-4 w-4" aria-hidden="true" />
               Revues

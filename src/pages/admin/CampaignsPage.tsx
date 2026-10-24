@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, CheckCircle2, Clock, Megaphone, Pause, Pencil, Play, Plus, RefreshCw,
   Trash2, Users, XCircle, Activity, Gauge, ListOrdered, Upload,
@@ -34,8 +35,12 @@ import {
   type Team,
   type TeamUser,
 } from '../../lib/api';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../../lib/tabParams';
 
-type Tab = 'monitor' | 'items' | 'enqueue' | 'quotas';
+export type Tab = TabOf<'campaigns'>;
+
+/** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
+export const CAMPAIGN_TABS = PAGE_TABS.campaigns;
 
 const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'monitor', label: 'Moniteur', icon: Gauge },
@@ -77,7 +82,12 @@ export function CampaignsPage() {
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<CampaignStatus | ''>('');
   const [includeClosed, setIncludeClosed] = useState(false);
-  const [tab, setTab] = useState<Tab>('monitor');
+  // L'onglet vit dans l'URL : F5, Retour et partage conservent la même vue.
+  // Une valeur inconnue (`?tab=autre-ecran`) retombe sur « Moniteur ».
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab('campaigns', searchParams);
+  const selectTab = (next: Tab) =>
+    setSearchParams((prev) => withTab('campaigns', prev, next));
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<QueueCampaign | null>(null);
@@ -275,7 +285,7 @@ export function CampaignsPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold">
             <Megaphone className="h-6 w-6 text-primary" aria-hidden="true" />
-            Campagnes &amp; file de travail
+            Campagnes &amp; scripts
           </h1>
           <p className="text-sm text-muted-foreground">
             Créez des lots de prospects, pilotez la distribution et surveillez les prises en charge en direct.
@@ -535,7 +545,7 @@ export function CampaignsPage() {
                     aria-selected={tab === entry.id}
                     variant={tab === entry.id ? 'default' : 'outline'}
                     size="sm"
-                    onClick={() => setTab(entry.id)}
+                    onClick={() => selectTab(entry.id)}
                   >
                     <entry.icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
                     {entry.label}

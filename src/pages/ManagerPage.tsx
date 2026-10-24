@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -26,9 +27,13 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/u
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/ui/toast';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import { formatDateTime } from '../lib/utils';
 
-type Tab = 'equipe' | 'prospects' | 'coaching';
+export type Tab = TabOf<'manager'>;
+
+/** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
+export const MANAGER_TABS = PAGE_TABS.manager;
 
 const STAGE_LABELS: Record<string, string> = {
   identifie: 'Identifié',
@@ -53,7 +58,11 @@ const STAGE_LABELS: Record<string, string> = {
  */
 export function ManagerPage() {
   const { toast } = useToast();
-  const [tab, setTab] = useState<Tab>('equipe');
+  // L'onglet vit dans l'URL : F5, Retour et partage conservent la même vue.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab('manager', searchParams);
+  const selectTab = (next: Tab) =>
+    setSearchParams((prev) => withTab('manager', prev, next));
   const [overview, setOverview] = useState<ManagerOverview | null>(null);
   const [contacts, setContacts] = useState<ManagerContactView[]>([]);
   const [calls, setCalls] = useState<ManagerCallView[]>([]);
@@ -264,13 +273,13 @@ export function ManagerPage() {
       </div>
 
       <div role="tablist" aria-label="Sections manager" className="flex flex-wrap gap-2">
-        <Button role="tab" aria-selected={tab === 'equipe'} variant={tab === 'equipe' ? 'default' : 'outline'} size="sm" onClick={() => setTab('equipe')}>
+        <Button role="tab" aria-selected={tab === 'equipe'} variant={tab === 'equipe' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('equipe')}>
           <Users className="mr-1.5 h-3.5 w-3.5" /> Équipe
         </Button>
-        <Button role="tab" aria-selected={tab === 'prospects'} variant={tab === 'prospects' ? 'default' : 'outline'} size="sm" onClick={() => setTab('prospects')}>
+        <Button role="tab" aria-selected={tab === 'prospects'} variant={tab === 'prospects' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('prospects')}>
           <UserCog className="mr-1.5 h-3.5 w-3.5" /> Prospects
         </Button>
-        <Button role="tab" aria-selected={tab === 'coaching'} variant={tab === 'coaching' ? 'default' : 'outline'} size="sm" onClick={() => setTab('coaching')}>
+        <Button role="tab" aria-selected={tab === 'coaching'} variant={tab === 'coaching' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('coaching')}>
           <BookOpenCheck className="mr-1.5 h-3.5 w-3.5" /> Coaching
         </Button>
       </div>

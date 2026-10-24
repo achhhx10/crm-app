@@ -3,52 +3,27 @@ import { useLocation } from 'react-router-dom';
 import { useMotionValueEvent, useScroll } from 'motion/react';
 import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { pageTitleForPath } from '../../lib/permissions';
 import { NotificationBell } from '../NotificationBell';
-
-const pageTitles: Record<string, string> = {
-  '/': 'Tableau de bord',
-  '/pipeline': 'Pipeline de vente',
-  '/contacts': 'Prospects',
-  '/phoning': 'Mon poste',
-  '/today': 'Ma journée',
-  '/contacts/:id': 'Fiche prospect',
-  '/followups': 'Relances & suivi',
-  '/deals': 'Deals',
-  '/calls': 'Appels',
-  '/referrals': 'Recommandations',
-  '/chat': 'Chat interne',
-  // V2 lot 2 : « Formation » est l'ACADÉMIE (`/training`). Les revues
-  // d'appels gardent leur propre libellé — elles restent accessibles, mais
-  // elles ne sont plus le point d'entrée de la formation.
-  '/training': 'Formation',
-  '/coaching': 'Revues d’appels',
-  '/import': 'Import de prospects',
-  // V2 lot 2 : « Équipe » (comptes) et « Formation » (console N1 de
-  // l'encadrant) sont deux écrans distincts — l'en-tête doit le dire aussi.
-  '/users': 'Équipe',
-  '/admin/formation': 'Formation',
-  '/admin/production': 'Production & commissions',
-  '/admin/catalogue': 'Catalogue',
-  '/manager': 'Mon équipe',
-  '/admin/live': 'Supervision',
-  '/admin/pilotage': 'Pilotage',
-  '/admin/conformite': 'Conformité',
-  '/admin/campaigns': 'Campagnes & scripts',
-  '/admin/scripts': 'Scripts',
-  '/settings': 'Paramètres',
-};
 
 interface HeaderProps {
   onMenuClick?: () => void;
   /** Desktop-only rail/expand toggle; the mobile drawer keeps its own button. */
   onToggleCollapse?: () => void;
   collapsed?: boolean;
+  /** État réel du tiroir mobile, pour `aria-expanded`. */
+  sidebarOpen?: boolean;
 }
+
+/** Identifiant du tiroir mobile, référencé par `aria-controls`. */
+export const SIDEBAR_ID = 'app-sidebar';
 
 // Pages whose content renders its own visible <h1> (title + counts + actions);
 // for these the sticky bar shows controls only, so the page keeps a single h1.
 // `/training` (l'académie) et `/admin/formation` (la console de l'encadrant)
-// en font partie : elles affichent leur propre titre.
+// en font partie : elles affichent leur propre titre. `/terrain` et
+// `/admin/health` aussi : leur en-tête ne doit plus dire « CRM » ni produire
+// un second h1.
 const OWN_HEADER_ROUTES = new Set([
   '/contacts',
   '/today',
@@ -65,9 +40,19 @@ const OWN_HEADER_ROUTES = new Set([
   '/admin/conformite',
   '/admin/campaigns',
   '/admin/scripts',
+  '/admin/health',
+  '/terrain',
 ]);
 
-export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: HeaderProps) {
+// Les fiches (prospect, agent) rendent leur propre h1 dynamique.
+const OWN_HEADER_PREFIXES = ['/contacts/', '/admin/agents/'] as const;
+
+export function Header({
+  onMenuClick,
+  onToggleCollapse,
+  collapsed = false,
+  sidebarOpen = false,
+}: HeaderProps) {
   const location = useLocation();
   const { scrollY } = useScroll();
   const [scrolled, setScrolled] = React.useState(false);
@@ -76,12 +61,12 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
     setScrolled(y > 8);
   });
 
-  const hasOwnH1 = OWN_HEADER_ROUTES.has(location.pathname) || location.pathname.startsWith('/contacts/');
-  const title = hasOwnH1
-    ? ''
-    : location.pathname.startsWith('/admin/agents/')
-      ? 'Vue agent — lecture seule'
-      : (pageTitles[location.pathname] || 'CRM');
+  const hasOwnH1 =
+    OWN_HEADER_ROUTES.has(location.pathname) ||
+    OWN_HEADER_PREFIXES.some((prefix) => location.pathname.startsWith(prefix));
+  // Source unique : la matrice de navigation. Aucun titre inventé (« CRM »)
+  // et aucun h1 en double sur les écrans qui portent déjà le leur.
+  const title = hasOwnH1 ? null : pageTitleForPath(location.pathname);
 
   return (
     <header
@@ -94,8 +79,9 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
     >
       <button
         onClick={onMenuClick}
-        aria-label="Menu de navigation"
-        aria-expanded={false}
+        aria-label={sidebarOpen ? 'Fermer le menu de navigation' : 'Ouvrir le menu de navigation'}
+        aria-expanded={sidebarOpen}
+        aria-controls={SIDEBAR_ID}
         className="mr-3 min-h-[44px] min-w-[44px] rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
       >
         <Menu className="h-5 w-5" />
@@ -108,7 +94,7 @@ export function Header({ onMenuClick, onToggleCollapse, collapsed = false }: Hea
       >
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
-      {!hasOwnH1 && <h1 className="text-xl font-semibold tracking-tight">{title}</h1>}
+      {title && <h1 className="text-xl font-semibold tracking-tight">{title}</h1>}
       <div className="ml-auto">
         <NotificationBell />
       </div>
