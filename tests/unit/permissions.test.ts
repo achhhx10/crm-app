@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ADMIN_HOME_PATH,
   ADMIN_HOME_REDIRECT,
+  AFFAIRES_PATH,
   NAV_MATRIX,
   NON_NAV_TITLES,
+  affairesLandingForRole,
   canAccessAdmin,
+  canAccessAffaires,
   canAccessAgent,
   canAccessManager,
   canAccessWorkspace,
@@ -75,10 +78,24 @@ describe('rôles canoniques', () => {
     expect(canAccessAgent(null)).toBe(false);
     expect(canAccessAgent(undefined)).toBe(false);
     expect(roleOf(null)).toBeNull();
-    // Les écrans partagés (prospects, pipeline, chat…) restent ouverts à tous.
+    // Les écrans partagés (prospects, affaires, chat…) restent ouverts à tous.
     expect(canAccessWorkspace({ role: 'admin' })).toBe(true);
     expect(canAccessWorkspace({ role: 'agent' })).toBe(true);
     expect(canAccessWorkspace(null)).toBe(false);
+  });
+
+  it('les affaires sont ouvertes à l’admin et aux agents, jamais au manager', () => {
+    expect(canAccessAffaires({ role: 'admin' })).toBe(true);
+    expect(canAccessAffaires({ role: 'agent' })).toBe(true);
+    expect(canAccessAffaires({ role: 'demarcheur' })).toBe(true);
+    expect(canAccessAffaires({ role: 'manager' })).toBe(false);
+    expect(canAccessAffaires(null)).toBe(false);
+
+    // Redirections de signets : la décision de destination est unique.
+    expect(AFFAIRES_PATH).toBe('/affaires');
+    expect(affairesLandingForRole('admin')).toBe(AFFAIRES_PATH);
+    expect(affairesLandingForRole('agent')).toBe(AFFAIRES_PATH);
+    expect(affairesLandingForRole('manager')).toBe('/manager');
   });
 
   it('les libellés sont Admin / Agent', () => {
@@ -99,6 +116,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Ma journée',
       'Mon poste',
       'Mes prospects',
+      'Affaires',
       'Relances & suivi',
       'Revues d’appels',
       'Formation',
@@ -121,7 +139,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Supervision',
       'Prospects',
       'Import',
-      'Pipeline',
+      'Affaires',
       'Catalogue',
       'Campagnes & scripts',
       'Argumentaires',
@@ -209,7 +227,9 @@ describe('libellés d’écran — la matrice fait foi', () => {
     expect(pageTitleForPath('/coaching')).toBe('Revues d’appels');
     expect(pageTitleForPath('/admin/campaigns')).toBe('Campagnes & scripts');
     expect(pageTitleForPath('/training')).toBe('Formation');
-    expect(pageTitleForPath('/pipeline')).toBe('Pipeline');
+    // Les affaires remplacent le pipeline : un seul libellé, une seule cible.
+    expect(pageTitleForPath('/affaires')).toBe('Affaires');
+    expect(pageTitleForPath('/pipeline')).toBeNull();
     expect(pageTitleForPath('/import')).toBe('Import');
     expect(pageTitleForPath('/admin/scripts')).toBe('Argumentaires');
   });
@@ -219,7 +239,8 @@ describe('libellés d’écran — la matrice fait foi', () => {
     expect(pageTitleForPath('/admin/health')).toBe('Santé du service');
     expect(pageTitleForPath('/contacts/42')).toBe('Fiche prospect');
     expect(pageTitleForPath('/admin/agents/7')).toBe('Vue agent — lecture seule');
-    expect(NON_NAV_TITLES['/deals']).toBe('Deals');
+    // `/deals` n'a plus de titre : c'est une redirection, pas un écran.
+    expect(NON_NAV_TITLES['/deals']).toBeUndefined();
     expect(NON_NAV_TITLES['/calls']).toBe('Appels');
     expect(NON_NAV_TITLES['/referrals']).toBe('Recommandations');
   });

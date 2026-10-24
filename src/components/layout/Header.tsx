@@ -26,6 +26,9 @@ export const SIDEBAR_ID = 'app-sidebar';
 // un second h1.
 const OWN_HEADER_ROUTES = new Set([
   '/contacts',
+  // `/affaires` porte son propre h1 (« Affaires ») et sa vue Liste/Kanban :
+  // la barre collante ne doit pas produire un second h1.
+  '/affaires',
   '/today',
   '/followups',
   '/settings',

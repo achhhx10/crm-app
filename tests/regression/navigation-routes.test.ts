@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
 import { agentRoutes } from '../../src/routes/agent';
+import { AffairesRedirect } from '../../src/pages/DealsPage';
 import { adminRoutes } from '../../src/routes/admin';
 import { managerRoutes } from '../../src/routes/manager';
 import { routes as agentWorkspaceRoutes } from '../../src/routes/features/agent-workspace';
@@ -43,6 +44,13 @@ const pathOf = (to: string) => to.split('?')[0];
 
 /** Routes publiques déclarées hors `allRoutes` (assemblage de `routes/index.tsx`). */
 const publicPaths = ['/login'];
+
+/**
+ * Anciennes URL conservées UNIQUEMENT comme redirections de signets.
+ * Elles n'ont ni entrée de menu ni lien entrant : c'est voulu, ce ne sont pas
+ * des écrans. Le test dédié plus bas vérifie qu'elles ne montent pas une page.
+ */
+const LEGACY_REDIRECT_PATHS = new Set(['/pipeline', '/deals']);
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));
 const sourceRoot = join(projectRoot, 'src');
@@ -132,13 +140,34 @@ describe('E0.3 — cohérence matrice / routes', () => {
 
   it('toute route déclarée a une entrée de menu ou un lien entrant', () => {
     const menuPaths = new Set(NAV_MATRIX.map((entry) => pathOf(entry.to)));
-    const routes = [...declaredPaths, ...publicPaths].filter((route) => route !== '*');
+    const routes = [...declaredPaths, ...publicPaths].filter(
+      (route) => route !== '*' && !LEGACY_REDIRECT_PATHS.has(route),
+    );
     for (const route of routes) {
       expect(
         menuPaths.has(route) || hasIncomingLink(route),
         `route orpheline (aucun menu ni lien entrant) : ${route}`,
       ).toBe(true);
     }
+  });
+
+  it('Affaires est un écran, /pipeline et /deals ne sont que des redirections', () => {
+    const affaires = agentRoutes.find((route) => route.path === '/affaires');
+    expect(affaires, 'la route /affaires doit être déclarée').toBeTruthy();
+    expect(affaires?.admin).toBeFalsy();
+
+    for (const legacy of LEGACY_REDIRECT_PATHS) {
+      const route = agentRoutes.find((candidate) => candidate.path === legacy);
+      expect(route, `${legacy} doit rester déclarée pour les signets`).toBeTruthy();
+      // La route monte la redirection role-aware, jamais l'ancien écran.
+      expect((route!.element as { type?: unknown }).type, legacy).toBe(AffairesRedirect);
+    }
+
+    // Aucune entrée de menu ne pointe plus vers les anciennes URL.
+    const menuPaths = new Set(NAV_MATRIX.map((entry) => pathOf(entry.to)));
+    expect(menuPaths.has('/pipeline')).toBe(false);
+    expect(menuPaths.has('/deals')).toBe(false);
+    expect(menuPaths.has('/affaires')).toBe(true);
   });
 
   it('l’admin voit la bibliothèque d’argumentaires dans son menu', () => {

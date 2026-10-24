@@ -100,6 +100,25 @@ export function canAccessWorkspace(user: RoleBearer | null | undefined): boolean
 }
 
 /**
+ * Destination d'un utilisateur qui demande l'écran des affaires.
+ *
+ * Admin et agent y entrent (l'API ne renvoie à un agent que SES affaires).
+ * Un manager est renvoyé vers son espace : il n'a pas de périmètre commercial
+ * propre, et l'écran afficherait un portefeuille vide sans explication.
+ * Cette fonction est la SEULE décision de destination pour `/pipeline` et
+ * `/deals`, afin qu'une redirection de signet ne puisse pas atterrir ailleurs.
+ */
+export function affairesLandingForRole(role: string | null | undefined): string {
+  return normalizeRole(role) === 'manager' ? MANAGER_HOME_PATH : AFFAIRES_PATH;
+}
+
+/** L'écran des affaires est ouvert à l'admin et aux agents, pas aux managers. */
+export function canAccessAffaires(user: RoleBearer | null | undefined): boolean {
+  const role = roleOf(user);
+  return role === 'admin' || role === 'agent';
+}
+
+/**
  * MATRICE DE NAVIGATION — SOURCE UNIQUE.
  *
  * Une seule liste décrit ce que chaque rôle voit dans la barre latérale. Les
@@ -164,6 +183,16 @@ export const ADMIN_HOME_TAB = 'synthese';
 export const ADMIN_HOME_REDIRECT = `${ADMIN_HOME_PATH}?tab=${ADMIN_HOME_TAB}`;
 /** Accueil du rôle manager (scope département/pays). */
 export const MANAGER_HOME_PATH = '/manager';
+/**
+ * ÉCRAN UNIQUE DES AFFAIRES — `/affaires`.
+ *
+ * Une affaire EST un deal : le module `deals` (montants, signature, lignes de
+ * devis) est le seul objet commercial de vérité. `/pipeline` (kanban d'ÉTAPES
+ * de prospection) et `/deals` (écran historique, jamais relié au menu) ne sont
+ * plus que des redirections pour les signets. Le suivi par étape reste sur la
+ * fiche Prospect, où `stage` est déjà éditable.
+ */
+export const AFFAIRES_PATH = '/affaires';
 /** Page canonique de conformité (une seule porte, URL stable). */
 export const ADMIN_COMPLIANCE_PATH = '/admin/conformite';
 
@@ -189,6 +218,15 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'agent-today', role: 'agent', to: '/today', label: 'Ma journée' },
   { key: 'agent-phoning', role: 'agent', to: '/phoning', label: 'Mon poste' },
   { key: 'agent-contacts', role: 'agent', to: '/contacts', label: 'Mes prospects' },
+  // « Affaires » remplace le pipeline d'ÉTAPES : c'est le même objet que les
+  // deals (montants, signatures), pas un second suivi parallèle. L'étape de
+  // prospection se change sur la fiche prospect.
+  //
+  // La clé `admin-prospection` est PARTAGÉE avec l'entrée admin : `key` sert
+  // uniquement à choisir l'icône dans la Sidebar (GitBranch), et l'ajouter
+  // dupliquerait la table d'icônes pour le même écran. Les deux entrées ne
+  // sont jamais rendues ensemble (une par rôle).
+  { key: 'admin-prospection', role: 'agent', to: AFFAIRES_PATH, label: 'Affaires' },
   { key: 'agent-followups', role: 'agent', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
   // V2 lot 2 : l'entrée « Formation » est l'ACADÉMIE (parcours N1, quiz,
   // jeux de rôle). Les revues d'appels publications par l'administration ont
@@ -211,7 +249,10 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'admin-supervision', role: 'admin', to: '/admin/live', label: 'Supervision' },
   { key: 'admin-prospects', role: 'admin', to: '/contacts', label: 'Prospects' },
   { key: 'admin-import', role: 'admin', to: '/import', label: 'Import' },
-  { key: 'admin-prospection', role: 'admin', to: '/pipeline', label: 'Pipeline' },
+  // La clé historique `admin-prospection` est conservée : elle porte l'icône
+  // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
+  // l'écran unique des affaires.
+  { key: 'admin-prospection', role: 'admin', to: AFFAIRES_PATH, label: 'Affaires' },
   { key: 'admin-catalogue', role: 'admin', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
   // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont
   // DEUX entrées distinctes. « Équipe & Formation » promettait une seule
@@ -249,7 +290,6 @@ export function navigationForRole(user: RoleBearer | null | undefined): NavEntry
  */
 export const NON_NAV_TITLES: Readonly<Record<string, string>> = {
   '/contacts/:id': 'Fiche prospect',
-  '/deals': 'Deals',
   '/calls': 'Appels',
   '/referrals': 'Recommandations',
   '/terrain': 'Terrain',

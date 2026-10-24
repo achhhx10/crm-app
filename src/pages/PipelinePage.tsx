@@ -1,3 +1,24 @@
+/**
+ * ANCIEN KANBAN D'ÉTAPES — VOLONTAIREMENT NON ROUTÉ (Vague 2).
+ *
+ * Ce composant affichait les ÉTAPES DE PROSPECTION (`contacts.stage`) dans
+ * sept colonnes, sans aucun montant. Il faisait doublon avec l'écran unique
+ * `/affaires` (les deals) et laissait croire que le pipeline commercial était
+ * un second portefeuille.
+ *
+ * Décision produit :
+ *   - `/affaires` est le seul écran commercial (montants, statuts, signatures) ;
+ *   - le suivi par étape de prospection reste sur la fiche Prospect, où le
+ *     champ `stage` est déjà éditable ;
+ *   - `/pipeline` redirige vers `/affaires` (signets conservés) ;
+ *   - le composant et ses contrats purs restent dans le dépôt : la logique de
+ *     déplacement et les messages d'erreur documentent un comportement encore
+ *     utile (drag-and-drop, rollback), et le supprimer sans raison effacerait
+ *     cette référence.
+ *
+ * Aucune route ne doit le monter : `routes/agent.tsx` pointe sur
+ * `AffairesRedirect` pour `/pipeline`.
+ */
 import React, { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, isTimeoutError, type ContactMetrics } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -289,10 +310,10 @@ export function PipelinePage() {
           <p className="text-sm text-muted-foreground">
             {visibleCount} affiché{visibleCount > 1 ? 's' : ''} sur {total} prospect{total > 1 ? 's' : ''}
           </p>
-          {/* Les affaires signées ont leur propre écran : lien contextuel plutôt
-              qu'une entrée de menu supplémentaire. */}
+          {/* L'écran unique des affaires remplace `/deals` : même lien
+              contextuel, cible à jour si ce composant était remonté un jour. */}
           <Button asChild variant="outline" size="sm">
-            <Link to="/deals">Voir les deals</Link>
+            <Link to="/affaires">Voir les affaires</Link>
           </Button>
         </div>
       </div>

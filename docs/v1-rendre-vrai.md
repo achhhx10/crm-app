@@ -6,6 +6,13 @@
 > **Serveur de contrôle** : `http://localhost:3002` (laissé en marche, jamais arrêté)
 > **Périmètre** : les 8 cellules V1 de l'épic `crm-app--wotxw-mvm9uzj9b2c`, livrées mais **non commitées** au moment de cette vérification.
 
+> **Suite V2 — Affaires (24 octobre 2026)** : les états d'erreur V1-F de
+> `DealsPage` et `PipelinePage` sont conservés, mais les deux écrans sont
+> fusionnés. `/affaires` est désormais le seul écran commercial (vues Liste et
+> Kanban) ; `/pipeline` et `/deals` ne sont plus que des redirections
+> role-aware, et l'ancien kanban d'étapes n'est plus routé. Décision, contrats
+> et limites : [`docs/v2-affaires.md`](./v2-affaires.md).
+
 La V1 ne rajoute aucune fonctionnalité. Elle supprime les « mensonges d'interface » :
 un zéro affiché à la place d'une panne, un export qui ne correspond pas à la vue,
 un 429 qui n'est jamais expliqué, une URL inconnue qui téléporte vers l'accueil,
