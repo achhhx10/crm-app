@@ -305,8 +305,9 @@ export function AdminTodayView({
 /**
  * MA JOURNÉE — ADMIN.
  *
- * Distincte du Tableau de bord global (`/`) : ici, l'admin ne lit pas les KPI
- * de l'équipe, il voit ce qui l'attend PERSONNELLEMENT aujourd'hui. Les
+ * Distincte du Pilotage (`/admin/pilotage`, l'accueil admin) : ici, l'admin ne
+ * lit pas les KPI de l'équipe, il voit ce qui l'attend PERSONNELLEMENT
+ * aujourd'hui. Les
  * données viennent du serveur (actions dues, prospects non assignés,
  * certifications) ; aucun compteur n'est recalculé dans le navigateur.
  */

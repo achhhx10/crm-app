@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ADMIN_HOME_PATH,
+  ADMIN_HOME_REDIRECT,
   NAV_MATRIX,
   NON_NAV_TITLES,
   canAccessAdmin,
   canAccessAgent,
   canAccessManager,
   canAccessWorkspace,
+  homePathForRole,
   isAdmin,
   navigationForRole,
   normalizeRole,
@@ -43,6 +46,15 @@ describe('rôles canoniques', () => {
     expect(canAccessAdmin({ role: 'manager' })).toBe(false);
     expect(canAccessManager({ role: 'manager' })).toBe(true);
     expect(canAccessManager({ role: 'agent' })).toBe(false);
+  });
+
+  it('l’accueil dépend du rôle, et l’admin n’a qu’un seul accueil', () => {
+    expect(homePathForRole('admin')).toBe(ADMIN_HOME_PATH);
+    expect(homePathForRole('admin')).toBe('/admin/pilotage');
+    expect(ADMIN_HOME_REDIRECT).toBe('/admin/pilotage?tab=synthese');
+    expect(homePathForRole('manager')).toBe('/manager');
+    expect(homePathForRole('agent')).toBe('/today');
+    expect(homePathForRole('demarcheur')).toBe('/today');
   });
 
   it('une valeur inconnue ne donne jamais l’administration', () => {
@@ -102,9 +114,8 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(coaching?.to).toBe('/coaching');
   });
 
-  it('l’admin voit le tableau de bord, sa journée, le pilotage et la supervision', () => {
+  it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
     expect(labelsOf('admin')).toEqual([
-      'Tableau de bord',
       'Ma journée',
       'Pilotage',
       'Supervision',
@@ -120,6 +131,14 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Messagerie',
       'Conformité',
     ]);
+  });
+
+  it('« Tableau de bord » a disparu : / n’est plus une entrée de menu', () => {
+    expect(NAV_MATRIX.some((entry) => entry.key === 'admin-dashboard')).toBe(false);
+    expect(NAV_MATRIX.some((entry) => entry.to === '/')).toBe(false);
+    expect(NAV_MATRIX.some((entry) => entry.label === 'Tableau de bord')).toBe(false);
+    // Le Pilotage est bien l'accueil admin de la matrice.
+    expect(NAV_MATRIX.find((entry) => entry.key === 'admin-pilotage')?.to).toBe('/admin/pilotage');
   });
 
   it('« Équipe » et « Formation » sont deux entrées distinctes', () => {

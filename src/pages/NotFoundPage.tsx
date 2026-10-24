@@ -29,7 +29,7 @@ export interface NotFoundDestination {
  *
  *   • agent   → `/today` (sa journée de travail) ;
  *   • manager → `/manager` (son espace département/pays) ;
- *   • admin   → `/` (pilotage global) ;
+ *   • admin   → `/admin/pilotage` (l'accueil unique de l'administration) ;
  *   • anonyme → `/login` (il n'y a rien à afficher avant l'authentification).
  *
  * `homePathForRole` reste la source unique de la règle : cette fonction ne fait
@@ -42,8 +42,8 @@ export function notFoundDestination(role: string | null | undefined): NotFoundDe
       return { homePath, homeLabel: 'Retour à ma journée' };
     case '/manager':
       return { homePath, homeLabel: 'Retour à mon équipe' };
-    case '/':
-      return { homePath, homeLabel: "Retour au pilotage" };
+    case '/admin/pilotage':
+      return { homePath, homeLabel: 'Retour au pilotage' };
     default:
       return { homePath, homeLabel: 'Aller à la connexion' };
   }

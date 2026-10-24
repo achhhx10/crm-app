@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
-  BarChart3, Database, Download, Gauge, GraduationCap, MapPin, Merge, Target,
-  Trash2, TrendingUp, Undo2,
+  AlertTriangle, BarChart3, CircuitBoard, Database, Download, Gauge, GraduationCap,
+  MapPin, Merge, Radar, Target, Trash2, TrendingUp, Undo2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -17,6 +17,8 @@ import {
   AgentPerformanceTable,
   type AgentPerformanceRow,
 } from '../components/dashboard/AgentPerformanceTable';
+import { FunnelChart, type FunnelStep } from '../components/bits/FunnelChart';
+import { MicroBar } from '../components/bits/MicroBar';
 import {
   api,
   userFacingErrorMessage,
@@ -25,8 +27,9 @@ import {
   type CityAlias,
   type TrainingAdminOverview,
 } from '../lib/api';
-import { STAGES } from '../lib/utils';
+import { STAGES, formatCurrency, formatSource, OBJECTIONS } from '../lib/utils';
 import { ADMIN_COMPLIANCE_PATH } from '../lib/permissions';
+import type { ObjectionBreakdown } from '../types';
 
 /**
  * PILOTAGE ADMIN — l'écran de DÉCISION de l'admin (E1.2).
@@ -45,17 +48,23 @@ import { ADMIN_COMPLIANCE_PATH } from '../lib/permissions';
  *     de l'aperçu de formation (la source de la console), jamais d'un
  *     recomptage local.
  *
- * Ordre de lecture : entonnoir global → performance par agent → campagnes
- * et scripts → qualité des données → formation → formation × performance.
- * C'est l'ordre des décisions : où en est l'activité, qui la produit, sur
- * quoi, avec quelle base, qui est prêt à aller sur le terrain — et ce que
- * la formation change (ou ne change pas) à la performance observée.
+ * Ordre de lecture de l'onglet Synthèse : entonnoir global (5 étapes, avec
+ * diagnostics) → performance par agent → origines → objections → scripts →
+ * formation → formation × performance. C'est l'ordre des décisions : où en est
+ * l'activité, qui la produit, d'où viennent les prospects, ce qui bloque, avec
+ * quelle base, qui est prêt à aller sur le terrain — et ce que la formation
+ * change (ou ne change pas) à la performance observée.
+ *
+ * La Synthèse est le SEUL accueil admin : le Tableau de bord historique (`/`)
+ * a été supprimé et ne sert plus que de redirection. Ses blocs uniques
+ * (origines, objections, diagnostics) sont fusionnés ici ; ce qui était déjà
+ * dans Pilotage (entonnoir, table agents) n'est pas dupliqué.
  */
 
-type Tab = 'pilotage' | 'qualite' | 'objectifs' | 'previsionnel' | 'conversion';
+type Tab = 'synthese' | 'qualite' | 'objectifs' | 'previsionnel' | 'conversion';
 
 const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'pilotage', label: 'Pilotage', icon: Gauge },
+  { id: 'synthese', label: 'Synthèse', icon: Gauge },
   { id: 'qualite', label: 'Qualité des données', icon: Database },
   { id: 'objectifs', label: 'Objectifs', icon: Target },
   { id: 'previsionnel', label: 'Prévisionnel', icon: TrendingUp },
@@ -138,17 +147,20 @@ export function AdminPilotagePage() {
   if (requestedTab === 'conformite') {
     return <Navigate to={ADMIN_COMPLIANCE_PATH} replace />;
   }
-  const tab: Tab = TABS.some((entry) => entry.id === requestedTab)
-    ? (requestedTab as Tab)
-    : 'pilotage';
+  // Ancienne valeur `pilotage` (onglet par défaut historique) : elle pointe
+  // désormais vers la Synthèse, sans casser les signets.
+  const normalizedTab = requestedTab === 'pilotage' ? 'synthese' : requestedTab;
+  const tab: Tab = TABS.some((entry) => entry.id === normalizedTab)
+    ? (normalizedTab as Tab)
+    : 'synthese';
 
   const selectTab = (next: Tab) => {
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev);
-        // « Pilotage » est l'onglet par défaut : on n'encode pas un paramètre
+        // « Synthèse » est l'onglet par défaut : on n'encode pas un paramètre
         // inutile, et l'URL reste lisible.
-        if (next === 'pilotage') params.delete('tab');
+        if (next === 'synthese') params.delete('tab');
         else params.set('tab', next);
         return params;
       },
@@ -190,7 +202,7 @@ export function AdminPilotagePage() {
         ))}
       </div>
 
-      {tab === 'pilotage' && <PilotageTab />}
+      {tab === 'synthese' && <SyntheseTab />}
       {tab === 'qualite' && <QualityTab />}
       {tab === 'objectifs' && <TargetsTab />}
       {tab === 'previsionnel' && <ForecastTab />}
@@ -200,7 +212,7 @@ export function AdminPilotagePage() {
 }
 
 /* ------------------------------------------------------------------ *
- * PILOTAGE — les cinq blocs de décision, dans l'ordre de lecture.
+ * SYNTHÈSE — les blocs de décision, dans l'ordre de lecture.
  * ------------------------------------------------------------------ */
 
 /**
@@ -211,10 +223,6 @@ export function AdminPilotagePage() {
 function formatRate(rate: number | null | undefined): string {
   if (rate === null || rate === undefined || !Number.isFinite(rate)) return '—';
   return formatConversionRate(rate);
-}
-
-function formatChfAmount(amount: number): string {
-  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} EUR`;
 }
 
 export interface TrainingPerformanceAgentView {
@@ -278,15 +286,6 @@ export interface TrainingPerformanceView {
 
 interface PilotageSummary {
   range?: { label?: string; fromISO?: string; toISO?: string };
-  funnel?: {
-    prospects: number;
-    calls: number;
-    rdv: number;
-    deals: number;
-    rates?: { callsToRdv: number; rdvToDeals: number; prospectsToDeals: number };
-    stages?: Array<{ key: string; label: string; value: number; basis: 'stock' | 'flux' }>;
-    note?: string;
-  };
   dataQuality?: {
     dnc: number;
     missingPhone: number;
@@ -307,14 +306,6 @@ interface PilotageSummary {
    */
   trainingPerformance?: TrainingPerformanceView | null;
   agents?: AgentPerformanceRow[];
-  campaigns?: {
-    period?: { from: string; to: string };
-    totals?: {
-      campaigns: number; leads: number; calls: number; connected: number; rdv: number;
-      deals: number; revenue: number; callToRdv: number; rdvToDeal: number;
-    };
-    campaigns?: AdminCampaignConversion[];
-  } | null;
   scripts?: {
     total: number;
     active: number;
@@ -324,15 +315,73 @@ interface PilotageSummary {
   };
 }
 
-function PilotageTab() {
+/**
+ * ENTONNOIR — la SEULE définition affichée : cinq étapes, servies par
+ * `GET /api/dashboard/funnel`. La Synthèse ne lit plus le funnel 4 étapes du
+ * résumé de pilotage : deux entonnoirs, c'étaient deux vérités.
+ */
+export interface FunnelView {
+  steps: FunnelStep[];
+  friction: { from: string; to: string; label: string; conversion: number } | null;
+  note?: string;
+  /** Signés / prospects — la seule définition de « conversion ». */
+  conversion: number | null;
+  /** Formule affichée en légende, écrite par le serveur. */
+  conversionFormula: string;
+}
+
+export interface SourceRowView {
+  source: string;
+  prospects: number;
+  qualified: number;
+  quotes: number;
+  quotesAmount: number;
+  signed: number;
+  signedAmount: number;
+  closingRate: number | null;
+}
+
+export interface SourcesView {
+  rows: SourceRowView[];
+  note?: string;
+}
+
+export type ObjectionsView = ObjectionBreakdown;
+
+export interface DiagnosticsView {
+  cycle: {
+    signedCount: number;
+    averageDays: number | null;
+    medianDays: number | null;
+  };
+  openQuotes: {
+    count: number;
+    averageAgeDays: number | null;
+    oldestAgeDays: number | null;
+    oldestAmount: number | null;
+  };
+}
+
+/** Instantané atomique de la Synthèse : jamais un mélange de blocs neufs et anciens. */
+export interface SyntheseSnapshot {
+  summary: PilotageSummary;
+  funnel: FunnelView;
+  sources: SourcesView;
+  objections: ObjectionsView;
+  diagnostics: DiagnosticsView;
+}
+
+function SyntheseTab() {
   const [searchParams, setSearchParams] = useSearchParams();
   const preset = searchParams.get('range') || 'month';
   const range = { from: searchParams.get('from') || '', to: searchParams.get('to') || '' };
 
-  const [summary, setSummary] = useState<PilotageSummary | null>(null);
+  const [snapshot, setSnapshot] = useState<SyntheseSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  /** Réponses hors séquence (changement de période) : la dernière gagne. */
+  const requestRef = useRef(0);
   /**
    * L'APERÇU DE FORMATION vient de l'API de formation, pas du résumé de
    * pilotage : c'est la MÊME source que la console `/admin/formation`, donc
@@ -352,23 +401,48 @@ function PilotageTab() {
   }, [setSearchParams]);
 
   const load = useCallback(async () => {
+    const requestId = ++requestRef.current;
     setLoading(true);
     const params: Record<string, string> = {};
     if (range.from) params.from = range.from;
     if (range.to) params.to = range.to;
     try {
-      // Une seule réponse pour les cinq blocs : le serveur a déjà tout
-      // calculé, le navigateur ne recompute aucun total.
-      const next = await api.dashboard.summary(params);
-      setSummary(next);
+      // Instantané ATOMIQUE : les cinq sources de la Synthèse sont lues
+      // ensemble. Un échec partiel ne remplace donc jamais une partie des
+      // chiffres par des zéros.
+      const [summary, funnel, sources, objections, diagnostics] = await Promise.all([
+        api.dashboard.summary(params),
+        api.dashboard.funnel(params),
+        api.dashboard.sources(params),
+        api.dashboard.objections(params),
+        api.dashboard.diagnostics(params),
+      ]);
+      if (requestId !== requestRef.current) return;
+      setSnapshot({
+        summary,
+        funnel: {
+          steps: funnel?.steps ?? [],
+          friction: funnel?.friction ?? null,
+          note: funnel?.note,
+          conversion: typeof funnel?.conversion === 'number' ? funnel.conversion : null,
+          conversionFormula: funnel?.conversionFormula ?? FUNNEL_CONVERSION_FORMULA,
+        },
+        sources: { rows: sources?.rows ?? [], note: sources?.note },
+        objections: objections ?? { total: 0, objections: [] },
+        diagnostics: diagnostics ?? {
+          cycle: { signedCount: 0, averageDays: null, medianDays: null },
+          openQuotes: { count: 0, averageAgeDays: null, oldestAgeDays: null, oldestAmount: null },
+        },
+      });
       setError(null);
       setLastUpdated(new Date().toISOString());
     } catch (err) {
-      // On conserve `summary` : le dernier résumé valide reste affiché et le
-      // bandeau signale que la mise à jour a échoué.
+      if (requestId !== requestRef.current) return;
+      // On conserve `snapshot` : le dernier instantané valide reste affiché et
+      // le bandeau signale que la mise à jour a échoué.
       setError(pilotageErrorMessage(err, 'Impossible de charger le pilotage.'));
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, [range.from, range.to]);
 
@@ -392,19 +466,74 @@ function PilotageTab() {
 
   useEffect(() => { void loadTraining(); }, [loadTraining]);
 
-  if (loading && !summary) return <p className="text-sm text-muted-foreground">Chargement du pilotage…</p>;
-  if (error && !summary) {
+  return (
+    <SyntheseView
+      snapshot={snapshot}
+      loading={loading}
+      error={error}
+      lastUpdated={lastUpdated}
+      range={range}
+      preset={preset}
+      onRangeChange={onRangeChange}
+      onRetry={() => void load()}
+      trainingOverview={trainingOverview}
+      trainingError={trainingError}
+      onTrainingRetry={() => void loadTraining()}
+    />
+  );
+}
+
+export interface SyntheseViewProps {
+  /** `null` = aucun chargement réussi pour l'instant. */
+  snapshot: SyntheseSnapshot | null;
+  loading: boolean;
+  error: string | null;
+  lastUpdated: string | null;
+  range: { from: string; to: string };
+  preset: string;
+  onRangeChange: (next: { from: string; to: string }, preset: string) => void;
+  onRetry: () => void;
+  trainingOverview: TrainingAdminOverview | null;
+  trainingError?: string | null;
+  onTrainingRetry?: () => void;
+}
+
+/**
+ * Rendu PUR de l'onglet Synthèse (aucun accès réseau).
+ *
+ * Règles d'erreur verrouillées ici, comme sur l'ancien Dashboard :
+ *   - échec initial (aucun instantané) → `ErrorState` pleine page, jamais des
+ *     chiffres à zéro ;
+ *   - échec d'un rafraîchissement (instantané présent) → bandeau inline + les
+ *     derniers chiffres valides et leur horodatage.
+ */
+export function SyntheseView({
+  snapshot,
+  loading,
+  error,
+  lastUpdated,
+  range,
+  preset,
+  onRangeChange,
+  onRetry,
+  trainingOverview,
+  trainingError,
+  onTrainingRetry,
+}: SyntheseViewProps) {
+  if (loading && !snapshot) return <p className="text-sm text-muted-foreground">Chargement du pilotage…</p>;
+  if (error && !snapshot) {
     return (
       <PilotageTabError
         title="Impossible de charger le pilotage"
         error={error}
         hasData={false}
-        onRetry={() => void load()}
+        onRetry={onRetry}
       />
     );
   }
-  if (!summary) return null;
+  if (!snapshot) return null;
 
+  const { summary, funnel, sources, objections, diagnostics } = snapshot;
   const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
@@ -427,12 +556,12 @@ function PilotageTab() {
           error={error}
           hasData
           lastUpdated={lastUpdated}
-          onRetry={() => void load()}
+          onRetry={onRetry}
         />
       )}
 
-      {/* 1 — ENTONNOIR GLOBAL */}
-      <FunnelBlock funnel={summary.funnel} />
+      {/* 1 — ENTONNOIR 5 ÉTAPES + DIAGNOSTICS (fuite, cycle, devis en attente) */}
+      <FunnelBlock funnel={funnel} diagnostics={diagnostics} />
 
       {/* 2 — PERFORMANCE PAR AGENT (KPI personnels, vue lecture seule) */}
       <AgentPerformanceTable
@@ -440,172 +569,265 @@ function PilotageTab() {
         emptyLabel="Aucun commercial à afficher."
       />
 
-      {/* 3 — CAMPAGNES & SCRIPTS */}
-      <CampaignsAndScriptsBlock campaigns={summary.campaigns} scripts={summary.scripts} />
+      {/* 3 — ORIGINES / SOURCES (6 colonnes) */}
+      <SourcesBlock sources={sources} />
 
-      {/* 4 — QUALITÉ DES DONNÉES */}
-      <DataQualityBlock quality={summary.dataQuality} />
+      {/* 4 — OBJECTIONS */}
+      <ObjectionsBlock objections={objections} />
 
-      {/* 5 — FORMATION (chiffres du serveur, via la console de formation) */}
-      <TrainingBlock overview={trainingOverview} error={trainingError} onRetry={() => void loadTraining()} />
+      {/* 5 — SCRIPTS (la table campagnes vit dans l'onglet Conversion) */}
+      <ScriptsBlock scripts={summary.scripts} />
 
-      {/* 6 — FORMATION × PERFORMANCE (corrélation, pas causalité) */}
+      {/* 6 — FORMATION (chiffres du serveur, via la console de formation) */}
+      <TrainingBlock
+        overview={trainingOverview}
+        error={trainingError}
+        onRetry={onTrainingRetry}
+      />
+
+      {/* 7 — FORMATION × PERFORMANCE (résumé, lien vers la console) */}
       <TrainingPerformanceBlock performance={summary.trainingPerformance} />
     </div>
   );
 }
 
-function FunnelBlock({ funnel }: { funnel?: PilotageSummary['funnel'] }) {
-  if (!funnel) return null;
-  const stages = funnel.stages ?? [
-    { key: 'prospects', label: 'Prospects', value: funnel.prospects, basis: 'stock' as const },
-    { key: 'calls', label: 'Appels', value: funnel.calls, basis: 'flux' as const },
-    { key: 'rdv', label: 'RDV', value: funnel.rdv, basis: 'flux' as const },
-    { key: 'deals', label: 'Contrats signés', value: funnel.deals, basis: 'flux' as const },
-  ];
+/** La SEULE définition de « conversion » du CRM, écrite une fois. */
+export const FUNNEL_CONVERSION_FORMULA = 'Signés ÷ Prospects';
+
+function FunnelBlock({
+  funnel,
+  diagnostics,
+}: {
+  funnel: FunnelView;
+  diagnostics?: DiagnosticsView;
+}) {
+  const friction = funnel.friction;
+  const cycle = diagnostics?.cycle?.signedCount ? diagnostics.cycle : null;
+  const stalled = diagnostics?.openQuotes?.count ? diagnostics.openQuotes : null;
 
   return (
     <Card data-testid="pilotage-funnel">
       <CardHeader>
-        <CardTitle>Entonnoir global — prospects → appels → RDV → contrats</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
+          Entonnoir de vente — prospects → contactés → qualifiés → devis → signés
+        </CardTitle>
         <CardDescription>
-          Le premier étage est le portefeuille actionnable (le même chiffre que Prospects et le
-          contrat de métriques) ; les trois suivants sont les flux de la période affichée.
-          {funnel.note ? ` ${funnel.note}` : ''}
+          Chaque barre est dimensionnée par rapport à l&apos;étape précédente. La conversion globale
+          est la seule définition de « conversion » : signés ÷ prospects.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {stages.map((stage) => (
-            <div key={stage.key} className="rounded-lg border border-border p-3">
-              <p className="text-xs text-muted-foreground">{stage.label}</p>
-              <p className="mt-1 text-xl font-semibold tabular-nums">
-                {Number(stage.value ?? 0).toLocaleString('fr-CH')}
-              </p>
-              <p className="mt-0.5 text-[11px] uppercase tracking-wide text-muted-foreground">
-                {stage.basis === 'stock' ? 'stock' : 'flux de la période'}
-              </p>
-            </div>
-          ))}
-        </div>
-        <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
-          <span>
-            Appels → RDV : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.callsToRdv)}</strong>
-          </span>
-          <span>
-            RDV → contrat : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.rdvToDeals)}</strong>
-          </span>
-          <span>
-            Prospects → contrat : <strong className="tabular-nums text-foreground">{formatRate(funnel.rates?.prospectsToDeals)}</strong>
-          </span>
-        </div>
+        {(friction || cycle || stalled) && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {friction && (
+              <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-destructive">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" /> Point de fuite
+                </p>
+                <p className="mt-1 text-sm">
+                  {friction.conversion > 0 && friction.conversion < 1
+                    ? '<1 %'
+                    : `${Math.round(friction.conversion)} %`}
+                  <span className="text-muted-foreground"> arrive à {friction.label.toLowerCase()}</span>
+                </p>
+              </div>
+            )}
+            {cycle && (
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-xs font-medium text-muted-foreground">Cycle de vente</p>
+                <p className="mt-1 text-sm">
+                  {cycle.medianDays ?? cycle.averageDays ?? '—'} jours
+                  <span className="text-muted-foreground"> pour signer un devis</span>
+                </p>
+              </div>
+            )}
+            {stalled && (
+              <div className="rounded-lg border border-warning/30 bg-warning/5 p-3">
+                <p className="text-xs font-medium text-warning">Devis en attente</p>
+                <p className="mt-1 text-sm">
+                  {stalled.oldestAgeDays ?? '—'} jours
+                  <span className="text-muted-foreground">
+                    {' '}sans réponse{stalled.oldestAmount !== null ? `, ${formatCurrency(stalled.oldestAmount)}` : ''}
+                  </span>
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+        {funnel.steps.length === 0 ? (
+          <p className="py-8 text-center text-sm text-muted-foreground">Aucune donnée</p>
+        ) : (
+          <FunnelChart steps={funnel.steps} note={funnel.note} />
+        )}
+        <p
+          data-testid="funnel-conversion"
+          className="border-t border-border pt-3 text-sm text-muted-foreground"
+        >
+          Conversion :{' '}
+          <strong className="tabular-nums text-foreground">{formatRate(funnel.conversion)}</strong>
+          {' '}— formule : <span className="font-medium text-foreground">{funnel.conversionFormula}</span>
+        </p>
       </CardContent>
     </Card>
   );
 }
 
-function CampaignsAndScriptsBlock({
-  campaigns,
-  scripts,
-}: {
-  campaigns?: PilotageSummary['campaigns'];
-  scripts?: PilotageSummary['scripts'];
-}) {
-  const rows = campaigns?.campaigns ?? [];
-  const totals = campaigns?.totals;
+/**
+ * ORIGINES / SOURCES — 6 colonnes, exactement celles de l'ancien Dashboard.
+ *
+ * La dernière colonne s'appelle « Signés / devis » et non « Conversion » :
+ * le CRM n'a qu'UNE définition de conversion (signés ÷ prospects, dans
+ * l'entonnoir). Les autres taux portent leur formule comme nom.
+ */
+export function SourcesBlock({ sources }: { sources: SourcesView }) {
+  const rows = sources.rows ?? [];
+  const maxSigned = Math.max(...rows.map((row) => row.signedAmount ?? 0), 1);
+  const maxQuotes = Math.max(...rows.map((row) => row.quotes ?? 0), 1);
+  const maxProspects = Math.max(...rows.map((row) => row.prospects ?? 0), 1);
 
   return (
-    <Card data-testid="pilotage-campaigns-scripts">
+    <Card data-testid="pilotage-sources">
       <CardHeader>
-        <CardTitle>Performance des campagnes et des scripts</CardTitle>
+        <CardTitle className="flex items-center gap-2">
+          <CircuitBoard className="h-4 w-4 text-info" aria-hidden="true" /> Pilotage par origine
+        </CardTitle>
         <CardDescription>
-          Campagnes : leads de la file, appels et contrats signés sur la période. Scripts : état
-          du catalogue — leur conversion n&apos;est pas mesurable et n&apos;est donc pas affichée.
+          D&apos;où viennent les prospects et lesquels convertissent. {sources.note}
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-6 p-0">
-        <div className="px-6 pt-6">
-          {!campaigns ? (
-            <p className="text-sm text-muted-foreground">
-              Performance des campagnes indisponible pour le moment.
-            </p>
-          ) : rows.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Aucune campagne enregistrée.</p>
-          ) : (
-            <>
-              {totals && (
-                <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
-                  <SummaryCard label="Campagnes" value={String(totals.campaigns)} />
-                  <SummaryCard label="Leads" value={totals.leads.toLocaleString('fr-CH')} />
-                  <SummaryCard label="Appels" value={totals.calls.toLocaleString('fr-CH')} />
-                  <SummaryCard label="RDV" value={totals.rdv.toLocaleString('fr-CH')} />
-                  <SummaryCard label="Contrats" value={totals.deals.toLocaleString('fr-CH')} />
-                  <SummaryCard label="CA signé" value={formatChfAmount(totals.revenue)} />
-                  <SummaryCard label="Appel → RDV" value={formatRate(totals.callToRdv)} />
-                </div>
-              )}
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm" data-testid="campaign-performance-table">
-                  <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th className="px-4 py-2 font-medium">Campagne</th>
-                      <th className="px-2 py-2 text-right font-medium">Leads</th>
-                      <th className="px-2 py-2 text-right font-medium">Appels</th>
-                      <th className="px-2 py-2 text-right font-medium">Décrochés</th>
-                      <th className="px-2 py-2 text-right font-medium">RDV</th>
-                      <th className="px-2 py-2 text-right font-medium">Contrats</th>
-                      <th className="px-2 py-2 text-right font-medium">CA</th>
-                      <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
-                      <th className="px-2 py-2 text-right font-medium">RDV→deal</th>
-                      <th className="px-4 py-2 text-right font-medium">Conversion</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {rows.map((campaign) => (
-                      <tr key={campaign.id}>
-                        <td className="px-4 py-2.5">
-                          <span className="font-medium">{campaign.name}</span>
-                          <Badge variant="outline" className="ml-2">{campaign.status}</Badge>
-                        </td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.leads}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.calls}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.connected}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.rdv}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{campaign.deals}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{formatChfAmount(campaign.revenue)}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{formatRate(campaign.callToRdv)}</td>
-                        <td className="px-2 py-2.5 text-right tabular-nums">{formatRate(campaign.rdvToDeal)}</td>
-                        <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatRate(campaign.conversion)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
+      <CardContent className="p-0">
+        {rows.length === 0 ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">Aucune donnée</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b">
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Origine</th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Prospects</th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Qualifiés</th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Devis</th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Signés (€)</th>
+                  <th className="px-4 py-3 text-right font-medium text-muted-foreground">Signés / devis</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.source} className="border-b last:border-0">
+                    <td className="px-4 py-3 font-medium">{formatSource(row.source)}</td>
+                    <td className="px-4 py-3">
+                      <MicroBar value={row.prospects} max={maxProspects} tone="muted" showLabel />
+                    </td>
+                    <td className="px-4 py-3">
+                      <MicroBar value={row.qualified} max={maxProspects} tone="primary" showLabel />
+                    </td>
+                    <td className="px-4 py-3">
+                      <MicroBar value={row.quotes} max={maxQuotes} tone="info" showLabel />
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {formatCurrency(row.quotesAmount)}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <MicroBar value={row.signedAmount} max={maxSigned} tone="success" showLabel={false} />
+                      <span className="text-xs tabular-nums">{formatCurrency(row.signedAmount)}</span>
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {row.closingRate !== null ? (
+                        <span className={row.closingRate >= 20 ? 'text-success' : 'text-muted-foreground'}>
+                          {row.closingRate}%
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
-        <div className="border-t border-border px-6 py-4">
-          <p className="flex items-center gap-2 text-sm font-medium">
-            <GraduationCap className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            Scripts d&apos;appel
+/** OBJECTIONS — « ce qui bloque le plus sur la période ». */
+export function ObjectionsBlock({ objections }: { objections: ObjectionsView }) {
+  const rows = objections?.objections ?? [];
+  return (
+    <Card data-testid="pilotage-objections">
+      <CardHeader>
+        <CardTitle>Objections</CardTitle>
+        <CardDescription>Ce qui bloque le plus sur la période.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {rows.length === 0 ? (
+          <p className="py-10 text-center text-sm text-muted-foreground">
+            Aucune objection enregistrée sur la période
           </p>
-          {scripts ? (
-            <>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {scripts.active} script(s) actif(s) sur {scripts.total} au catalogue
-                {scripts.byKind && scripts.byKind.length > 0 ? (
-                  <>
-                    {' '}· {scripts.byKind.map((k) => `${k.kind} : ${k.active}/${k.total}`).join(' · ')}
-                  </>
-                ) : null}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">{scripts.reason}</p>
-            </>
-          ) : (
-            <p className="mt-1 text-sm text-muted-foreground">Catalogue des scripts indisponible.</p>
-          )}
-        </div>
+        ) : (
+          <div className="space-y-2">
+            {rows.map((objection) => (
+              <div key={objection.objection} className="flex items-center gap-3">
+                <AlertTriangle
+                  className={`h-4 w-4 shrink-0 ${objection.share >= 40 ? 'text-destructive' : 'text-muted-foreground'}`}
+                  aria-hidden="true"
+                />
+                <span className="flex-1 truncate text-sm">
+                  {OBJECTIONS[objection.objection] || objection.objection}
+                </span>
+                <div className="h-2 w-28 overflow-hidden rounded bg-muted">
+                  <div className="h-full bg-primary/80" style={{ width: `${objection.share}%` }} />
+                </div>
+                <span className="w-20 text-right text-xs tabular-nums text-muted-foreground">
+                  {objection.occurrences} · {objection.share}%
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * SCRIPTS — état du catalogue seulement.
+ *
+ * La table des campagnes a été retirée de la Synthèse : l'onglet Conversion
+ * la porte déjà. On garde ici l'information qui n'existe nulle part ailleurs,
+ * sans prétendre mesurer une conversion par script (impossible : `calls`
+ * n'a pas de `script_id`).
+ */
+export function ScriptsBlock({ scripts }: { scripts?: PilotageSummary['scripts'] }) {
+  return (
+    <Card data-testid="pilotage-scripts">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <GraduationCap className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          Scripts d&apos;appel
+        </CardTitle>
+        <CardDescription>
+          État du catalogue. Leur conversion n&apos;est pas mesurable et n&apos;est donc pas affichée.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {scripts ? (
+          <>
+            <p className="text-sm text-muted-foreground">
+              {scripts.active} script(s) actif(s) sur {scripts.total} au catalogue
+              {scripts.byKind && scripts.byKind.length > 0 ? (
+                <>
+                  {' '}· {scripts.byKind.map((kind) => `${kind.kind} : ${kind.active}/${kind.total}`).join(' · ')}
+                </>
+              ) : null}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">{scripts.reason}</p>
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">Catalogue des scripts indisponible.</p>
+        )}
       </CardContent>
     </Card>
   );
@@ -902,16 +1124,6 @@ export function TrainingPerformanceBlock({
   }
 
   const { totals } = performance;
-  const perAgent = (cohort: TrainingPerformanceCohortView) =>
-    cohort.perAgent ?? {
-      calls: cohort.callsPerAgent ?? null,
-      rdv: cohort.rdvPerAgent ?? null,
-      deals: cohort.dealsPerAgent ?? null,
-    };
-  const ratio = (value: number | null | undefined) =>
-    value === null || value === undefined || !Number.isFinite(value)
-      ? '—'
-      : value.toLocaleString('fr-CH', { maximumFractionDigits: 2 });
 
   return (
     <Card data-testid="pilotage-training-performance">
@@ -921,11 +1133,11 @@ export function TrainingPerformanceBlock({
           Formation × performance
         </CardTitle>
         <CardDescription>
-          Cohortes de certification N1 croisées avec les KPI de la période du funnel. Chiffres
-          calculés par le serveur ; aucun total n&apos;est recompté dans le navigateur.
+          Résumé : cohortes de certification N1 croisées avec les KPI de la période. Le détail
+          par agent reste dans la console de formation — cet écran n&apos;en tient pas une copie.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         <div className="rounded-lg border border-border bg-muted/40 p-3">
           <p className="text-sm font-medium">Corrélation, pas causalité</p>
           <p className="mt-1 text-xs text-muted-foreground">{performance.caveat}</p>
@@ -935,88 +1147,35 @@ export function TrainingPerformanceBlock({
           Total : {totals.agents.toLocaleString('fr-CH')} agent(s) ·{' '}
           {totals.calls.toLocaleString('fr-CH')} appels ·{' '}
           {totals.rdv.toLocaleString('fr-CH')} RDV ·{' '}
-          {totals.deals.toLocaleString('fr-CH')} contrat(s) · conversion{' '}
+          {totals.deals.toLocaleString('fr-CH')} contrat(s) · RDV / appels{' '}
           <strong className="tabular-nums text-foreground">{formatRate(totals.conversion)}</strong>
         </p>
 
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
-          {performance.cohorts.map((cohort) => {
-            const ratios = perAgent(cohort);
-            return (
-              <div
-                key={cohort.key}
-                data-testid={`training-cohort-${cohort.key}`}
-                className="rounded-lg border border-border p-4"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold">{cohort.label}</p>
-                    <p className="mt-0.5 text-[11px] text-muted-foreground">{cohort.description}</p>
-                  </div>
-                  {cohort.smallSample && (
-                    <Badge variant="outline" className="shrink-0">petit échantillon</Badge>
-                  )}
-                </div>
-
-                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <SummaryCard label="Agents" value={cohort.agentCount.toLocaleString('fr-CH')} />
-                  <SummaryCard label="Appels" value={cohort.calls.toLocaleString('fr-CH')} />
-                  <SummaryCard label="RDV" value={cohort.rdv.toLocaleString('fr-CH')} />
-                  <SummaryCard label="Contrats" value={cohort.deals.toLocaleString('fr-CH')} />
-                  <SummaryCard label="Conversion" value={formatRate(cohort.conversion)} />
-                  <SummaryCard label="Décrochés" value={cohort.reached.toLocaleString('fr-CH')} />
-                </div>
-
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  Par agent : {ratio(ratios.calls)} appel(s) · {ratio(ratios.rdv)} RDV ·{' '}
-                  {ratio(ratios.deals)} contrat(s).
-                </p>
+        <ul className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {performance.cohorts.map((cohort) => (
+            <li
+              key={cohort.key}
+              data-testid={`training-cohort-${cohort.key}`}
+              className="rounded-lg border border-border p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-sm font-semibold">{cohort.label}</p>
                 {cohort.smallSample && (
-                  <p className="mt-1 text-[11px] font-medium text-muted-foreground">
-                    Taux masqués : cohorte de moins de {performance.smallSampleThreshold} agents.
-                  </p>
+                  <Badge variant="outline" className="shrink-0">petit échantillon</Badge>
                 )}
-
-                <details className="mt-3" open={cohort.agentCount <= 5}>
-                  <summary className="cursor-pointer text-[11px] font-medium text-muted-foreground">
-                    Détail par agent ({cohort.agentCount})
-                  </summary>
-                  <div className="mt-2 overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead className="border-b text-left text-[10px] uppercase tracking-wide text-muted-foreground">
-                        <tr>
-                          <th className="py-1 pr-2 font-medium">Agent</th>
-                          <th className="px-1 py-1 text-right font-medium">Appels</th>
-                          <th className="px-1 py-1 text-right font-medium">Décr.</th>
-                          <th className="px-1 py-1 text-right font-medium">RDV</th>
-                          <th className="py-1 pl-1 text-right font-medium">Contrats</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y">
-                        {cohort.agents.map((agent) => (
-                          <tr key={agent.userId}>
-                            <td className="py-1 pr-2">{agent.name}</td>
-                            <td className="px-1 py-1 text-right tabular-nums">{agent.calls}</td>
-                            <td className="px-1 py-1 text-right tabular-nums">{agent.reached}</td>
-                            <td className="px-1 py-1 text-right tabular-nums">{agent.rdv}</td>
-                            <td className="py-1 pl-1 text-right tabular-nums">{agent.deals}</td>
-                          </tr>
-                        ))}
-                        {cohort.agents.length === 0 && (
-                          <tr>
-                            <td colSpan={5} className="py-2 text-muted-foreground">
-                              Aucun agent dans cette cohorte.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
               </div>
-            );
-          })}
-        </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {cohort.agentCount.toLocaleString('fr-CH')} agent(s) ·{' '}
+                {cohort.calls.toLocaleString('fr-CH')} appels ·{' '}
+                {cohort.rdv.toLocaleString('fr-CH')} RDV
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                RDV / appels :{' '}
+                <strong className="tabular-nums text-foreground">{formatRate(cohort.conversion)}</strong>
+              </p>
+            </li>
+          ))}
+        </ul>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[11px] text-muted-foreground">{performance.note}</p>
@@ -2042,7 +2201,7 @@ export function ConversionReportView({
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="rounded-lg border border-border p-3">
-          <p className="text-xs text-muted-foreground">Meilleure conversion (contrats / appels)</p>
+          <p className="text-xs text-muted-foreground">Meilleur taux contrats / appels</p>
           {highlights.best ? (
             <p className="mt-1 text-sm font-medium">
               {highlights.best.name}
@@ -2090,7 +2249,7 @@ export function ConversionReportView({
                   <th className="px-2 py-2 text-right font-medium">Durée moy.</th>
                   <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
                   <th className="px-2 py-2 text-right font-medium">RDV→deal</th>
-                  <th className="px-4 py-2 text-right font-medium">Conversion</th>
+                  <th className="px-4 py-2 text-right font-medium">Contrats / appels</th>
                 </tr>
               </thead>
               <tbody className="divide-y">

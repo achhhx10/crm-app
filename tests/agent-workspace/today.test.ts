@@ -15,7 +15,7 @@ import {
   PersonalKpiTiles,
   ShortcutsRow,
 } from '../../src/pages/TodayPage';
-import { AGENT_HOME_PATH, DashboardPage, isDashboardAdminAudience } from '../../src/pages/DashboardPage';
+import { AGENT_HOME_PATH, DashboardPage, homeRedirectForRole } from '../../src/pages/DashboardPage';
 import { agentRoutes } from '../../src/routes/agent';
 import type { AgentBriefCard, PersonalKpis } from '../../src/lib/api';
 
@@ -504,13 +504,14 @@ describe('E1.1 — raccourcis', () => {
  * ------------------------------------------------------------------ */
 
 describe('E1.1 — espaces distincts par rôle', () => {
-  it('le dashboard n\'est pas destiné à l\'agent', () => {
-    expect(isDashboardAdminAudience('admin')).toBe(true);
-    expect(isDashboardAdminAudience('agent')).toBe(false);
-    expect(isDashboardAdminAudience(null)).toBe(false);
+  it('le dashboard n\'est plus un écran : chaque rôle a une destination', () => {
+    expect(homeRedirectForRole('admin')).toBe('/admin/pilotage?tab=synthese');
+    expect(homeRedirectForRole('agent')).toBe('/today');
+    expect(homeRedirectForRole('manager')).toBe('/manager');
+    expect(homeRedirectForRole(null)).toBe('/today');
   });
 
-  it('un agent qui ouvre le dashboard n\'a aucun bloc d\'administration', () => {
+  it('un agent qui ouvre `/` ne voit aucun bloc d\'administration', () => {
     authState.role = 'agent';
     const html = renderToStaticMarkup(
       React.createElement(
@@ -520,19 +521,19 @@ describe('E1.1 — espaces distincts par rôle', () => {
       ),
     );
 
+    // `<Navigate>` ne rend aucun balisage : l'écran du dashboard n'existe
+    // plus, donc aucun de ses blocs ne peut fuiter.
     expect(html).not.toContain('Performance par démarcheur');
     expect(html).not.toContain('Pilotage par origine');
     expect(html).not.toContain('Entonnoir de vente');
     expect(html).not.toContain('Activité récente');
-    // Le renvoi vers l'espace agent est la destination unique.
     expect(AGENT_HOME_PATH).toBe('/today');
   });
 
   it('l\'accueil de l\'agent et l\'accueil de l\'admin ne se confondent pas', () => {
     expect(AGENT_HOME_PATH).toBe('/today');
-    // L'admin a DEUX pages distinctes : le Tableau de bord global (`/`) et
-    // sa journée personnelle (`/today`). Son accueil reste `/`.
-    expect(ADMIN_HOME_PATH).toBe('/');
+    // Un seul accueil admin : le Pilotage. `/` n'est qu'une redirection.
+    expect(ADMIN_HOME_PATH).toBe('/admin/pilotage');
     expect(BRIEF_LINK_PARAM).toBe('brief');
   });
 

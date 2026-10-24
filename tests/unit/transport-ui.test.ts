@@ -43,11 +43,11 @@ describe('bandeau 429', () => {
  * 404 réelle
  * ================================================================== */
 describe('404 — destination par rôle', () => {
-  it('agent → /today, manager → /manager, admin → /, anonyme → /login', () => {
+  it('agent → /today, manager → /manager, admin → Pilotage, anonyme → /login', () => {
     expect(notFoundDestination('agent').homePath).toBe('/today');
     expect(notFoundDestination('demarcheur').homePath).toBe('/today');
     expect(notFoundDestination('manager').homePath).toBe('/manager');
-    expect(notFoundDestination('admin').homePath).toBe('/');
+    expect(notFoundDestination('admin').homePath).toBe('/admin/pilotage');
     expect(notFoundDestination(null).homePath).toBe('/login');
   });
 
@@ -81,7 +81,7 @@ describe('404 — rendu', () => {
     for (const [role, path] of [
       ['agent', '/today'],
       ['manager', '/manager'],
-      ['admin', '/'],
+      ['admin', '/admin/pilotage'],
     ] as const) {
       const destination = notFoundDestination(role);
       const html = render(

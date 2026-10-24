@@ -401,9 +401,11 @@ describe('Pilotage — formation × performance', () => {
     expect(html).toContain('Bloqués');
     expect(html).toContain('50%');
     expect(html).toContain('href="/admin/formation"');
-    // Le détail par agent est présent (calls/RDV/deals par agent).
-    expect(html).toContain('Détail par agent');
-    expect(html).toContain('Certifié A');
+    // Réduit à un résumé : le détail par agent vit dans la console.
+    expect(html).toContain('Résumé');
+    expect(html).toContain('RDV / appels');
+    expect(html).not.toContain('Détail par agent');
+    expect(html).not.toContain('Certifié A');
   });
 
   it('le bloc UI ne se rend PAS pour la structure vide d’un agent', async () => {
@@ -495,5 +497,32 @@ describe('Pilotage — formation × performance', () => {
     walk('src');
 
     expect(offenders).toEqual([]);
+  });
+
+  it('l’entonnoir exposé est unique : 5 étapes et une seule formule de conversion', async () => {
+    const res = await auth(request(app).get('/api/dashboard/funnel'));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+
+    expect(res.body.steps.map((step: any) => step.label)).toEqual([
+      'Prospects',
+      'Contactés',
+      'Qualifiés',
+      'Devis envoyés',
+      'Contrats signés',
+    ]);
+    // Une seule définition : signés ÷ prospects, calculée par le serveur.
+    expect(res.body.conversionFormula).toBe('Signés ÷ Prospects');
+    expect(res.body.conversion).toBeCloseTo(res.body.steps[4].value / res.body.steps[0].value);
+
+    // Le funnel 4 étapes du résumé reste un contrat serveur historique, mais
+    // l'écran ne le lit plus (couvert par `pilotage-synthese.test.ts`).
+    const summary = await auth(request(app).get('/api/dashboard/summary'));
+    expect(summary.status).toBe(200);
+    expect(summary.body.funnel.stages.map((stage: any) => stage.key)).toEqual([
+      'prospects',
+      'calls',
+      'rdv',
+      'deals',
+    ]);
   });
 });

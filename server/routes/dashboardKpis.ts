@@ -193,6 +193,14 @@ router.get('/funnel', authMiddleware, async (req: AuthRequest, res: Response) =>
       range,
       steps,
       friction,
+      /**
+       * UNE SEULE définition de « conversion » pour tout le CRM :
+       * signés ÷ prospects, sur les cinq étapes ci-dessus. Les autres taux
+       * (RDV / appels, contrats / devis…) portent leur formule comme nom à
+       * l'écran. Le client affiche ces champs, il ne les recalcule pas.
+       */
+      conversion: stages[0].value > 0 ? stages[4].value / stages[0].value : null,
+      conversionFormula: 'Signés ÷ Prospects',
       // Champ additif : le front affiche le portefeuille et ses exclusions sans
       // jamais les déduire des barres de l'entonnoir.
       metrics: contactMetrics,

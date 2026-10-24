@@ -4,19 +4,14 @@ import type { AppRoute } from './types';
 /**
  * Routes de l'espace de travail (tout utilisateur authentifié).
  *
- * Ajouter une page : créer le fichier de page, puis ajouter une entrée ici (ou
- * dans `features/`, qui est monté automatiquement). Ne jamais toucher App.tsx.
- *
- * ACCUEIL PAR RÔLE (E1.1) : `/` et `/today` ne montrent pas la même chose à
- * tout le monde. Les deux pages décident elles-mêmes, à partir du rôle de la
- * session :
- *   - `/` (DashboardPage) est l'ESPACE ADMIN. Un agent y est renvoyé vers
- *     `/today` : le dashboard contient des agrégats d'équipe (« Performance par
- *     démarrpeur », pilotage par origine) qui n'ont aucun sens pour lui.
- *   - `/today` (TodayPage) est l'ESPACE AGENT. Un admin y est renvoyé vers
- *     `/admin/pilotage`, son propre accueil.
- * La décision vit dans les pages (et non ici) pour qu'un montage direct de
- * l'une d'elles reste sûr.
+ * ACCUEIL PAR RÔLE (VAGUE 2) : `/` n'est plus un écran, seulement une
+ * redirection pour les signets. Chaque rôle a UN accueil :
+ *   - `/` → `/admin/pilotage?tab=synthese` pour l'admin, `/manager` pour un
+ *     manager, `/today` pour un agent ;
+ *   - `/today` (TodayPage) est l'ESPACE AGENT. Un admin y voit sa journée
+ *     personnelle, pas le Pilotage.
+ * La décision vit dans la page `/` (et non ici) pour qu'un montage direct
+ * reste sûr.
  */
 const DashboardPage = lazyRetry(() => import('../pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
 const PipelinePage = lazyRetry(() => import('../pages/PipelinePage').then((m) => ({ default: m.PipelinePage })));

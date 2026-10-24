@@ -3,13 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import {
-  DashboardScreen,
-  type DashboardSnapshot,
-} from '../../src/pages/DashboardPage';
-import {
   ForecastView,
+  SyntheseView,
   TargetsTabView,
   TrainingBlock,
+  type SyntheseSnapshot,
 } from '../../src/pages/AdminPilotagePage';
 import { SupervisionHeader } from '../../src/pages/AdminLivePage';
 import { AdminTodayView } from '../../src/pages/AdminTodayPage';
@@ -28,45 +26,61 @@ function render(element: React.ReactElement): string {
   return renderToStaticMarkup(React.createElement(MemoryRouter, null, element));
 }
 
-const emptyDashboard: DashboardSnapshot = {
-  kpis: null,
-  contactMetrics: null,
-  funnel: [],
-  funnelNote: '',
-  sources: [],
-  diagnostics: null,
-  friction: null,
-  sourcesNote: '',
-  pipelineData: null,
-  agents: [],
-  activity: [],
-  objections: null,
-  actions: null,
-};
-
-const loadedDashboard: DashboardSnapshot = {
-  ...emptyDashboard,
-  kpis: {
-    revenueSigned: 1200,
-    revenueTrend: 12,
-    openQuotes: { count: 2, amount: 500 },
-    dealsCreated: 3,
-    dealsSigned: 1,
-    closingRate: 0.5,
-    closingRateTrend: 2,
-    range: { label: 'Octobre 2026', days: 31 },
-    previousRange: { label: 'Septembre 2026' },
+const loadedSynthese: SyntheseSnapshot = {
+  summary: {
+    range: { label: 'Octobre 2026' },
+    agents: [],
+    scripts: {
+      total: 2,
+      active: 1,
+      performanceMeasurable: false,
+      reason: 'Pas de script_id sur les appels.',
+    },
+    trainingPerformance: null,
+  },
+  funnel: {
+    steps: [
+      { key: 'prospects', label: 'Prospects', value: 100, conversionFromPrevious: null },
+      { key: 'signes', label: 'Contrats signés', value: 10, conversionFromPrevious: 10 },
+    ],
+    friction: null,
+    conversion: 0.1,
+    conversionFormula: 'Signés ÷ Prospects',
+  },
+  sources: {
+    rows: [
+      {
+        source: 'google_maps',
+        prospects: 100,
+        qualified: 20,
+        quotes: 4,
+        quotesAmount: 4000,
+        signed: 2,
+        signedAmount: 2000,
+        closingRate: 50,
+      },
+    ],
+    note: 'Origine du prospect.',
+  },
+  objections: {
+    range: { from: '2026-10-01', to: '2026-10-31', label: 'Octobre 2026', days: 31 },
+    total: 1,
+    objections: [{ objection: 'prix', occurrences: 1, share: 100 }],
+  },
+  diagnostics: {
+    cycle: { signedCount: 0, averageDays: null, medianDays: null },
+    openQuotes: { count: 0, averageAgeDays: null, oldestAgeDays: null, oldestAmount: null },
   },
 };
 
 /* ------------------------------------------------------------------ *
- * 1. Dashboard
+ * 1. Synthèse (ex-Dashboard)
  * ------------------------------------------------------------------ */
 
-describe('Dashboard — une panne ne devient jamais un tableau de zéros', () => {
-  it('échec initial : ErrorState pleine page, aucun compteur', () => {
+describe('Synthèse — une panne ne devient jamais un tableau de zéros', () => {
+  it('échec initial : ErrorState pleine page, aucun bloc', () => {
     const html = render(
-      React.createElement(DashboardScreen, {
+      React.createElement(SyntheseView, {
         snapshot: null,
         loading: false,
         error: 'API indisponible',
@@ -75,23 +89,24 @@ describe('Dashboard — une panne ne devient jamais un tableau de zéros', () =>
         preset: 'month',
         onRangeChange: () => {},
         onRetry: () => {},
+        trainingOverview: null,
       }),
     );
 
     expect(html).toContain('role="alert"');
-    expect(html).toContain('Impossible de charger le tableau de bord');
+    expect(html).toContain('Impossible de charger le pilotage');
     expect(html).toContain('API indisponible');
     expect(html).toContain('Réessayer');
-    // Pas de faux zéros : les cartes ne sont pas rendues du tout.
-    expect(html).not.toContain('CA signé');
-    expect(html).not.toContain('Taux de closing');
-    expect(html).not.toContain('Devis en cours');
+    // Pas de faux zéros : aucun bloc de la Synthèse n'est rendu.
+    expect(html).not.toContain('Entonnoir de vente');
+    expect(html).not.toContain('Pilotage par origine');
+    expect(html).not.toContain('Objections');
   });
 
-  it('échec d’un rafraîchissement : bandeau inline + derniers chiffres conservés', () => {
+  it('échec d’un rafraîchissement : bandeau inline + derniers blocs conservés', () => {
     const html = render(
-      React.createElement(DashboardScreen, {
-        snapshot: loadedDashboard,
+      React.createElement(SyntheseView, {
+        snapshot: loadedSynthese,
         loading: false,
         error: 'Délai dépassé',
         lastUpdated: '2026-10-24T12:30:00.000Z',
@@ -99,13 +114,15 @@ describe('Dashboard — une panne ne devient jamais un tableau de zéros', () =>
         preset: 'month',
         onRangeChange: () => {},
         onRetry: () => {},
+        trainingOverview: null,
       }),
     );
 
-    expect(html).toContain('Mise à jour impossible — chiffres conservés');
+    expect(html).toContain('Mise à jour impossible — données conservées');
     expect(html).toContain('Délai dépassé');
-    expect(html).toContain('CA signé');
-    expect(html).toContain('Devis en cours');
+    expect(html).toContain('Entonnoir de vente');
+    expect(html).toContain('Pilotage par origine');
+    expect(html).toContain('Objections');
     // L'horodatage de la dernière lecture réussie est écrit noir sur blanc.
     expect(html).toContain('Dernière mise à jour');
   });

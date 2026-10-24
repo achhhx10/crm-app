@@ -161,7 +161,7 @@ describe('interface — la 404 est AFFICHÉE, avec la route demandée', () => {
     const cases: Array<[string, string]> = [
       ['agent', '/today'],
       ['manager', '/manager'],
-      ['admin', '/'],
+      ['admin', '/admin/pilotage'],
     ];
 
     for (const [role, homePath] of cases) {
@@ -198,14 +198,14 @@ describe('interface — la 404 est AFFICHÉE, avec la route demandée', () => {
     expect(html).not.toContain('href="/admin/live"');
   });
 
-  it('AppRoutes (*) affiche la 404 pour un admin et propose /', () => {
+  it('AppRoutes (*) affiche la 404 pour un admin et propose le Pilotage', () => {
     state.auth.user = { id: 2, name: 'Admin 404', role: 'admin' };
     const html = renderToStaticMarkup(
       React.createElement(MemoryRouter, { initialEntries: ['/nope'] },
         React.createElement(AppRoutes)),
     );
     expect(html).toContain('Page introuvable');
-    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/admin/pilotage"');
   });
 
   it('un visiteur anonyme n’obtient pas la 404 : la garde l’envoie vers /login', () => {

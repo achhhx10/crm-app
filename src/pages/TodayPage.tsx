@@ -63,7 +63,7 @@ export const ADMIN_HOME_PATH = ADMIN_HOME_CANONICAL_PATH;
  *
  * - agent : sa journée de travail (file, briefs, KPI personnels) ;
  * - admin : sa journée personnelle (actions dues, prospects non assignés,
- *   certifications à traiter), distincte du Tableau de bord global.
+ *   certifications à traiter), distincte du Pilotage (l'accueil admin).
  *
  * Le choix est fait AVANT de charger les données agent : un admin ne déclenche
  * donc pas les appels de la file agent pour rien.

@@ -89,7 +89,7 @@ export function canAccessManager(user: RoleBearer | null | undefined): boolean {
 /** Chemin d'accueil d'un rôle. */
 export function homePathForRole(role: string | null | undefined): string {
   const canonical = normalizeRole(role);
-  if (canonical === 'admin') return '/';
+  if (canonical === 'admin') return ADMIN_HOME_PATH;
   if (canonical === 'manager') return MANAGER_HOME_PATH;
   return '/today';
 }
@@ -150,13 +150,18 @@ export const AGENT_PHONING_PATH = '/phoning';
  */
 export const AGENT_FOLLOWUPS_PATH = '/followups';
 /**
- * Accueil de l'admin : le Tableau de bord global.
+ * Accueil de l'admin : le Pilotage.
  *
- * « Ma journée » (`/today`) est une page distincte : elle répond à « ce que
- * je dois faire, moi, aujourd'hui », pas à « où en est l'équipe ». Les deux
- * chemins sont donc séparés, et l'admin ne perd ni l'un ni l'autre.
+ * Il n'y a qu'UN accueil d'administration. Le Tableau de bord historique (`/`)
+ * faisait doublon avec le Pilotage : ses blocs uniques (origines, objections,
+ * diagnostics) vivent désormais dans l'onglet Synthèse, et `/` ne sert plus que
+ * de redirection pour les signets.
  */
-export const ADMIN_HOME_PATH = '/';
+export const ADMIN_HOME_PATH = '/admin/pilotage';
+/** Onglet par défaut du Pilotage : la Synthèse. */
+export const ADMIN_HOME_TAB = 'synthese';
+/** Cible complète de la redirection `/` pour un admin. */
+export const ADMIN_HOME_REDIRECT = `${ADMIN_HOME_PATH}?tab=${ADMIN_HOME_TAB}`;
 /** Accueil du rôle manager (scope département/pays). */
 export const MANAGER_HOME_PATH = '/manager';
 /** Page canonique de conformité (une seule porte, URL stable). */
@@ -198,11 +203,11 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'manager-messages', role: 'manager', to: '/chat', label: 'Messagerie' },
 
   // --- Admin : pilotage et supervision, jamais les actions agent. ----------
-  // Le Tableau de bord est l'accueil global ; « Ma journée » est la liste
-  // personnelle de l'admin. Les deux sont distincts et tous deux visibles.
-  { key: 'admin-dashboard', role: 'admin', to: '/', label: 'Tableau de bord', end: true },
+  // Un seul accueil admin : le Pilotage (onglet Synthèse par défaut). `/
+  // n'est plus une entrée de menu : il ne reste qu'une redirection pour les
+  // signets. « Ma journée » est la liste personnelle de l'admin.
   { key: 'admin-today', role: 'admin', to: '/today', label: 'Ma journée', end: true },
-  { key: 'admin-pilotage', role: 'admin', to: '/admin/pilotage', label: 'Pilotage' },
+  { key: 'admin-pilotage', role: 'admin', to: ADMIN_HOME_PATH, label: 'Pilotage' },
   { key: 'admin-supervision', role: 'admin', to: '/admin/live', label: 'Supervision' },
   { key: 'admin-prospects', role: 'admin', to: '/contacts', label: 'Prospects' },
   { key: 'admin-import', role: 'admin', to: '/import', label: 'Import' },

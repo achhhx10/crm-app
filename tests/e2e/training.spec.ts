@@ -569,7 +569,7 @@ describe('Académie de formation — accès et navigation', () => {
     // poste de travail, jamais le parcours d'un agent.
     const adminTarget = trainingRedirectTarget(trainingAccessDecision('authenticated', true));
     expect(adminTarget).toBe(ADMIN_HOME_PATH);
-    expect(adminTarget).toBe('/');
+    expect(adminTarget).toBe('/admin/pilotage');
 
     // La route elle-même réserve `/training` aux agents.
     const route = trainingRoutes.find((item) => item.path === '/training');

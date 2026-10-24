@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
+import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
 import { agentRoutes } from '../../src/routes/agent';
 import { adminRoutes } from '../../src/routes/admin';
 import { managerRoutes } from '../../src/routes/manager';
@@ -147,6 +147,17 @@ describe('E0.3 — cohérence matrice / routes', () => {
     );
     expect(scripts?.to).toBe('/admin/scripts');
     expect(scripts?.label).toBe('Argumentaires');
+  });
+
+  it('/ reste une route de redirection pour les signets, jamais un écran', () => {
+    const home = allRoutes.find((route) => route.path === '/');
+    expect(home, 'la route / doit rester déclarée').toBeTruthy();
+    expect(home?.admin).toBeFalsy();
+    // Aucune entrée de menu ne pointe vers `/` : le seul accueil admin est
+    // Pilotage. La redirection reste couverte par un test d'accueil dédié.
+    expect(NAV_MATRIX.some((entry) => pathOf(entry.to) === '/')).toBe(false);
+    expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/')).toBe(false);
+    expect(ADMIN_HOME_PATH).toBe('/admin/pilotage');
   });
 });
 
