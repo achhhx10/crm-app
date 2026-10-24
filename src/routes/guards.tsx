@@ -2,7 +2,14 @@ import React, { Suspense } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Layout } from '../components/layout/Layout';
 import { useAuth } from '../lib/auth';
-import { canAccessAdmin, canAccessAgent, canAccessManager, homePathForRole } from '../lib/permissions';
+import {
+  canAccessAdmin,
+  canAccessAgent,
+  canAccessManager,
+  canEditCoaching,
+  homePathForRole,
+  TRAINING_RETURNS_PATH,
+} from '../lib/permissions';
 import { pageLoadingFallback } from './lazy';
 
 /**
@@ -98,6 +105,48 @@ export function ManagerRoute({ children }: { children?: React.ReactNode }) {
 
   if (!canAccessManager(user)) {
     return <Navigate to={homePathForRole(user?.role)} replace />;
+  }
+
+  return <>{children ?? <Outlet />}</>;
+}
+
+/**
+ * Garde de l'éditeur de revues d'appels (`/coaching`).
+ *
+ * `/coaching` est un outil d'ENCADREMENT : l'admin (global) et le manager
+ * (scopé) y créent, modifient et publient les revues. Un agent n'y a plus
+ * d'écran : ses retours publiés sont l'onglet « Mes retours » de sa formation.
+ * Il y est donc redirigé AVEC le bon onglet, jamais vers une page vide ni vers
+ * son accueil.
+ *
+ * La page `CoachingPage` répète ce refus (fonction pure
+ * `coachingAccessDecision`), pour rester sûre si elle est montée hors routeur
+ * (test, rendu statique).
+ */
+export function CoachingEditorRoute({ children }: { children?: React.ReactNode }) {
+  const { status, user } = useAuth();
+  const location = useLocation();
+
+  if (status === 'loading') {
+    return (
+      <div className="flex min-h-64 items-center justify-center">
+        <div className="animate-pulse text-sm text-muted-foreground">Vérification de la session…</div>
+      </div>
+    );
+  }
+
+  if (status !== 'authenticated') {
+    return <Navigate to="/login" replace state={{ from: location }} />;
+  }
+
+  if (!canEditCoaching(user)) {
+    return (
+      <Navigate
+        to={TRAINING_RETURNS_PATH}
+        replace
+        state={{ restrictedFrom: location.pathname, reason: 'coaching_editor_only' }}
+      />
+    );
   }
 
   return <>{children ?? <Outlet />}</>;

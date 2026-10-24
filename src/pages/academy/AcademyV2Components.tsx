@@ -10,7 +10,6 @@ import {
   ClipboardCheck,
   Clock,
   GraduationCap,
-  Headphones,
   ListChecks,
   Loader2,
   Lock,
@@ -27,7 +26,7 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Link } from 'react-router-dom';
-import { AGENT_COACHING_PATH, AGENT_PHONING_PATH } from '../../lib/permissions';
+import { AGENT_PHONING_PATH, TRAINING_RETURNS_PATH } from '../../lib/permissions';
 import type {
   TrainingV2Catalog,
   TrainingV2CatalogModule,
@@ -292,10 +291,6 @@ export function AcademyV2Nav({
       >
         Programme actuel
       </button>
-      <Link to={AGENT_COACHING_PATH} className={cn(linkClass, 'text-muted-foreground')}>
-        <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
-        Revues d’appels
-      </Link>
       <Link to={AGENT_PHONING_PATH} className={cn(linkClass, 'text-muted-foreground')}>
         <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
         Poste d’appel
@@ -649,12 +644,12 @@ export function AcademyV2CatalogView({
         >
           cet accès
         </button>
-        . Vos revues d’appels publiées restent disponibles{' '}
+        . Vos revues d’appels publiées restent disponibles dans l’onglet{' '}
         <Link
-          to={AGENT_COACHING_PATH}
+          to={TRAINING_RETURNS_PATH}
           className="font-medium text-primary underline-offset-2 hover:underline"
         >
-          ici
+          Mes retours
         </Link>
         .
       </p>

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   SCORE_LABELS,
+  coachingAccessDecision,
+  coachingCallFromManager,
+  coachingEditorRole,
   coachingRange,
+  coachingRedirectTarget,
   formatScoreAverage,
+  managerCallTiles,
   parseTags,
   scoreLabel,
   summaryTiles,
@@ -97,5 +102,83 @@ describe('Coaching — synthèse et période', () => {
     // Borne de sécurité : 0 ou 999 ne produisent jamais une période vide/géante.
     expect(coachingRange(0, now)).toEqual({ from: '2026-10-20', to: '2026-10-20' });
     expect(coachingRange(999, now)).toEqual({ from: '2025-10-20', to: '2026-10-20' });
+  });
+});
+
+describe('Coaching — accès à l’éditeur', () => {
+  it('l’admin et le manager écrivent, l’agent est renvoyé vers ses retours', () => {
+    expect(coachingAccessDecision('authenticated', 'admin')).toBe('allow-editor');
+    expect(coachingAccessDecision('authenticated', 'manager')).toBe('allow-editor');
+    expect(coachingAccessDecision('authenticated', 'agent')).toBe('redirect-training');
+    expect(coachingRedirectTarget('redirect-training')).toBe('/training?tab=retours');
+    expect(coachingRedirectTarget('redirect-login')).toBe('/login');
+    expect(coachingRedirectTarget('allow-editor')).toBeNull();
+
+    expect(coachingAccessDecision('loading', 'admin')).toBe('pending');
+    expect(coachingAccessDecision('anonymous', null)).toBe('redirect-login');
+    // Un rôle inconnu n'ouvre jamais l'écriture.
+    expect(coachingEditorRole(false, null)).toBeNull();
+    expect(coachingEditorRole(true, 'agent')).toBe('admin');
+    expect(coachingEditorRole(false, 'manager')).toBe('manager');
+    expect(coachingEditorRole(false, 'agent')).toBeNull();
+  });
+
+  it('ramène un appel manager sans inventer de note', () => {
+    const call = coachingCallFromManager({
+      id: 7,
+      contactId: 3,
+      contactName: 'Boulangerie Test',
+      agentId: 5,
+      agentName: 'Agent Test',
+      result: 'rdv_obtenu',
+      duration: 120,
+      notes: null,
+      date: '2026-10-18T10:00:00.000Z',
+      reviewId: 11,
+      reviewStatus: 'published',
+    });
+    expect(call.review).toEqual({ id: 11, score: 0, status: 'published' });
+    expect(call.review?.score).toBe(0); // jamais affiché : `showScores={false}`.
+
+    const pending = coachingCallFromManager({
+      id: 8,
+      contactId: null,
+      contactName: null,
+      agentId: null,
+      agentName: null,
+      result: 'injoignable',
+      duration: null,
+      notes: null,
+      date: '2026-10-18T11:00:00.000Z',
+      reviewId: null,
+      reviewStatus: null,
+    });
+    expect(pending.review).toBeNull();
+  });
+
+  it('compte les tuiles du périmètre manager sur les appels chargés', () => {
+    const calls = [
+      coachingCallFromManager({
+        id: 1, contactId: 1, contactName: 'A', agentId: 2, agentName: 'Agent',
+        result: 'rdv_obtenu', duration: 60, notes: null, date: '2026-10-18',
+        reviewId: 10, reviewStatus: 'published',
+      }),
+      coachingCallFromManager({
+        id: 2, contactId: 1, contactName: 'A', agentId: 2, agentName: 'Agent',
+        result: 'interesse', duration: 60, notes: null, date: '2026-10-18',
+        reviewId: 11, reviewStatus: 'draft',
+      }),
+      coachingCallFromManager({
+        id: 3, contactId: 1, contactName: 'A', agentId: 2, agentName: 'Agent',
+        result: 'injoignable', duration: 30, notes: null, date: '2026-10-18',
+        reviewId: null, reviewStatus: null,
+      }),
+    ];
+    expect(managerCallTiles(calls)).toEqual([
+      { label: 'Appels du périmètre', value: '3' },
+      { label: 'Appels revus', value: '2' },
+      { label: 'Brouillons', value: '1' },
+      { label: 'Revues publiées', value: '1' },
+    ]);
   });
 });

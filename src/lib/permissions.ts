@@ -86,6 +86,24 @@ export function canAccessManager(user: RoleBearer | null | undefined): boolean {
   return isManager(user);
 }
 
+/**
+ * Éditeur de revues d'appels (`/coaching`).
+ *
+ * La revue d'appel est un ACTE DE FORMATION : elle est écrite par
+ * l'encadrement (admin global ou manager de périmètre) et lue par l'agent dans
+ * son parcours (`/training?tab=retours`). Un agent n'entre donc plus dans
+ * l'éditeur — il est redirigé vers ses retours.
+ *
+ * Les deux rôles n'écrivent pas par les mêmes routes (admin : `/api/coaching`,
+ * manager : `/api/manager`, strictement scopé) ; cette fonction ne dit que
+ * « cet utilisateur encadre », jamais « il peut modifier n'importe quel
+ * appel ». Le serveur reste la barrière.
+ */
+export function canEditCoaching(user: RoleBearer | null | undefined): boolean {
+  const role = roleOf(user);
+  return role === 'admin' || role === 'manager';
+}
+
 /** Chemin d'accueil d'un rôle. */
 export function homePathForRole(role: string | null | undefined): string {
   const canonical = normalizeRole(role);
@@ -159,7 +177,26 @@ export interface NavEntry {
  * n'existe plus.
  */
 export const AGENT_ACADEMY_PATH = '/training';
-export const AGENT_COACHING_PATH = '/coaching';
+/**
+ * L'onglet « Mes retours » de Formation.
+ *
+ * Les revues d'appels publiées ne sont plus un écran agent séparé : elles sont
+ * le SECOND onglet de `/training`. Ce chemin est écrit une seule fois afin que
+ * l'ancienne URL (`/coaching`), les notifications et les liens internes
+ * atterrissent tous au même endroit.
+ */
+export const TRAINING_PARCOURS_TAB = 'parcours';
+export const TRAINING_RETOURS_TAB = 'retours';
+export const TRAINING_RETURNS_PATH = `${AGENT_ACADEMY_PATH}?tab=${TRAINING_RETOURS_TAB}`;
+/**
+ * Éditeur de revues d'appels (`/coaching`) — admin et manager.
+ *
+ * L'ancien nom est conservé comme alias : des écrans et des tests le lisent
+ * encore, et une constante renommée ne doit pas casser un signet.
+ */
+export const COACHING_PATH = '/coaching';
+/** @deprecated Utiliser `COACHING_PATH` (l'éditeur n'est plus un écran agent). */
+export const AGENT_COACHING_PATH = COACHING_PATH;
 export const AGENT_PHONING_PATH = '/phoning';
 /**
  * « Mon suivi » — l'historique PERSONNEL de l'agent (chiffres, tendance,
@@ -228,16 +265,20 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // sont jamais rendues ensemble (une par rôle).
   { key: 'admin-prospection', role: 'agent', to: AFFAIRES_PATH, label: 'Affaires' },
   { key: 'agent-followups', role: 'agent', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
-  // V2 lot 2 : l'entrée « Formation » est l'ACADÉMIE (parcours N1, quiz,
-  // jeux de rôle). Les revues d'appels publications par l'administration ont
-  // leur propre entrée : elles restent accessibles, mais ne sont plus le point
-  // d'entrée de la formation.
-  { key: 'agent-coaching', role: 'agent', to: AGENT_COACHING_PATH, label: 'Revues d’appels' },
+  // V2 lot 2 : l'entrée « Formation » est le SEUL accès à la formation. La
+  // revue d'appel est un acte de formation : les retours publiés sont
+  // désormais l'onglet `?tab=retours` de `/training`, pas un écran séparé.
+  // L'agent passe ainsi de 7 à 6 entrées d'espace de travail (la messagerie
+  // reste une commodité partagée, hors décompte).
   { key: 'agent-training', role: 'agent', to: AGENT_ACADEMY_PATH, label: 'Formation' },
   { key: 'agent-messages', role: 'agent', to: '/chat', label: 'Messagerie' },
 
   // --- Manager : espace scopé, pas les réglages globaux. --------------------
+  // La clé `agent-coaching` est PARTAGÉE avec l'entrée admin : `key` ne sert
+  // qu'à choisir l'icône (Headphones), les entrées ne sont jamais rendues
+  // ensemble (une par rôle).
   { key: 'manager-home', role: 'manager', to: MANAGER_HOME_PATH, label: 'Mon équipe', end: true },
+  { key: 'agent-coaching', role: 'manager', to: COACHING_PATH, label: 'Revues d’appels' },
   { key: 'manager-messages', role: 'manager', to: '/chat', label: 'Messagerie' },
 
   // --- Admin : pilotage et supervision, jamais les actions agent. ----------
@@ -247,6 +288,10 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'admin-today', role: 'admin', to: '/today', label: 'Ma journée', end: true },
   { key: 'admin-pilotage', role: 'admin', to: ADMIN_HOME_PATH, label: 'Pilotage' },
   { key: 'admin-supervision', role: 'admin', to: '/admin/live', label: 'Supervision' },
+  // L'éditeur de revues n'est plus dans la navigation agent : c'est un outil
+  // d'encadrement. L'admin le garde ici ; le manager le voit dans son espace,
+  // avec les mêmes fonctions d'écriture (scopées à son périmètre).
+  { key: 'agent-coaching', role: 'admin', to: COACHING_PATH, label: 'Revues d’appels' },
   { key: 'admin-prospects', role: 'admin', to: '/contacts', label: 'Prospects' },
   { key: 'admin-import', role: 'admin', to: '/import', label: 'Import' },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône

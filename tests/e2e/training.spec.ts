@@ -23,14 +23,27 @@ import {
   TrainingRequiredBanner,
 } from '../../src/pages/academy/AcademyPage';
 import { TrainingPage, trainingAccessDecision, trainingRedirectTarget } from '../../src/pages/TrainingPage';
+import {
+  TrainingFeedbackView,
+  feedbackRange,
+  publishedReviewsOnly,
+  readTrainingTab,
+  recommendedModule,
+  reviewTrainingTarget,
+  trainingTargetHref,
+} from '../../src/pages/academy/TrainingFeedback';
+import { CoachingPage, coachingAccessDecision, coachingRedirectTarget } from '../../src/pages/CoachingPage';
 import { routes as trainingRoutes } from '../../src/routes/features/training';
-import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
+import { routes as coachingRoutes } from '../../src/routes/features/coaching';
+import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole, TRAINING_RETURNS_PATH } from '../../src/lib/permissions';
 import type {
+  CoachingReview,
   TrainingAttemptResult,
   TrainingCatalog,
   TrainingModuleDetail,
   TrainingRoleplay,
   TrainingStatus,
+  TrainingV2Catalog,
 } from '../../src/lib/api';
 
 /**
@@ -597,20 +610,275 @@ describe('Académie de formation — accès et navigation', () => {
     expect(trainingRedirectTarget(trainingAccessDecision('authenticated', false))).toBeNull();
   });
 
-  it('la navigation mène à l’académie et garde les revues d’appels', () => {
+  it('la navigation agent ne porte plus d’entrée « Revues d’appels »', () => {
     const agentNav = navigationForRole({ role: 'agent' });
     const training = agentNav.find((entry) => entry.key === 'agent-training');
-    const coaching = agentNav.find((entry) => entry.key === 'agent-coaching');
 
     expect(training?.to).toBe('/training');
     expect(training?.label).toBe('Formation');
-    expect(coaching?.to).toBe('/coaching');
-    expect(coaching?.label).toContain('Revues');
+    // La revue d'appel est devenue un onglet de la formation : l'agent a
+    // 6 entrées d'espace de travail (hors messagerie), plus 7 avec celle-ci.
+    expect(agentNav.some((entry) => entry.to === '/coaching')).toBe(false);
+    expect(agentNav.filter((entry) => entry.to !== '/chat')).toHaveLength(6);
+    expect(NAV_MATRIX.some((entry) => entry.role === 'agent' && entry.to === '/coaching')).toBe(false);
 
-    // La matrice reste la source unique : l'admin n'a aucune entrée agent.
-    const adminNav = navigationForRole({ role: 'admin' });
-    expect(adminNav.some((entry) => entry.to === '/training')).toBe(false);
-    expect(adminNav.some((entry) => entry.to === '/coaching')).toBe(false);
-    expect(NAV_MATRIX.some((entry) => entry.role === 'agent' && entry.to === '/coaching')).toBe(true);
+    // L'éditeur reste accessible à l'encadrement : admin et manager.
+    expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/coaching')).toBe(true);
+    expect(navigationForRole({ role: 'manager' }).some((entry) => entry.to === '/coaching')).toBe(true);
+    expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/training')).toBe(false);
+  });
+
+  it('un agent qui ouvre /coaching est redirigé vers ses retours', () => {
+    expect(coachingAccessDecision('authenticated', 'agent')).toBe('redirect-training');
+    expect(coachingRedirectTarget('redirect-training')).toBe(TRAINING_RETURNS_PATH);
+    expect(TRAINING_RETURNS_PATH).toBe('/training?tab=retours');
+
+    // L'encadrement, lui, entre : admin global et manager scopé.
+    expect(coachingAccessDecision('authenticated', 'admin')).toBe('allow-editor');
+    expect(coachingAccessDecision('authenticated', 'manager')).toBe('allow-editor');
+    expect(coachingAccessDecision('anonymous', null)).toBe('redirect-login');
+    expect(coachingAccessDecision('loading', null)).toBe('pending');
+
+    // La route porte la même règle et la page répète le refus.
+    const route = coachingRoutes.find((item) => item.path === '/coaching');
+    expect(route?.coachingEditor).toBe(true);
+    expect(route?.agentOnly).toBeFalsy();
+
+    authState.role = 'agent';
+    const html = render(React.createElement(CoachingPage as any, {}));
+    expect(html).not.toContain('Revoyez les appels récents');
+    expect(html).not.toContain('Créer la revue');
+
+    authState.role = 'admin';
+    const adminHtml = render(React.createElement(CoachingPage as any, {}));
+    expect(adminHtml).toContain('Revues d’appels');
+  });
+});
+
+describe('Formation — onglets Parcours et Mes retours', () => {
+  const noop = () => undefined;
+
+  function makeReview(overrides: Partial<CoachingReview> = {}): CoachingReview {
+    return {
+      id: 1,
+      callId: 10,
+      agentId: 2,
+      agentName: 'Agent Test',
+      reviewerId: 1,
+      reviewerName: 'Manager Test',
+      score: 4,
+      strengths: 'Écoute active et reformulation claire',
+      improvements: 'Annoncer le tarif dès la découverte',
+      tags: ['écoute', 'découverte'],
+      status: 'published',
+      publishedAt: '2026-10-20T09:00:00.000Z',
+      createdAt: '2026-10-19T09:00:00.000Z',
+      updatedAt: '2026-10-20T09:00:00.000Z',
+      call: {
+        id: 10,
+        date: '2026-10-18T10:00:00.000Z',
+        result: 'rdv_obtenu',
+        duration: 120,
+        notes: null,
+        contactId: 5,
+        contactName: 'Boulangerie Test',
+        campaignName: null,
+      },
+      ...overrides,
+    };
+  }
+
+  const catalog: TrainingV2Catalog = {
+    locale: 'fr-CH',
+    program: {
+      id: 1,
+      key: 'prospection-academy',
+      title: 'Prospection Academy',
+      version: '1.0.0',
+      locale: 'fr-CH',
+      market: 'CH',
+      status: 'published',
+    },
+    modules: [
+      {
+        id: 1,
+        key: 'M1',
+        title: 'Préparer son appel',
+        objective: 'Arriver préparé.',
+        description: null,
+        durationMinutes: 30,
+        orderIndex: 1,
+        isRequired: true,
+        contentVersion: '1.0.0',
+        lessonsTotal: 3,
+        lessonsCompleted: 3,
+        percent: 100,
+        status: 'completed',
+        quiz: null,
+        openAnswersCount: 0,
+        decisionCasesCount: 0,
+        simulationsCount: 0,
+      },
+      {
+        id: 2,
+        key: 'M2',
+        title: 'Traiter les objections',
+        objective: 'Répondre sans défendre.',
+        description: null,
+        durationMinutes: 40,
+        orderIndex: 2,
+        isRequired: true,
+        contentVersion: '1.0.0',
+        lessonsTotal: 4,
+        lessonsCompleted: 1,
+        percent: 25,
+        status: 'in_progress',
+        quiz: null,
+        openAnswersCount: 0,
+        decisionCasesCount: 0,
+        simulationsCount: 0,
+      },
+      {
+        id: 3,
+        key: 'M3',
+        title: 'Conclure',
+        objective: 'Proposer la suite.',
+        description: null,
+        durationMinutes: 25,
+        orderIndex: 3,
+        isRequired: true,
+        contentVersion: '1.0.0',
+        lessonsTotal: 2,
+        lessonsCompleted: 0,
+        percent: 0,
+        status: 'not_started',
+        quiz: null,
+        openAnswersCount: 0,
+        decisionCasesCount: 0,
+        simulationsCount: 0,
+      },
+    ],
+    generatedAt: '2026-10-20T09:00:00.000Z',
+  };
+
+  it('lit l’onglet dans l’URL, avec « Parcours » par défaut', () => {
+    expect(readTrainingTab(new URLSearchParams('tab=retours'))).toBe('retours');
+    expect(readTrainingTab(new URLSearchParams('tab=parcours'))).toBe('parcours');
+    expect(readTrainingTab(new URLSearchParams())).toBe('parcours');
+    expect(readTrainingTab(new URLSearchParams('tab=inconnu'))).toBe('parcours');
+  });
+
+  it('rend les deux onglets et sélectionne « Mes retours » par deep-link', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/training?tab=retours'] },
+        React.createElement(TrainingPage as any, {}),
+      ),
+    );
+    expect(html).toContain('training-tabs');
+    expect(html).toContain('Parcours');
+    expect(html).toContain('Mes retours');
+    expect(html).toMatch(/aria-selected="true"[^>]*data-testid="training-tab-retours"/);
+    // L'académie n'est pas montée sous l'onglet des retours.
+    expect(html).not.toContain('data-testid="academy-v2-nav"');
+  });
+
+  it('affiche les revues publiées et JAMAIS un brouillon', () => {
+    const published = makeReview();
+    const draft = makeReview({
+      id: 2,
+      status: 'draft',
+      publishedAt: null,
+      strengths: 'BROUILLON INTERNE À NE PAS DIVULGUER',
+      improvements: 'Brouillon axe',
+    });
+
+    const html = render(
+      React.createElement(TrainingFeedbackView as any, {
+        reviews: [published, draft],
+        catalog,
+        loading: false,
+        error: null,
+        onRefresh: noop,
+      }),
+    );
+
+    expect(html).toContain('Mes retours');
+    expect(html).toContain('Boulangerie Test');
+    expect(html).toContain('4/5');
+    expect(html).toContain('Écoute active et reformulation claire');
+    expect(html).toContain('Annoncer le tarif dès la découverte');
+    expect(html).toContain('écoute');
+    expect(html).not.toContain('BROUILLON INTERNE');
+    expect(html).not.toContain('Publier');
+    expect(html).not.toContain('Modifier');
+    // Le module recommandé vient du PARCOURS réel, pas d'une correspondance
+    // inventée avec un tag de la revue.
+    expect(html).toContain('Module recommandé');
+    expect(html).toContain('Traiter les objections');
+    expect(html).toContain('Reprendre le module');
+  });
+
+  it('ne fabrique pas de lien revue → module sans donnée explicite', () => {
+    expect(reviewTrainingTarget(makeReview())).toBeNull();
+    const html = render(
+      React.createElement(TrainingFeedbackView as any, {
+        reviews: [makeReview()],
+        catalog,
+        loading: false,
+        error: null,
+        onRefresh: noop,
+      }),
+    );
+    expect(html).not.toContain('Revoir :');
+
+    const linked = {
+      ...makeReview(),
+      moduleKey: 'M2',
+      moduleTitle: 'Traiter les objections',
+      lessonId: 42,
+      lessonTitle: 'Le prix trop élevé',
+    } as CoachingReview;
+    const target = reviewTrainingTarget(linked);
+    expect(target).toEqual({
+      moduleKey: 'M2',
+      moduleTitle: 'Traiter les objections',
+      lessonId: 42,
+      lessonTitle: 'Le prix trop élevé',
+    });
+    expect(trainingTargetHref(target!)).toBe('/training?tab=parcours&view=lesson&module=M2&lesson=42');
+
+    const linkedHtml = render(
+      React.createElement(TrainingFeedbackView as any, {
+        reviews: [linked],
+        catalog,
+        loading: false,
+        error: null,
+        onRefresh: noop,
+      }),
+    );
+    expect(linkedHtml).toContain('Revoir : Traiter les objections · Le prix trop élevé');
+  });
+
+  it('filtre et trie les retours sans dépendre du serveur pour le brouillon', () => {
+    const reviews = [
+      makeReview({ id: 1, publishedAt: '2026-10-01T09:00:00.000Z' }),
+      makeReview({ id: 2, publishedAt: '2026-10-20T09:00:00.000Z', strengths: 'Le plus récent' }),
+      makeReview({ id: 3, status: 'draft', publishedAt: null }),
+    ];
+    const visible = publishedReviewsOnly(reviews);
+    expect(visible.map((review) => review.id)).toEqual([1, 2]);
+  });
+
+  it('recommande le module commencé, sinon le premier non terminé, jamais un module inventé', () => {
+    expect(recommendedModule(catalog.modules)?.key).toBe('M2');
+    expect(recommendedModule([catalog.modules[2]])?.key).toBe('M3');
+    expect(recommendedModule([catalog.modules[0]])).toBeNull();
+  });
+
+  it('borne la fenêtre des retours à 365 jours (limite serveur : 366)', () => {
+    const range = feedbackRange(new Date(2026, 9, 24, 12, 0));
+    expect(range).toEqual({ from: '2025-10-25', to: '2026-10-24' });
   });
 });

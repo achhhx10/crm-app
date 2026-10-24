@@ -4,7 +4,7 @@ import { NotFoundPage } from '../pages/NotFoundPage';
 import { adminRoutes } from './admin';
 import { managerRoutes } from './manager';
 import { agentRoutes } from './agent';
-import { AdminRoute, AgentRoute, ManagerRoute, PrivateRoute } from './guards';
+import { AdminRoute, AgentRoute, CoachingEditorRoute, ManagerRoute, PrivateRoute } from './guards';
 import type { AppRoute } from './types';
 
 /**
@@ -49,7 +49,17 @@ export function AppRoutes() {
       <Route element={<PrivateRoute />}>
         {allRoutes.map((route) => (
           <Route
-            key={`${route.path}-${route.admin ? 'admin' : route.manager ? 'manager' : route.agentOnly ? 'agent' : 'private'}`}
+            key={`${route.path}-${
+              route.admin
+                ? 'admin'
+                : route.manager
+                  ? 'manager'
+                  : route.agentOnly
+                    ? 'agent'
+                    : route.coachingEditor
+                      ? 'coaching-editor'
+                      : 'private'
+            }`}
             path={route.path}
             element={
               route.admin
@@ -58,7 +68,9 @@ export function AppRoutes() {
                   ? <ManagerRoute>{route.element}</ManagerRoute>
                   : route.agentOnly
                     ? <AgentRoute>{route.element}</AgentRoute>
-                    : route.element
+                    : route.coachingEditor
+                      ? <CoachingEditorRoute>{route.element}</CoachingEditorRoute>
+                      : route.element
             }
           />
         ))}

@@ -38,7 +38,7 @@ import {
   type TrainingRoleplay,
   type TrainingStatus,
 } from '../../lib/api';
-import { AGENT_COACHING_PATH, AGENT_PHONING_PATH } from '../../lib/permissions';
+import { AGENT_PHONING_PATH, TRAINING_RETURNS_PATH } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
 
 /**
@@ -555,7 +555,7 @@ export function AcademyCatalogView({
       <p className="text-xs text-muted-foreground">
         Vos revues d’appels publiées par l’encadrant restent accessibles{' '}
         <Link
-          to={AGENT_COACHING_PATH}
+          to={TRAINING_RETURNS_PATH}
           className="font-medium text-primary underline-offset-2 hover:underline"
         >
           ici
@@ -1461,8 +1461,8 @@ export function LegacyAcademyPage() {
         <span aria-hidden="true">·</span>
         <span className="inline-flex items-center gap-1">
           <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
-          <Link to={AGENT_COACHING_PATH} className="hover:text-primary">
-            Revues d’appels
+          <Link to={TRAINING_RETURNS_PATH} className="hover:text-primary">
+            Mes retours
           </Link>
         </span>
         <span aria-hidden="true">·</span>

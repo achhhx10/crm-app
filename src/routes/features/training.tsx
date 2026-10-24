@@ -13,9 +13,10 @@ import type { AppRoute } from '../types';
  * La page (`pages/TrainingPage.tsx`) répète ce refus — vers `/admin/pilotage`,
  * l'accueil de l'admin — : une page montée hors routeur doit rester sûre.
  *
- * Les REVUES D'APPELS gardent leur route (`/coaching`) : elles sont publiées
- * par l'administration et restent accessibles à l'agent sous l'entrée « Revues
- * d'appels ».
+ * La formation porte DEUX onglets : « Parcours » (l'académie) et « Mes
+ * retours » (`?tab=retours`, les revues d'appels publiées de l'agent). Les
+ * revues ne sont plus un écran séparé : `/coaching` est l'éditeur de
+ * l'encadrement (admin + manager).
  */
 const TrainingPage = lazyRetry(() =>
   import('../../pages/TrainingPage').then((m) => ({ default: m.TrainingPage })),

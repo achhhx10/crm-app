@@ -11,6 +11,7 @@ import {
   canAccessAgent,
   canAccessManager,
   canAccessWorkspace,
+  canEditCoaching,
   homePathForRole,
   isAdmin,
   navigationForRole,
@@ -109,27 +110,45 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   const labelsOf = (role: 'agent' | 'admin') =>
     navigationForRole({ role }).map((entry) => entry.label);
 
-  it('l’agent voit exactement son espace de travail', () => {
-    // V2 lot 2 : « Formation » mène à l'académie (`/training`) ; les revues
-    // d'appels publications par l'encadrant ont leur propre entrée.
+  it('l’agent voit exactement son espace de travail, sans revues d’appels', () => {
+    // La revue d'appel est un acte de formation : les retours publiés sont
+    // l'onglet `?tab=retours` de `/training`. Il n'existe plus d'entrée
+    // « Revues d'appels » côté agent (7 → 6 entrées d'espace de travail, la
+    // messagerie restant une commodité partagée hors décompte).
     expect(labelsOf('agent')).toEqual([
       'Ma journée',
       'Mon poste',
       'Mes prospects',
       'Affaires',
       'Relances & suivi',
-      'Revues d’appels',
       'Formation',
       'Messagerie',
     ]);
+    const workspace = navigationForRole({ role: 'agent' }).filter((entry) => entry.to !== '/chat');
+    expect(workspace).toHaveLength(6);
+    expect(navigationForRole({ role: 'agent' }).some((entry) => entry.key === 'agent-coaching')).toBe(false);
   });
 
-  it('l’entrée Formation pointe sur l’académie, pas sur les revues d’appels', () => {
+  it('l’entrée Formation porte le parcours ET les retours', () => {
     const agentEntries = navigationForRole({ role: 'agent' });
     const training = agentEntries.find((entry) => entry.key === 'agent-training');
-    const coaching = agentEntries.find((entry) => entry.key === 'agent-coaching');
     expect(training?.to).toBe('/training');
-    expect(coaching?.to).toBe('/coaching');
+    expect(training?.label).toBe('Formation');
+    // Aucun écran agent séparé pour les revues.
+    expect(agentEntries.some((entry) => entry.to === '/coaching')).toBe(false);
+  });
+
+  it('l’éditeur de revues est réservé à l’encadrement (admin + manager)', () => {
+    const adminEntries = navigationForRole({ role: 'admin' });
+    const managerEntries = navigationForRole({ role: 'manager' });
+    expect(adminEntries.some((entry) => entry.to === '/coaching')).toBe(true);
+    expect(managerEntries.some((entry) => entry.to === '/coaching')).toBe(true);
+
+    expect(canEditCoaching({ role: 'admin' })).toBe(true);
+    expect(canEditCoaching({ role: 'manager' })).toBe(true);
+    expect(canEditCoaching({ role: 'agent' })).toBe(false);
+    expect(canEditCoaching({ role: 'demarcheur' })).toBe(false);
+    expect(canEditCoaching(null)).toBe(false);
   });
 
   it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
@@ -137,6 +156,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Ma journée',
       'Pilotage',
       'Supervision',
+      'Revues d’appels',
       'Prospects',
       'Import',
       'Affaires',
@@ -178,7 +198,9 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     // et son propre contenu : « Ma journée » admin n'est pas l'accueil agent.
     const adminToday = adminEntries.find((entry) => entry.to === '/today');
     expect(adminToday?.role).toBe('admin');
-    expect(adminEntries.some((entry) => entry.to === '/coaching')).toBe(false);
+    // `/coaching` n'est plus un écran agent, mais c'est bien un outil admin
+    // (et manager) : c'est l'éditeur des revues, pas un cockpit d'appel.
+    expect(adminEntries.some((entry) => entry.to === '/phoning')).toBe(false);
   });
 
   it('aucune entrée admin ne fuit vers l’agent', () => {
@@ -197,6 +219,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   it('le manager voit uniquement son espace scopé', () => {
     expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
       'Mon équipe',
+      'Revues d’appels',
       'Messagerie',
     ]);
   });

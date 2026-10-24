@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
   GraduationCap,
+  Loader2,
   MessageSquareQuote,
   Pencil,
   PhoneCall,
@@ -25,23 +26,120 @@ import {
   type CoachingCall,
   type CoachingReview,
   type CoachingSummary,
+  type ManagerCallView,
   type TeamUser,
 } from '../lib/api';
+import {
+  canEditCoaching,
+  TRAINING_RETURNS_PATH,
+  type CanonicalRole,
+} from '../lib/permissions';
 import { CALL_RESULTS, cn, formatDate, formatDuration } from '../lib/utils';
 
 /**
- * COACHING 1.0 — une seule page, deux lectures selon le rôle.
+ * COACHING 1.0 — L'ÉDITEUR de revues d'appels (encadrement).
  *
- *   ADMIN : compteurs d'équipe, filtres période/agent, onglets « Appels
- *           récents » et « Revues », éditeur de revue (note 1–5, points forts,
- *           axes d'amélioration, tags) avec brouillon et publication.
- *   AGENT : uniquement SES revues PUBLIÉES. Aucun appel d'un pair, aucun
- *           brouillon, aucun contrôle d'écriture n'est rendu (et le serveur
- *           refuse de toute façon : l'UI n'est jamais la barrière de sécurité).
+ * La revue d'appel est un ACTE DE FORMATION : elle ne se consulte plus dans un
+ * écran agent séparé. `/coaching` est l'outil d'écriture de l'encadrement ;
+ * l'agent lit ses retours publiés dans `/training?tab=retours`.
  *
- * Les helpers purs exportés en bas de fichier (`scoreLabel`, `parseTags`,
- * `summaryTiles`…) sont testés unitairement en Node, sans DOM.
+ *   ADMIN   : compteurs d'équipe, filtres période/agent, onglets « Appels
+ *             récents » et « Revues », éditeur (note 1–5, points forts, axes,
+ *             tags) avec brouillon et publication — via `/api/coaching`.
+ *   MANAGER : les appels de SON périmètre et les mêmes fonctions d'écriture,
+ *             via l'API scopée `/api/manager` (le serveur reste la barrière).
+ *   AGENT   : aucun accès. Il est redirigé vers l'onglet « Mes retours » de sa
+ *             formation — le refus est écrit dans la route ET dans la page.
+ *
+ * Les helpers purs exportés ici (`coachingAccessDecision`, `scoreLabel`,
+ * `parseTags`, `summaryTiles`…) sont testés unitairement en Node, sans DOM.
  */
+
+/**
+ * Ce que l'écran décide de faire, selon la session.
+ *
+ * L'admin ET le manager écrivent (chacun dans son périmètre serveur). L'agent
+ * n'a plus d'écran ici : ses retours sont un onglet de sa formation. Une
+ * session inconnue est traitée comme un agent, jamais comme un éditeur.
+ */
+export type CoachingAccessDecision =
+  | 'allow-editor'
+  | 'redirect-training'
+  | 'redirect-login'
+  | 'pending';
+
+export function coachingAccessDecision(
+  status: 'loading' | 'authenticated' | 'anonymous',
+  role: CanonicalRole | null,
+): CoachingAccessDecision {
+  if (status === 'loading') return 'pending';
+  if (status !== 'authenticated') return 'redirect-login';
+  return canEditCoaching({ role }) ? 'allow-editor' : 'redirect-training';
+}
+
+/** Destination d'un utilisateur que `/coaching` n'accueille pas. */
+export function coachingRedirectTarget(decision: CoachingAccessDecision): string | null {
+  if (decision === 'redirect-training') return TRAINING_RETURNS_PATH;
+  if (decision === 'redirect-login') return '/login';
+  return null;
+}
+
+/** Rôle d'écriture, ou `null` si l'utilisateur n'est pas encadrant. */
+export function coachingEditorRole(
+  isAdmin: boolean,
+  role: CanonicalRole | null,
+): 'admin' | 'manager' | null {
+  if (isAdmin) return 'admin';
+  return role === 'manager' ? 'manager' : null;
+}
+
+/**
+ * Un appel du périmètre manager, ramené à la forme commune de l'écran.
+ *
+ * L'API manager ne renvoie pas la note (elle n'est pas nécessaire pour
+ * décider quoi revoir) : la ligne affiche le STATUT de la revue, jamais un
+ * faux « 0/5 ». La note réelle est chargée à l'ouverture de l'éditeur.
+ */
+export function coachingCallFromManager(call: ManagerCallView): CoachingCall {
+  return {
+    id: call.id,
+    contactId: call.contactId,
+    contactName: call.contactName,
+    agentId: call.agentId,
+    agentName: call.agentName,
+    result: call.result,
+    duration: call.duration,
+    notes: call.notes,
+    date: call.date,
+    campaignName: null,
+    review: call.reviewId
+      ? {
+          id: call.reviewId,
+          score: 0,
+          status: call.reviewStatus === 'published' ? 'published' : 'draft',
+        }
+      : null,
+  };
+}
+
+/**
+ * Tuiles de l'encadrant manager, calculées sur les appels RÉELLEMENT chargés.
+ *
+ * Aucun chiffre d'équipe global n'est promis : le manager ne voit que son
+ * périmètre, donc les compteurs portent sur ce périmètre.
+ */
+export function managerCallTiles(
+  calls: readonly CoachingCall[],
+): Array<{ label: string; value: string }> {
+  const reviewed = calls.filter((call) => call.review !== null).length;
+  const published = calls.filter((call) => call.review?.status === 'published').length;
+  return [
+    { label: 'Appels du périmètre', value: String(calls.length) },
+    { label: 'Appels revus', value: String(reviewed) },
+    { label: 'Brouillons', value: String(reviewed - published) },
+    { label: 'Revues publiées', value: String(published) },
+  ];
+}
 
 export const SCORE_LABELS: Record<number, string> = {
   1: 'À revoir',
@@ -155,8 +253,14 @@ function StatusBadge({ status }: { status: 'draft' | 'published' }) {
   );
 }
 
-function SummaryCards({ summary }: { summary: CoachingSummary | null }) {
-  const tiles = summaryTiles(summary);
+function SummaryCards({
+  summary,
+  tilesOverride,
+}: {
+  summary: CoachingSummary | null;
+  tilesOverride?: Array<{ label: string; value: string }>;
+}) {
+  const tiles = tilesOverride ?? summaryTiles(summary);
   if (tiles.length === 0) {
     return (
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -188,7 +292,9 @@ interface EditorState {
 }
 
 export function CoachingPage() {
-  const { isAdmin, role } = useAuth();
+  const { status, isAdmin, role } = useAuth();
+  const decision = coachingAccessDecision(status, role);
+  const editorRole = coachingEditorRole(isAdmin, role);
 
   const [periodDays, setPeriodDays] = useState('30');
   const [agentFilter, setAgentFilter] = useState('');
@@ -211,10 +317,17 @@ export function CoachingPage() {
   const range = useMemo(() => coachingRange(Number(periodDays)), [periodDays]);
 
   const load = useCallback(async () => {
+    // La page répète le refus de la route : montée hors routeur, elle ne
+    // déclenche AUCUNE requête pour un agent.
+    if (editorRole === null) {
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setError(null);
     try {
-      if (isAdmin) {
+      if (editorRole === 'admin') {
         const [nextSummary, nextCalls, nextReviews] = await Promise.all([
           api.coaching.summary(range),
           api.coaching.calls({
@@ -231,36 +344,52 @@ export function CoachingPage() {
         setCalls(nextCalls.calls ?? []);
         setReviews(nextReviews.reviews ?? []);
       } else {
-        // Agent : le serveur renvoie déjà uniquement SES revues publiées. On
-        // n'appelle ni /calls ni une route d'écriture.
-        const [nextSummary, nextReviews] = await Promise.all([
-          api.coaching.summary(range),
-          api.coaching.reviews(range),
-        ]);
-        setSummary(nextSummary);
-        setReviews(nextReviews.reviews ?? []);
-        setCalls([]);
+        // Manager : l'API globale est admin-only. On lit SON périmètre via
+        // `/api/manager` (mêmes droits d'écriture, appliqués par le serveur).
+        const nextCalls = await api.manager.calls({
+          agentId: agentFilter ? Number(agentFilter) : undefined,
+          limit: 100,
+        });
+        setSummary(null);
+        setCalls((nextCalls.calls ?? []).map(coachingCallFromManager));
+        setReviews([]);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Chargement du coaching impossible.');
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, range, agentFilter]);
+  }, [editorRole, range, agentFilter]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   const loadAgents = useCallback(async () => {
-    if (!isAdmin) return;
+    if (editorRole === null) return;
     try {
-      const users = await api.auth.users();
-      setAgents(users.filter((user) => !user.disabledAt));
+      if (editorRole === 'admin') {
+        const users = await api.auth.users();
+        setAgents(users.filter((user) => !user.disabledAt));
+      } else {
+        const overview = await api.manager.overview();
+        setAgents(
+          overview.agents.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            email: agent.email,
+            role: 'agent' as const,
+            teamId: agent.teamId,
+            departmentId: agent.departmentId,
+            country: agent.country,
+            disabledAt: null,
+          })),
+        );
+      }
     } catch {
       // Le filtre agent est un confort : la page reste utilisable sans lui.
     }
-  }, [isAdmin]);
+  }, [editorRole]);
 
   useEffect(() => {
     void loadAgents();
@@ -315,10 +444,16 @@ export function CoachingPage() {
           tags: parseTags(input.tagsRaw),
           publish: input.publish,
         };
-        if (editor.review) {
-          await api.coaching.updateReview(editor.review.id, payload);
+        if (editorRole === 'admin') {
+          if (editor.review) {
+            await api.coaching.updateReview(editor.review.id, payload);
+          } else {
+            await api.coaching.createReview({ callId: editor.call.id, ...payload });
+          }
+        } else if (editor.review) {
+          await api.manager.updateReview(editor.review.id, payload);
         } else {
-          await api.coaching.createReview({ callId: editor.call.id, ...payload });
+          await api.manager.review({ callId: editor.call.id, ...payload });
         }
         setEditor(null);
         await load();
@@ -328,7 +463,7 @@ export function CoachingPage() {
         setSaving(false);
       }
     },
-    [editor, load],
+    [editor, editorRole, load],
   );
 
   const publishDraft = useCallback(
@@ -347,7 +482,25 @@ export function CoachingPage() {
     [load],
   );
 
-  const isAgentView = role === 'agent' || !isAdmin;
+  /* ---------------- Accès ---------------- */
+
+  if (decision === 'pending') {
+    return (
+      <div className="flex min-h-64 items-center justify-center">
+        <div className="flex animate-pulse items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Vérification de la session…
+        </div>
+      </div>
+    );
+  }
+
+  const redirect = coachingRedirectTarget(decision);
+  if (redirect) {
+    return <Navigate to={redirect} replace />;
+  }
+
+  const effectiveTab: Tab = editorRole === 'admin' ? tab : 'calls';
 
   return (
     <div className="space-y-6">
@@ -358,46 +511,48 @@ export function CoachingPage() {
             Revues d’appels
           </h1>
           <p className="text-sm text-muted-foreground">
-            {isAdmin
+            {editorRole === 'admin'
               ? 'Revoyez les appels récents, notez-les et publiez un feedback actionnable.'
-              : 'Vos feedbacks publiés par votre responsable, pour progresser sur chaque appel.'}
+              : 'Revoyez les appels de votre périmètre, notez-les et publiez un feedback actionnable.'}
           </p>
         </div>
-        {isAdmin && (
-          <div className="flex flex-wrap items-center gap-2 px-1">
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-period">
-              Période
-            </label>
-            <Select
-              id="coaching-period"
-              className="h-9 w-auto min-w-[10rem]"
-              value={periodDays}
-              onChange={(event) => setPeriodDays(event.target.value)}
-            >
-              {PERIOD_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </Select>
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-agent">
-              Agent
-            </label>
-            <Select
-              id="coaching-agent"
-              className="h-9 w-auto min-w-[10rem]"
-              value={agentFilter}
-              onChange={(event) => setAgentFilter(event.target.value)}
-            >
-              <option value="">Tous les agents</option>
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>{agent.name}</option>
-              ))}
-            </Select>
-            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-              <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
-              Actualiser
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2 px-1">
+          {editorRole === 'admin' && (
+            <>
+              <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-period">
+                Période
+              </label>
+              <Select
+                id="coaching-period"
+                className="h-9 w-auto min-w-[10rem]"
+                value={periodDays}
+                onChange={(event) => setPeriodDays(event.target.value)}
+              >
+                {PERIOD_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </Select>
+            </>
+          )}
+          <label className="text-xs font-medium text-muted-foreground" htmlFor="coaching-agent">
+            Agent
+          </label>
+          <Select
+            id="coaching-agent"
+            className="h-9 w-auto min-w-[10rem]"
+            value={agentFilter}
+            onChange={(event) => setAgentFilter(event.target.value)}
+          >
+            <option value="">Tous les agents</option>
+            {agents.map((agent) => (
+              <option key={agent.id} value={agent.id}>{agent.name}</option>
+            ))}
+          </Select>
+          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={cn('mr-1.5 h-4 w-4', loading && 'animate-spin')} aria-hidden="true" />
+            Actualiser
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -406,21 +561,18 @@ export function CoachingPage() {
         </div>
       )}
 
-      <SummaryCards summary={summary} />
+      <SummaryCards
+        summary={summary}
+        tilesOverride={editorRole === 'manager' ? managerCallTiles(calls) : undefined}
+      />
 
-      {isAgentView ? (
-        <AgentReviews
-          reviews={reviews}
-          loading={loading}
-          onRefresh={() => void load()}
-        />
-      ) : (
+      {editorRole === 'admin' ? (
         <>
           <div role="tablist" aria-label="Sections de coaching" className="flex flex-wrap gap-2">
             <Button
               role="tab"
-              aria-selected={tab === 'calls'}
-              variant={tab === 'calls' ? 'default' : 'outline'}
+              aria-selected={effectiveTab === 'calls'}
+              variant={effectiveTab === 'calls' ? 'default' : 'outline'}
               size="sm"
               onClick={() => selectTab('calls')}
             >
@@ -430,8 +582,8 @@ export function CoachingPage() {
             </Button>
             <Button
               role="tab"
-              aria-selected={tab === 'reviews'}
-              variant={tab === 'reviews' ? 'default' : 'outline'}
+              aria-selected={effectiveTab === 'reviews'}
+              variant={effectiveTab === 'reviews' ? 'default' : 'outline'}
               size="sm"
               onClick={() => selectTab('reviews')}
             >
@@ -441,7 +593,7 @@ export function CoachingPage() {
             </Button>
           </div>
 
-          {tab === 'calls' ? (
+          {effectiveTab === 'calls' ? (
             <RecentCallsTab calls={calls} loading={loading} onEdit={openEditor} />
           ) : (
             <ReviewsTab
@@ -452,6 +604,21 @@ export function CoachingPage() {
               onPublish={publishDraft}
             />
           )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-lg font-semibold">Appels de votre périmètre</h2>
+            <span className="text-xs text-muted-foreground">
+              Créez ou mettez à jour une revue. Publier la rend visible à l’agent ; un brouillon reste interne.
+            </span>
+          </div>
+          <RecentCallsTab
+            calls={calls}
+            loading={loading}
+            onEdit={openEditor}
+            showScores={false}
+          />
         </>
       )}
 
@@ -469,10 +636,16 @@ export function AgentReviews({
   reviews,
   loading,
   onRefresh,
+  renderReviewExtra,
 }: {
   reviews: CoachingReview[];
   loading: boolean;
   onRefresh: () => void;
+  /**
+   * Complément optionnel sous une revue (ex. lien explicite vers un module).
+   * La vue de formation s'en sert ; la page de coaching ne l'utilise pas.
+   */
+  renderReviewExtra?: (review: CoachingReview) => React.ReactNode;
 }) {
   if (loading) {
     return (
@@ -544,6 +717,7 @@ export function AgentReviews({
                 ))}
               </div>
             )}
+            {renderReviewExtra?.(review)}
           </CardContent>
         </Card>
       ))}
@@ -555,10 +729,13 @@ export function RecentCallsTab({
   calls,
   loading,
   onEdit,
+  showScores = true,
 }: {
   calls: CoachingCall[];
   loading: boolean;
   onEdit: (call: CoachingCall) => void;
+  /** Le manager ne reçoit pas la note dans la liste : on n'affiche pas 0/5. */
+  showScores?: boolean;
 }) {
   if (loading) {
     return (
@@ -611,7 +788,7 @@ export function RecentCallsTab({
                 <td className="px-4 py-3">
                   {call.review ? (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <ScoreBadge score={call.review.score} />
+                      {showScores && <ScoreBadge score={call.review.score} />}
                       <StatusBadge status={call.review.status} />
                     </div>
                   ) : (

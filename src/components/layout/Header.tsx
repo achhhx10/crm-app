@@ -20,8 +20,11 @@ export const SIDEBAR_ID = 'app-sidebar';
 
 // Pages whose content renders its own visible <h1> (title + counts + actions);
 // for these the sticky bar shows controls only, so the page keeps a single h1.
-// `/training` (l'académie) et `/admin/formation` (la console de l'encadrant)
-// en font partie : elles affichent leur propre titre. `/terrain` et
+// `/training` (Formation : onglets Parcours / Mes retours), `/coaching`
+// (Revues d'appels, éditeur admin + manager) et `/admin/formation` (console de
+// l'encadrant) en font partie : elles affichent leur propre titre. Le libellé
+// de repli reste celui de la matrice (`pageTitleForPath`) : « Formation » pour
+// `/training`, « Revues d'appels » pour `/coaching`. `/terrain` et
 // `/admin/health` aussi : leur en-tête ne doit plus dire « CRM » ni produire
 // un second h1.
 const OWN_HEADER_ROUTES = new Set([

@@ -1,7 +1,8 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { AcademyPage } from './academy/AcademyPage';
+import { TrainingFeedback, TrainingTabs, readTrainingTab, trainingTabParams } from './academy/TrainingFeedback';
 import { useAuth } from '../lib/auth';
 import { ADMIN_HOME_PATH } from '../lib/permissions';
 
@@ -39,26 +40,29 @@ export function trainingRedirectTarget(decision: TrainingAccessDecision): string
 }
 
 /**
- * `/training` — L'ACADÉMIE DE FORMATION, côté agent.
+ * `/training` — LA FORMATION DE L'AGENT, EN DEUX ONGLETS.
  *
- * Cette page est un ESPACE AGENT : le parcours N1 est personnel (la
- * certification, les quiz, les jeux de rôle). Un administrateur n'y a rien à
- * faire et n'y doit pas atterrir : il est renvoyé vers son propre accueil.
+ * La revue d'appel est un acte de formation, pas un écran passif séparé.
+ * L'écran porte donc :
+ *   - « Parcours » (défaut) : l'académie N1 — modules, quiz, jeux de rôle,
+ *     examens ;
+ *   - « Mes retours » (`?tab=retours`) : les revues d'appels PUBLIÉES par
+ *     l'encadrant, avec la note, les points forts, les axes et les tags.
  *
- * La garde est donc écrite DEUX fois, volontairement :
- *   - la ROUTE (`features/training.tsx`) marque `/training` `agentOnly` :
- *     l'anonyme part vers la connexion, l'admin vers la zone d'administration
- *     (Supervision), comme pour le cockpit agent ;
- *   - la PAGE répète le refus, pour rester sûre si elle est montée hors
- *     routeur (test, rendu statique) : l'admin y est renvoyé vers
- *     `/admin/pilotage`, son accueil. Les deux destinations sont dans la zone
- *     d'administration — seule la page connaît la sienne, la garde connaît
- *     celle du cockpit.
+ * L'onglet vit dans l'URL : F5, Retour et un lien de notification vers
+ * `/coaching` retrouvent le même écran (la route `/coaching` redirige un agent
+ * ici). Une valeur absente ou inconnue retombe sur « Parcours ».
+ *
+ * Cette page est un ESPACE AGENT : un administrateur n'y a rien à faire et est
+ * renvoyé vers son propre accueil. La garde est écrite DEUX fois, volontairement
+ * (route `agentOnly` + page), comme pour le cockpit agent.
  */
 export function TrainingPage() {
   const { status, isAdmin } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const decision = trainingAccessDecision(status, isAdmin);
   const target = trainingRedirectTarget(decision);
+  const tab = readTrainingTab(searchParams);
 
   if (decision === 'pending') {
     return (
@@ -75,5 +79,19 @@ export function TrainingPage() {
     return <Navigate to={target} replace />;
   }
 
-  return <AcademyPage />;
+  return (
+    <div className="space-y-4">
+      <TrainingTabs
+        tab={tab}
+        onChange={(next) => setSearchParams((previous) => trainingTabParams(previous, next))}
+      />
+      <div
+        role="tabpanel"
+        id={`training-panel-${tab}`}
+        aria-labelledby={`training-tab-${tab}`}
+      >
+        {tab === 'retours' ? <TrainingFeedback /> : <AcademyPage />}
+      </div>
+    </div>
+  );
 }
