@@ -144,11 +144,12 @@ describe('Thème clair — contrastes WCAG AA (>= 4,5:1)', () => {
   it('ne dégrade pas le thème sombre, qui reste au-dessus de 5,4:1', () => {
     // Valeurs volontairement figées: si quelqu'un « harmonise » le clair et le
     // sombre, ce test casse avant que la régression n'arrive en production.
-    expect(dark['--primary']).toBe('193 100% 50%');
-    expect(dark['--warning']).toBe('38 100% 58%');
-    expect(dark['--info']).toBe('193 100% 50%');
-    expect(dark['--success']).toBe('159 92% 48%');
-    expect(dark['--destructive']).toBe('3 100% 59%');
+    // Graphite : le contrat sombre a changé avec la refonte B.
+    expect(dark['--primary']).toBe('216 100% 77%');
+    expect(dark['--warning']).toBe('38 92% 56%');
+    expect(dark['--info']).toBe('213 94% 68%');
+    expect(dark['--success']).toBe('142 69% 58%');
+    expect(dark['--destructive']).toBe('0 91% 71%');
 
     for (const token of semanticTokens) {
       const ratio = contrast(

@@ -2210,8 +2210,12 @@ export function formatConversionRate(rate: number): string {
   return RATE_FORMAT.format(Number.isFinite(rate) ? Math.min(1, Math.max(0, rate)) : 0);
 }
 
-export function formatChf(amount: number): string {
-  return `${Math.round(Number.isFinite(amount) ? amount : 0).toLocaleString('fr-CH')} EUR`;
+export function formatEur(amount: number): string {
+  return new Intl.NumberFormat('fr-CH', {
+    style: 'currency',
+    currency: 'EUR',
+    maximumFractionDigits: 0,
+  }).format(Number.isFinite(amount) ? amount : 0);
 }
 
 /**
@@ -2276,7 +2280,7 @@ export function ConversionReportView({
         <SummaryCard label="Appels" value={totals.calls.toLocaleString('fr-CH')} />
         <SummaryCard label="RDV" value={totals.rdv.toLocaleString('fr-CH')} />
         <SummaryCard label="Contrats" value={totals.deals.toLocaleString('fr-CH')} />
-        <SummaryCard label="CA signé" value={formatChf(totals.revenue)} />
+        <SummaryCard label="CA signé" value={formatEur(totals.revenue)} />
         <SummaryCard label="Appel → RDV" value={formatConversionRate(totals.callToRdv)} />
         <SummaryCard label="RDV → contrat" value={formatConversionRate(totals.rdvToDeal)} />
       </div>
@@ -2348,7 +2352,7 @@ export function ConversionReportView({
                     <td className="px-2 py-2.5 text-right tabular-nums">{campaign.connected}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{campaign.rdv}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{campaign.deals}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{formatChf(campaign.revenue)}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{formatEur(campaign.revenue)}</td>
                     <td className="px-2 py-2.5 text-right tabular-nums">
                       {campaign.avgDurationSeconds > 0 ? `${Math.round(campaign.avgDurationSeconds / 60)} min` : '—'}
                     </td>

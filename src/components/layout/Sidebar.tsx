@@ -160,7 +160,7 @@ function NavSection({ title, id, collapsed, children }: NavSectionProps) {
         aria-expanded={open}
         aria-controls={itemsId}
         className={cn(
-          'mb-1 flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/80 transition-colors hover:text-foreground',
+          'mb-1.5 flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/80 transition-colors hover:text-foreground',
           FOCUS_RING,
           collapsed && 'lg:hidden',
         )}
@@ -323,7 +323,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         cn(
-          'group relative flex min-h-10 items-center gap-3 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors duration-150',
+          'group relative flex min-h-11 items-center gap-3 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors duration-150',
           FOCUS_RING,
           collapsed && 'lg:justify-center lg:px-0',
           isActive

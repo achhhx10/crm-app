@@ -33,7 +33,7 @@ export function Table({
   return (
     <TableDensityContext.Provider value={density}>
       <div
-        className={cn('relative w-full overflow-auto bg-card', containerClassName)}
+        className={cn('relative w-full overflow-x-auto bg-card', containerClassName)}
         data-slot="table-container"
       >
         <table
@@ -102,7 +102,7 @@ export function TableCell({ className = '', children, ...props }: React.TdHTMLAt
     <td
       className={cn(
         'align-middle [&:has([role=checkbox])]:pr-0',
-        density === 'compact' ? 'px-3 py-2' : 'px-4 py-3',
+        density === 'compact' ? 'px-3 py-2' : 'p-4',
         className,
       )}
       {...props}

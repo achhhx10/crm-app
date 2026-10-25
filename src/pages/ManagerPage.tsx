@@ -681,7 +681,7 @@ export function ManagerScopeBanner({
     <div
       role="status"
       data-testid="manager-scope-warning"
-      className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
+      className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
     >
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div>
@@ -745,7 +745,7 @@ export function ManagerAgentTable({
                         data-held={held ? 'true' : 'false'}
                         className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
                           held
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            ? 'bg-success/10 text-success'
                             : 'bg-muted text-muted-foreground line-through'
                         }`}
                       >

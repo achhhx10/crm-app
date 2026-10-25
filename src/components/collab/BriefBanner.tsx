@@ -227,11 +227,11 @@ export function BriefReceiptList({ receipts, loading = false }: BriefReceiptList
           >
             <span className="min-w-0 truncate">{target.name}</span>
             {target.ackedAt ? (
-              <span className="text-xs text-emerald-600 dark:text-emerald-400">
+              <span className="text-xs text-success">
                 Lu · {formatDate(target.ackedAt)}
               </span>
             ) : (
-              <span className="text-xs font-medium text-amber-600 dark:text-amber-400">En attente</span>
+              <span className="text-xs font-medium text-warning">En attente</span>
             )}
           </li>
         ))}

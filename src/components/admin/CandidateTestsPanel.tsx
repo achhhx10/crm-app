@@ -279,7 +279,7 @@ export function CandidateTestsPanel({
                           <span>{test.targetProspects} demandé(s) au départ</span>
                         )}
                         {test.cooldownActive > 0 && (
-                          <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">
+                          <span className="flex items-center gap-1 text-warning">
                             <Clock className="h-3 w-3" /> {test.cooldownActive} en cooldown
                           </span>
                         )}
@@ -416,7 +416,7 @@ export function CandidateTestsPanel({
               <strong>{decisionTarget.test.candidateName}</strong> — {decisionTarget.test.campaignName}
             </p>
             {decisionTarget.decision === 'rejected' ? (
-              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+              <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
                 Le compte sera <strong>désactivé</strong> (jamais supprimé). Les{' '}
                 {decisionTarget.test.remaining} prospect(s) non travaillé(s) retourneront au pool ;
                 les {decisionTarget.test.worked} travaillé(s) passeront en cooldown. L'historique

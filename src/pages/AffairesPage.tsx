@@ -909,6 +909,7 @@ export function AffairesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingDeal, setEditingDeal] = useState<Affaire | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Affaire | null>(null);
+  const [lostTarget, setLostTarget] = useState<{ deal: Affaire; status: string } | null>(null);
   const [linesDeal, setLinesDeal] = useState<Affaire | null>(null);
   const [pickedContact, setPickedContact] = useState<PickedContact | null>(null);
   const [form, setForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
@@ -1133,6 +1134,22 @@ export function AffairesPage() {
     },
     [refreshStats, toast],
   );
+
+  /**
+   * Quick win UX : « Perdu » est une décision commerciale, pas un simple
+   * changement de colonne. On demande confirmation ; les autres statuts
+   * restent optimistes pour ne pas ralentir le kanban.
+   */
+  const requestStatusChange = (deal: Affaire, nextStatus: string) => {
+    if (
+      normalizeAffaireStatus(nextStatus) === 'perdu' &&
+      normalizeAffaireStatus(deal.status) !== 'perdu'
+    ) {
+      setLostTarget({ deal, status: nextStatus });
+      return;
+    }
+    void applyStatus(deal, nextStatus);
+  };
 
   const openCreate = () => {
     setPickedContact(null);
@@ -1385,7 +1402,7 @@ export function AffairesPage() {
         <AffairesKanbanView
           deals={filteredDeals}
           owners={owners}
-          onMove={(deal, status) => void applyStatus(deal, status)}
+          onMove={requestStatusChange}
           onDragStart={(deal) => setDraggedDeal(deal)}
           onDragEnd={() => {
             setDraggedDeal(null);
@@ -1397,7 +1414,7 @@ export function AffairesPage() {
             const dragged = draggedDeal;
             setDragOverStatus(null);
             setDraggedDeal(null);
-            if (dragged) void applyStatus(dragged, status);
+            if (dragged) requestStatusChange(dragged, status);
           }}
           draggingId={draggedDeal?.id ?? null}
           dragOverStatus={dragOverStatus}
@@ -1411,7 +1428,7 @@ export function AffairesPage() {
             sort={sort}
             direction={direction}
             onSort={changeSort}
-            onStatusChange={(deal, status) => void applyStatus(deal, status)}
+            onStatusChange={requestStatusChange}
             onEdit={openEdit}
             onDelete={(deal) => setDeleteTarget(deal)}
             onLines={(deal) => setLinesDeal(deal)}
@@ -1578,6 +1595,24 @@ export function AffairesPage() {
         dealLabel={linesDeal ? affaireDealLabel(linesDeal) : ''}
         onClose={() => setLinesDeal(null)}
         onChanged={() => void loadData()}
+      />
+
+      <ConfirmDialog
+        open={lostTarget !== null}
+        title="Marquer cette affaire comme perdue ?"
+        description={
+          lostTarget
+            ? `« ${affaireDealLabel(lostTarget.deal)} » passera en « Perdu ». L'action est enregistrée dans l'historique ; vous pourrez revenir en arrière en changeant le statut.`
+            : undefined
+        }
+        confirmLabel="Marquer perdue"
+        destructive
+        onConfirm={() => {
+          const target = lostTarget;
+          setLostTarget(null);
+          return target ? applyStatus(target.deal, target.status) : undefined;
+        }}
+        onClose={() => setLostTarget(null)}
       />
 
       <ConfirmDialog

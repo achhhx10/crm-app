@@ -470,7 +470,7 @@ export function ManagerScopeNotice({
     <div
       role="alert"
       data-testid="manager-scope-warning"
-      className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm"
+      className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm"
     >
       <p className="flex items-center gap-2 font-medium">
         <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -1666,7 +1666,7 @@ export function UsersPage() {
             Le serveur génère un <strong>mot de passe temporaire</strong> et l'affiche une seule fois.
             Toutes les sessions de ce compte seront immédiatement révoquées.
           </p>
-          <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+          <p className="rounded-md border border-warning/40 bg-warning/10 p-3">
             Transmettez-le par un canal sûr. Il ne sera plus jamais affiché : s'il est perdu,
             il faudra refaire une réinitialisation.
           </p>
@@ -1764,7 +1764,7 @@ export function UsersPage() {
           </div>
 
           {(purgeTarget?.prospectsActifs ?? 0) > 0 && (
-            <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
+            <p className="rounded-md border border-warning/40 bg-warning/10 p-3">
               Ce compte détient encore <strong>{purgeTarget?.prospectsActifs}</strong> prospect(s) actif(s) :
               la suppression sera refusée. Réattribuez-les d'abord depuis « Prospects ».
             </p>

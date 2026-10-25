@@ -705,7 +705,7 @@ export function AgentReviews({
           <CardContent className="space-y-3 pt-1">
             {review.strengths && (
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-600">Points forts</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-success">Points forts</p>
                 <p className="mt-0.5 whitespace-pre-line text-sm">{review.strengths}</p>
               </div>
             )}

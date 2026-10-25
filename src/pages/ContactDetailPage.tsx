@@ -729,7 +729,7 @@ export function ContactDetailPage() {
             )}
             {contact.googleRating && (
               <div className="flex items-center gap-2">
-                <Star className="h-4 w-4 text-yellow-500" />
+                <Star className="h-4 w-4 text-warning" />
                 <span>{contact.googleRating}</span>
                 {contact.googleReviews && <span className="text-muted-foreground">({contact.googleReviews} avis)</span>}
               </div>
@@ -738,7 +738,7 @@ export function ContactDetailPage() {
               <div>
                 <span className="text-muted-foreground">Site:</span>{' '}
                 {contact.hasSite === 'pas_de_site' && <span className="text-destructive">Pas de site</span>}
-                {contact.hasSite === 'site_vetuste' && <span className="text-yellow-500">Site vétuste</span>}
+                {contact.hasSite === 'site_vetuste' && <span className="text-warning">Site vétuste</span>}
                 {contact.hasSite === 'site_fonctionnel' && <span className="text-success">Site fonctionnel</span>}
                 {contact.siteUrl && (
                   <a href={contact.siteUrl} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline ml-1">
