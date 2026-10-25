@@ -1644,7 +1644,8 @@ export function UsersPage() {
           "Le compte n'est pas supprimé : il reste dans l'historique.\n\n" +
           "• Son portefeuille de prospects, ses appels, ses notes et ses rendez-vous sont conservés et restent rattachés à lui.\n" +
           "• Il ne peut plus se connecter, et sa session en cours est coupée immédiatement.\n" +
-          "• Il ne peut plus recevoir de prospects tant qu'il est désactivé.\n\n" +
+          "• Il ne peut plus recevoir de prospects tant qu'il est désactivé.\n" +
+          "• Avant de le désactiver, réaffectez ses prospects actifs : sinon ils restent attachés à un compte qui ne peut plus travailler.\n\n" +
           "L'opération est réversible : « Réactiver » dans la colonne État lui rend son portefeuille à l'identique."
         }
         confirmLabel="Désactiver le compte"

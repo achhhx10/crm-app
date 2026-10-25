@@ -833,7 +833,7 @@ export function FollowUpsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Relances &amp; suivi</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Relances &amp; suivi</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
             La worklist d&apos;abord, puis vos chiffres. Uniquement les vôtres — cet écran ne montre
             ni les chiffres d&apos;un collègue ni un total d&apos;équipe.

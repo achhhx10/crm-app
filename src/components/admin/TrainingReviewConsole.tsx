@@ -2690,7 +2690,7 @@ export function TrainingReviewConsole() {
     <div className="space-y-5" data-testid="training-review-console">
       <div className="flex flex-col gap-3 px-1 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Formation — revue et publication</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Formation — revue et publication</h1>
           <p className="mt-1 text-sm text-muted-foreground">
             Relire le pack importé, approuver les marchés, publier une locale. Aucun contenu n’est
             modifié ici : le pack reste la source.

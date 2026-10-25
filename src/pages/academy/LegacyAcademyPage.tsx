@@ -519,7 +519,7 @@ export function AcademyCatalogView({
   return (
     <div className="space-y-6" data-testid="academy-catalog">
       <div>
-        <h1 className="text-2xl font-bold">Formation</h1>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Formation</h1>
         <p className="text-sm text-muted-foreground">
           Parcours de certification {catalog.level} · {catalog.modules.length} modules · version{' '}
           {catalog.contentVersion}

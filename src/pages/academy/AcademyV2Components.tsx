@@ -576,7 +576,7 @@ export function AcademyV2CatalogView({
   return (
     <div className="space-y-6" data-testid="academy-v2-catalog">
       <div>
-        <h1 className="text-2xl font-bold">Formation</h1>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Formation</h1>
         <p className="text-sm text-muted-foreground">
           {program.title} · version {program.version} · locale {program.locale.toUpperCase()}
         </p>
@@ -814,7 +814,7 @@ export function AcademyV2LessonReader({
       </div>
 
       <div>
-        <h1 className="text-2xl font-bold">{lesson.title}</h1>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">{lesson.title}</h1>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span>{LESSON_KIND_LABELS[lesson.kind] ?? lesson.kind}</span>
           <span className="inline-flex items-center gap-1">

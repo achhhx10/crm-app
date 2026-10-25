@@ -230,7 +230,7 @@ export function AgentTodayView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Ma journée</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Ma journée</h1>
           <p className="text-sm text-muted-foreground">
             {summary?.user?.name ? `Bonjour ${summary.user.name} · ` : ''}
             {new Date().toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' })}

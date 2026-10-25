@@ -110,7 +110,7 @@ export function AdminTodayView({
     <div className="space-y-6" data-testid="admin-today">
       <div className="flex flex-wrap items-start justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Ma journée</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Ma journée</h1>
           <p className="text-sm text-muted-foreground">
             {dateLabel} · ce qui m&apos;attend personnellement aujourd&apos;hui.
           </p>

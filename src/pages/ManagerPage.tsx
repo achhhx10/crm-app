@@ -424,7 +424,7 @@ export function ManagerPage() {
     <div className="space-y-5" data-testid="manager-page">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Mon équipe</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Mon équipe</h1>
           <p className="mt-1 text-sm text-muted-foreground" data-testid="manager-scope-header">
             Périmètre réel :{' '}
             <strong>{overview ? scopeLabel(overview.scope) : 'chargement…'}</strong>

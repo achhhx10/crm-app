@@ -172,7 +172,7 @@ export function SettingsPage() {
     return (
       <div className="space-y-6">
         <div>
-          <h1 className="text-2xl font-bold">Mon compte</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Mon compte</h1>
           <p className="text-sm text-muted-foreground">Modifiez votre profil et votre mot de passe.</p>
         </div>
         <ErrorState
@@ -189,7 +189,7 @@ export function SettingsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold">Mon compte</h1>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Mon compte</h1>
         <p className="text-sm text-muted-foreground">Modifiez votre profil et votre mot de passe.</p>
       </div>
 

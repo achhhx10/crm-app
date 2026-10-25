@@ -320,7 +320,7 @@ export function AcademyV2ExamPanel({
 
       <div>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-bold">{exam.title}</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">{exam.title}</h1>
           <Badge variant="info">Variante {exam.variant}</Badge>
           {exam.passed ? (
             <Badge variant="success">Réussi</Badge>

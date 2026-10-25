@@ -201,7 +201,7 @@ export function TerrainPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div>
-          <h1 className="text-2xl font-bold">Terrain</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Terrain</h1>
           <p className="text-sm text-muted-foreground">
             {online ? 'Connecté' : 'Hors ligne'} · {pending} appel{pending > 1 ? 's' : ''} en file
             {' · '}

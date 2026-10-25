@@ -121,7 +121,7 @@ export function SupervisionHeader({
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 px-1">
       <div>
-        <h1 className="text-2xl font-bold">Supervision</h1>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Supervision</h1>
         {teamError && !hasSnapshot ? (
           <p role="status" className="text-sm text-destructive">
             Supervision indisponible — compteurs masqués tant que l’équipe n’a pas été lue.
