@@ -889,7 +889,8 @@ describe('Console de revue et publication — écrans', () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-labelledby="publication-dialog-title"');
     // L'avertissement de révocation est visible AVANT toute confirmation.
-    expect(html).toContain('Toutes les certifications N1 actives sont révoquées');
+    expect(html).toContain('Les certifications N1 actives de la locale');
+    expect(html).toContain('sont révoquées');
     expect(html).toContain('repasser le parcours');
     expect(html).toContain('Publication refusée');
     expect(html).toContain('la revue, les marchés ou le contenu ne sont pas complets');
@@ -915,7 +916,8 @@ describe('Console de revue et publication — écrans', () => {
 
     expect(html).toContain('visible des agents');
     expect(html).toContain('archivé');
-    expect(html).toContain('Toutes les certifications N1 actives sont révoquées');
+    expect(html).toContain('Les certifications N1 actives de la locale');
+    expect(html).toContain('sont révoquées');
     expect(html).toContain('repasser le parcours');
     expect(html).toContain('Motif de la publication');
     expect(html).toContain('Je comprends');

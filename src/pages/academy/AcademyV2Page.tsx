@@ -152,6 +152,8 @@ export function AcademyV2Page() {
     try {
       const data = await api.trainingV2.me();
       setMe(data);
+      // V2 fait foi : le badge et le CTA ne lisent plus le `canCall` legacy.
+      setGateCanCall(data.certified);
       setMeError(null);
       return data;
     } catch (error) {
@@ -163,19 +165,13 @@ export function AcademyV2Page() {
   }, []);
 
   /**
-   * Le gate du phoning est porté par l'API historique. On ne lit QUE son
-   * `canCall` : c'est la même valeur que le middleware vérifie à l'appel.
+   * Le badge N1 lit l'état V2 (`me.certified`), avec le repli legacy déjà
+   * calculé par le serveur. On ne présente plus le `canCall` legacy comme la
+   * vérité du gate V2.
    */
   const loadGate = useCallback(async () => {
-    try {
-      const legacy = await api.training.catalog();
-      setGateCanCall(legacy.status.canCall);
-    } catch {
-      // Le parcours V2 reste utilisable : on signale seulement que l'état du
-      // phoning n'a pas pu être vérifié (jamais « certifié » par défaut).
-      setGateCanCall(null);
-    }
-  }, []);
+    await loadMe();
+  }, [loadMe]);
 
   const loadExams = useCallback(async (programModules: TrainingV2Catalog['modules'] | undefined) => {
     const first = programModules?.[0];
@@ -197,9 +193,9 @@ export function AcademyV2Page() {
   }, []);
 
   const refreshCore = useCallback(async () => {
-    const [nextCatalog] = await Promise.all([loadCatalog(), loadMe(), loadGate()]);
+    const [nextCatalog] = await Promise.all([loadCatalog(), loadMe()]);
     if (nextCatalog) await loadExams(nextCatalog.modules);
-  }, [loadCatalog, loadExams, loadGate, loadMe]);
+  }, [loadCatalog, loadExams, loadMe]);
 
   useEffect(() => {
     void refreshCore();

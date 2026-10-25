@@ -346,6 +346,8 @@ export function ContactDetailPage() {
   const [requestMessage, setRequestMessage] = useState('');
   const [requestSent, setRequestSent] = useState(false);
   const [dncReason, setDncReason] = useState('refus_appel');
+  const [dncBusy, setDncBusy] = useState(false);
+  const [dncError, setDncError] = useState<string | null>(null);
   // --- Conformité (admin) -------------------------------------------------
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -517,12 +519,18 @@ export function ContactDetailPage() {
   };
 
   const applyDnc = async () => {
-    if (!id) return;
+    if (!id || dncBusy) return;
+    setDncBusy(true);
+    setDncError(null);
     try {
       await api.contacts.update(Number(id), { dnc: 1, dncReason });
       setShowDnc(false);
       await reloadContact();
-    } catch { /* idem */ }
+    } catch (error) {
+      setDncError(error instanceof Error ? error.message : "L'opt-out a échoué.");
+    } finally {
+      setDncBusy(false);
+    }
   };
 
   const exportContactJson = async () => {
@@ -667,17 +675,30 @@ export function ContactDetailPage() {
           <Link to="/contacts"><ArrowLeft className="h-5 w-5" /></Link>
         </Button>
         <div className="flex-1 min-w-[200px]">
-          <h1 className="text-2xl font-bold">{contact.businessName}</h1>
-          <div className="flex items-center gap-2 mt-1">
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">{contact.businessName}</h1>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
             <StageBadge stage={contact.stage} />
+            {contact.phone && !contact.dnc ? (
+              <Button size="sm" asChild>
+                <a href={`tel:${contact.phone}`}>
+                  <PhoneCall className="h-3.5 w-3.5 mr-1" /> Appeler
+                </a>
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => setShowCall(true)}>
+                <PhoneCall className="h-3.5 w-3.5 mr-1" /> Enregistrer un appel
+              </Button>
+            )}
             {(isAdmin || Number(contact.assignedTo) === Number(currentUser?.id)) && (
               <Button size="sm" variant="outline" onClick={() => setShowEdit(true)}>
                 <Pencil className="h-3.5 w-3.5 mr-1" /> Modifier
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={() => setShowCall(true)}>
-              <PhoneCall className="h-3.5 w-3.5 mr-1" /> Enregistrer un appel
-            </Button>
+            {contact.phone && !contact.dnc && (
+              <Button size="sm" variant="secondary" onClick={() => setShowCall(true)}>
+                <PhoneCall className="h-3.5 w-3.5 mr-1" /> Enregistrer un appel
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => setShowRequest(true)}>
               <MessageCircleQuestion className="h-3.5 w-3.5 mr-1" /> Demander à l&apos;admin
             </Button>
@@ -1015,7 +1036,15 @@ export function ContactDetailPage() {
 
       {/* Dialogue opt-out */}
       {showDnc && (
-        <Dialog open={showDnc} onClose={() => setShowDnc(false)} className="max-w-md">
+        <Dialog
+          open={showDnc}
+          onClose={() => {
+            if (dncBusy) return;
+            setShowDnc(false);
+            setDncError(null);
+          }}
+          className="max-w-md"
+        >
           <DialogHeader>
             <DialogTitle>Ne plus appeler ce prospect</DialogTitle>
           </DialogHeader>
@@ -1029,9 +1058,14 @@ export function ContactDetailPage() {
               <option value="mauvais_numero">Mauvais numéro</option>
               <option value="autre">Autre</option>
             </Select>
+            {dncError && (
+              <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {dncError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setShowDnc(false)}>Annuler</Button>
-              <Button variant="destructive" onClick={() => void applyDnc()}>Confirmer l&apos;opt-out</Button>
+              <Button variant="ghost" onClick={() => setShowDnc(false)} disabled={dncBusy}>Annuler</Button>
+              <Button variant="destructive" onClick={() => void applyDnc()} loading={dncBusy}>Confirmer l&apos;opt-out</Button>
             </div>
           </div>
         </Dialog>

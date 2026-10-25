@@ -50,7 +50,7 @@ function agent(overrides: Partial<ManagerAgentRow> = {}): ManagerAgentRow {
 }
 
 describe('ManagerPage — liens et capacités', () => {
-  it('chaque agent pointe vers sa vue lecture seule et affiche les quatre droits', () => {
+  it('n’expose pas de lien admin mort et affiche les quatre droits', () => {
     const html = render(createElement(ManagerAgentTable, {
       agents: [
         agent({ id: 42, canCall: true, capabilities: ['call'] }),
@@ -68,9 +68,12 @@ describe('ManagerPage — liens et capacités', () => {
       onRevoke: () => {},
     }));
 
-    expect(html).toContain('href="/admin/agents/42"');
-    expect(html).toContain('href="/admin/agents/43"');
-    expect(html).toContain('href="/admin/agents/44"');
+    // La vue agent est réservée à l'admin : un manager ne doit pas recevoir un
+    // lien qui le renverrait vers un écran inaccessible.
+    expect(html).not.toContain('href="/admin/agents/');
+    expect(html).toContain('Alice Manager');
+    expect(html).toContain('Bob Complet');
+    expect(html).toContain('Chloé Sans droit');
 
     // Les quatre droits sont rendus pour chaque agent, pas seulement canCall.
     for (const capability of CERTIFICATION_CAPABILITIES) {
@@ -113,7 +116,7 @@ describe('ManagerPage — liens et capacités', () => {
     expect((html.match(/Bloquée/g) ?? []).length).toBe(1);
   });
 
-  it('chaque prospect pointe vers sa fiche /contacts/:id', () => {
+  it('n’expose pas de lien fiche mort pour le manager', () => {
     const contact: ManagerContactView = {
       id: 77,
       businessName: 'Boulangerie du Lac',
@@ -131,7 +134,9 @@ describe('ManagerPage — liens et capacités', () => {
       onReassign: () => {},
     }));
 
-    expect(html).toContain('href="/contacts/77"');
+    // La fiche prospect est scopée agent : le manager garde le nom et la
+    // réassignation, sans lien qui produirait un 404.
+    expect(html).not.toContain('href="/contacts/');
     expect(html).toContain('Boulangerie du Lac');
   });
 });

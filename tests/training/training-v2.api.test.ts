@@ -592,7 +592,8 @@ describe('Formation V2 — avant publication', () => {
       }),
     );
 
-    expect(html).toContain('Toutes les certifications N1 actives sont révoquées');
+    expect(html).toContain('Les certifications N1 actives de la locale');
+    expect(html).toContain('sont révoquées');
     expect(html).toContain('repasser le parcours');
     expect(html).toContain('Publication refusée');
     expect(html).toMatch(/type="submit"[^>]*disabled/);

@@ -1605,11 +1605,30 @@ export function PublicationDialog({
 }) {
   const [reason, setReason] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [impact, setImpact] = useState<{ locale: string; agentsAffected: number } | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setReason('');
     setConfirmed(false);
+  }, [open, program?.id]);
+
+  useEffect(() => {
+    if (!open || !program) return;
+    let cancelled = false;
+    setImpact(null);
+    setImpactError(null);
+    api.adminTrainingV2.publicationImpact(program.id)
+      .then((result) => {
+        if (!cancelled) setImpact(result);
+      })
+      .catch((err) => {
+        if (!cancelled) setImpactError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, program?.id]);
 
   if (!program) return null;
@@ -1647,13 +1666,27 @@ export function PublicationDialog({
             L’ancien programme publié de cette locale, s’il existe, est <strong>archivé</strong>.
           </li>
           <li className="font-semibold text-destructive">
-            Toutes les certifications N1 actives sont révoquées, toutes locales confondues.
+            Les certifications N1 actives de la locale {localeLabel(program.locale)} sont révoquées.
           </li>
           <li>
-            Les agents devront <strong>repasser le parcours</strong> pour retrouver la
-            certification N1.
+            Les agents de cette locale devront <strong>repasser le parcours</strong> pour retrouver
+            la certification N1.
           </li>
         </ul>
+        {impact && (
+          <p
+            data-testid="publication-impact"
+            className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive"
+          >
+            {impact.agentsAffected} agent{impact.agentsAffected > 1 ? 's' : ''} de la locale{' '}
+            {localeLabel(impact.locale)} perdront leur N1 active.
+          </p>
+        )}
+        {impactError && (
+          <p role="alert" className="mt-2 text-xs text-destructive">
+            Impact indisponible : {impactError}
+          </p>
+        )}
         <p className="mt-2 text-xs text-muted-foreground">
           La révocation est enregistrée avec le motif « programme remplacé ». Cette console ne peut
           pas l’annuler.
@@ -1718,8 +1751,8 @@ export function PublicationDialog({
             required
           />
           <span>
-            Je comprends que cette publication <strong>révoque toutes les N1 actives</strong> et que
-            les agents devront repasser le parcours.
+            Je comprends que cette publication <strong>révoque les N1 actives de cette locale</strong>{' '}
+            et que ses agents devront repasser le parcours.
           </span>
         </label>
 
@@ -1729,7 +1762,7 @@ export function PublicationDialog({
             Annuler
           </Button>
           <Button type="submit" variant="destructive" disabled={disabled}>
-            {busy ? 'Publication…' : 'Publier et révoquer les N1'}
+            {busy ? 'Publication…' : 'Publier et révoquer les N1 de cette locale'}
           </Button>
         </DialogFooter>
       </form>
@@ -2454,7 +2487,7 @@ export function TrainingReviewConsole() {
         }));
         setPublicationResult(result);
         setPublishTarget(null);
-        toast('Programme publié. Les N1 actives ont été révoquées.', 'success');
+        toast('Programme publié. Les N1 actives de cette locale ont été révoquées.', 'success');
         await reloadAfterDecision();
       } catch (error) {
         setPublishError(publicationErrorMessage(error));

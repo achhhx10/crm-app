@@ -658,15 +658,21 @@ export function AgentWorkspacePage() {
   const interactionBusy = callBusy || submitting || pendingAction !== null;
 
   const skipLead = useCallback(async () => {
-    // Une fiche de portefeuille n'a pas d'item de file : « passer » n'aurait
-    // aucun sens (et enverrait /queue/0/skip).
-    if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    if (!lead || interactionBusy || callPhase !== 'idle') return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
     }
     if (!online) {
       toast('Hors ligne : action désactivée.', 'error');
+      return;
+    }
+    // Une fiche de portefeuille n'a pas d'item de file : on recharge simplement
+    // la suivante au lieu d'envoyer /queue/0/skip.
+    if (lead.item.id <= 0) {
+      setLead(null);
+      setLeadStatus('loading');
+      await loadNext();
       return;
     }
     setPendingAction('skip');

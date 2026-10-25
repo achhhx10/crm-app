@@ -97,16 +97,19 @@ function AgentTodayPage() {
    * sans un second aller-retour au clic.
    */
   const [training, setTraining] = useState<TrainingCatalog | null>(null);
+  /** V2 fait foi quand un programme existe ; le legacy reste le repli. */
+  const [v2Certified, setV2Certified] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     // Chaque appel est protégé : un écran qui ne doit rien cacher ne peut pas
     // non plus tout effacer parce qu'un compteur a échoué.
-    const [sum, todayItems, briefRows, catalog] = await Promise.all([
+    const [sum, todayItems, briefRows, catalog, v2] = await Promise.all([
       api.me.summary().catch(() => null),
       api.today().catch(() => null),
       api.me.briefs().catch(() => ({ briefs: [] as AgentBriefCard[], pending: 0 })),
       api.training.catalog().catch(() => null),
+      api.trainingV2.me().catch(() => null),
     ]);
 
     // La présence fait partie du résumé : si le résumé a échoué, on la
@@ -119,6 +122,7 @@ function AgentTodayPage() {
     setPendingBriefs(briefRows.pending);
     setPresence(((sum?.presence.status ?? presenceFallback?.status) as 'online' | 'pause' | 'off') || 'off');
     setTraining(catalog);
+    setV2Certified(v2?.certified ?? null);
     setError(sum || todayItems ? null : 'Chargement impossible');
   }, []);
 
@@ -167,6 +171,7 @@ function AgentTodayPage() {
       briefs={briefs}
       pendingBriefs={pendingBriefs}
       training={training}
+      v2Certified={v2Certified}
       presence={presence}
       error={error}
       deepLinkId={deepLinkId}
@@ -186,6 +191,7 @@ export interface AgentTodayViewProps {
   briefs: AgentBriefCard[];
   pendingBriefs: number | null;
   training: TrainingCatalog | null;
+  v2Certified: boolean | null;
   presence: 'online' | 'pause' | 'off';
   error: string | null;
   deepLinkId: string | null;
@@ -211,6 +217,7 @@ export function AgentTodayView({
   briefs,
   pendingBriefs,
   training,
+  v2Certified,
   presence,
   error,
   deepLinkId,
@@ -245,7 +252,7 @@ export function AgentTodayView({
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
       {/* 1. Le point de départ : formation puis prospection. */}
-      <SessionBlock summary={summary} data={data} training={training} />
+      <SessionBlock summary={summary} data={data} training={training} v2Certified={v2Certified} />
 
       {/* 2. Trois actions maximum, déjà triées par le serveur. */}
       <PriorityActions items={data?.items ?? []} loading={!data && !error} />
@@ -397,6 +404,8 @@ export interface SessionBlockProps {
   summary: PersonalKpiSummary | null;
   data: Awaited<ReturnType<typeof api.today>> | null;
   training: TrainingCatalog | null;
+  /** État V2 : prioritaire sur le `canCall` legacy quand il est connu. */
+  v2Certified: boolean | null;
 }
 
 /**
@@ -410,7 +419,7 @@ export interface SessionBlockProps {
  * visible. Aucun chiffre « décoratif » ne les précède : la ligne de contexte
  * est celle qui sert à décider, pas un tableau de bord.
  */
-export function SessionBlock({ summary, data, training }: SessionBlockProps) {
+export function SessionBlock({ summary, data, training, v2Certified }: SessionBlockProps) {
   const calls = summary?.kpis?.today?.calls ?? null;
   const rdv = summary?.kpis?.today?.rdv ?? null;
   const due = data?.followUps?.total ?? summary?.kpis?.today?.dueFollowUps ?? null;
@@ -418,7 +427,7 @@ export function SessionBlock({ summary, data, training }: SessionBlockProps) {
   const percent = trainingPercent(training);
   const modulesDone = training?.status.modules.completed ?? null;
   const modulesTotal = training?.status.modules.total ?? null;
-  const canCall = training?.status.canCall ?? null;
+  const canCall = v2Certified ?? training?.status.canCall ?? null;
 
   const callsLabel = calls === null ? '— appels' : `${calls} appel${calls > 1 ? 's' : ''} aujourd’hui`;
   const rdvLabel = rdv === null ? '— RDV' : `${rdv} RDV`;

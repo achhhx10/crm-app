@@ -4986,6 +4986,11 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
+    /** Impact AVANT confirmation : agents de la locale qui perdront leur N1. */
+    publicationImpact: (programId: number) =>
+      request<{ locale: string; agentsAffected: number }>(
+        `/admin/training/v2/publications/impact?programId=${programId}`,
+      ),
     /** `confirm: true` est OBLIGATOIRE — sans lui, le serveur refuse (400). */
     publish: (programId: number, reason: string) =>
       request<TrainingV2PublicationResult>('/admin/training/v2/publications', {

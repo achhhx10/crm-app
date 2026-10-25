@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpenCheck,
@@ -22,6 +22,7 @@ import {
   type ManagerCallView,
   type ManagerContactView,
   type ManagerOverview,
+  type TrainingV2ManagerAgent,
 } from '../lib/api';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -192,14 +193,24 @@ export function ManagerPage() {
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
 
+  /**
+   * P0 — approbations de formation V2. Sans ces deux gestes, la publication
+   * d'un programme V2 laisse le phoning fermé : `agent_approval` et
+   * `language_qualified` n'avaient aucun écran.
+   */
+  const [v2Agents, setV2Agents] = useState<TrainingV2ManagerAgent[]>([]);
+  const [v2Loading, setV2Loading] = useState(true);
+  const [v2Error, setV2Error] = useState<string | null>(null);
+  const [v2Busy, setV2Busy] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [overviewResult, contactResult, callResult] = await Promise.all([
         api.manager.overview(),
-        api.manager.contacts({ limit: 100 }),
-        api.manager.calls({ limit: 50 }),
+        api.manager.contacts({ limit: 200 }),
+        api.manager.calls({ limit: 100 }),
       ]);
       setOverview(overviewResult as ManagerOverviewView);
       setContacts(contactResult.contacts ?? []);
@@ -214,6 +225,23 @@ export function ManagerPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadTrainingV2 = useCallback(async () => {
+    setV2Loading(true);
+    setV2Error(null);
+    try {
+      const result = await api.managerTraining.agents();
+      setV2Agents(result.agents ?? []);
+    } catch (err) {
+      setV2Error(err instanceof Error ? err.message : 'Approbations formation indisponibles.');
+    } finally {
+      setV2Loading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTrainingV2();
+  }, [loadTrainingV2]);
 
   const scopedAgents = overview?.agents ?? [];
 
@@ -287,6 +315,42 @@ export function ManagerPage() {
       toast(message, 'error');
     } finally {
       setCertBusy(false);
+    }
+  };
+
+  const approveV2 = async (agent: TrainingV2ManagerAgent) => {
+    if (!agent.program || v2Busy) return;
+    setV2Busy(`approve-${agent.id}`);
+    try {
+      await api.managerTraining.approveAgent(agent.id, agent.program.id);
+      toast(`Formation V2 approuvée pour ${agent.name}.`, 'success');
+      await loadTrainingV2();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Approbation impossible', 'error');
+    } finally {
+      setV2Busy(null);
+    }
+  };
+
+  const qualifyV2 = async (
+    agent: TrainingV2ManagerAgent,
+    status: 'qualified' | 'revoked',
+  ) => {
+    if (v2Busy) return;
+    setV2Busy(`language-${agent.id}`);
+    try {
+      await api.managerTraining.qualifyLanguage(agent.id, agent.locale, status);
+      toast(
+        status === 'qualified'
+          ? `Langue ${agent.locale} qualifiée pour ${agent.name}.`
+          : `Qualification ${agent.locale} révoquée pour ${agent.name}.`,
+        'success',
+      );
+      await loadTrainingV2();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Qualification impossible', 'error');
+    } finally {
+      setV2Busy(null);
     }
   };
 
@@ -397,6 +461,7 @@ export function ManagerPage() {
       />
 
       <TabPanel idPrefix="manager" tab="equipe" active={tab === 'equipe'}>
+        <div className="space-y-4">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -419,6 +484,114 @@ export function ManagerPage() {
             )}
           </CardContent>
         </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-primary" /> Approbations formation V2
+            </CardTitle>
+            <CardDescription>
+              Deux barrières doivent être levées pour que le phoning V2 s’ouvre : l’approbation du
+              parcours et la qualification de la langue. Chaque décision est tracée.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            {v2Loading ? (
+              <p className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> Chargement des approbations…
+              </p>
+            ) : v2Error ? (
+              <p role="alert" className="p-6 text-sm text-destructive">{v2Error}</p>
+            ) : v2Agents.length === 0 ? (
+              <p className="p-6 text-sm text-muted-foreground">
+                Aucun agent dans votre périmètre.
+              </p>
+            ) : (
+              <Table
+                caption="Approbations de formation V2 par agent : parcours, langue et décisions."
+                density="compact"
+                className="min-w-[760px]"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Agent</TableHead>
+                    <TableHead>Programme</TableHead>
+                    <TableHead>Approbation</TableHead>
+                    <TableHead>Langue</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {v2Agents.map((agent) => {
+                    const language = agent.languages.find((entry) => entry.locale === agent.locale);
+                    const qualified = language?.status === 'qualified';
+                    return (
+                      <TableRow key={agent.id}>
+                        <TableCell>
+                          <span className="block font-medium">{agent.name}</span>
+                          <span className="block text-[11px] text-muted-foreground">{agent.email}</span>
+                        </TableCell>
+                        <TableCell>
+                          {agent.program ? (
+                            <span>
+                              {agent.program.locale} · {agent.program.version}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Aucun programme publié</span>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={agent.approved ? 'success' : 'warning'}>
+                            {agent.approved ? 'Approuvé' : 'En attente'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={qualified ? 'success' : 'outline'}>
+                            {agent.locale} · {qualified ? 'qualifiée' : 'à qualifier'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            {agent.program && !agent.approved && (
+                              <Button
+                                size="sm"
+                                loading={v2Busy === `approve-${agent.id}`}
+                                onClick={() => void approveV2(agent)}
+                              >
+                                Approuver
+                              </Button>
+                            )}
+                            {agent.program && !qualified && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                loading={v2Busy === `language-${agent.id}`}
+                                onClick={() => void qualifyV2(agent, 'qualified')}
+                              >
+                                Qualifier {agent.locale}
+                              </Button>
+                            )}
+                            {agent.program && qualified && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                loading={v2Busy === `language-${agent.id}`}
+                                onClick={() => void qualifyV2(agent, 'revoked')}
+                              >
+                                Révoquer {agent.locale}
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
+        </div>
       </TabPanel>
 
       <TabPanel idPrefix="manager" tab="prospects" active={tab === 'prospects'}>
@@ -457,6 +630,12 @@ export function ManagerPage() {
                 agents={scopedAgents}
                 onReassign={(contact, raw) => void reassign(contact, raw)}
               />
+            )}
+            {contacts.length >= 200 && (
+              <p className="text-xs text-muted-foreground">
+                Fenêtre limitée aux 200 prospects les plus récents. Affinez par agent ou par recherche
+                pour retrouver une fiche plus ancienne.
+              </p>
             )}
           </CardContent>
         </Card>
@@ -524,6 +703,11 @@ export function ManagerPage() {
                   ))}
                 </TableBody>
               </Table>
+            )}
+            {calls.length >= 100 && (
+              <p className="text-xs text-muted-foreground">
+                Fenêtre limitée aux 100 appels les plus récents. Filtrez par agent pour affiner.
+              </p>
             )}
           </CardContent>
         </Card>
@@ -724,13 +908,9 @@ export function ManagerAgentTable({
           return (
             <TableRow key={agent.id} className="hover:bg-muted/40">
               <TableCell className="px-4 py-3">
-                <Link
-                  to={`/admin/agents/${agent.id}`}
-                  className="font-medium text-primary hover:underline"
-                  title="Vue agent en lecture seule"
-                >
+                <span className="font-medium" title="Vue agent réservée à l’administration">
                   {agent.name}
-                </Link>
+                </span>
                 <p className="text-xs text-muted-foreground">{agent.email}</p>
               </TableCell>
               <TableCell className="px-4 py-3">{agent.country}</TableCell>
@@ -819,12 +999,9 @@ export function ManagerContactTable({
         {contacts.map((contact) => (
           <TableRow key={contact.id}>
             <TableCell className="px-3 py-2">
-              <Link
-                to={`/contacts/${contact.id}`}
-                className="font-medium text-primary hover:underline"
-              >
+              <span className="font-medium" title="Fiche prospect non ouverte aux managers">
                 {contact.businessName}
-              </Link>
+              </span>
               <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
             </TableCell>
             <TableCell className="px-3 py-2">{contact.city ?? '—'} · {contact.country}</TableCell>
