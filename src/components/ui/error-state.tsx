@@ -69,11 +69,11 @@ export function ErrorState({
       <div
         role="alert"
         className={cn(
-          'flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-border bg-card px-6 py-12 text-center',
+          'flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-lg border border-border bg-card px-6 py-12 text-center',
           className
         )}
       >
-        <span className="flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+        <span className="flex h-10 w-10 items-center justify-center rounded-md bg-destructive/10 text-destructive">
           <Icon aria-hidden="true" className="h-6 w-6" />
         </span>
         <div className="space-y-1">

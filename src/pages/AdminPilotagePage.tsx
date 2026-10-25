@@ -589,6 +589,9 @@ export function SyntheseView({
         />
       )}
 
+      {/* 0 — DÉCISION DU JOUR : un signal, une action, puis le détail. */}
+      <DecisionHero funnel={funnel} diagnostics={diagnostics} />
+
       {/* 1 — ENTONNOIR 5 ÉTAPES + DIAGNOSTICS (fuite, cycle, devis en attente) */}
       <FunnelBlock funnel={funnel} diagnostics={diagnostics} />
 
@@ -623,6 +626,56 @@ export function SyntheseView({
 /** La SEULE définition de « conversion » du CRM, écrite une fois. */
 export const FUNNEL_CONVERSION_FORMULA = 'Signés ÷ Prospects';
 
+/**
+ * Bandeau de décision : le premier signal à traiter, pas un énième KPI.
+ * Les données viennent du même instantané que l'entonnoir.
+ */
+function DecisionHero({
+  funnel,
+  diagnostics,
+}: {
+  funnel: FunnelView;
+  diagnostics?: DiagnosticsView;
+}) {
+  const friction = funnel.friction;
+  const stalled = diagnostics?.openQuotes;
+  const signed = funnel.steps[funnel.steps.length - 1]?.value ?? 0;
+
+  const title = friction
+    ? `La fuite est à l'étape « ${friction.label} ».`
+    : stalled?.count
+      ? `${stalled.count} devis sans réponse.`
+      : 'Le pipeline est lisible sur la période.';
+
+  const body = friction
+    ? `${formatRate(friction.conversion)} arrivent à ${friction.label.toLowerCase()}. C'est le premier levier à traiter.`
+    : stalled?.count
+      ? `${stalled.oldestAgeDays ?? '—'} jours pour le plus ancien${stalled.oldestAmount !== null ? `, ${formatCurrency(stalled.oldestAmount)}` : ''}.`
+      : `${signed} signés sur la période. Continuez à instrumenter le haut de l'entonnoir.`;
+
+  return (
+    <Card className="border-l-2 border-l-primary bg-card">
+      <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
+        <div className="space-y-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            Décision du jour
+          </span>
+          <h2 className="font-display text-xl font-semibold tracking-[-0.03em] md:text-2xl">{title}</h2>
+          <p className="max-w-[70ch] text-sm text-muted-foreground">{body}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild>
+            <Link to="/affaires">Voir les affaires</Link>
+          </Button>
+          <Button variant="secondary" asChild>
+            <a href="#pilotage-funnel">Analyser</a>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function FunnelBlock({
   funnel,
   diagnostics,
@@ -635,7 +688,7 @@ function FunnelBlock({
   const stalled = diagnostics?.openQuotes?.count ? diagnostics.openQuotes : null;
 
   return (
-    <Card data-testid="pilotage-funnel">
+    <Card id="pilotage-funnel" data-testid="pilotage-funnel">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Radar className="h-4 w-4 text-primary" aria-hidden="true" />

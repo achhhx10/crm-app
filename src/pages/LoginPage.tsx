@@ -12,7 +12,7 @@ import { useAuth } from '../lib/auth';
 import { homePathForRole } from '../lib/permissions';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Loader2 } from 'lucide-react';
+import { ShieldCheck, Sparkles, Users } from 'lucide-react';
 
 /** Destination mémorisée par PrivateRoute / AdminRoute avant la redirection. */
 interface LocationState {
@@ -126,98 +126,102 @@ export function LoginPage() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-muted/30 px-4">
-      {/* Subtle background accents */}
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4 py-10">
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-0"
+        className="pointer-events-none absolute inset-0 opacity-70"
         style={{
-          background:
-            'radial-gradient(ellipse 60% 50% at 20% 0%, hsl(var(--accent) / 0.08), transparent 60%),' +
-            'radial-gradient(ellipse 50% 40% at 85% 100%, hsl(var(--primary) / 0.06), transparent 60%)',
-        }}
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 opacity-[0.35] dark:opacity-[0.15]"
-        style={{
-          backgroundImage: 'radial-gradient(hsl(var(--muted-foreground) / 0.15) 1px, transparent 1px)',
-          backgroundSize: '24px 24px',
-          maskImage: 'radial-gradient(ellipse 70% 60% at 50% 40%, black, transparent 75%)',
+          backgroundImage:
+            'linear-gradient(hsl(var(--border) / 0.55) 1px, transparent 1px),' +
+            'linear-gradient(90deg, hsl(var(--border) / 0.55) 1px, transparent 1px)',
+          backgroundSize: '48px 48px',
+          maskImage: 'radial-gradient(ellipse 70% 62% at 50% 38%, black, transparent 76%)',
         }}
       />
 
       <motion.div
-        className="relative w-full max-w-md"
-        initial={reduce ? false : { opacity: 0, y: 12 }}
+        className="relative w-full max-w-[400px]"
+        initial={reduce ? false : { opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        transition={reduce ? { duration: 0 } : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       >
-        <div className="rounded-lg border border-border bg-card text-card-foreground shadow-card dark:shadow-card-dark">
-          <div className="space-y-1.5 p-6 pb-2 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-primary">
-              <span className="text-lg font-bold text-primary-foreground">CRM</span>
+        <div className="mb-5 flex flex-col items-center gap-2 text-center">
+          <div className="flex h-10 w-10 items-center justify-center rounded-md bg-primary font-display text-lg font-bold text-primary-foreground">
+            P
+          </div>
+          <div>
+            <p className="font-display text-lg font-semibold tracking-[-0.03em]">Prospection</p>
+            <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">CRM commercial</p>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-border bg-card p-6">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Connexion</span>
+          <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">Reprendre la prospection.</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Connectez-vous à votre espace de travail.</p>
+
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            <div>
+              <label htmlFor="email" className="text-sm font-medium">Email</label>
+              <Input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }}
+                placeholder="vous@entreprise.ch"
+                required
+                autoComplete="email"
+                aria-invalid={error ? true : undefined}
+                className="mt-1"
+              />
             </div>
-            <h1 className="text-2xl font-semibold tracking-tight">Connexion</h1>
-            <p className="text-sm text-muted-foreground">
-              Accédez à votre espace de prospection
-            </p>
-          </div>
-          <div className="p-6 pt-2">
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label htmlFor="email" className="text-sm font-medium">Email</label>
-                <Input
-                  id="email"
-                  type="email"
-                  value={email}
-                  onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }}
-                  placeholder="votre@email.com"
-                  required
-                  autoComplete="email"
-                  aria-invalid={error ? true : undefined}
-                  className="mt-1"
-                />
-              </div>
-              <div>
-                <label htmlFor="password" className="text-sm font-medium">Mot de passe</label>
-                <Input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => { setPassword(e.target.value); if (error) setError(''); }}
-                  placeholder="••••••••"
-                  required
-                  autoComplete="current-password"
-                  aria-invalid={error ? true : undefined}
-                  className="mt-1"
-                />
-              </div>
+            <div>
+              <label htmlFor="password" className="text-sm font-medium">Mot de passe</label>
+              <Input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => { setPassword(e.target.value); if (error) setError(''); }}
+                placeholder="••••••••"
+                required
+                autoComplete="current-password"
+                aria-invalid={error ? true : undefined}
+                className="mt-1"
+              />
+            </div>
 
-              {error && (
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  role="alert"
-                  aria-live="polite"
-                  className="text-sm text-destructive"
-                >
-                  {error}
-                </motion.p>
-              )}
+            {error && (
+              <motion.p
+                initial={reduce ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                role="alert"
+                aria-live="polite"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {error}
+              </motion.p>
+            )}
 
-              <Button type="submit" className="w-full" disabled={loading}>
-                {loading ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Connexion...
-                  </>
-                ) : (
-                  'Se connecter'
-                )}
-              </Button>
-            </form>
-          </div>
+            <Button type="submit" className="w-full" loading={loading}>
+              Se connecter
+            </Button>
+          </form>
+
+          <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+            Accès sur invitation. Contactez votre administrateur.
+          </p>
+        </div>
+
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+            <Users className="h-3 w-3 text-primary" aria-hidden="true" /> Pensé pour les équipes commerciales
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+            <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" /> Formation intégrée
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
+            <ShieldCheck className="h-3 w-3 text-success" aria-hidden="true" /> Accès sécurisé
+          </span>
         </div>
       </motion.div>
     </div>

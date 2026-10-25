@@ -160,7 +160,7 @@ function NavSection({ title, id, collapsed, children }: NavSectionProps) {
         aria-expanded={open}
         aria-controls={itemsId}
         className={cn(
-          'mb-1.5 flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70 transition-colors hover:text-foreground',
+          'mb-1 flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/80 transition-colors hover:text-foreground',
           FOCUS_RING,
           collapsed && 'lg:hidden',
         )}
@@ -323,12 +323,12 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         cn(
-          'group relative flex min-h-11 items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors duration-200',
+          'group relative flex min-h-10 items-center gap-3 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors duration-150',
           FOCUS_RING,
           collapsed && 'lg:justify-center lg:px-0',
           isActive
-            ? 'text-primary'
-            : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+            ? 'bg-accent text-foreground'
+            : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
         )
       }
     >
@@ -336,10 +336,10 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
         <>
           <span
             className={cn(
-              'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-200',
+              'flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors duration-150',
               isActive
-                ? 'bg-primary/15 text-primary glow-primary'
-                : 'bg-muted/60 text-muted-foreground group-hover:bg-muted group-hover:text-foreground',
+                ? 'bg-primary/10 text-primary'
+                : 'bg-muted/50 text-muted-foreground group-hover:bg-muted group-hover:text-foreground',
             )}
           >
             <Icon className="h-4 w-4" />
@@ -398,7 +398,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       {/* Backdrop overlay for mobile */}
       {isOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 animate-fade-in lg:hidden"
+          className="fixed inset-0 z-30 animate-fade-in bg-black/60 lg:hidden"
           onClick={onClose}
         />
       )}
@@ -407,24 +407,24 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
         id={SIDEBAR_ID}
         aria-label="Navigation principale"
         className={cn(
-          'fixed left-0 top-0 z-40 flex h-screen w-64 transition-[transform,width] duration-200 ease-in-out lg:translate-x-0 dark:glass dark:glass-edge',
-          collapsed ? 'lg:w-[4.5rem]' : 'lg:w-64',
+          'fixed left-0 top-0 z-40 flex h-screen w-[13.75rem] border-r border-border bg-card transition-[transform,width] duration-150 ease-in-out lg:translate-x-0',
+          collapsed ? 'lg:w-[4.5rem]' : 'lg:w-[13.75rem]',
           isOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className={cn('flex h-16 items-center gap-2.5 px-4', collapsed && 'lg:justify-center lg:px-0')}>
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary glow-primary">
-              <span className="text-[11px] font-bold text-primary-foreground">CRM</span>
+          <div className={cn('flex h-14 items-center gap-2.5 border-b border-border px-4', collapsed && 'lg:justify-center lg:px-0')}>
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary">
+              <span className="text-[11px] font-bold text-primary-foreground">P</span>
             </div>
-            <span className={cn('text-lg font-semibold tracking-tight', collapsed && 'lg:hidden')}>
+            <span className={cn('font-display text-[17px] font-semibold tracking-[-0.03em]', collapsed && 'lg:hidden')}>
               Prospection
             </span>
           </div>
 
           {/* Account block, above the navigation like a user-centric shell.
               Clicking it opens the self-service profile page (/settings). */}
-          <div className={cn('flex items-center gap-2 border-b px-3 pb-3', collapsed && 'lg:justify-center lg:px-0')}>
+          <div className={cn('flex items-center gap-2 border-b border-border px-3 pb-3 pt-3', collapsed && 'lg:justify-center lg:px-0')}>
             <Link
               to="/settings"
               onClick={handleNavClick}
@@ -451,7 +451,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
             </Link>
           </div>
 
-          <nav className="flex-1 space-y-4 overflow-y-auto p-3">
+          <nav className="flex-1 space-y-3 overflow-y-auto p-2.5">
             {navSections.map(({ section, entries }, index) => (
               <NavSection
                 key={section}
@@ -464,7 +464,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
             ))}
           </nav>
 
-          <div className="border-t p-3">
+          <div className="border-t border-border p-2.5">
             <div className={cn('flex items-center gap-2', collapsed && 'lg:flex-col')}>
               <button
                 onClick={handleLogout}

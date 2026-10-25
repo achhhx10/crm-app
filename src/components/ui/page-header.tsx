@@ -57,7 +57,7 @@ export function PageHeader({
 }: PageHeaderProps) {
   const trail = breadcrumb ?? (breadcrumbs && breadcrumbs.length > 0 ? (
     <nav aria-label="Fil d’Ariane">
-      <ol className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+      <ol className="flex flex-wrap items-center gap-1 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
         {breadcrumbs.map((crumb, index) => {
           const isLast = index === breadcrumbs.length - 1;
           return (
@@ -84,12 +84,12 @@ export function PageHeader({
     >
       <div className="min-w-0 space-y-1">
         {trail}
-        <h1 id={id} className="flex items-center gap-2 text-2xl font-bold tracking-tight">
-          {Icon && <Icon aria-hidden="true" className="h-6 w-6 text-primary" />}
+        <h1 id={id} className="flex items-center gap-2 text-balance font-display text-[28px] font-semibold leading-tight tracking-[-0.03em] md:text-[30px]">
+          {Icon && <Icon aria-hidden="true" className="h-5 w-5 text-primary" />}
           {title}
         </h1>
         {subtitle && (
-          <p className={cn('text-sm text-muted-foreground', subtitleClassName)}>{subtitle}</p>
+          <p className={cn('max-w-[72ch] text-sm leading-relaxed text-muted-foreground', subtitleClassName)}>{subtitle}</p>
         )}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}

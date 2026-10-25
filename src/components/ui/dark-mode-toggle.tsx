@@ -10,11 +10,9 @@ export function DarkModeToggle() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (dark) {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    root.classList.toggle('dark', dark);
+    root.classList.toggle('light', !dark);
+    root.style.colorScheme = dark ? 'dark' : 'light';
     localStorage.setItem('crm_theme', dark ? 'dark' : 'light');
   }, [dark]);
 

@@ -426,7 +426,7 @@ export function SessionBlock({ summary, data, training }: SessionBlockProps) {
 
   return (
     <section aria-labelledby="today-session-title" data-testid="today-session">
-      <Card className="overflow-hidden border-primary/30 bg-gradient-to-br from-primary/10 via-card to-card">
+      <Card className="overflow-hidden border-border border-l-2 border-l-primary bg-card">
         <CardContent className="space-y-4 p-5 sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">

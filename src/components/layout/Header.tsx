@@ -84,10 +84,8 @@ export function Header({
   return (
     <header
       className={cn(
-        'sticky top-0 z-30 flex h-16 items-center border-b px-6 transition-[box-shadow,background-color] duration-300',
-        scrolled
-          ? 'border-b bg-background/90 shadow-card backdrop-blur supports-[backdrop-filter]:bg-background/70 dark:shadow-card-dark'
-          : 'border-transparent bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60'
+        'sticky top-0 z-30 flex h-14 items-center border-b px-4 transition-colors duration-150 md:px-6',
+        scrolled ? 'border-border bg-background' : 'border-transparent bg-background',
       )}
     >
       <button
@@ -95,7 +93,7 @@ export function Header({
         aria-label={sidebarOpen ? 'Fermer le menu de navigation' : 'Ouvrir le menu de navigation'}
         aria-expanded={sidebarOpen}
         aria-controls={SIDEBAR_ID}
-        className="mr-3 min-h-[44px] min-w-[44px] rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
+        className="mr-2 min-h-[44px] min-w-[44px] rounded-md p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground lg:hidden"
       >
         <Menu className="h-5 w-5" />
       </button>
@@ -103,11 +101,11 @@ export function Header({
         onClick={onToggleCollapse}
         aria-label={collapsed ? 'Déplier la barre latérale' : 'Replier la barre latérale'}
         aria-expanded={!collapsed}
-        className="mr-3 hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:flex"
+        className="mr-2 hidden min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground lg:flex"
       >
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
-      {title && <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>}
+      {title && <h1 className="min-w-0 truncate font-display text-base font-semibold tracking-[-0.02em]">{title}</h1>}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <SearchTrigger onClick={onSearch} />
         <NotificationBell />

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useId, useRef } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { cn } from '../../lib/utils';
 
 /**
@@ -39,6 +39,7 @@ export function Dialog({
   // Element focused before the dialog opened; focus returns to it on close.
   const openerRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
+  const reduce = useReducedMotion();
 
   useEffect(() => {
     if (!open) return;
@@ -101,17 +102,17 @@ export function Dialog({
       {open && (
         <motion.div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
-          initial={{ opacity: 0 }}
+          initial={reduce ? false : { opacity: 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.15 }}
+          exit={reduce ? undefined : { opacity: 0 }}
+          transition={reduce ? { duration: 0 } : { duration: 0.14 }}
           onClick={onClose}
         >
           <motion.div
-            className="absolute inset-0 bg-foreground/30 backdrop-blur-sm"
-            initial={{ opacity: 0 }}
+            className="absolute inset-0 bg-black/60"
+            initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+            exit={reduce ? undefined : { opacity: 0 }}
           />
           <motion.div
             ref={panelRef}
@@ -121,11 +122,11 @@ export function Dialog({
             {...(ariaLabel ? { 'aria-label': ariaLabel } : { 'aria-labelledby': titleId })}
             aria-describedby={ariaDescribedBy}
             onClick={(e) => e.stopPropagation()}
-            className={cn('relative w-full max-w-lg rounded-lg border border-border bg-card text-card-foreground shadow-xl focus:outline-none', className)}
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            className={cn('relative w-full max-w-lg rounded-lg border border-border bg-card text-card-foreground shadow-none focus:outline-none', className)}
+            initial={reduce ? false : { opacity: 0, scale: 0.98, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 10 }}
-            transition={{ type: 'spring', stiffness: 320, damping: 30 }}
+            exit={reduce ? undefined : { opacity: 0, scale: 0.98, y: 6 }}
+            transition={reduce ? { duration: 0 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           >
             <div className="max-h-[80vh] overflow-y-auto p-6">
               <DialogTitleContext.Provider value={{ titleId }}>{children}</DialogTitleContext.Provider>
@@ -157,7 +158,7 @@ export function DialogTitle({
   const titleId = id ?? context?.titleId ?? fallbackId;
 
   return (
-    <h2 id={titleId} className={cn('text-lg font-semibold leading-none tracking-tight', className)}>
+    <h2 id={titleId} className={cn('font-display text-lg font-semibold leading-tight tracking-[-0.02em]', className)}>
       {children}
     </h2>
   );

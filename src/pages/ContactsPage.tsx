@@ -2060,8 +2060,8 @@ export function ContactsPage() {
       </div>
 
       {/* Filters: primary row + collapsible advanced grid */}
-      <Card>
-        <CardContent className="p-3 space-y-3">
+      <Card className="border-0 bg-transparent shadow-none">
+        <CardContent className="p-0 space-y-3">
           <div className="flex flex-wrap gap-2 items-center">
             <div className="flex-1 min-w-[200px]">
               <div className="relative">

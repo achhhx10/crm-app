@@ -9,14 +9,10 @@ export function Card({ className = '', interactive = false, children, ...props }
   return (
     <div
       className={cn(
-        // Frosted panel in the dark theme; the heavy black drop shadows are
-        // replaced by a diffuse halo in the dominant colour.
-        // `relative` anchors the glass edge pseudo-element. As a Tailwind class
-        // it shares (0,1,0) specificity with lg:sticky, so a sticky Card still
-        // sticks; see the note in index.css.
-        'relative rounded-lg border bg-card text-card-foreground transition-[box-shadow,transform] duration-200',
-        'dark:glass dark:glass-edge dark:glow-primary',
-        interactive && 'dark:glow-lift',
+        // Graphite : surface plate, bordure 1 px, aucune ombre en sombre.
+        'relative rounded-lg border border-border bg-card text-card-foreground transition-[border-color,background-color] duration-150',
+        'shadow-none dark:shadow-none',
+        interactive && 'hover:border-primary/40',
         className
       )}
       {...props}
@@ -27,11 +23,11 @@ export function Card({ className = '', interactive = false, children, ...props }
 }
 
 export function CardHeader({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col space-y-1.5 p-6', className)} {...props}>{children}</div>;
+  return <div className={cn('flex flex-col space-y-1.5 border-b border-border px-5 py-4', className)} {...props}>{children}</div>;
 }
 
 export function CardTitle({ className = '', children, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
-  return <h3 className={cn('text-lg font-semibold leading-none tracking-tight', className)} {...props}>{children}</h3>;
+  return <h3 className={cn('font-display text-base font-semibold leading-tight tracking-[-0.02em]', className)} {...props}>{children}</h3>;
 }
 
 export function CardDescription({ className = '', children, ...props }: React.HTMLAttributes<HTMLParagraphElement>) {
@@ -39,5 +35,5 @@ export function CardDescription({ className = '', children, ...props }: React.HT
 }
 
 export function CardContent({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('p-6 pt-0', className)} {...props}>{children}</div>;
+  return <div className={cn('p-5', className)} {...props}>{children}</div>;
 }

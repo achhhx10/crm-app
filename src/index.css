@@ -2,120 +2,134 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ============================================================
+   B — Graphite
+   Dark-first, flat, dense. Le clair est le pendant accessible.
+   Les variables sont en HSL sans wrapper : Tailwind ajoute
+   `hsl(var(--token))`.
+   ============================================================ */
+
 @layer base {
-  /* Light theme. Kept as the base block because Tailwind's darkMode:'class'
-     keys its `dark:` variants off the `.dark` class on <html>. */
+  /* ----------------------------------------------------------
+     Clair — Graphite Light
+     ---------------------------------------------------------- */
   :root {
-    /* Contrast audit (WCAG 1.4.3, normal text = 4.5:1), 2026-10-24.
-       Measured as foreground-on-background on the HSL values below. These five
-       semantic pairs reused the vivid dark-theme colours and failed on white:
-         primary     3.05:1   warning     2.63:1   info   2.78:1
-         success     3.52:1   destructive 4.41:1
-       Each background is darkened just enough to clear AA while staying in the
-       same hue family (info shifts to 200deg so it stays distinguishable from
-       primary once both are dark). Before -> after:
-         primary     193 100% 40% -> 28%              3.05 -> 5.67
-         warning      38  92% 45% -> 29%              2.63 -> 5.70
-         info        193 100% 42% -> 200 100% 30%     2.78 -> 6.25
-         success     160  85% 33% -> 25%              3.52 -> 5.64
-         destructive   3  85% 50% -> 42%              4.41 -> 5.91
-       Also checked as *text* on --background (210 40% 98%) and on the 10%
-       tint (e.g. `text-primary` over `bg-primary/10`): all >= 4.9:1.
-       The .dark block below is intentionally untouched: its pairs were already
-       >= 5.48:1. Do not "harmonise" these values back up without re-measuring. */
-    --background: 210 40% 98%;
-    --foreground: 222 47% 11%;
+    --background: 210 20% 97%;
+    --foreground: 210 22% 7%;
+
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
-    --primary: 193 100% 28%;
+    --card-foreground: 210 22% 7%;
+
+    --primary: 221 83% 53%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 210 40% 96%;
-    --secondary-foreground: 222 47% 11%;
-    --muted: 210 40% 96%;
-    --muted-foreground: 220 9% 42%;
-    /* Hover surfaces (outline/ghost buttons). They are paired with
-       --accent-foreground, so the old vivid cyan + white (2.43:1) was the same
-       AA failure; a light tint + dark teal brings the pair to 5.77:1. */
-    --accent: 193 60% 94%;
-    --accent-foreground: 200 70% 32%;
-    --destructive: 3 85% 42%;
+
+    --secondary: 210 26% 95%;
+    --secondary-foreground: 210 22% 7%;
+
+    --muted: 210 26% 95%;
+    --muted-foreground: 215 12% 40%;
+
+    --accent: 216 40% 95%;
+    --accent-foreground: 221 83% 40%;
+
+    --destructive: 0 74% 42%;
     --destructive-foreground: 0 0% 100%;
-    --success: 160 85% 25%;
+
+    --success: 162 78% 27%;
     --success-foreground: 0 0% 100%;
-    --info: 200 100% 30%;
+
+    --info: 224 76% 48%;
     --info-foreground: 0 0% 100%;
-    --warning: 38 92% 29%;
+
+    --warning: 32 90% 37%;
     --warning-foreground: 0 0% 100%;
-    --border: 214 32% 88%;
-    --input: 214 32% 88%;
-    /* Focus indicator is non-text UI (WCAG 1.4.11 => 3:1). The old 45% cyan
-       measured 2.43:1 on the light background; it now matches primary. */
-    --ring: 193 100% 28%;
+
+    --border: 210 20% 89%;
+    --input: 210 20% 89%;
+    --ring: 221 83% 53%;
+
     --radius: 0.5rem;
-    --stage-1: 210 40% 94%;
-    --stage-1-fg: 220 9% 38%;
-    --stage-2: 193 60% 94%;
-    --stage-2-fg: 200 70% 32%;
-    --stage-3: 45 85% 92%;
-    --stage-3-fg: 30 75% 28%;
-    --stage-4: 270 55% 94%;
-    --stage-4-fg: 265 55% 38%;
-    --stage-5: 25 85% 93%;
-    --stage-5-fg: 20 70% 34%;
-    --stage-6: 160 60% 92%;
-    --stage-6-fg: 160 70% 24%;
-    --stage-7: 3 80% 94%;
-    --stage-7-fg: 3 70% 40%;
+
+    --glass-bg: 0 0% 100%;
+    --glass-alpha: 1;
+    --glass-border: 210 20% 89%;
+    --glass-border-alpha: 1;
+
+    --stage-1: 210 26% 95%;
+    --stage-1-fg: 215 15% 35%;
+    --stage-2: 216 40% 94%;
+    --stage-2-fg: 221 83% 40%;
+    --stage-3: 38 80% 92%;
+    --stage-3-fg: 32 90% 32%;
+    --stage-4: 270 40% 94%;
+    --stage-4-fg: 270 55% 40%;
+    --stage-5: 20 80% 93%;
+    --stage-5-fg: 20 75% 35%;
+    --stage-6: 160 50% 92%;
+    --stage-6-fg: 162 78% 25%;
+    --stage-7: 0 70% 94%;
+    --stage-7-fg: 0 74% 40%;
   }
 
-  /* Dark Cyber-Glass. Default appearance of the application. */
+  /* ----------------------------------------------------------
+     Sombre — Graphite (défaut)
+     ---------------------------------------------------------- */
   .dark {
-    /* Carbon black and abyssal navy, from the brief. */
-    --background: 240 14% 4%;
-    --foreground: 220 30% 94%;
-    --card: 228 24% 8%;
-    --card-foreground: 220 30% 94%;
-    /* Cyan becomes the primary: it is the information/movement accent. */
-    --primary: 193 100% 50%;
-    --primary-foreground: 240 30% 6%;
-    --secondary: 228 22% 12%;
-    --secondary-foreground: 220 30% 94%;
-    --muted: 228 22% 11%;
-    --muted-foreground: 222 14% 66%;
-    --accent: 193 100% 50%;
-    --accent-foreground: 240 30% 6%;
-    --destructive: 3 100% 59%;
-    --destructive-foreground: 240 30% 6%;
-    --success: 159 92% 48%;
-    --success-foreground: 240 30% 6%;
-    --info: 193 100% 50%;
-    --info-foreground: 240 30% 6%;
-    --warning: 38 100% 58%;
-    --warning-foreground: 240 30% 6%;
-    /* Glass edge. Slightly above the 8% of the brief: a 1px border still has to
-       read as an edge, and 8% over near-black is almost invisible. */
-    --border: 220 20% 22%;
-    --input: 220 20% 20%;
-    --ring: 193 100% 50%;
+    --background: 220 9% 5%;
+    --foreground: 210 20% 96%;
+
+    --card: 210 8% 8%;
+    --card-foreground: 210 20% 96%;
+
+    --primary: 216 100% 77%;
+    --primary-foreground: 215 63% 7%;
+
+    --secondary: 210 10% 11%;
+    --secondary-foreground: 210 20% 96%;
+
+    --muted: 210 9% 9%;
+    --muted-foreground: 215 11% 65%;
+
+    --accent: 216 30% 14%;
+    --accent-foreground: 216 100% 77%;
+
+    --destructive: 0 91% 71%;
+    --destructive-foreground: 0 77% 8%;
+
+    --success: 142 69% 58%;
+    --success-foreground: 142 77% 7%;
+
+    --info: 213 94% 68%;
+    --info-foreground: 213 94% 8%;
+
+    --warning: 38 92% 56%;
+    --warning-foreground: 38 92% 8%;
+
+    --border: 213 9% 15%;
+    --input: 213 9% 15%;
+    --ring: 216 100% 77%;
+
     --radius: 0.5rem;
-    --glass-bg: 228 33% 11%;
-    --glass-alpha: 0.4;
-    --glass-border: 0 0% 100%;
-    --glass-border-alpha: 0.1;
-    --stage-1: 228 20% 14%;
-    --stage-1-fg: 220 14% 72%;
-    --stage-2: 196 40% 15%;
-    --stage-2-fg: 193 80% 74%;
-    --stage-3: 40 40% 14%;
-    --stage-3-fg: 40 85% 70%;
-    --stage-4: 270 30% 17%;
-    --stage-4-fg: 268 75% 80%;
-    --stage-5: 22 40% 15%;
-    --stage-5-fg: 25 85% 72%;
-    --stage-6: 160 35% 13%;
-    --stage-6-fg: 159 85% 68%;
-    --stage-7: 3 40% 15%;
-    --stage-7-fg: 3 90% 74%;
+
+    --glass-bg: 210 8% 8%;
+    --glass-alpha: 1;
+    --glass-border: 213 9% 15%;
+    --glass-border-alpha: 1;
+
+    --stage-1: 210 10% 14%;
+    --stage-1-fg: 215 15% 72%;
+    --stage-2: 216 30% 15%;
+    --stage-2-fg: 216 100% 77%;
+    --stage-3: 38 30% 14%;
+    --stage-3-fg: 38 92% 65%;
+    --stage-4: 270 25% 16%;
+    --stage-4-fg: 270 70% 80%;
+    --stage-5: 20 35% 15%;
+    --stage-5-fg: 20 90% 72%;
+    --stage-6: 160 30% 13%;
+    --stage-6-fg: 142 69% 65%;
+    --stage-7: 0 30% 15%;
+    --stage-7-fg: 0 91% 72%;
   }
 }
 
@@ -124,20 +138,38 @@
     @apply border-border;
   }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   body {
     @apply bg-background text-foreground;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+      'Helvetica Neue', Arial, sans-serif;
     font-feature-settings: 'cv11', 'ss01';
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
-  /* iOS Safari zooms the whole page when a focused control renders below 16px.
-     The viewport is unlocked on purpose (see index.html), so raise editable
-     controls to 16px on small screens. `!important` is required: the per-field
-     `text-xs`/`text-sm` utilities live in a later cascade layer and would
-     otherwise win. Checkboxes/radios are excluded so their glyph size is not
-     affected. */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: 'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont,
+      'Segoe UI', Roboto, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background: hsl(var(--primary) / 0.28);
+    color: hsl(var(--foreground));
+  }
+
+  /* iOS Safari zooms when a control is below 16px. */
   @media (max-width: 767px) {
     input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
     select,
@@ -146,25 +178,14 @@
     }
   }
 
-  /* Ambient colour behind the glass. Fixed and non-interactive so it costs one
-     composited layer rather than a filter on every scrolling row. */
+  /* Plus d'ambiance “cyber-glass” : Graphite est plat. */
   .dark body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background:
-      radial-gradient(60rem 40rem at 12% -8%, hsl(268 70% 22% / 0.35), transparent 60%),
-      radial-gradient(52rem 34rem at 88% 4%, hsl(193 90% 20% / 0.28), transparent 62%),
-      radial-gradient(46rem 30rem at 50% 108%, hsl(228 60% 16% / 0.5), transparent 65%);
+    content: none;
   }
 
-  /* When the OS asks for less transparency, drop the blur instead of shipping
-     an unreadable smear. */
   @media (prefers-reduced-transparency: reduce) {
-    .dark .glass,
-    .dark .glass-panel {
+    .glass,
+    .glass-panel {
       backdrop-filter: none !important;
       -webkit-backdrop-filter: none !important;
       background-color: hsl(var(--card)) !important;
@@ -173,63 +194,36 @@
 }
 
 @layer components {
-  /* Frosted container. Deliberately not applied to table rows: backdrop-filter
-     on every one of a hundred rows is what makes glass interfaces crawl. */
+  /* Compatibilité : les anciennes pages utilisent .glass. On le rend plat. */
   .glass {
-    background-color: hsl(var(--glass-bg) / var(--glass-alpha));
-    -webkit-backdrop-filter: blur(20px) saturate(140%);
-    backdrop-filter: blur(20px) saturate(140%);
-    border: 1px solid hsl(var(--glass-border) / var(--glass-border-alpha));
+    background-color: hsl(var(--card));
+    border: 1px solid hsl(var(--border));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
-  /*
-   * A lit edge, to read as a bevel catching light rather than a drawn border.
-   *
-   * `position: relative` deliberately lives on the Card itself, as a Tailwind
-   * `relative` class. Declared here instead, the dark variant compiled to
-   * `.dark\:glass-edge:is(.dark *)` at specificity (0,2,0), which outranked
-   * `.lg\:sticky` (0,1,0) and turned the sticky queue panel into a
-   * relatively-positioned box pushed down by its own `top-6`.
-   */
   .glass-edge::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: linear-gradient(
-      160deg,
-      hsl(193 100% 70% / 0.35),
-      hsl(268 80% 70% / 0.12) 38%,
-      transparent 60%
-    );
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
+    content: none;
   }
 
-  /* Diffuse halo in the dominant colour at 5% opacity, replacing the heavy black
-     drop shadows the brief asked to remove. */
-  .glow-primary { box-shadow: 0 0 24px -6px hsl(var(--primary) / 0.05); }
-  .glow-success { box-shadow: 0 0 24px -6px hsl(var(--success) / 0.05); }
-  .glow-danger  { box-shadow: 0 0 24px -6px hsl(var(--destructive) / 0.05); }
+  .glow-primary,
+  .glow-success,
+  .glow-danger,
   .glow-lift:hover {
-    box-shadow: 0 0 32px -8px hsl(var(--primary) / 0.12);
+    box-shadow: none;
   }
 
-  /* Neon accent for trend arrows and status dots. */
-  .neon { filter: drop-shadow(0 0 8px currentColor); }
+  .neon {
+    filter: none;
+  }
 }
 
-/* Tabular numbers for data-heavy areas */
+/* Chiffres tabulaires pour les zones de données. */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom scrollbar */
+/* Scrollbar discrète. */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -238,29 +232,28 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted-foreground) / 0.3);
+  background: hsl(var(--muted-foreground) / 0.28);
   border-radius: 3px;
 }
-.dark ::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted-foreground) / 0.22);
-}
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.5);
+  background: hsl(var(--muted-foreground) / 0.48);
 }
 
-/* Kanban drag styles */
+/* Kanban. */
 .dragging {
-  opacity: 0.6;
-  transform: scale(1.05) rotate(-1deg);
-  box-shadow: 0 0 32px -6px hsl(var(--primary) / 0.2);
+  opacity: 0.72;
+  transform: scale(1.01) rotate(-0.5deg);
+  box-shadow: 0 0 0 1px hsl(var(--primary) / 0.35);
 }
 
-/* Toast auto-dismiss bar. Driven by CSS so pausing on hover/focus is a single
-   inline `animation-play-state` switch; the dismissal timer itself lives in
-   src/components/ui/toast.tsx. */
+/* Barre de progression des toasts. */
 @keyframes toast-progress {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 .toast-progress {
   transform-origin: left;
@@ -269,9 +262,11 @@
   animation-fill-mode: forwards;
 }
 
-/* Reduced motion */
+/* Motion : Graphite est rapide et discret. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

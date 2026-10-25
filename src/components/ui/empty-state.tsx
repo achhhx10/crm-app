@@ -52,7 +52,7 @@ export function EmptyState({
       className={cn(
         'flex flex-col items-center justify-center gap-4 text-center',
         isPage
-          ? 'rounded-xl border border-dashed border-border bg-card px-6 py-10'
+          ? 'rounded-lg border border-border bg-card px-6 py-10'
           : 'px-4 py-6',
         className
       )}
@@ -60,8 +60,8 @@ export function EmptyState({
       <span
         aria-hidden="true"
         className={cn(
-          'flex items-center justify-center rounded-full bg-muted text-muted-foreground',
-          isPage ? 'h-11 w-11' : 'h-9 w-9'
+          'flex items-center justify-center rounded-md bg-muted text-muted-foreground',
+          isPage ? 'h-10 w-10' : 'h-9 w-9'
         )}
       >
         <Icon className={isPage ? 'h-5 w-5' : 'h-4 w-4'} />

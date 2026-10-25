@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { CheckCircle2, XCircle, Info, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
@@ -43,10 +43,10 @@ export function toastDuration(type: ToastType): number {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-const typeConfig: Record<ToastType, { className: string; icon: LucideIcon }> = {
-  success: { className: 'bg-success text-success-foreground', icon: CheckCircle2 },
-  error: { className: 'bg-destructive text-destructive-foreground', icon: XCircle },
-  info: { className: 'bg-primary text-primary-foreground', icon: Info },
+const typeConfig: Record<ToastType, { className: string; iconClassName: string; icon: LucideIcon }> = {
+  success: { className: 'border-success/30 bg-card text-foreground', iconClassName: 'text-success', icon: CheckCircle2 },
+  error: { className: 'border-destructive/30 bg-card text-foreground', iconClassName: 'text-destructive', icon: XCircle },
+  info: { className: 'border-border bg-card text-foreground', iconClassName: 'text-primary', icon: Info },
 };
 
 let nextId = 0;
@@ -69,15 +69,16 @@ export interface ToastItemProps {
 export function ToastItem({ toast, paused = false, onDismiss, onPause, onResume }: ToastItemProps) {
   const config = typeConfig[toast.type];
   const Icon = config.icon;
+  const reduce = useReducedMotion();
 
   return (
     <motion.div
       layout
       data-toast-type={toast.type}
-      initial={{ opacity: 0, x: 24, scale: 0.95 }}
+      initial={reduce ? false : { opacity: 0, x: 16, scale: 0.98 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
-      exit={{ opacity: 0, x: 24, scale: 0.95 }}
-      transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+      exit={reduce ? undefined : { opacity: 0, x: 16, scale: 0.98 }}
+      transition={reduce ? { duration: 0 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
       onMouseEnter={() => onPause?.(toast.id)}
       onMouseLeave={() => onResume?.(toast.id)}
       // React's focus/blur bubble: pausing while the close button is focused
@@ -91,16 +92,16 @@ export function ToastItem({ toast, paused = false, onDismiss, onPause, onResume 
         onDismiss?.(toast.id);
       }}
       className={cn(
-        'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-lg px-4 py-3 text-sm shadow-lg',
+        'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-lg border px-4 py-3 text-sm',
         config.className
       )}
     >
-      <Icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+      <Icon aria-hidden="true" className={cn('mt-0.5 h-4 w-4 shrink-0', config.iconClassName)} />
       <span className="flex-1">{toast.message}</span>
       <button
         type="button"
         onClick={() => onDismiss?.(toast.id)}
-        className="rounded p-0.5 opacity-80 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current"
+        className="-m-2 flex h-11 w-11 items-center justify-center rounded-md opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label="Fermer la notification"
       >
         <X aria-hidden="true" className="h-4 w-4" />

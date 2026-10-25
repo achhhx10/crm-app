@@ -16,12 +16,12 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variantStyles: Record<string, string> = {
-  default: 'bg-primary text-primary-foreground hover:bg-primary/90',
-  secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
-  destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-  success: 'bg-success text-success-foreground hover:bg-success/90',
-  outline: 'border border-input bg-background hover:bg-accent hover:text-accent-foreground',
-  ghost: 'hover:bg-accent/60 hover:text-accent-foreground',
+  default: 'border border-primary bg-primary text-primary-foreground hover:bg-primary/90',
+  secondary: 'border border-border bg-secondary text-secondary-foreground hover:bg-muted',
+  destructive: 'border border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90',
+  success: 'border border-success bg-success text-success-foreground hover:bg-success/90',
+  outline: 'border border-border bg-transparent text-foreground hover:bg-accent hover:text-accent-foreground',
+  ghost: 'border border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground',
 };
 
 /**
@@ -56,9 +56,27 @@ export function Button({
   );
 
   if (asChild && React.isValidElement(children)) {
-    const child = children as React.ReactElement<{ className?: string; onClick?: React.MouseEventHandler }>;
+    const child = children as React.ReactElement<{
+      className?: string;
+      onClick?: React.MouseEventHandler<HTMLElement>;
+      'aria-disabled'?: React.AriaAttributes['aria-disabled'];
+      'aria-busy'?: React.AriaAttributes['aria-busy'];
+      'data-loading'?: string;
+    }>;
+    const blocked = disabled || loading;
     return React.cloneElement(child, {
-      className: `${classes} ${child.props.className || ''}`,
+      className: cn(classes, child.props.className),
+      'aria-busy': loading ? true : ariaBusy,
+      'aria-disabled': blocked ? true : child.props['aria-disabled'],
+      'data-loading': loading ? 'true' : undefined,
+      onClick: (event: React.MouseEvent<HTMLElement>) => {
+        if (blocked) {
+          event.preventDefault();
+          return;
+        }
+        child.props.onClick?.(event);
+        props.onClick?.(event as unknown as React.MouseEvent<HTMLButtonElement>);
+      },
     });
   }
 

@@ -85,7 +85,7 @@ export function ScreenTabs<T extends string>({
       aria-label={ariaLabel}
       aria-orientation="horizontal"
       className={cn(
-        variant === 'pills' ? 'flex flex-wrap gap-2' : 'flex overflow-x-auto border-b px-2',
+        variant === 'pills' ? 'inline-flex flex-wrap gap-1 rounded-md border border-border bg-muted p-1' : 'flex overflow-x-auto border-b border-border px-2',
         className,
       )}
     >
@@ -128,8 +128,9 @@ export function ScreenTabs<T extends string>({
             key={entry.id}
             type="button"
             {...shared}
-            variant={selected ? 'default' : 'outline'}
+            variant="ghost"
             size="sm"
+            className={selected ? 'border border-border bg-card text-foreground shadow-none' : ''}
           >
             {Icon ? <Icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> : null}
             {entry.label}

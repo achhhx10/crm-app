@@ -23,7 +23,7 @@ export function RateLimitBannerView({ secondsLeft }: { secondsLeft: number }) {
       data-testid="rate-limit-banner"
       role="status"
       aria-live="polite"
-      className="border-b border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm font-medium text-amber-900 dark:text-amber-200 sm:px-6"
+      className="border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm font-medium text-warning sm:px-6"
     >
       Trop de requêtes — réessai dans {secondsLeft} s
     </div>
@@ -94,7 +94,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         onClose={() => setSidebarOpen(false)}
         collapsed={collapsed}
       />
-      <div className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-64'}>
+      <div className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-[13.75rem]'}>
         <Header
           onMenuClick={() => setSidebarOpen((prev) => !prev)}
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -106,14 +106,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <RateLimitBanner />
         {/* Briefs 2.0 — bannière globale, alimentée par le flux partagé. */}
         <BriefBanner />
-        <main className="p-6">
+        <main className="p-4 md:p-6 xl:p-8">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
-              initial={reduce ? false : { opacity: 0, y: 8 }}
+              initial={reduce ? false : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={reduce ? undefined : { opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              exit={reduce ? undefined : { opacity: 0, y: -6 }}
+              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               {children}
             </motion.div>
