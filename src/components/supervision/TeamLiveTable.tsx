@@ -3,6 +3,7 @@ import { CalendarClock, ListChecks, PhoneCall, Users } from 'lucide-react';
 import type { TeamLiveMember } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { Badge } from '../ui/badge';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 import { LiveTimer } from './LiveTimer';
 
 /**
@@ -212,75 +213,78 @@ export function TeamLiveTable({
       </div>
 
       {/* Desktop : tableau détaillé. */}
-      <div className="hidden overflow-x-auto md:block">
-        <table className="w-full text-sm">
-          <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th className="px-6 py-2 font-medium">Commercial</th>
-              <th className="px-3 py-2 font-medium">Présence</th>
-              <th className="px-3 py-2 font-medium">État actuel</th>
-              <th className="px-3 py-2 font-medium">File en cours</th>
-              <th className="px-3 py-2 text-right font-medium">Appels</th>
-              <th className="px-3 py-2 text-right font-medium">RDV</th>
-              <th className="px-3 py-2 text-right font-medium">Conv.</th>
-              <th className="px-3 py-2 text-right font-medium">Relances</th>
-              <th className="px-3 py-2 text-right font-medium">Devis</th>
-              <th className="px-3 py-2 text-right font-medium">Signés (mois)</th>
-              <th className="px-6 py-2 text-right font-medium">CA mois</th>
-              {renderAction && <th className="px-6 py-2 text-right font-medium">Vue agent</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {members.map((member) => (
-              <tr key={member.userId} data-testid={`team-live-row-${member.userId}`}>
-                <td className="px-6 py-2.5">
-                  <span className="font-medium">{member.name}</span>
-                  <span className="block">
-                    <LastActivity member={member} />
+      <Table
+        caption="Équipe en direct : présence, file en cours et indicateurs du jour par commercial."
+        density="compact"
+        containerClassName="hidden md:block"
+        className="text-sm"
+      >
+        <TableHeader className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <TableRow>
+            <TableHead className="px-6 py-2 font-medium">Commercial</TableHead>
+            <TableHead className="px-3 py-2 font-medium">Présence</TableHead>
+            <TableHead className="px-3 py-2 font-medium">État actuel</TableHead>
+            <TableHead className="px-3 py-2 font-medium">File en cours</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">Appels</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">RDV</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">Conv.</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">Relances</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">Devis</TableHead>
+            <TableHead className="px-3 py-2 text-right font-medium">Signés (mois)</TableHead>
+            <TableHead className="px-6 py-2 text-right font-medium">CA mois</TableHead>
+            {renderAction && <TableHead className="px-6 py-2 text-right font-medium">Vue agent</TableHead>}
+          </TableRow>
+        </TableHeader>
+        <TableBody className="divide-y">
+          {members.map((member) => (
+            <TableRow key={member.userId} data-testid={`team-live-row-${member.userId}`}>
+              <TableCell className="px-6 py-2.5">
+                <span className="font-medium">{member.name}</span>
+                <span className="block">
+                  <LastActivity member={member} />
+                </span>
+              </TableCell>
+              <TableCell className="px-3 py-2.5">
+                <PresenceDot member={member} />
+                {member.presence.note && (
+                  <span className="block max-w-[180px] truncate text-xs italic text-muted-foreground" title={member.presence.note}>
+                    « {member.presence.note} »
                   </span>
-                </td>
-                <td className="px-3 py-2.5">
-                  <PresenceDot member={member} />
-                  {member.presence.note && (
-                    <span className="block max-w-[180px] truncate text-xs italic text-muted-foreground" title={member.presence.note}>
-                      « {member.presence.note} »
-                    </span>
-                  )}
-                </td>
-                <td className="px-3 py-2.5">
-                  <CurrentState member={member} renderContact={renderContact} />
-                </td>
-                <td className="px-3 py-2.5">
-                  <CurrentQueue member={member} />
-                </td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{member.callsToday}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{member.rdvToday}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums" data-testid={`conversion-${member.userId}`}>
-                  {conversionLabel(member.conversionRate)}
-                </td>
-                <td className="px-3 py-2.5 text-right tabular-nums">
-                  <DueFollowUps member={member} />
-                </td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{member.dealsOpen}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{member.dealsSigned}</td>
-                <td className="px-6 py-2.5 text-right tabular-nums">
-                  {member.revenue.toLocaleString('fr-CH')} EUR
-                </td>
-                {renderAction && (
-                  <td className="px-6 py-2.5 text-right">{renderAction(member)}</td>
                 )}
-              </tr>
-            ))}
-            {members.length === 0 && (
-              <tr>
-                <td colSpan={renderAction ? 12 : 11} className="px-6 py-6 text-center text-muted-foreground">
-                  {emptyMessage}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+              </TableCell>
+              <TableCell className="px-3 py-2.5">
+                <CurrentState member={member} renderContact={renderContact} />
+              </TableCell>
+              <TableCell className="px-3 py-2.5">
+                <CurrentQueue member={member} />
+              </TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums">{member.callsToday}</TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums">{member.rdvToday}</TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums" data-testid={`conversion-${member.userId}`}>
+                {conversionLabel(member.conversionRate)}
+              </TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums">
+                <DueFollowUps member={member} />
+              </TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums">{member.dealsOpen}</TableCell>
+              <TableCell className="px-3 py-2.5 text-right tabular-nums">{member.dealsSigned}</TableCell>
+              <TableCell className="px-6 py-2.5 text-right tabular-nums">
+                {member.revenue.toLocaleString('fr-CH')} EUR
+              </TableCell>
+              {renderAction && (
+                <TableCell className="px-6 py-2.5 text-right">{renderAction(member)}</TableCell>
+              )}
+            </TableRow>
+          ))}
+          {members.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={renderAction ? 12 : 11} className="px-6 py-6 text-center text-muted-foreground">
+                {emptyMessage}
+              </TableCell>
+            </TableRow>
+          )}
+        </TableBody>
+      </Table>
     </>
   );
 }

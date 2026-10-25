@@ -251,6 +251,9 @@ describe('Pilotage — formation × performance', () => {
   it('l’admin reçoit les trois cohortes et leurs totaux', async () => {
     const res = await auth(request(app).get('/api/dashboard/summary'));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // Vague 4 : la table par agent a son endpoint (cache 60 s), hors résumé.
+    const agentsRes = await auth(request(app).get('/api/dashboard/agent-performance'));
+    expect(agentsRes.status, JSON.stringify(agentsRes.body)).toBe(200);
 
     const payload = res.body.trainingPerformance;
     expect(payload.scope).toBe('admin');
@@ -296,7 +299,7 @@ describe('Pilotage — formation × performance', () => {
     expect(payload.totals.rdv).toBe(4);
     expect(payload.totals.deals).toBe(2);
     expect(res.body.funnel.calls).toBe(payload.totals.calls);
-    expect(res.body.agents.reduce((sum: number, row: any) => sum + row.kpis.month.calls, 0)).toBe(
+    expect(agentsRes.body.agents.reduce((sum: number, row: any) => sum + row.kpis.month.calls, 0)).toBe(
       payload.totals.calls,
     );
     // L'admin lui-même n'est pas dans les cohortes : ce sont les commerciaux.

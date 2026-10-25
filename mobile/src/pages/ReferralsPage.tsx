@@ -98,7 +98,7 @@ export function ReferralsPage() {
             <div className="flex items-center justify-between mt-2">
               <span className="text-[13px] text-muted-foreground">{r.status}</span>
               <div className="flex gap-2">
-                <button onClick={() => setStatus(r, 'signe')} className="min-h-[44px] px-4 rounded-xl bg-green-500/15 text-green-600 dark:text-green-400 text-[14px] font-semibold">
+                <button onClick={() => setStatus(r, 'signe')} className="min-h-[44px] px-4 rounded-xl bg-success/15 text-success text-[14px] font-semibold">
                   Convertie
                 </button>
                 <button onClick={() => setStatus(r, 'perdu')} className="min-h-[44px] px-4 rounded-xl bg-muted text-muted-foreground text-[14px] font-semibold">

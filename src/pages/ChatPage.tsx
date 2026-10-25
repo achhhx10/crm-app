@@ -19,6 +19,7 @@ import { MessageComposer } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
 import { chatBadgeLabel } from '../components/chat/mentions';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
+import { FOCUS_RING } from '../components/ui/focus';
 import { useChat } from '../hooks/useChat';
 import { useAuth } from '../lib/auth';
 import {
@@ -191,7 +192,10 @@ export function ChatDialog({ title, description, error, onClose, children }: Cha
         type="button"
         onClick={onClose}
         aria-label="Fermer"
-        className="absolute right-3 top-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+        className={cn(
+          'absolute right-3 top-3 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+          FOCUS_RING,
+        )}
       >
         <X className="h-4 w-4" />
       </button>
@@ -602,7 +606,8 @@ export function ChatPage() {
           aria-current={active ? 'page' : undefined}
           aria-label={`${label}${channel.unread > 0 ? `, ${channel.unread} non lu${channel.unread > 1 ? 's' : ''}` : ''}`}
           className={cn(
-            'group flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
+            'group flex min-h-11 w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
+            FOCUS_RING,
             active
               ? 'bg-primary/10 text-foreground'
               : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
@@ -677,7 +682,10 @@ export function ChatPage() {
                 onClick={openNewDirect}
                 aria-label="Nouveau message"
                 title="Nouveau message"
-                className="inline-flex h-8 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
+                className={cn(
+                'inline-flex min-h-11 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground',
+                FOCUS_RING,
+              )}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Message
@@ -688,7 +696,10 @@ export function ChatPage() {
                   onClick={openNewChannel}
                   aria-label="Nouveau canal"
                   title="Nouveau canal"
-                  className="inline-flex h-8 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground"
+                  className={cn(
+                'inline-flex min-h-11 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground',
+                FOCUS_RING,
+              )}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Canal
@@ -760,14 +771,20 @@ export function ChatPage() {
               <button
                 type="button"
                 onClick={openAdminDirects}
-                className="w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                className={cn(
+                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
               >
                 Métadonnées des messages directs
               </button>
               <button
                 type="button"
                 onClick={openArchived}
-                className="w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                className={cn(
+                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
               >
                 Canaux archivés
               </button>
@@ -797,7 +814,10 @@ export function ChatPage() {
             type="button"
             onClick={() => setMobileView('list')}
             aria-label="Revenir à la liste des conversations"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground md:hidden"
+            className={cn(
+              'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground md:hidden',
+              FOCUS_RING,
+            )}
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
@@ -835,7 +855,10 @@ export function ChatPage() {
                     onClick={() => openMembers(activeChannel)}
                     aria-label="Gérer les membres du canal"
                     title="Membres"
-                    className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className={cn(
+                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                      FOCUS_RING,
+                    )}
                   >
                     <Users className="h-4 w-4" />
                   </button>
@@ -844,7 +867,10 @@ export function ChatPage() {
                     onClick={() => openRename(activeChannel)}
                     aria-label="Renommer le canal"
                     title="Renommer"
-                    className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className={cn(
+                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                      FOCUS_RING,
+                    )}
                   >
                     <Pencil className="h-4 w-4" />
                   </button>
@@ -853,7 +879,10 @@ export function ChatPage() {
                     onClick={() => openArchive(activeChannel)}
                     aria-label="Archiver le canal"
                     title="Archiver — l’historique reste lisible"
-                    className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                    className={cn(
+                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                      FOCUS_RING,
+                    )}
                   >
                     <Archive className="h-4 w-4" />
                   </button>
@@ -864,7 +893,10 @@ export function ChatPage() {
                 onClick={() => void refresh()}
                 aria-label="Actualiser la conversation"
                 title="Actualiser"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                className={cn(
+                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
               >
                 <RefreshCw className={cn('h-4 w-4', (loadingMessages || loadingChannels) && 'animate-spin')} />
               </button>
@@ -889,7 +921,10 @@ export function ChatPage() {
             <button
               type="button"
               onClick={() => void refresh()}
-              className="shrink-0 rounded px-2 py-1 font-medium underline-offset-2 hover:underline"
+              className={cn(
+                'min-h-11 shrink-0 rounded px-2 font-medium underline-offset-2 hover:underline',
+                FOCUS_RING,
+              )}
             >
               Réessayer
             </button>
@@ -897,7 +932,10 @@ export function ChatPage() {
               type="button"
               onClick={clearErrors}
               aria-label="Masquer l'erreur"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded hover:bg-destructive/10"
+              className={cn(
+                'flex h-11 w-11 shrink-0 items-center justify-center rounded hover:bg-destructive/10',
+                FOCUS_RING,
+              )}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -968,7 +1006,10 @@ export function ChatPage() {
                     type="button"
                     disabled={busyAction}
                     onClick={() => void startDirect(person)}
-                    className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted disabled:opacity-60"
+                    className={cn(
+                      'flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted disabled:opacity-60',
+                      FOCUS_RING,
+                    )}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
                       {initials(person.name)}
@@ -1047,14 +1088,14 @@ export function ChatPage() {
               <button
                 type="button"
                 onClick={() => setNewChannelOpen(false)}
-                className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
               </button>
               <button
                 type="submit"
                 disabled={busyAction || newChannelName.trim().length === 0}
-                className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Créer le canal
               </button>
@@ -1087,14 +1128,14 @@ export function ChatPage() {
               <button
                 type="button"
                 onClick={() => setRenameTarget(null)}
-                className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
               </button>
               <button
                 type="submit"
                 disabled={busyAction || renameName.trim().length === 0}
-                className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Renommer
               </button>
@@ -1118,7 +1159,7 @@ export function ChatPage() {
             <button
               type="button"
               onClick={() => setArchiveTarget(null)}
-              className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
             >
               Annuler
             </button>
@@ -1126,7 +1167,7 @@ export function ChatPage() {
               type="button"
               disabled={busyAction}
               onClick={() => void archiveChannel()}
-              className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
               Archiver
             </button>
@@ -1156,14 +1197,14 @@ export function ChatPage() {
               <button
                 type="button"
                 onClick={() => setEditTarget(null)}
-                className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
               </button>
               <button
                 type="submit"
                 disabled={busyMessageId !== null || editBody.trim().length === 0}
-                className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Enregistrer
               </button>
@@ -1187,7 +1228,7 @@ export function ChatPage() {
             <button
               type="button"
               onClick={() => setDeleteTarget(null)}
-              className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
             >
               Annuler
             </button>
@@ -1195,7 +1236,7 @@ export function ChatPage() {
               type="button"
               disabled={busyMessageId !== null}
               onClick={() => void deleteMessage()}
-              className="h-9 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+              className={`min-h-11 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
               Supprimer
             </button>
@@ -1250,14 +1291,14 @@ export function ChatPage() {
               <button
                 type="button"
                 onClick={() => setMembersTarget(null)}
-                className="h-9 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground"
+                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
               </button>
               <button
                 type="submit"
                 disabled={busyAction}
-                className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Enregistrer les membres
               </button>
@@ -1295,7 +1336,7 @@ export function ChatPage() {
                     type="button"
                     disabled={busyAction}
                     onClick={() => void restoreChannel(channel)}
-                    className="shrink-0 rounded-md border border-input px-2 py-1 text-xs font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                    className={`min-h-11 shrink-0 rounded-md border border-input px-2 text-xs font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50 ${FOCUS_RING}`}
                   >
                     Restaurer
                   </button>

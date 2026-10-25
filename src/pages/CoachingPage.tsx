@@ -17,8 +17,10 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
 import { Select } from '../components/ui/select';
 import { Skeleton } from '../components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useAuth } from '../lib/auth';
 import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import {
@@ -153,6 +155,15 @@ export type Tab = TabOf<'coaching'>;
 
 /** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
 export const COACHING_TABS = PAGE_TABS.coaching;
+
+const COACHING_TAB_ITEMS: Array<{
+  id: Tab;
+  label: React.ReactNode;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'calls', label: 'Appels récents', icon: PhoneCall },
+  { id: 'reviews', label: 'Revues', icon: MessageSquareQuote },
+];
 
 /** Libellé lisible d'une note, ou « Non noté » si absente. */
 export function scoreLabel(score: number | null | undefined): string {
@@ -568,34 +579,28 @@ export function CoachingPage() {
 
       {editorRole === 'admin' ? (
         <>
-          <div role="tablist" aria-label="Sections de coaching" className="flex flex-wrap gap-2">
-            <Button
-              role="tab"
-              aria-selected={effectiveTab === 'calls'}
-              variant={effectiveTab === 'calls' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => selectTab('calls')}
-            >
-              <PhoneCall className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              Appels récents
-              <span className="ml-2 rounded-full bg-background/20 px-1.5 text-xs tabular-nums">{calls.length}</span>
-            </Button>
-            <Button
-              role="tab"
-              aria-selected={effectiveTab === 'reviews'}
-              variant={effectiveTab === 'reviews' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => selectTab('reviews')}
-            >
-              <MessageSquareQuote className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              Revues
-              <span className="ml-2 rounded-full bg-background/20 px-1.5 text-xs tabular-nums">{reviews.length}</span>
-            </Button>
-          </div>
+          <ScreenTabs
+            idPrefix="coaching"
+            ariaLabel="Sections de coaching"
+            tabs={COACHING_TAB_ITEMS.map((entry) => ({
+              ...entry,
+              label: (
+                <>
+                  {entry.label}
+                  <span className="ml-2 rounded-full bg-background/20 px-1.5 text-xs tabular-nums">
+                    {entry.id === 'calls' ? calls.length : reviews.length}
+                  </span>
+                </>
+              ),
+            }))}
+            value={effectiveTab}
+            onChange={selectTab}
+          />
 
-          {effectiveTab === 'calls' ? (
+          <TabPanel idPrefix="coaching" tab="calls" active={effectiveTab === 'calls'}>
             <RecentCallsTab calls={calls} loading={loading} onEdit={openEditor} />
-          ) : (
+          </TabPanel>
+          <TabPanel idPrefix="coaching" tab="reviews" active={effectiveTab === 'reviews'}>
             <ReviewsTab
               reviews={reviews}
               loading={loading}
@@ -603,7 +608,7 @@ export function CoachingPage() {
               onEdit={openEditorFromReview}
               onPublish={publishDraft}
             />
-          )}
+          </TabPanel>
         </>
       ) : (
         <>
@@ -761,31 +766,34 @@ export function RecentCallsTab({
 
   return (
     <Card>
-      <CardContent className="overflow-x-auto p-0">
-        <table className="w-full min-w-[46rem] text-sm">
-          <caption className="sr-only">Appels récents à revoir</caption>
-          <thead className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Date</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Contact</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Agent</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Résultat</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Durée</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Revue</th>
-              <th scope="col" className="px-4 py-2.5 text-right font-semibold">Action</th>
-            </tr>
-          </thead>
-          <tbody>
+      <CardContent className="p-0">
+        <Table
+          caption="Appels récents à revoir"
+          density="compact"
+          className="min-w-[46rem] text-sm"
+        >
+          <TableHeader className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <TableRow>
+              <TableHead className="px-4 py-2.5 font-semibold">Date</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Contact</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Agent</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Résultat</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Durée</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Revue</TableHead>
+              <TableHead className="px-4 py-2.5 text-right font-semibold">Action</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {calls.map((call) => (
-              <tr key={call.id} className="border-b last:border-0 hover:bg-muted/30">
-                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(call.date)}</td>
-                <td className="px-4 py-3 font-medium">{call.contactName ?? 'Prospect supprimé'}</td>
-                <td className="px-4 py-3 text-muted-foreground">{call.agentName ?? '—'}</td>
-                <td className="px-4 py-3">
+              <TableRow key={call.id} className="border-b last:border-0 hover:bg-muted/30">
+                <TableCell className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(call.date)}</TableCell>
+                <TableCell className="px-4 py-3 font-medium">{call.contactName ?? 'Prospect supprimé'}</TableCell>
+                <TableCell className="px-4 py-3 text-muted-foreground">{call.agentName ?? '—'}</TableCell>
+                <TableCell className="px-4 py-3">
                   <Badge variant="secondary">{CALL_RESULTS[call.result] ?? call.result}</Badge>
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDuration(call.duration)}</td>
-                <td className="px-4 py-3">
+                </TableCell>
+                <TableCell className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDuration(call.duration)}</TableCell>
+                <TableCell className="px-4 py-3">
                   {call.review ? (
                     <div className="flex flex-wrap items-center gap-1.5">
                       {showScores && <ScoreBadge score={call.review.score} />}
@@ -794,17 +802,17 @@ export function RecentCallsTab({
                   ) : (
                     <Badge variant="outline">À revoir</Badge>
                   )}
-                </td>
-                <td className="px-4 py-3 text-right">
+                </TableCell>
+                <TableCell className="px-4 py-3 text-right">
                   <Button variant="outline" size="sm" onClick={() => onEdit(call)}>
                     <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
                     {call.review ? 'Modifier la revue' : 'Créer la revue'}
                   </Button>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );
@@ -847,32 +855,35 @@ export function ReviewsTab({
 
   return (
     <Card>
-      <CardContent className="overflow-x-auto p-0">
-        <table className="w-full min-w-[52rem] text-sm">
-          <caption className="sr-only">Revues de coaching</caption>
-          <thead className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Note</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Agent</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Contact</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Appel</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Statut</th>
-              <th scope="col" className="px-4 py-2.5 font-semibold">Publiée le</th>
-              <th scope="col" className="px-4 py-2.5 text-right font-semibold">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
+      <CardContent className="p-0">
+        <Table
+          caption="Revues de coaching"
+          density="compact"
+          className="min-w-[52rem] text-sm"
+        >
+          <TableHeader className="border-b bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <TableRow>
+              <TableHead className="px-4 py-2.5 font-semibold">Note</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Agent</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Contact</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Appel</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Statut</TableHead>
+              <TableHead className="px-4 py-2.5 font-semibold">Publiée le</TableHead>
+              <TableHead className="px-4 py-2.5 text-right font-semibold">Actions</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {reviews.map((review) => (
-              <tr key={review.id} className="border-b last:border-0 hover:bg-muted/30">
-                <td className="px-4 py-3"><ScoreBadge score={review.score} /></td>
-                <td className="px-4 py-3 font-medium">{review.agentName ?? '—'}</td>
-                <td className="px-4 py-3">{review.call.contactName ?? 'Prospect supprimé'}</td>
-                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(review.call.date)}</td>
-                <td className="px-4 py-3"><StatusBadge status={review.status} /></td>
-                <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
+              <TableRow key={review.id} className="border-b last:border-0 hover:bg-muted/30">
+                <TableCell className="px-4 py-3"><ScoreBadge score={review.score} /></TableCell>
+                <TableCell className="px-4 py-3 font-medium">{review.agentName ?? '—'}</TableCell>
+                <TableCell className="px-4 py-3">{review.call.contactName ?? 'Prospect supprimé'}</TableCell>
+                <TableCell className="whitespace-nowrap px-4 py-3 text-muted-foreground">{formatDate(review.call.date)}</TableCell>
+                <TableCell className="px-4 py-3"><StatusBadge status={review.status} /></TableCell>
+                <TableCell className="whitespace-nowrap px-4 py-3 text-muted-foreground">
                   {review.publishedAt ? formatDate(review.publishedAt) : '—'}
-                </td>
-                <td className="px-4 py-3">
+                </TableCell>
+                <TableCell className="px-4 py-3">
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="outline" size="sm" onClick={() => onEdit(review)}>
                       <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Modifier
@@ -888,11 +899,11 @@ export function ReviewsTab({
                       </Button>
                     )}
                   </div>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );

@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { contacts, calls, deals, referrals, scripts, users } from '../db/schema.js';
 import { eq, sql, count, desc, and, isNull, gte } from 'drizzle-orm';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
+import { requireAdmin } from '../middleware/policy.js';
 import { resolveRange } from '../utils/dateRange.js';
 import {
   CONTACT_STAGES,
@@ -10,9 +11,12 @@ import {
   contactScopeCondition,
   getContactMetrics,
 } from '../services/metrics.js';
-import { getPersonalKpiSummary, type PersonalKpis } from '../services/kpis.js';
+import {
+  AGENT_PERFORMANCE_CACHE_TTL_MS,
+  getAgentPerformance,
+  type AgentPerformanceRow,
+} from '../services/kpis.js';
 import { getCampaignConversion } from '../services/conversion.js';
-import { agentRolePredicate } from '../utils/ownership.js';
 import {
   buildTrainingPerformance,
   emptyTrainingPerformance,
@@ -39,56 +43,17 @@ function scoped(conditions: any[], req: AuthRequest, userColumn: any, userId: nu
 }
 
 /**
- * PERFORMANCE PAR AGENT — les KPI PERSONNELS de chaque commercial.
+ * PERFORMANCE PAR AGENT — sortie du résumé (Vague 4).
  *
- * Ces chiffres ne sont PAS un agrégat recalculé par le dashboard : ce sont
- * exactement ceux que le commercial voit sur SON accueil, parce qu'ils sortent
- * du même service (`getPersonalKpiSummary`, celui de `/api/me/summary` et de la
- * vue lecture seule `/admin/agents/:id`). Un total d'appels recompté à la
- * main ici pourrait diverger de l'écran de l'agent — c'est précisément le
- * malentendu que cette table doit éviter.
+ * Le calcul (1 requête de roster + `getPersonalKpiSummary` par agent, soit
+ * 4 requêtes × N agents) vit désormais dans `services/kpis.ts`, derrière
+ * `getAgentPerformance` et son cache mémoire de 60 s. Le résumé ne le lance
+ * plus par défaut : il ne le calcule que sur demande explicite
+ * (`includeAgents=1`), pour les anciens consommateurs.
  *
- * Le roster passe par `agentRolePredicate` (`agent` + alias historique
- * `demarcheur`) : un compte `demarcheur` est un commercial, pas un trou dans
- * l'équipe.
+ * L'écran de pilotage lit `GET /api/dashboard/agent-performance`, qui renvoie
+ * EXACTEMENT les mêmes lignes (même service, même tri, mêmes chiffres).
  */
-export interface AgentPerformanceRow {
-  userId: number;
-  name: string;
-  /** Compte désactivé : ses chiffres sont gelés, il n'est plus dans l'équipe. */
-  disabled: boolean;
-  /** Chemin de la vue lecture seule SEULE voie vers le détail d'un agent. */
-  workspacePath: string;
-  kpis: Record<'today' | 'week' | 'month', PersonalKpis>;
-}
-
-async function buildAgentPerformance(): Promise<AgentPerformanceRow[]> {
-  const roster = await db
-    .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
-    .from(users)
-    .where(agentRolePredicate(users.role));
-
-  const rows = await Promise.all(
-    roster.map(async (user): Promise<AgentPerformanceRow> => ({
-      userId: user.id,
-      name: user.name,
-      disabled: user.disabledAt !== null && user.disabledAt !== undefined,
-      workspacePath: `/admin/agents/${user.id}`,
-      kpis: await getPersonalKpiSummary(user.id),
-    })),
-  );
-
-  // Classement par la décision : qui a obtenu des RDV ce mois-ci, puis qui
-  // a le plus travaillé. Le tri est une LECTURE, pas une mesure : il ne
-  // modifie aucun chiffre.
-  rows.sort(
-    (a, b) =>
-      b.kpis.month.rdv - a.kpis.month.rdv ||
-      b.kpis.month.calls - a.kpis.month.calls ||
-      a.name.localeCompare(b.name),
-  );
-  return rows;
-}
 
 /**
  * CATALOGUE DES SCRIPTS — ce qui est réellement mesurable.
@@ -125,6 +90,58 @@ async function buildScriptStats() {
       "Aucun appel ne référence le script utilisé (la table `calls` n'a pas de colonne `script_id`) : une « performance par script » serait inventée. Seul l'état du catalogue est mesuré.",
   };
 }
+
+/**
+ * PERFORMANCE PAR AGENT — endpoint dédié, ADMIN uniquement (Vague 4).
+ *
+ * Pourquoi un endpoint séparé : le résumé du dashboard est lu par la Synthèse
+ * (entonnoir, qualité, campagnes, formation). La table « performance par
+ * agent » est le seul bloc qui dépend du nombre de commerciaux — ce bloc seul
+ * coûte 1 + 4 × N requêtes (~49 pour 12 agents). La garder dans le résumé
+ * faisait payer ce N+1 à CHAQUE chargement de l'écran, y compris quand la
+ * table n'était pas visible.
+ *
+ * Ici :
+ *   - `requireAdmin` : un agent reçoit 403, jamais les chiffres de ses pairs ;
+ *   - cache mémoire 60 s par (période, périmètre) — `?refresh=1` force un
+ *     recalcul, l'en-tête `X-Agent-Performance-Cache` dit HIT ou MISS ;
+ *   - mêmes lignes que l'ancien bloc `agents` du résumé : même service
+ *     (`getPersonalKpiSummary`), même tri, mêmes chiffres. Aucun recalcul.
+ *
+ * MESURE (test `tests/dashboard/agent-performance.test.ts`, PGlite seedé,
+ * compteur sur `pg.query` — authentification comprise) :
+ *   - `summary` par défaut : 34 requêtes SQL, IDENTIQUE avec 3 puis 5 agents ;
+ *   - `summary?includeAgents=1` : 34 + 1 (roster) + 4 × N = 55 requêtes pour
+ *     5 agents, soit 83 pour 12 agents (le N+1 historique) ;
+ *   - cet endpoint : 22 requêtes sur un MISS (5 agents), 1 sur un HIT.
+ */
+router.get('/agent-performance', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const range = resolveRange(req.query as Record<string, unknown>);
+    const force = req.query.refresh === '1' || req.query.refresh === 'true';
+    const result = await getAgentPerformance({
+      // Périmètre explicite dans la clé : même si un futur appelant partageait
+      // ce cache, les lignes d'un périmètre ne peuvent pas être servies à un
+      // autre.
+      cacheKey: `admin:${range.fromISO}:${range.toISO}`,
+      force,
+    });
+
+    // Cache privé : la réponse contient des noms et des chiffres d'équipe,
+    // elle ne doit jamais être stockée par un proxy partagé.
+    res.set('Cache-Control', 'private, max-age=60');
+    res.set('X-Agent-Performance-Cache', result.cache.toUpperCase());
+    res.json({
+      range,
+      agents: result.agents,
+      generatedAt: result.generatedAt,
+      cacheTtlSeconds: AGENT_PERFORMANCE_CACHE_TTL_MS / 1000,
+    });
+  } catch (error) {
+    console.error('Dashboard agent performance error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
 
 router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
@@ -319,13 +336,21 @@ router.get('/summary', authMiddleware, async (req: AuthRequest, res: Response) =
     // peut donc pas reconstituer la performance de ses collègues,     //
     // même en devinant.                                                //
     //                                                                  //
-    // Les KPI par agent sortent de `getPersonalKpiSummary`, le service //
-    // des KPI PERSONNELS : c'est le même chiffres que celui que le   //
-    // commercial voit sur son accueil et que la vue lecture seule     //
-    // `/admin/agents/:id` affiche. Jamais un agrégat recompté ici.    //
+    // VAGUE 4 — le résumé ne calcule PLUS la performance par agent.   //
+    // C'était le N+1 du dashboard : 4 requêtes × N agents à chaque    //
+    // ouverture de la Synthèse. Les lignes sont désormais servies par  //
+    // `GET /api/dashboard/agent-performance` (cache 60 s), et le      //
+    // résumé ne les inclut que sur demande explicite `includeAgents=1` //
+    // (compatibilité des anciens consommateurs), avec le même calcul  //
+    // et les mêmes chiffres qu'avant.                                 //
     // ---------------------------------------------------------------- //
+    const includeAgents = req.query.includeAgents === '1' || req.query.includeAgents === 'true';
     const [agentPerformance, campaignReport, scriptStats] = await Promise.all([
-      isAdmin(req) ? buildAgentPerformance() : Promise.resolve([] as AgentPerformanceRow[]),
+      isAdmin(req) && includeAgents
+        ? getAgentPerformance({
+            cacheKey: `admin:${range.fromISO}:${range.toISO}`,
+          }).then((result) => result.agents)
+        : Promise.resolve([] as AgentPerformanceRow[]),
       isAdmin(req)
         ? getCampaignConversion(range.from, range.to).catch((error) => {
             console.error('Dashboard campaign conversion error:', error);

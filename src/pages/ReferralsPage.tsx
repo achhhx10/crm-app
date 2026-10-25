@@ -261,7 +261,7 @@ export function ReferralsPage() {
                         </>
                       )}
                       {isAdminRef && (
-                        <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title="Supprimer"
+                        <Button variant="ghost" size="icon" className="min-h-11 min-w-11" title="Supprimer"
                           onClick={() => setDeleteReferral({ id: ref.id, name: ref.referredName || `#${ref.id}` })}>
                           <span className="text-destructive text-xs">✕</span>
                         </Button>

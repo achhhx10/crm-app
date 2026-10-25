@@ -1,33 +1,81 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
 
+/* The mobile stylesheet had no Tailwind entry points at all: `vite build` only
+   emitted the ~2.5 kB of hand-written rules below, so `bg-card`,
+   `text-muted-foreground`, `flex`, `rounded-lg`… generated no CSS. Declaring
+   the three layers restores the utilities the components are written against;
+   the tokens stay unlayered afterwards so `hsl(var(--token))` resolves. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Tokens are HSL *triplets* (`H S% L%`), consumed through `hsl(var(--token))`
+   by both index.css and tailwind.config.ts. They used to be 0-255 RGB triplets
+   (e.g. `--muted-foreground: 100 106 120`), which `hsl()` clamped to white:
+   muted text on background measured 1.00:1 and `--primary: 217 119 6` rendered
+   as hsl(217 100% 6%) — a near-black blue instead of the amber #D97706.
+   The neutral hex values below are the original palette; the semantic colours
+   are darkened where they are also used as text. Amber moves from 600 to a
+   32%-lightness amber in light mode because `text-primary` is used on cards,
+   on muted chips and on `bg-primary/15` (see the measured ratios below). This
+   mirrors the desktop light theme, which also darkens its semantic colours so
+   they can be used as text. `--primary-foreground` stays white: 6.13:1. */
 :root {
-  --background: 248 247 245;
-  --foreground: 26 32 46;
-  --card: 255 255 255;
-  --card-foreground: 26 32 46;
-  --primary: 217 119 6;
-  --primary-foreground: 255 255 255;
-  --muted: 235 231 225;
-  --muted-foreground: 100 106 120;
-  --border: 228 224 216;
-  --destructive: 220 38 38;
-  --destructive-foreground: 255 255 255;
-  --success: 22 163 74;
+  --background: 40 18% 97%; /* #F8F7F5 */
+  --foreground: 222 28% 14%; /* #1A202E */
+  --card: 0 0% 100%; /* #FFFFFF */
+  --card-foreground: 222 28% 14%;
+  --primary: 27 93% 32%; /* #9C4A06, amber — was hsl(217 100% 6%) */
+  --primary-foreground: 0 0% 100%;
+  --muted: 36 20% 90%; /* #EBE7E1 */
+  --muted-foreground: 222 9% 39%; /* #5B616E, darkened for bg-muted chips */
+  --border: 40 18% 87%; /* #E4E0D8, decorative hairline */
+  --destructive: 0 74% 42%; /* #B91C1C */
+  --destructive-foreground: 0 0% 100%;
+  --success: 143 64% 24%; /* #166534 */
+  --success-foreground: 0 0% 100%;
+  --ring: 27 93% 32%;
+  --radius: 0.5rem;
+  /* WCAG 1.4.3 contrast audit, light theme (all >= 4.5:1):
+       foreground/background      15.36   foreground/card            16.34
+       muted-foreground/background 5.94   muted-foreground/card       6.31
+       muted-foreground/muted      5.10   primary/background          5.77
+       primary/card                6.13   primary/muted               4.96
+       primary/primary-15 card     4.91   primary/primary-15 bg       4.64
+       primary-foreground/primary  6.13   destructive/background      6.03
+       destructive/destructive-10  5.41   success/background          6.76
+       success/success-15 card     5.70   success-foreground/success  7.19
+     `--border` is a non-text hairline (1.24:1); focus visibility comes from
+     `--ring` (5.77:1 on background), so it is not part of the text budget. */
 }
 
+/* Dark Cyber-Glass, same token names as the desktop app. Values were already
+   readable but are kept in HSL here so `hsl(var(--token) / alpha)` works. */
 .dark {
-  --background: 13 18 32;
-  --foreground: 226 232 240;
-  --card: 20 27 45;
-  --card-foreground: 226 232 240;
-  --primary: 245 158 11;
-  --primary-foreground: 26 32 46;
-  --muted: 30 41 59;
-  --muted-foreground: 148 163 184;
-  --border: 38 45 66;
-  --destructive: 248 113 113;
-  --destructive-foreground: 26 32 46;
-  --success: 74 222 128;
+  --background: 224 42% 9%; /* #0D1220 */
+  --foreground: 214 32% 91%; /* #E2E8F0 */
+  --card: 223 38% 13%; /* #141B2D */
+  --card-foreground: 214 32% 91%;
+  --primary: 38 92% 50%; /* #F59E0B, amber-500 */
+  --primary-foreground: 222 28% 14%; /* #1A202E */
+  --muted: 217 33% 17%; /* #1E293B */
+  --muted-foreground: 215 20% 65%; /* #94A3B8 */
+  --border: 225 27% 20%; /* #262D42 */
+  --destructive: 0 91% 71%; /* #F87171 */
+  --destructive-foreground: 222 28% 14%;
+  --success: 142 69% 58%; /* #4ADE80 */
+  --success-foreground: 222 28% 14%;
+  --ring: 38 92% 50%;
+  --radius: 0.5rem;
+  /* WCAG 1.4.3 contrast audit, dark theme (all >= 4.5:1):
+       foreground/background      14.96   foreground/card            13.69
+       muted-foreground/background 7.24   muted-foreground/card       6.62
+       muted-foreground/muted      5.77   primary/background          8.70
+       primary/card                7.97   primary/muted               6.94
+       primary/primary-15 card     6.13   primary/primary-15 bg       6.82
+       primary-foreground/primary  7.64   destructive/background      6.77
+       destructive/destructive-10  5.42   success/background         10.66
+       success/success-15 card     7.10   success-foreground/success  9.36 */
 }
 
 * {
@@ -69,7 +117,7 @@ input, select, textarea {
 }
 
 :focus-visible {
-  outline: 2px solid hsl(var(--primary));
+  outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
 

@@ -19,6 +19,7 @@ import { useAuth } from '../lib/auth';
 import { MANAGER_HOME_PATH, canAccessAdmin, isManager } from '../lib/permissions';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
+import { EmptyState } from '../components/ui/empty-state';
 import { ErrorState } from '../components/ui/error-state';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -26,6 +27,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Pagination } from '../components/ui/pagination';
+import { PageHeader } from '../components/ui/page-header';
 import { Segmented } from '../components/ui/segmented';
 import { DateRangePicker, rangeForPreset } from '../components/ui/date-range';
 import { ContactPicker, type PickedContact } from '../components/ui/contact-picker';
@@ -606,10 +608,18 @@ export function AffairesListView({
   onLines,
   emptyMessage = 'Aucune affaire trouvée.',
 }: AffairesListViewProps) {
+  if (deals.length === 0) {
+    return (
+      <Card>
+        <EmptyState title={emptyMessage} className="border-0" />
+      </Card>
+    );
+  }
+
   return (
     <Card>
       <CardContent className="p-0">
-        <Table>
+        <Table caption="Affaires, avec montant, type de site, statut, propriétaire et dates de création et de signature.">
           <TableHeader>
             <TableRow>
               <TableHead>Contact</TableHead>
@@ -661,7 +671,7 @@ export function AffairesListView({
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-7 w-7 min-h-[44px] min-w-[44px]"
+                      className="h-11 w-11"
                       title="Lignes du devis"
                       aria-label={`Lignes du devis de « ${affaireDealLabel(deal)} »`}
                       onClick={() => onLines(deal)}
@@ -671,7 +681,7 @@ export function AffairesListView({
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-7 w-7 min-h-[44px] min-w-[44px]"
+                      className="h-11 w-11"
                       title="Modifier"
                       aria-label={`Modifier « ${affaireDealLabel(deal)} »`}
                       onClick={() => onEdit(deal)}
@@ -682,7 +692,7 @@ export function AffairesListView({
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-7 w-7 min-h-[44px] min-w-[44px]"
+                        className="h-11 w-11"
                         title="Supprimer"
                         aria-label={`Supprimer « ${affaireDealLabel(deal)} »`}
                         onClick={() => onDelete(deal)}
@@ -694,13 +704,6 @@ export function AffairesListView({
                 </TableCell>
               </TableRow>
             ))}
-            {deals.length === 0 && (
-              <TableRow>
-                <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
-                  {emptyMessage}
-                </TableCell>
-              </TableRow>
-            )}
           </TableBody>
         </Table>
       </CardContent>
@@ -1245,29 +1248,26 @@ export function AffairesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Affaires</h1>
-          <p className="text-sm text-muted-foreground">
-            Le portefeuille commercial : montants, statuts et signatures. Le suivi par étape de
-            prospection reste sur la fiche Prospect.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Segmented
-            value={view}
-            onChange={setView}
-            ariaLabel="Vue des affaires"
-            options={[
-              { value: 'liste', label: 'Liste' },
-              { value: 'kanban', label: 'Kanban' },
-            ]}
-          />
-          <Button onClick={openCreate}>
-            <Plus className="mr-1 h-4 w-4" /> Nouvelle affaire
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Affaires"
+        subtitle="Le portefeuille commercial : montants, statuts et signatures. Le suivi par étape de prospection reste sur la fiche Prospect."
+        actions={
+          <>
+            <Segmented
+              value={view}
+              onChange={setView}
+              ariaLabel="Vue des affaires"
+              options={[
+                { value: 'liste', label: 'Liste' },
+                { value: 'kanban', label: 'Kanban' },
+              ]}
+            />
+            <Button onClick={openCreate}>
+              <Plus className="mr-1 h-4 w-4" /> Nouvelle affaire
+            </Button>
+          </>
+        }
+      />
 
       <DateRangePicker
         value={range}

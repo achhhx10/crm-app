@@ -4,6 +4,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
+import { Textarea } from '../ui/textarea';
 import { api, type AssignmentStrategy, type CampaignInput, type CampaignStatus, type QueueCampaign, type QueueCampaignBase, type Team } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { CAMPAIGN_STATUS_LABELS, STRATEGY_LABELS } from './queue-ui';
@@ -159,11 +160,10 @@ export function CampaignFormDialog({ open, initial, teams, onClose, onSaved }: C
         </Field>
 
         <Field label="Description" hint="Visible uniquement par les administrateurs.">
-          <textarea
+          <Textarea
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             rows={3}
-            className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             placeholder="Objectif, source des prospects, consignes d’appel…"
           />
         </Field>
@@ -231,7 +231,7 @@ export function CampaignFormDialog({ open, initial, teams, onClose, onSaved }: C
           <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
             Annuler
           </Button>
-          <Button type="submit" disabled={busy}>
+          <Button type="submit" loading={busy}>
             <Save className="mr-1.5 h-4 w-4" aria-hidden="true" />
             {busy ? 'Enregistrement…' : initial ? 'Enregistrer' : 'Créer la campagne'}
           </Button>

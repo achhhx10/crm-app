@@ -6,7 +6,11 @@ import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { EmptyState } from '../components/ui/empty-state';
 import { Input } from '../components/ui/input';
+import { PageHeader } from '../components/ui/page-header';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { Textarea } from '../components/ui/textarea';
 import { useToast } from '../components/ui/toast';
 import { formatDateTime } from '../lib/utils';
 
@@ -202,17 +206,18 @@ export function CatalogueOffersTable({
   const ariaSort = sortDirection === 'asc' ? 'ascending' : sortDirection === 'desc' ? 'descending' : 'none';
 
   return (
-    <table className="w-full min-w-[860px] text-sm">
-      <caption className="sr-only">
-        Offres du catalogue, avec prix unitaire HT dans la devise de l’offre et date de dernière modification.
-      </caption>
-      <thead>
-        <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <th className="px-4 py-2.5 font-medium">Offre</th>
-          <th className="px-4 py-2.5 font-medium">Prix unitaire</th>
-          <th
+    <Table
+      caption="Offres du catalogue, avec prix unitaire HT dans la devise de l’offre et date de dernière modification."
+      density="compact"
+      className="min-w-[860px] text-sm"
+    >
+      <TableHeader>
+        <TableRow className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <TableHead className="px-4 py-2.5 font-medium">Offre</TableHead>
+          <TableHead className="px-4 py-2.5 font-medium">Prix unitaire</TableHead>
+          <TableHead
             className="px-4 py-2.5 font-medium"
-            aria-sort={ariaSort}
+            sortDirection={ariaSort}
             data-testid="catalogue-updated-header"
           >
             <button
@@ -229,34 +234,34 @@ export function CatalogueOffersTable({
                 <ArrowUp className="h-3 w-3" aria-hidden="true" />
               ) : null}
             </button>
-          </th>
-          <th className="px-4 py-2.5 font-medium">État</th>
-          <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y">
+          </TableHead>
+          <TableHead className="px-4 py-2.5 font-medium">État</TableHead>
+          <TableHead className="px-4 py-2.5 text-right font-medium">Actions</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="divide-y">
         {rows.map((offer) => (
-          <tr key={offer.id} className="hover:bg-muted/40">
-            <td className="px-4 py-3">
+          <TableRow key={offer.id} className="hover:bg-muted/40">
+            <TableCell className="px-4 py-3">
               <p className="font-medium">{offer.name}</p>
               {offer.description && (
                 <p className="max-w-xl truncate text-xs text-muted-foreground">{offer.description}</p>
               )}
-            </td>
-            <td className="px-4 py-3">
+            </TableCell>
+            <TableCell className="px-4 py-3">
               <OfferPrice amount={offer.unitPrice} currency={offer.currency} />
-            </td>
-            <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
+            </TableCell>
+            <TableCell className="whitespace-nowrap px-4 py-3 text-muted-foreground">
               <time dateTime={offer.updatedAt} title={offer.updatedAt}>
                 {formatDateTime(offer.updatedAt)}
               </time>
-            </td>
-            <td className="px-4 py-3">
+            </TableCell>
+            <TableCell className="px-4 py-3">
               <Badge variant={offer.active ? 'success' : 'secondary'}>
                 {offer.active ? 'Active' : 'Désactivée'}
               </Badge>
-            </td>
-            <td className="px-4 py-3">
+            </TableCell>
+            <TableCell className="px-4 py-3">
               <div className="flex justify-end gap-1.5">
                 <Button variant="outline" size="sm" onClick={() => onEdit(offer)}>
                   <Pencil className="mr-1 h-3.5 w-3.5" /> Modifier
@@ -265,11 +270,11 @@ export function CatalogueOffersTable({
                   {offer.active ? 'Désactiver' : 'Réactiver'}
                 </Button>
               </div>
-            </td>
-          </tr>
+            </TableCell>
+          </TableRow>
         ))}
-      </tbody>
-    </table>
+      </TableBody>
+    </Table>
   );
 }
 
@@ -389,24 +394,27 @@ export function AdminCataloguePage() {
 
   return (
     <div className="space-y-4" data-testid="admin-catalogue-page">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Catalogue</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
+      <PageHeader
+        title="Catalogue"
+        subtitleClassName="max-w-3xl"
+        subtitle={
+          <>
             Offres simples utilisables dans les devis, en complément des lignes libres. Prix en
             <strong> {CATALOGUE_CURRENCY} HT</strong> par défaut, affichés dans la devise de chaque offre
             et toujours avec deux décimales. Une offre désactivée reste dans l&apos;historique.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </Button>
-          <Button size="sm" onClick={openCreate}>
-            <Plus className="mr-1 h-3.5 w-3.5" /> Nouvelle offre
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+            <Button size="sm" onClick={openCreate}>
+              <Plus className="mr-1 h-3.5 w-3.5" /> Nouvelle offre
+            </Button>
+          </>
+        }
+      />
 
       {error && (
         <CatalogueErrorBanner message={error} onRetry={() => void load()} retrying={loading} />
@@ -423,13 +431,13 @@ export function AdminCataloguePage() {
             la quantité.
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
+        <CardContent className="p-0">
           {loading && offers.length === 0 ? (
             <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Chargement…
             </div>
           ) : offers.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">Aucune offre. Créez la première.</p>
+            <EmptyState variant="inline" title="Aucune offre. Créez la première." />
           ) : (
             <CatalogueOffersTable
               offers={offers}
@@ -469,13 +477,13 @@ export function AdminCataloguePage() {
           </div>
           <div>
             <label htmlFor="offer-description" className="text-sm font-medium">Description</label>
-            <textarea
+            <Textarea
               id="offer-description"
               value={form.description}
               onChange={(event) => setForm((prev) => ({ ...prev, description: event.target.value }))}
               maxLength={2000}
               rows={3}
-              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-1"
             />
           </div>
           <div>
@@ -513,7 +521,7 @@ export function AdminCataloguePage() {
             <Button type="button" variant="outline" onClick={() => setFormOpen(false)} disabled={busy}>
               Annuler
             </Button>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" loading={busy}>
               {busy ? 'Enregistrement…' : 'Enregistrer'}
             </Button>
           </DialogFooter>

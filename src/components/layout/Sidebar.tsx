@@ -7,6 +7,7 @@ import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib
 import { useAuth } from '../../lib/auth';
 import { navigationSectionsForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
+import { FOCUS_RING } from '../ui/focus';
 import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
 import { chatBadgeLabel } from '../chat/mentions';
 
@@ -159,7 +160,8 @@ function NavSection({ title, id, collapsed, children }: NavSectionProps) {
         aria-expanded={open}
         aria-controls={itemsId}
         className={cn(
-          'mb-1.5 flex w-full items-center gap-2 rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70 transition-colors hover:text-foreground',
+          'mb-1.5 flex min-h-11 w-full items-center gap-2 rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70 transition-colors hover:text-foreground',
+          FOCUS_RING,
           collapsed && 'lg:hidden',
         )}
       >
@@ -321,7 +323,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         cn(
-          'group relative flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors duration-200',
+          'group relative flex min-h-11 items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors duration-200',
+          FOCUS_RING,
           collapsed && 'lg:justify-center lg:px-0',
           isActive
             ? 'text-primary'
@@ -426,7 +429,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
               to="/settings"
               onClick={handleNavClick}
               className={cn(
-                'flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60',
+                'flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60',
+                FOCUS_RING,
                 // Rail replié : le lien ne doit pas rester étiré par `flex-1`,
                 // sinon l'avatar se retrouve collé à gauche au lieu d'être
                 // centré dans la largeur de 4,5 rem.
@@ -467,7 +471,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
                 aria-label="Déconnexion"
                 title={collapsed ? 'Déconnexion' : undefined}
                 className={cn(
-                  'flex min-h-[44px] min-w-[44px] flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm text-muted-foreground transition-colors duration-200 hover:bg-destructive/10 hover:text-destructive',
+                  'flex min-h-11 min-w-11 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm text-muted-foreground transition-colors duration-200 hover:bg-destructive/10 hover:text-destructive',
+                  FOCUS_RING,
                   collapsed && 'lg:flex-none',
                 )}
               >

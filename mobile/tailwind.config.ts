@@ -6,6 +6,7 @@ export default {
     extend: {
       colors: {
         border: 'hsl(var(--border))',
+        ring: 'hsl(var(--ring))',
         background: 'hsl(var(--background))',
         foreground: 'hsl(var(--foreground))',
         primary: {
@@ -24,11 +25,18 @@ export default {
           DEFAULT: 'hsl(var(--destructive))',
           foreground: 'hsl(var(--destructive-foreground))',
         },
-        success: 'hsl(var(--success))',
+        success: {
+          DEFAULT: 'hsl(var(--success))',
+          foreground: 'hsl(var(--success-foreground))',
+        },
       },
+      /* Same derivation as the desktop theme: one `--radius` token (0.5rem)
+         drives lg, md and sm. The mobile config used to hard-code lg at
+         0.75rem, which made cards/inputs rounder than the desktop app. */
       borderRadius: {
-        lg: '0.75rem',
-        md: '0.5rem',
+        lg: 'var(--radius)',
+        md: 'calc(var(--radius) - 2px)',
+        sm: 'calc(var(--radius) - 4px)',
       },
     },
   },

@@ -20,7 +20,7 @@ function formatDate(iso?: string | null): string {
 function AccountStateBadge({ disabledAt }: { disabledAt?: string | null }) {
   if (!disabledAt) {
     return (
-      <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold whitespace-nowrap bg-green-500/15 text-green-600 dark:text-green-400">
+      <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold whitespace-nowrap bg-success/15 text-success">
         Actif
       </span>
     );

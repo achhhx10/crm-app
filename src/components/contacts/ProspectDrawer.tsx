@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { api, type ContactDossier } from '../../lib/api';
 import { Button } from '../ui/button';
+import { FOCUS_RING } from '../ui/focus';
+import { ScreenTabs, TabPanel } from '../ui/screen-tabs';
 import { Badge } from '../ui/badge';
 import { StageBadge, DncBadge } from '../ui/status-badges';
 import { CALL_RESULTS, OBJECTIONS, cn, formatDate, formatDateTime, formatDuration } from '../../lib/utils';
@@ -76,7 +78,8 @@ export function ProspectNameButton({
       aria-label={`Ouvrir le dossier de ${contact.businessName}`}
       title={`Ouvrir le dossier de ${contact.businessName}`}
       className={cn(
-        'min-w-0 truncate rounded-sm text-left font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+        'inline-flex min-h-11 min-w-0 items-center truncate rounded-sm text-left font-medium text-foreground underline-offset-4 hover:text-primary hover:underline',
+        FOCUS_RING,
         className,
       )}
     >
@@ -259,7 +262,10 @@ export function ProspectDrawer({
               type="button"
               onClick={onClose}
               aria-label="Fermer le panneau prospect"
-              className="inline-flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              className={cn(
+                'inline-flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent/60',
+                FOCUS_RING,
+              )}
             >
               <X className="h-4 w-4" />
             </button>
@@ -270,7 +276,7 @@ export function ProspectDrawer({
             {/* Appeler OUVRE LE POSTE sur ce prospect : le tiroir ne compose pas
                 lui-même, il remet l'agent dans le flux qui démarre le chrono.
                 Lien stylé en bouton (jamais un <button> imbriqué dans un <a>). */}
-            <Button asChild size="sm" className="min-h-[44px]">
+            <Button asChild size="sm">
               <Link to={`/phoning?contact=${visible.id}`} data-testid="prospect-drawer-call">
                 <Phone className="mr-1 h-4 w-4" aria-hidden="true" /> Appeler
               </Link>
@@ -297,7 +303,10 @@ export function ProspectDrawer({
             </Button>
             <Link
               to={`/contacts/${visible.id}`}
-              className="inline-flex h-8 items-center rounded-md border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-muted"
+              className={cn(
+                'inline-flex min-h-11 items-center rounded-md border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-muted',
+                FOCUS_RING,
+              )}
             >
               <ExternalLink className="mr-1 h-3.5 w-3.5" /> Voir la fiche complète
             </Link>
@@ -309,27 +318,15 @@ export function ProspectDrawer({
           </div>
 
           {/* Onglets */}
-          <div role="tablist" aria-label="Sections du prospect" className="flex overflow-x-auto border-b px-2">
-            {PROSPECT_DRAWER_TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`prospect-tab-${item.id}`}
-                aria-selected={tab === item.id}
-                aria-controls={`prospect-panel-${item.id}`}
-                onClick={() => setTab(item.id)}
-                className={cn(
-                  'whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors',
-                  tab === item.id
-                    ? 'border-primary text-foreground'
-                    : 'border-transparent text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          <ScreenTabs
+            idPrefix="prospect"
+            ariaLabel="Sections du prospect"
+            tabs={PROSPECT_DRAWER_TABS}
+            value={tab}
+            onChange={setTab}
+            variant="underline"
+            className="px-2"
+          />
 
           {/* Contenu */}
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
@@ -344,13 +341,7 @@ export function ProspectDrawer({
               </div>
             )}
 
-            {tab === 'overview' && (
-              <section
-                role="tabpanel"
-                id="prospect-panel-overview"
-                aria-labelledby="prospect-tab-overview"
-                className="space-y-5"
-              >
+            <TabPanel idPrefix="prospect" tab="overview" active={tab === 'overview'} className="space-y-5">
                 <dl className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
                   <DetailRow label="Téléphone">
                     {visible.phone ? (
@@ -417,16 +408,9 @@ export function ProspectDrawer({
                     <a className="text-primary hover:underline" href={`mailto:${visible.email}`}>{visible.email}</a>
                   </DetailRow>
                 )}
-              </section>
-            )}
+            </TabPanel>
 
-            {tab === 'activity' && (
-              <section
-                role="tabpanel"
-                id="prospect-panel-activity"
-                aria-labelledby="prospect-tab-activity"
-                className="space-y-5"
-              >
+            <TabPanel idPrefix="prospect" tab="activity" active={tab === 'activity'} className="space-y-5">
                 {briefs.length > 0 && (
                   <div>
                     <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
@@ -473,16 +457,9 @@ export function ProspectDrawer({
                     </ul>
                   )}
                 </div>
-              </section>
-            )}
+            </TabPanel>
 
-            {tab === 'notes' && (
-              <section
-                role="tabpanel"
-                id="prospect-panel-notes"
-                aria-labelledby="prospect-tab-notes"
-                className="space-y-5"
-              >
+            <TabPanel idPrefix="prospect" tab="notes" active={tab === 'notes'} className="space-y-5">
                 <div>
                   <h3 className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
                     <MessageSquare className="h-4 w-4" aria-hidden="true" /> Note du prospect
@@ -512,16 +489,9 @@ export function ProspectDrawer({
                     </ul>
                   )}
                 </div>
-              </section>
-            )}
+            </TabPanel>
 
-            {tab === 'coaching' && (
-              <section
-                role="tabpanel"
-                id="prospect-panel-coaching"
-                aria-labelledby="prospect-tab-coaching"
-                className="space-y-5"
-              >
+            <TabPanel idPrefix="prospect" tab="coaching" active={tab === 'coaching'} className="space-y-5">
                 <div>
                   <h3 className="mb-2 text-sm font-semibold">Revues d'appel publiées</h3>
                   {reviews.length === 0 ? (
@@ -569,8 +539,7 @@ export function ProspectDrawer({
                     </ul>
                   )}
                 </div>
-              </section>
-            )}
+            </TabPanel>
           </div>
         </motion.aside>
       </motion.div>

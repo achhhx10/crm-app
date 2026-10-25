@@ -21,7 +21,6 @@ import {
 const snapshot: SyntheseSnapshot = {
   summary: {
     range: { label: 'Octobre 2026' },
-    agents: [],
     scripts: {
       total: 2,
       active: 1,
@@ -30,6 +29,8 @@ const snapshot: SyntheseSnapshot = {
     },
     trainingPerformance: null,
   },
+  // Vague 4 : les agents viennent de leur endpoint, pas du résumé.
+  agents: [],
   funnel: {
     steps: [
       { key: 'prospects', label: 'Prospects', value: 120, conversionFromPrevious: null },

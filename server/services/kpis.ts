@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { users } from '../db/schema.js';
+import { agentRolePredicate } from '../utils/ownership.js';
 import { getFollowUpSummary } from './followUps.js';
 
 /**
@@ -250,6 +252,188 @@ export async function getPersonalKpiSummary(
   ]);
   return { today, week, month };
 }
+
+/* ------------------------------------------------------------------ *
+ * PERFORMANCE PAR AGENT (Vague 4) — hors du résumé, avec cache 60 s
+ * ------------------------------------------------------------------ */
+
+/**
+ * PERFORMANCE PAR AGENT — les KPI PERSONNELS de chaque commercial.
+ *
+ * Ces chiffres ne sont PAS un agrégat recalculé par le dashboard : ce sont
+ * exactement ceux que le commercial voit sur SON accueil, parce qu'ils sortent
+ * du même service (`getPersonalKpiSummary`, celui de `/api/me/summary` et de la
+ * vue lecture seule `/admin/agents/:id`). Un total d'appels recompté à la
+ * main ici pourrait diverger de l'écran de l'agent — c'est précisément le
+ * malentendu que cette table doit éviter.
+ *
+ * Le roster passe par `agentRolePredicate` (`agent` + alias historique
+ * `demarcheur`) : un compte `demarcheur` est un commercial, pas un trou dans
+ * l'équipe.
+ */
+export interface AgentPerformanceRow {
+  userId: number;
+  name: string;
+  /** Compte désactivé : ses chiffres sont gelés, il n'est plus dans l'équipe. */
+  disabled: boolean;
+  /** Chemin de la vue lecture seule SEULE voie vers le détail d'un agent. */
+  workspacePath: string;
+  kpis: Record<KpiPeriod, PersonalKpis>;
+}
+
+/**
+ * Durée de vie du cache de la performance par agent.
+ *
+ * 60 s est un compromis EXPLICITE : le calcul coûte 4 requêtes par agent
+ * (relances + today + week + month) et le pilotage est un écran de lecture,
+ * pas un compteur temps réel. Au-delà d'une minute, un admin qui vient de
+ * saisir un appel doit voir le chiffre bouger ; en deçà, chaque rafraîchissement
+ * d'écran relancerait le N+1 complet.
+ */
+export const AGENT_PERFORMANCE_CACHE_TTL_MS = 60_000;
+
+export type AgentPerformanceCacheStatus = 'hit' | 'miss';
+
+export interface AgentPerformanceResult {
+  agents: AgentPerformanceRow[];
+  /** Horodatage ISO du calcul effectivement servi (pas de la requête). */
+  generatedAt: string;
+  /** `hit` : servi depuis le cache ; `miss` : recalculé. */
+  cache: AgentPerformanceCacheStatus;
+}
+
+export interface GetAgentPerformanceOptions {
+  /**
+   * Clé de cache « période + périmètre » (ex. `admin:2026-10-01:2026-10-31`).
+   * Deux écrans qui demandent la même période partagent le même calcul ; un
+   * autre périmètre ne peut jamais lire les lignes d'un premier.
+   */
+  cacheKey: string;
+  /** Recalcule et remplace l'entrée (invalidation ponctuelle). */
+  force?: boolean;
+  /** Horloge injectable, pour tester l'expiration sans attendre 60 s. */
+  now?: number;
+}
+
+interface AgentPerformanceCacheEntry {
+  agents: AgentPerformanceRow[];
+  generatedAt: number;
+}
+
+const agentPerformanceCache = new Map<string, AgentPerformanceCacheEntry>();
+const agentPerformanceInFlight = new Map<string, Promise<AgentPerformanceCacheEntry>>();
+
+/**
+ * Invalidation simple : vide tout le cache.
+ *
+ * Le TTL reste le filet de sécurité ; cette fonction existe pour les écritures
+ * qui veulent une lecture fraîche immédiate (et pour les tests, qui doivent
+ * distinguer un cache qui HITTE d'un cache dont la clé ne correspond jamais).
+ * Retourne le nombre d'entrées supprimées.
+ */
+export function invalidateAgentPerformanceCache(): number {
+  const entries = agentPerformanceCache.size;
+  agentPerformanceCache.clear();
+  // Les calculs déjà lancés se termineront, mais ne ré-alimenteront pas le
+  // cache : leur entrée a été invalidée pendant le vol.
+  agentPerformanceInFlight.clear();
+  return entries;
+}
+
+/** Purge les entrées expirées : le cache ne grandit pas avec les périodes. */
+function pruneAgentPerformanceCache(now: number): void {
+  for (const [key, entry] of agentPerformanceCache) {
+    if (now - entry.generatedAt >= AGENT_PERFORMANCE_CACHE_TTL_MS) {
+      agentPerformanceCache.delete(key);
+    }
+  }
+}
+
+/**
+ * Le N+1 historique, isolé ici : 1 requête de roster + `getPersonalKpiSummary`
+ * par agent. Aucun chiffre n'est modifié — c'est le MÊME calcul qu'avant la
+ * Vague 4, seulement sorti du résumé et mis derrière un cache.
+ */
+async function loadAgentPerformance(): Promise<AgentPerformanceRow[]> {
+  const roster = await db
+    .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+    .from(users)
+    .where(agentRolePredicate(users.role));
+
+  const rows = await Promise.all(
+    roster.map(async (user): Promise<AgentPerformanceRow> => ({
+      userId: user.id,
+      name: user.name,
+      disabled: user.disabledAt !== null && user.disabledAt !== undefined,
+      workspacePath: `/admin/agents/${user.id}`,
+      kpis: await getPersonalKpiSummary(user.id),
+    })),
+  );
+
+  // Classement par la décision : qui a obtenu des RDV ce mois-ci, puis qui
+  // a le plus travaillé. Le tri est une LECTURE, pas une mesure : il ne
+  // modifie aucun chiffre.
+  rows.sort(
+    (a, b) =>
+      b.kpis.month.rdv - a.kpis.month.rdv ||
+      b.kpis.month.calls - a.kpis.month.calls ||
+      a.name.localeCompare(b.name),
+  );
+  return rows;
+}
+
+/**
+ * Performance par agent, servie depuis un cache mémoire de 60 s.
+ *
+ * Deux requêtes simultanées sur la même clé partagent le MÊME calcul : sans
+ * cela, le premier chargement du pilotage lancerait deux fois le N+1 complet.
+ */
+export async function getAgentPerformance(
+  options: GetAgentPerformanceOptions,
+): Promise<AgentPerformanceResult> {
+  const { cacheKey, force = false, now = Date.now() } = options;
+
+  pruneAgentPerformanceCache(now);
+
+  const cached = agentPerformanceCache.get(cacheKey);
+  if (!force && cached && now - cached.generatedAt < AGENT_PERFORMANCE_CACHE_TTL_MS) {
+    return {
+      agents: cached.agents,
+      generatedAt: new Date(cached.generatedAt).toISOString(),
+      cache: 'hit',
+    };
+  }
+
+  let pending = force ? undefined : agentPerformanceInFlight.get(cacheKey);
+  if (!pending) {
+    pending = loadAgentPerformance().then((agents) => ({ agents, generatedAt: now }));
+    agentPerformanceInFlight.set(cacheKey, pending);
+    pending.then(
+      (entry) => {
+        // Un `invalidateAgentPerformanceCache()` pendant le calcul doit gagner :
+        // on ne réinsère pas une entrée que l'appelant a explicitement purgée.
+        if (agentPerformanceInFlight.get(cacheKey) === pending) {
+          agentPerformanceCache.set(cacheKey, entry);
+        }
+      },
+      () => {
+        // L'échec est rendu à l'appelant ; il ne doit pas empoisonner le cache.
+      },
+    ).finally(() => {
+      if (agentPerformanceInFlight.get(cacheKey) === pending) {
+        agentPerformanceInFlight.delete(cacheKey);
+      }
+    });
+  }
+
+  const entry = await pending;
+  return {
+    agents: entry.agents,
+    generatedAt: new Date(entry.generatedAt).toISOString(),
+    cache: 'miss',
+  };
+}
+
 
 /* ------------------------------------------------------------------ *
  * SUIVI PERSONNEL — V2 « Mon suivi »

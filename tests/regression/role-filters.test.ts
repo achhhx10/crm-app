@@ -308,8 +308,12 @@ describe('E1.2 — pilotage admin : décision, périmètre et honnêteté', () =
   const asAgent = (req: request.Test) => req.set('Authorization', `Bearer ${agentToken}`);
 
   it('l’admin voit les données d’équipe : funnel, KPI par agent, campagnes, formation', async () => {
-    const res = await auth(request(app).get('/api/dashboard/summary'));
+    const [res, agentsRes] = await Promise.all([
+      auth(request(app).get('/api/dashboard/summary')),
+      auth(request(app).get('/api/dashboard/agent-performance')),
+    ]);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(agentsRes.status, JSON.stringify(agentsRes.body)).toBe(200);
 
     // Le périmètre est celui de l'admin, explicitement.
     expect(res.body.funnel.scope).toBe('admin');
@@ -320,12 +324,13 @@ describe('E1.2 — pilotage admin : décision, périmètre et honnêteté', () =
     expect(res.body.funnel.calls).toBe(3);
 
     // Les KPI par agent : ce sont ceux de l'AGENT, pas un agrégat recompté.
-    const ids: number[] = res.body.agents.map((a: any) => a.userId);
+    // Vague 4 : ils sont servis par `/dashboard/agent-performance` (admin only).
+    const ids: number[] = agentsRes.body.agents.map((a: any) => a.userId);
     expect(ids).toContain(agentId);
     expect(ids).toContain(legacyId);
     expect(ids).not.toContain(adminId);
 
-    const row = res.body.agents.find((a: any) => a.userId === agentId);
+    const row = agentsRes.body.agents.find((a: any) => a.userId === agentId);
     expect(row.kpis.month.calls).toBe(2);
     expect(row.kpis.month.connected).toBe(1);
     expect(row.kpis.month.rdv).toBe(1);
@@ -430,7 +435,7 @@ describe('E1.2 — pilotage admin : décision, périmètre et honnêteté', () =
   });
 
   it('le tableau par agent ouvre la vue lecture seule /admin/agents/:id', async () => {
-    const res = await auth(request(app).get('/api/dashboard/summary'));
+    const res = await auth(request(app).get('/api/dashboard/agent-performance'));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
 
     const row = res.body.agents.find((a: any) => a.userId === agentId);

@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
+import { Textarea } from '../ui/textarea';
 
 /**
  * Roster d'un commercial vue par le dialogue d'édition.
@@ -297,8 +298,8 @@ export function ContactEditDialog({
         )}
         <div>
           <label htmlFor="contact-notes" className="text-sm font-medium">Notes</label>
-          <textarea id="contact-notes" value={values.notes} onChange={e => setValues({ ...values, notes: e.target.value })}
-            className="mt-1 flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" />
+          <Textarea id="contact-notes" value={values.notes} onChange={e => setValues({ ...values, notes: e.target.value })}
+            className="mt-1 min-h-[80px]" />
         </div>
         {isAdmin && (
           <div>
@@ -362,7 +363,7 @@ export function ContactEditDialog({
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Annuler</Button>
-          <Button type="submit" disabled={saving}>{contact ? 'Modifier' : 'Ajouter'}</Button>
+          <Button type="submit" loading={saving}>{contact ? 'Modifier' : 'Ajouter'}</Button>
         </DialogFooter>
       </form>
     </Dialog>

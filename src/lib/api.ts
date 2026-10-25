@@ -250,6 +250,12 @@ export interface AlertRow {
  */
 export class ApiError extends Error {
   readonly status: number;
+  /**
+   * Code machine stable (`rate_limited`, `training_required`,
+   * `account_disabled`…) : c'est lui, pas le message français, qu'un écran
+   * doit tester. Toujours renseigné — `http_500` en dernier recours.
+   */
+  readonly code: string;
   readonly payload: Record<string, unknown> | null;
   /** Secondes avant de réessayer (en-tête `Retry-After`), ou null. */
   readonly retryAfter: number | null;
@@ -259,13 +265,34 @@ export class ApiError extends Error {
     message: string,
     payload: Record<string, unknown> | null = null,
     retryAfter: number | null = null,
+    code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.payload = payload;
     this.retryAfter = retryAfter;
+    this.code = code ?? deriveErrorCode(payload, status);
   }
+}
+
+/**
+ * Un code n'est un identifiant que s'il y ressemble : `training_required` oui,
+ * « Accès refusé » non (c'est un message, il ne doit pas devenir un code).
+ * Pour `error` (souvent un message côté serveur), on exige au moins un
+ * séparateur : `import_failed` est un code, `boom` reste une phrase.
+ */
+const MACHINE_CODE = /^[a-z][a-z0-9_.-]{1,63}$/i;
+const SERVER_ERROR_CODE = /^[a-z][a-z0-9]*(?:[_.-][a-z0-9]+)+$/i;
+
+function deriveErrorCode(payload: Record<string, unknown> | null, status: number): string {
+  const explicit = payload?.code;
+  if (typeof explicit === 'string' && MACHINE_CODE.test(explicit.trim())) return explicit.trim();
+  const serverError = payload?.error;
+  if (typeof serverError === 'string' && SERVER_ERROR_CODE.test(serverError.trim())) {
+    return serverError.trim();
+  }
+  return `http_${status}`;
 }
 
 /**
@@ -884,18 +911,168 @@ export function buildUsersQuery(params: UsersQuery = {}): string {
 
 /**
  * Surcharge volontaire : sans argument → tableau (compatibilité) ; avec
- * paramètres → enveloppe paginée. Les pages existantes appellent la
- * première forme et ne voient donc aucun changement.
+ * paramètres → enveloppe paginée. Les pages existantes appellent donc la
+ * première forme et ne voient aucun changement.
  */
 export interface AuthUsersCall {
   (): Promise<TeamUser[]>;
   (params: UsersQuery): Promise<UsersResult>;
 }
 
+/* ------------------------------------------------------------------ *
+ * CACHE DES RÉFÉRENTIELS — 30 s, mémoire, jamais partagé entre sessions
+ * ------------------------------------------------------------------ */
+
+/**
+ * Durée de vie du cache des référentiels.
+ *
+ * Objet mutable et non constante : les tests doivent pouvoir raccourcir le TTL
+ * sans attendre trente secondes (même convention que `REQUEST_TIMEOUT`).
+ */
+export const REFERENCE_CACHE_TTL = { ms: 30_000 };
+
+/** Référentiels mis en cache. Volontairement une liste fermée : ajouter une
+ *  entrée est une décision, pas un effet de bord d'un appel `request()`. */
+export type ApiCacheKey =
+  | 'auth.users'
+  | 'auth.teams'
+  | 'contacts.cities'
+  | 'contacts.activities'
+  | 'offers.list';
+
+interface CacheEntry {
+  key: ApiCacheKey;
+  value: unknown;
+  expiresAt: number;
+}
+
+interface InflightEntry {
+  key: ApiCacheKey;
+  promise: Promise<unknown>;
+}
+
+const referenceCache = new Map<string, CacheEntry>();
+const referenceInflight = new Map<string, InflightEntry>();
+/** Incrémentée à chaque invalidation : une réponse en vol ne doit pas
+ *  repeupler le cache avec la valeur d'AVANT la mutation. */
+const referenceGeneration = new Map<ApiCacheKey, number>();
+
+/**
+ * Époque de session, incrémentée à la connexion et à la purge.
+ *
+ * Sans elle, un cache de 30 s pourrait servir la liste des utilisateurs d'un
+ * administrateur à l'agent qui se connecte juste après sur le même poste : la
+ * clé inclut donc l'identité, et l'époque garantit qu'une reconnexion du même
+ * compte repart d'un cache vide (le rôle a pu changer).
+ */
+let sessionEpoch = 0;
+
+/** Repart d'un cache vide : nouvelle connexion, déconnexion, 401. */
+function beginSessionEpoch(): void {
+  sessionEpoch += 1;
+  invalidateApiCache();
+}
+
+/** Identité minimale : jamais de donnée d'un autre compte, même même rôle. */
+function sessionCacheIdentity(): string {
+  const user = currentUser();
+  return user ? `${user.id}:${user.role}` : 'anonymous';
+}
+
+function referenceCacheKey(key: ApiCacheKey): string {
+  return `${sessionEpoch}|${sessionCacheIdentity()}|${key}`;
+}
+
+/**
+ * Invalide un ou plusieurs référentiels (`api.invalidate()`), ou tout.
+ *
+ * Les écrans qui viennent de muter (création d'utilisateur, d'équipe, d'offre)
+ * l'appellent pour que le prochain affichage ne serve pas la liste d'avant.
+ * Les mutations connues de `api.ts` le font déjà : l'appel explicite couvre les
+ * parcours qui passent par une autre route.
+ */
+export function invalidateApiCache(keys?: ApiCacheKey | ApiCacheKey[]): void {
+  const list = keys === undefined ? null : Array.isArray(keys) ? keys : [keys];
+  const targets = new Set<ApiCacheKey>();
+
+  if (list) {
+    for (const key of list) targets.add(key);
+    for (const [scoped, entry] of [...referenceCache.entries()]) {
+      if (list.includes(entry.key)) referenceCache.delete(scoped);
+    }
+    for (const [scoped, entry] of [...referenceInflight.entries()]) {
+      if (list.includes(entry.key)) referenceInflight.delete(scoped);
+    }
+  } else {
+    for (const entry of referenceCache.values()) targets.add(entry.key);
+    for (const entry of referenceInflight.values()) targets.add(entry.key);
+    referenceCache.clear();
+    referenceInflight.clear();
+  }
+
+  // Toute réponse encore en vol pour ces clés est désormais périmée.
+  for (const key of targets) {
+    referenceGeneration.set(key, (referenceGeneration.get(key) ?? 0) + 1);
+  }
+}
+
+function referenceGenerationOf(key: ApiCacheKey): number {
+  return referenceGeneration.get(key) ?? 0;
+}
+
+/**
+ * Lecture cachée avec déduplication : deux écrans qui montent en même temps
+ * (liste + sélecteur) ne déclenchent qu'UNE requête, et le TTL de 30 s évite
+ * de recharger les villes/activités à chaque frappe.
+ *
+ * Une erreur n'est JAMAIS mise en cache : le prochain appel doit pouvoir
+ * réessayer immédiatement.
+ */
+function cachedReference<T>(key: ApiCacheKey, loader: () => Promise<T>): Promise<T> {
+  const scoped = referenceCacheKey(key);
+  const hit = referenceCache.get(scoped);
+  if (hit) {
+    if (hit.expiresAt > Date.now()) return Promise.resolve(hit.value as T);
+    referenceCache.delete(scoped);
+  }
+
+  const pending = referenceInflight.get(scoped);
+  if (pending) return pending.promise as Promise<T>;
+
+  const generation = referenceGenerationOf(key);
+  const entry: InflightEntry = { key, promise: Promise.resolve() };
+  const promise = loader().then(
+    (value) => {
+      if (referenceInflight.get(scoped) === entry) referenceInflight.delete(scoped);
+      // Mutation survenue pendant le vol : la réponse est périmée, on ne la
+      // met pas en cache (le prochain appel relira).
+      if (referenceGenerationOf(key) === generation) {
+        referenceCache.set(scoped, {
+          key,
+          value,
+          expiresAt: Date.now() + REFERENCE_CACHE_TTL.ms,
+        });
+      }
+      return value;
+    },
+    (error: unknown) => {
+      if (referenceInflight.get(scoped) === entry) referenceInflight.delete(scoped);
+      throw error;
+    },
+  );
+
+  entry.promise = promise;
+  referenceInflight.set(scoped, entry);
+  return promise;
+}
+
 function fetchUsers(): Promise<TeamUser[]>;
 function fetchUsers(params: UsersQuery): Promise<UsersResult>;
 function fetchUsers(params?: UsersQuery): Promise<TeamUser[] | UsersResult> {
-  if (!params) return request<TeamUser[]>('/auth/users');
+  // Seul le RÉFÉRENTIEL (liste complète, sans filtre) est caché : une
+  // recherche paginée doit refléter immédiatement ce que l'admin vient de
+  // modifier.
+  if (!params) return cachedReference('auth.users', () => request<TeamUser[]>('/auth/users'));
   return request<UsersResult>(`/auth/users?${buildUsersQuery(params)}`);
 }
 
@@ -1203,6 +1380,9 @@ export function currentUser(): SessionUser | null {
 export function saveSession(token: string, user: SessionUser): void {
   setSessionToken(token);
   storage()?.setItem(SESSION_USER_KEY, JSON.stringify(asSessionUser(user)));
+  // Nouvelle session : aucun référentiel de la précédente ne doit survivre,
+  // même si c'est le même compte (son rôle ou son équipe a pu changer).
+  beginSessionEpoch();
   // Connexion RÉUSSIE : la destination mémorisée et le motif du dernier refus
   // ont rempli leur rôle. Les laisser ferait réapparaître « session expirée »
   // au prochain écran de connexion d'une session pourtant neuve.
@@ -1212,7 +1392,11 @@ export function saveSession(token: string, user: SessionUser): void {
 
 /** Met à jour l'utilisateur stocké (après /me, une édition de profil…). */
 export function updateSessionUser(user: SessionUser): void {
+  const before = sessionCacheIdentity();
   storage()?.setItem(SESSION_USER_KEY, JSON.stringify(asSessionUser(user)));
+  // Un changement d'identité ou de rôle en cours de route (impersonation,
+  // rétrogradation) doit vider les référentiels : ils sont lus avec le rôle.
+  if (sessionCacheIdentity() !== before) invalidateApiCache();
 }
 
 /**
@@ -1225,6 +1409,9 @@ export function purgeSession(): void {
   const s = storage();
   s?.removeItem(SESSION_TOKEN_KEY);
   s?.removeItem(SESSION_USER_KEY);
+  // Déconnexion : les villes, équipes et utilisateurs en cache ne doivent
+  // jamais être resservis au compte suivant sur le même poste.
+  beginSessionEpoch();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(SESSION_CLEARED_EVENT));
   }
@@ -1625,6 +1812,69 @@ function combineSignals(timeoutSignal: AbortSignal, callerSignal?: AbortSignal |
   return controller.signal;
 }
 
+/* ------------------------------------------------------------------ *
+ * Fabrique UNIQUE des erreurs de transport
+ *
+ * Les six transports (fetch JSON, blob protégé, export CSV d'import, XHR
+ * d'upload) construisent leurs erreurs ici : même statut, même code, même
+ * `Retry-After`. C'est ce qui supprime les variantes « status === 401 »
+ * recopiées dans chaque fonction.
+ * ------------------------------------------------------------------ */
+
+/** 429 reçu du serveur : ouvre la fenêtre globale et renvoie l'erreur typée. */
+function rateLimitedApiError(
+  retryAfterHeader: string | null,
+  payload: Record<string, unknown> | null = null,
+): ApiError {
+  const retryAfter = parseRetryAfter(retryAfterHeader);
+  const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
+  return new ApiError(
+    429,
+    `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
+    payload,
+    state.retryAfterSeconds,
+    'rate_limited',
+  );
+}
+
+/** Fenêtre de quota déjà ouverte localement : échouer sans ouvrir le réseau. */
+function localRateLimitApiError(seconds: number): ApiError {
+  return new ApiError(
+    429,
+    `Trop de requêtes — réessai dans ${retryAfterLabel(seconds)}.`,
+    { error: 'rate_limited', retryAfter: seconds },
+    seconds,
+    'rate_limited',
+  );
+}
+
+/**
+ * 401 — LE SEUL endroit qui purge la session, mémorise le motif et construit
+ * l'erreur. `POST /auth/login` n'y passe jamais (`redirectOn401: false`).
+ */
+function unauthorizedApiError(body: unknown): ApiError {
+  const reason = classifySessionRefusal(refusalText(body));
+  handleUnauthorized(reason);
+  return new ApiError(401, sessionEndMessage(reason), asPayload(body), null, reason);
+}
+
+/** Erreur HTTP générique : `status` et `code` toujours renseignés. */
+function httpApiError(
+  status: number,
+  body: unknown,
+  retryAfterHeader: string | null = null,
+  fallbackMessage: string = status === 403 ? 'Accès refusé' : 'Erreur serveur',
+): ApiError {
+  const payload = asPayload(body);
+  const serverMessage = typeof payload?.error === 'string' ? payload.error : '';
+  return new ApiError(
+    status,
+    serverMessage || fallbackMessage,
+    payload,
+    parseRetryAfter(retryAfterHeader),
+  );
+}
+
 async function request<T>(path: string, options: RequestInit, config: RequestConfig & { allowEmpty: true }): Promise<T | null>;
 async function request<T>(path: string, options?: RequestInit, config?: RequestConfig): Promise<T>;
 async function request<T>(
@@ -1639,18 +1889,18 @@ async function request<T>(
   // le 429 : un retry immédiat le prolongerait indéfiniment.
   const limitedFor = rateLimitRemainingSeconds();
   if (limitedFor > 0) {
-    throw new ApiError(
-      429,
-      `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`,
-      { error: 'rate_limited', retryAfter: limitedFor },
-      limitedFor,
-    );
+    throw localRateLimitApiError(limitedFor);
   }
 
   await refreshTokenIfNeeded();
   const token = getToken();
+  // Multipart : le navigateur DOIT poser lui-même le `boundary`. Sans ce
+  // garde-fou, `Content-Type: application/json` rendait tout envoi de fichier
+  // illisible côté serveur.
+  const isMultipart =
+    typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(isMultipart ? {} : { 'Content-Type': 'application/json' }),
     ...((options.headers as Record<string, string>) || {}),
   };
 
@@ -1696,32 +1946,18 @@ async function request<T>(
   const data = await res.json().catch(() => ({}));
 
   if (res.status === 401 && config.redirectOn401 !== false) {
-    const reason = classifySessionRefusal(refusalText(data));
-    handleUnauthorized(reason);
-    throw new ApiError(401, sessionEndMessage(reason), asPayload(data), null);
+    throw unauthorizedApiError(data);
   }
 
   if (res.status === 429) {
     // Le serveur dit QUAND réessayer : on ouvre la fenêtre globale à partir de
     // cet en-tête (ou d'un défaut court s'il manque). Aucun retry automatique
     // n'est programmé ici : ce serait le meilleur moyen de rester bloqué.
-    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
-    const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
-    throw new ApiError(
-      429,
-      `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
-      asPayload(data),
-      state.retryAfterSeconds,
-    );
+    throw rateLimitedApiError(res.headers.get('Retry-After'), asPayload(data));
   }
 
   if (!res.ok) {
-    throw new ApiError(
-      res.status,
-      (data as any).error || (res.status === 403 ? 'Accès refusé' : 'Erreur serveur'),
-      asPayload(data),
-      parseRetryAfter(res.headers.get('Retry-After')),
-    );
+    throw httpApiError(res.status, data, res.headers.get('Retry-After'));
   }
   return data as T;
 }
@@ -1754,7 +1990,7 @@ function filenameFromDisposition(header: string | null): string | null {
 async function downloadProtected(path: string, fallbackName: string): Promise<{ filename: string; size: number }> {
   const limitedFor = rateLimitRemainingSeconds();
   if (limitedFor > 0) {
-    throw new ApiError(429, `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`, null, limitedFor);
+    throw localRateLimitApiError(limitedFor);
   }
 
   await refreshTokenIfNeeded();
@@ -1771,25 +2007,21 @@ async function downloadProtected(path: string, fallbackName: string): Promise<{ 
   }
 
   if (res.status === 429) {
-    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'));
-    const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
-    throw new ApiError(
-      429,
-      `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
-      null,
-      state.retryAfterSeconds,
-    );
+    throw rateLimitedApiError(res.headers.get('Retry-After'));
   }
 
   if (res.status === 401) {
     const body = await res.json().catch(() => null);
-    const reason = classifySessionRefusal(refusalText(body));
-    handleUnauthorized(reason);
-    throw new ApiError(401, sessionEndMessage(reason), asPayload(body), null);
+    throw unauthorizedApiError(body);
   }
   if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(data?.error || (res.status === 403 ? 'Accès refusé.' : `Erreur serveur (${res.status}).`));
+    const data = await res.json().catch(() => null);
+    throw httpApiError(
+      res.status,
+      data,
+      res.headers.get('Retry-After'),
+      res.status === 403 ? 'Accès refusé.' : `Erreur serveur (${res.status}).`,
+    );
   }
   // Un /api codé en dur côté front renvoie index.html : on le détecte ici.
   const type = res.headers.get('Content-Type') || '';
@@ -2449,6 +2681,29 @@ export interface PersonalKpiSummary {
   user: AuthUser;
   presence: { status: string; note: string | null; since: string | null; updatedAt: string | null };
   kpis: Record<KpiPeriod, PersonalKpis>;
+}
+
+/**
+ * Performance par agent (`GET /api/dashboard/agent-performance`, admin only).
+ *
+ * Ce sont les KPI PERSONNELS de chaque commercial, calculés par le serveur
+ * (`getPersonalKpiSummary`) et servis depuis un cache de 60 s. L'écran ne
+ * recalcule rien : il affiche `kpis` tel quel.
+ */
+export interface DashboardAgentPerformanceRow {
+  userId: number;
+  name: string;
+  disabled: boolean;
+  workspacePath: string;
+  kpis: Record<KpiPeriod, PersonalKpis>;
+}
+
+export interface DashboardAgentPerformance {
+  range: { fromISO: string; toISO: string; label: string; days: number };
+  agents: DashboardAgentPerformanceRow[];
+  /** Horodatage du calcul servi (peut précéder la requête de moins de 60 s). */
+  generatedAt: string;
+  cacheTtlSeconds: number;
 }
 
 /* ------------------------------------------------------------------ *
@@ -4406,6 +4661,107 @@ export interface ManagerCallView {
   reviewStatus: string | null;
 }
 
+/* ------------------------------------------------------------------ *
+ * XHR — SEULE exception au transport fetch : la progression d'envoi
+ * ------------------------------------------------------------------ */
+
+interface UploadOptions {
+  onProgress?: (percent: number) => void;
+  /** Message de repli si le serveur n'en fournit aucun. */
+  fallbackMessage?: string;
+}
+
+/**
+ * Envoi multipart avec progression, enveloppe UNIQUE.
+ *
+ * `fetch` n'expose pas l'avancement d'un upload de fichier : les deux écrans
+ * d'import gardent donc un XHR. Tout le reste est normalisé comme `request()` :
+ * fenêtre de quota, refresh du jeton, délai, 401 (un seul helper de purge),
+ * 429 (fenêtre globale + `Retry-After`) et panne réseau typée. Aucun appelant
+ * n'a plus à tester `status === 401` lui-même.
+ */
+async function uploadWithProgress<T>(
+  path: string,
+  formData: FormData,
+  options: UploadOptions = {},
+): Promise<T> {
+  const limitedFor = rateLimitRemainingSeconds();
+  if (limitedFor > 0) throw localRateLimitApiError(limitedFor);
+
+  await refreshTokenIfNeeded();
+  const token = getToken();
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${API_BASE}${path}`);
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+
+    if (options.onProgress) {
+      const report = options.onProgress;
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          report(Math.round((event.loaded / event.total) * 100));
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let body: unknown = null;
+      let parsed = true;
+      if (xhr.responseText) {
+        try {
+          body = JSON.parse(xhr.responseText);
+        } catch {
+          parsed = false;
+        }
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (!parsed) {
+          reject(
+            new ApiError(
+              xhr.status,
+              'Réponse illisible du serveur.',
+              null,
+              null,
+              'invalid_response',
+            ),
+          );
+          return;
+        }
+        resolve(body as T);
+        return;
+      }
+
+      if (xhr.status === 401) {
+        reject(unauthorizedApiError(parsed ? body : null));
+        return;
+      }
+      if (xhr.status === 429) {
+        reject(
+          rateLimitedApiError(
+            xhr.getResponseHeader('Retry-After'),
+            asPayload(parsed ? body : null),
+          ),
+        );
+        return;
+      }
+      reject(
+        httpApiError(
+          xhr.status,
+          parsed ? body : null,
+          xhr.getResponseHeader('Retry-After'),
+          options.fallbackMessage,
+        ),
+      );
+    };
+
+    xhr.onerror = () => reject(new ApiNetworkError());
+    xhr.ontimeout = () => reject(new ApiTimeoutError());
+    xhr.send(formData);
+  });
+}
+
 export const api = {
   /**
    * FENÊTRE DE QUOTA (429) — les pollings doivent s'abstenir.
@@ -4417,6 +4773,17 @@ export const api = {
   isRateLimited: (now: number = Date.now()) => isRateLimited(now),
   rateLimitRemainingSeconds: (now: number = Date.now()) => rateLimitRemainingSeconds(now),
   rateLimitState: (now: number = Date.now()) => rateLimitState(now),
+
+  /**
+   * Invalide le cache mémoire des référentiels.
+   *
+   * Sans argument : tout. Avec une ou plusieurs clés : seulement celles-là
+   * (`api.invalidate('offers.list')`). À appeler après une mutation faite par
+   * une route que `api.ts` ne connaît pas (import, action serveur) pour que le
+   * prochain écran ne lise pas la version d'avant — au plus 30 s de retard
+   * sinon.
+   */
+  invalidate: (keys?: ApiCacheKey | ApiCacheKey[]) => invalidateApiCache(keys),
 
   /**
    * Contrat de métriques unique (E0.2). Point d'entrée à utiliser dès qu'un
@@ -5547,23 +5914,31 @@ export const api = {
           country: data.country ?? undefined,
         }),
       });
-      if (data.teamId === undefined || data.teamId === null) return created;
-      return request<AuthUser>(`/auth/users/${created.id}`, {
+      if (data.teamId === undefined || data.teamId === null) {
+        invalidateApiCache('auth.users');
+        return created;
+      }
+      const updated = await request<AuthUser>(`/auth/users/${created.id}`, {
         method: 'PUT',
         body: JSON.stringify({ teamId: data.teamId }),
       });
+      invalidateApiCache(['auth.users', 'auth.teams']);
+      return updated;
     },
-    updateUser: (
+    updateUser: async (
       id: number,
       data: {
         name?: string; email?: string; role?: CanonicalRole | string; password?: string;
         teamId?: number | null; canClose?: boolean; departmentId?: number | null; country?: string | null;
       },
-    ) =>
-      request<AuthUser>(`/auth/users/${id}`, {
+    ) => {
+      const updated = await request<AuthUser>(`/auth/users/${id}`, {
         method: 'PUT',
         body: JSON.stringify(data),
-      }),
+      });
+      invalidateApiCache(['auth.users', 'auth.teams']);
+      return updated;
+    },
     /**
      * DÉSACTIVER un compte — la suppression physique n'existe plus.
      *
@@ -5571,11 +5946,17 @@ export const api = {
      * portefeuille restent rattachés à lui, et la session est coupée
      * immédiatement. L'opération est réversible via `enableUser`.
      */
-    disableUser: (id: number) =>
-      request<AccountStateResult>(`/auth/users/${id}/disable`, { method: 'POST' }),
+    disableUser: async (id: number) => {
+      const result = await request<AccountStateResult>(`/auth/users/${id}/disable`, { method: 'POST' });
+      invalidateApiCache('auth.users');
+      return result;
+    },
     /** RÉACTIVER un compte : son portefeuille historique redevient actif à l'identique. */
-    enableUser: (id: number) =>
-      request<AccountStateResult>(`/auth/users/${id}/enable`, { method: 'POST' }),
+    enableUser: async (id: number) => {
+      const result = await request<AccountStateResult>(`/auth/users/${id}/enable`, { method: 'POST' });
+      invalidateApiCache('auth.users');
+      return result;
+    },
     /**
      * SUPPRIMER DÉFINITIVEMENT un compte.
      *
@@ -5587,11 +5968,14 @@ export const api = {
      * les appels, rendez-vous et changements d'étape aussi. C'est la condition
      * qui rend cette action acceptable, pas un détail d'implémentation.
      */
-    purgeUser: (id: number, confirmName: string) =>
-      request<{ success: true; deletedId: number; nom: string; preserved: { notes: number; auditLines: number } }>(
+    purgeUser: async (id: number, confirmName: string) => {
+      const result = await request<{ success: true; deletedId: number; nom: string; preserved: { notes: number; auditLines: number } }>(
         `/auth/users/${id}/purge`,
         { method: 'POST', body: JSON.stringify({ confirm: true, confirmName }) },
-      ),
+      );
+      invalidateApiCache(['auth.users', 'auth.teams']);
+      return result;
+    },
     /**
      * RÉINITIALISER un mot de passe (admin).
      *
@@ -5614,7 +5998,8 @@ export const api = {
       request<AuthUser & { token?: string }>('/auth/me', { method: 'PUT', body: JSON.stringify(data) }),
 
     // ---- Équipes (admin) ----
-    teams: () => request<Team[]>('/auth/teams'),
+    // Référentiel partagé par les sélecteurs : 30 s de cache + déduplication.
+    teams: () => cachedReference('auth.teams', () => request<Team[]>('/auth/teams')),
     departments: () => request<Department[]>('/auth/departments'),
     createDepartment: (name: string) =>
       request<Department>('/auth/departments', { method: 'POST', body: JSON.stringify({ name }) }),
@@ -5622,22 +6007,37 @@ export const api = {
       request<Department>(`/auth/departments/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
     deleteDepartment: (id: number) =>
       request<{ deleted: boolean; id: number }>(`/auth/departments/${id}`, { method: 'DELETE' }),
-    createTeam: (name: string) =>
-      request<Team>('/auth/teams', { method: 'POST', body: JSON.stringify({ name }) }),
-    updateTeam: (id: number, name: string) =>
-      request<Team>(`/auth/teams/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
-    deleteTeam: (id: number) =>
-      request<{ success: true; deletedId: number }>(`/auth/teams/${id}`, { method: 'DELETE' }),
-    addTeamMember: (teamId: number, userId: number, roleInTeam: CanonicalRole = 'agent') =>
-      request<TeamMember>(`/auth/teams/${teamId}/members`, {
+    createTeam: async (name: string) => {
+      const team = await request<Team>('/auth/teams', { method: 'POST', body: JSON.stringify({ name }) });
+      invalidateApiCache(['auth.teams', 'auth.users']);
+      return team;
+    },
+    updateTeam: async (id: number, name: string) => {
+      const team = await request<Team>(`/auth/teams/${id}`, { method: 'PUT', body: JSON.stringify({ name }) });
+      invalidateApiCache(['auth.teams', 'auth.users']);
+      return team;
+    },
+    deleteTeam: async (id: number) => {
+      const result = await request<{ success: true; deletedId: number }>(`/auth/teams/${id}`, { method: 'DELETE' });
+      invalidateApiCache(['auth.teams', 'auth.users']);
+      return result;
+    },
+    addTeamMember: async (teamId: number, userId: number, roleInTeam: CanonicalRole = 'agent') => {
+      const member = await request<TeamMember>(`/auth/teams/${teamId}/members`, {
         method: 'POST',
         body: JSON.stringify({ userId, roleInTeam }),
-      }),
-    removeTeamMember: (teamId: number, userId: number) =>
-      request<{ success: true; teamId: number; userId: number }>(
+      });
+      invalidateApiCache(['auth.teams', 'auth.users']);
+      return member;
+    },
+    removeTeamMember: async (teamId: number, userId: number) => {
+      const result = await request<{ success: true; teamId: number; userId: number }>(
         `/auth/teams/${teamId}/members/${userId}`,
         { method: 'DELETE' },
-      ),
+      );
+      invalidateApiCache(['auth.teams', 'auth.users']);
+      return result;
+    },
   },
 
   contacts: {
@@ -5645,8 +6045,8 @@ export const api = {
       const query = params ? '?' + new URLSearchParams(params).toString() : '';
       return request<{ contacts: any[]; total: number }>(`/contacts${query}`);
     },
-    activities: () => request<string[]>('/contacts/activities'),
-    cities: () => request<string[]>('/contacts/cities'),
+    activities: () => cachedReference('contacts.activities', () => request<string[]>('/contacts/activities')),
+    cities: () => cachedReference('contacts.cities', () => request<string[]>('/contacts/cities')),
     pipeline: (includeTerminal?: boolean) =>
       request<{
         buckets: Record<string, { total: number; cards: any[] }>;
@@ -5817,22 +6217,38 @@ export const api = {
   },
 
   offers: {
+    /**
+     * Catalogue d'offres — référentiel lu par les dialogues de vente.
+     *
+     * Les deux variantes (`includeInactive`) ont leur propre entrée : elles ne
+     * renvoient pas la même chose et ne doivent jamais se contaminer.
+     */
     list: (includeInactive = false) =>
-      request<{ offers: Offer[] }>(`/offers${includeInactive ? '?includeInactive=1' : ''}`),
-    create: (data: {
+      includeInactive
+        ? cachedReference('offers.list', () =>
+            request<{ offers: Offer[] }>('/offers?includeInactive=1'),
+          )
+        : cachedReference('offers.list', () => request<{ offers: Offer[] }>('/offers')),
+    create: async (data: {
       name: string;
       description?: string | null;
       unitPrice: number;
       active?: boolean;
-    }) =>
-      request<{ offer: Offer }>('/offers', { method: 'POST', body: JSON.stringify(data) }),
-    update: (id: number, data: {
+    }) => {
+      const result = await request<{ offer: Offer }>('/offers', { method: 'POST', body: JSON.stringify(data) });
+      invalidateApiCache('offers.list');
+      return result;
+    },
+    update: async (id: number, data: {
       name?: string;
       description?: string | null;
       unitPrice?: number;
       active?: boolean;
-    }) =>
-      request<{ offer: Offer }>(`/offers/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    }) => {
+      const result = await request<{ offer: Offer }>(`/offers/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+      invalidateApiCache('offers.list');
+      return result;
+    },
   },
 
   referrals: {
@@ -5848,9 +6264,19 @@ export const api = {
   },
 
   dashboard: {
+    /**
+     * Résumé du pilotage. Il ne contient PLUS la performance par agent par
+     * défaut (Vague 4) : la table a son endpoint dédié, `agentPerformance`.
+     * `includeAgents=1` reste disponible pour les anciens consommateurs.
+     */
     summary: (params?: Record<string, string>) => {
       const q = params ? '?' + new URLSearchParams(params).toString() : '';
       return request<any>(`/dashboard/summary${q}`);
+    },
+    /** Performance par agent — admin only, cache serveur 60 s. */
+    agentPerformance: (params?: Record<string, string>) => {
+      const q = params ? '?' + new URLSearchParams(params).toString() : '';
+      return request<DashboardAgentPerformance>(`/dashboard/agent-performance${q}`);
     },
     pipeline: () => request<any>('/dashboard/pipeline'),
     performance: (params?: Record<string, string>) => {
@@ -5885,59 +6311,18 @@ export const api = {
   },
 
   import: {
-    excel: (formData: FormData) => {
-      const token = getToken();
-      return fetch(`${API_BASE}/import/excel`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: formData,
-      }).then(async (res) => {
-        if (res.status === 401) {
-          handleUnauthorized();
-          throw new Error('Non autorisé');
-        }
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({ error: 'Erreur serveur' }));
-          throw new Error(data.error || 'Erreur serveur');
-        }
-        return res.json();
-      });
-    },
-    importWithProgress: (formData: FormData, onProgress: (percent: number) => void) => {
-      return new Promise<any>((resolve, reject) => {
-        const token = getToken();
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${API_BASE}/import/excel`);
-        if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable) {
-            onProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        };
-        
-        xhr.onload = () => {
-          if (xhr.status === 401) {
-            handleUnauthorized();
-            reject(new Error('Non autorisé'));
-            return;
-          }
-          try {
-            const data = JSON.parse(xhr.responseText);
-            if (xhr.status >= 200 && xhr.status < 300) {
-              resolve(data);
-            } else {
-              reject(new Error(data.error || 'Erreur serveur'));
-            }
-          } catch {
-            reject(new Error('Erreur serveur'));
-          }
-        };
-        
-        xhr.onerror = () => reject(new Error('Erreur réseau'));
-        xhr.send(formData);
-      });
-    },
+    /**
+     * Import XLSX/CSV synchrone, SANS progression d'envoi.
+     *
+     * Passe par le transport commun (`request`) : multipart, jeton, refresh,
+     * délai 15 s, 429 et 401 sont donc traités exactement comme partout
+     * ailleurs. Aucun XHR n'est justifié ici — le second écran d'import, lui,
+     * garde le sien pour la barre de progression.
+     */
+    excel: (formData: FormData) =>
+      request<any>('/import/excel', { method: 'POST', body: formData }),
+    importWithProgress: (formData: FormData, onProgress: (percent: number) => void) =>
+      uploadWithProgress<any>('/import/excel', formData, { onProgress }),
 
     // ---- Import asynchrone avec reprise (P4.1) -------------------------
     /**
@@ -5948,41 +6333,10 @@ export const api = {
     createJob: (
       formData: FormData,
       onUploadProgress?: (percent: number) => void,
-    ): Promise<ImportJobResponse> => {
-      return new Promise<ImportJobResponse>((resolve, reject) => {
-        const token = getToken();
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', `${API_BASE}/import/jobs`);
-        if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable && onUploadProgress) {
-            onUploadProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        };
-
-        xhr.onload = () => {
-          if (xhr.status === 401) {
-            handleUnauthorized();
-            reject(new Error('Non autorisé'));
-            return;
-          }
-          try {
-            const data = JSON.parse(xhr.responseText);
-            if (xhr.status >= 200 && xhr.status < 300) {
-              resolve(data as ImportJobResponse);
-            } else {
-              reject(new Error(data?.error || 'Erreur serveur'));
-            }
-          } catch {
-            reject(new Error('Erreur serveur'));
-          }
-        };
-
-        xhr.onerror = () => reject(new Error('Erreur réseau'));
-        xhr.send(formData);
-      });
-    },
+    ): Promise<ImportJobResponse> =>
+      uploadWithProgress<ImportJobResponse>('/import/jobs', formData, {
+        onProgress: onUploadProgress,
+      }),
 
     jobs: (limit = 20) => request<ImportJobList>(`/import/jobs?limit=${Math.max(1, Math.min(100, limit))}`),
 
@@ -5998,7 +6352,7 @@ export const api = {
     jobErrorsCsv: async (id: number): Promise<ImportErrorsCsv> => {
       const limitedFor = rateLimitRemainingSeconds();
       if (limitedFor > 0) {
-        throw new ApiError(429, `Trop de requêtes — réessai dans ${retryAfterLabel(limitedFor)}.`, null, limitedFor);
+        throw localRateLimitApiError(limitedFor);
       }
 
       await refreshTokenIfNeeded();
@@ -6015,24 +6369,21 @@ export const api = {
       }
 
       if (res.status === 429) {
-        const state = openRateLimitWindow(parseRetryAfter(res.headers.get('Retry-After')) ?? DEFAULT_RATE_LIMIT_SECONDS);
-        throw new ApiError(
-          429,
-          `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
-          null,
-          state.retryAfterSeconds,
-        );
+        throw rateLimitedApiError(res.headers.get('Retry-After'));
       }
 
       if (res.status === 401) {
         const body = await res.json().catch(() => null);
-        const reason = classifySessionRefusal(body);
-        handleUnauthorized(reason);
-        throw new ApiError(401, sessionEndMessage(reason), asPayload(body), null);
+        throw unauthorizedApiError(body);
       }
       if (!res.ok) {
-        const data = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(data?.error || `Erreur serveur (${res.status}).`);
+        const data = await res.json().catch(() => null);
+        throw httpApiError(
+          res.status,
+          data,
+          res.headers.get('Retry-After'),
+          `Erreur serveur (${res.status}).`,
+        );
       }
 
       const blob = await res.blob();

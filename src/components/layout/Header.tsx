@@ -32,6 +32,9 @@ export const SIDEBAR_ID = 'app-sidebar';
 // un second h1.
 const OWN_HEADER_ROUTES = new Set([
   '/contacts',
+  // `/users` porte son PageHeader (« Équipe ») : la barre collante ne doit
+  // pas produire un second h1.
+  '/users',
   // `/affaires` porte son propre h1 (« Affaires ») et sa vue Liste/Kanban :
   // la barre collante ne doit pas produire un second h1.
   '/affaires',

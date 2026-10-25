@@ -31,7 +31,6 @@ const source = readFileSync(join(projectRoot, 'src/pages/AdminPilotagePage.tsx')
 const snapshot: SyntheseSnapshot = {
   summary: {
     range: { label: 'Octobre 2026' },
-    agents: [],
     scripts: {
       total: 3,
       active: 2,
@@ -40,6 +39,9 @@ const snapshot: SyntheseSnapshot = {
     },
     trainingPerformance: null,
   },
+  // Vague 4 : la table par agent a son endpoint et vit dans l'instantané,
+  // plus dans le résumé.
+  agents: [],
   funnel: {
     steps: [
       { key: 'prospects', label: 'Prospects', value: 1000, conversionFromPrevious: null },

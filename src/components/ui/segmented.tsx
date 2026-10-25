@@ -1,5 +1,6 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
+import { FOCUS_RING } from './focus';
 
 interface SegmentedOption<T extends string> {
   value: T;
@@ -33,10 +34,16 @@ export function Segmented<T extends string>({
           key={opt.value}
           type="button"
           title={opt.title}
+          aria-pressed={value === opt.value}
           onClick={() => onChange(opt.value)}
           className={cn(
-            'flex items-center gap-1 rounded-md font-medium transition-colors',
-            size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-3 py-1.5 text-sm',
+            // 36 px visuels (sm) mais 44 px de zone cliquable grâce au
+            // pseudo-élément transparent : la densité desktop est conservée.
+            'relative flex items-center gap-1 rounded-md font-medium transition-colors before:absolute before:inset-x-0 before:content-[\'\']',
+            FOCUS_RING,
+            size === 'sm'
+              ? 'min-h-9 px-2.5 py-2 text-xs before:-inset-y-1'
+              : 'min-h-10 px-3 py-2 text-sm before:-inset-y-0.5',
             value === opt.value
               ? 'bg-background text-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground'

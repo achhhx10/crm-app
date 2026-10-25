@@ -29,7 +29,6 @@ function render(element: React.ReactElement): string {
 const loadedSynthese: SyntheseSnapshot = {
   summary: {
     range: { label: 'Octobre 2026' },
-    agents: [],
     scripts: {
       total: 2,
       active: 1,
@@ -38,6 +37,8 @@ const loadedSynthese: SyntheseSnapshot = {
     },
     trainingPerformance: null,
   },
+  // Vague 4 : les agents viennent de leur endpoint, pas du résumé.
+  agents: [],
   funnel: {
     steps: [
       { key: 'prospects', label: 'Prospects', value: 100, conversionFromPrevious: null },

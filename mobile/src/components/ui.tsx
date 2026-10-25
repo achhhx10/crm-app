@@ -102,7 +102,7 @@ export function StageBadge({ stage }: { stage: string }) {
     interesse: 'bg-primary/15 text-primary',
     rdv_programme: 'bg-primary/15 text-primary',
     proposition_envoyee: 'bg-primary/15 text-primary',
-    signe: 'bg-green-500/15 text-green-600 dark:text-green-400',
+    signe: 'bg-success/15 text-success',
     perdu: 'bg-destructive/10 text-destructive',
   };
   return (
@@ -166,7 +166,7 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
         <button
           onClick={onClose}
           aria-label="Fermer"
-          className="tactile absolute top-3 right-3 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full text-muted-foreground text-[20px]"
+          className="tactile absolute top-3 right-3 min-h-[48px] min-w-[48px] flex items-center justify-center rounded-full text-muted-foreground text-[20px]"
         >
           ✕
         </button>

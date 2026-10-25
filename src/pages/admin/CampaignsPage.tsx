@@ -10,6 +10,10 @@ import { Badge } from '../../components/ui/badge';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { EmptyState } from '../../components/ui/empty-state';
+import { FOCUS_RING } from '../../components/ui/focus';
+import { PageHeader } from '../../components/ui/page-header';
+import { ScreenTabs, TabPanel } from '../../components/ui/screen-tabs';
 import { useToast } from '../../components/ui/toast';
 import { CampaignFormDialog } from '../../components/queue/CampaignFormDialog';
 import { BulkEnqueuePanel } from '../../components/queue/BulkEnqueuePanel';
@@ -281,21 +285,17 @@ export function CampaignsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3 px-1">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-bold">
-            <Megaphone className="h-6 w-6 text-primary" aria-hidden="true" />
-            Campagnes &amp; scripts
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Créez des lots de prospects, pilotez la distribution et surveillez les prises en charge en direct.
-          </p>
-        </div>
-        <Button type="button" onClick={openCreate}>
-          <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
-          Nouvelle campagne
-        </Button>
-      </div>
+      <PageHeader
+        icon={Megaphone}
+        title="Campagnes & scripts"
+        subtitle="Créez des lots de prospects, pilotez la distribution et surveillez les prises en charge en direct."
+        actions={
+          <Button type="button" onClick={openCreate}>
+            <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Nouvelle campagne
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile label="Campagnes actives" value={activeCount} icon={Activity} tone="success" hint="Parmi la vue courante" />
@@ -373,9 +373,10 @@ export function CampaignsPage() {
             </div>
           ) : campaigns.length === 0 ? (
             <Card>
-              <CardContent className="py-8 text-center text-sm text-muted-foreground">
-                Aucune campagne. Créez-en une pour commencer.
-              </CardContent>
+              <EmptyState
+                variant="inline"
+                title="Aucune campagne. Créez-en une pour commencer."
+              />
             </Card>
           ) : (
             <div className="space-y-2 lg:max-h-[70vh] lg:overflow-y-auto lg:pr-1">
@@ -387,7 +388,7 @@ export function CampaignsPage() {
                     type="button"
                     onClick={() => setSelectedId(item.id)}
                     aria-current={isSelected ? 'true' : undefined}
-                    className={`w-full rounded-lg border px-3 py-3 text-left transition-colors ${
+                    className={`min-h-11 w-full rounded-lg border px-3 py-3 text-left transition-colors ${FOCUS_RING} ${
                       isSelected
                         ? 'border-primary bg-primary/5 shadow-sm'
                         : 'bg-card hover:border-primary/40 hover:bg-muted/40'
@@ -536,24 +537,15 @@ export function CampaignsPage() {
                 </CardContent>
               </Card>
 
-              <div role="tablist" aria-label="Sections de la campagne" className="flex flex-wrap gap-2">
-                {TABS.map((entry) => (
-                  <Button
-                    key={entry.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === entry.id}
-                    variant={tab === entry.id ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => selectTab(entry.id)}
-                  >
-                    <entry.icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                    {entry.label}
-                  </Button>
-                ))}
-              </div>
+              <ScreenTabs
+                idPrefix="campaign"
+                ariaLabel="Sections de la campagne"
+                tabs={TABS}
+                value={tab}
+                onChange={selectTab}
+              />
 
-              {tab === 'monitor' && (
+              <TabPanel idPrefix="campaign" tab="monitor" active={tab === 'monitor'}>
                 <QueueMonitor
                   campaignId={campaign.id}
                   stats={stats}
@@ -562,9 +554,9 @@ export function CampaignsPage() {
                   onRefresh={refreshSelected}
                   onChanged={refreshAll}
                 />
-              )}
+              </TabPanel>
 
-              {tab === 'items' && (
+              <TabPanel idPrefix="campaign" tab="items" active={tab === 'items'}>
                 <QueueItemsPanel
                   campaignId={campaign.id}
                   campaignStatus={campaign.status}
@@ -572,9 +564,9 @@ export function CampaignsPage() {
                   onReorder={() => setReorderOpen(true)}
                   onChanged={refreshAll}
                 />
-              )}
+              </TabPanel>
 
-              {tab === 'enqueue' && (
+              <TabPanel idPrefix="campaign" tab="enqueue" active={tab === 'enqueue'}>
                 <BulkEnqueuePanel
                   campaignId={campaign.id}
                   campaignName={campaign.name}
@@ -583,9 +575,9 @@ export function CampaignsPage() {
                   sources={sources}
                   onEnqueued={refreshAll}
                 />
-              )}
+              </TabPanel>
 
-              {tab === 'quotas' && (
+              <TabPanel idPrefix="campaign" tab="quotas" active={tab === 'quotas'}>
                 <QuotaPanel
                   campaignId={campaign.id}
                   agents={agents}
@@ -594,7 +586,7 @@ export function CampaignsPage() {
                     await loadQuotas();
                   }}
                 />
-              )}
+              </TabPanel>
             </>
           )}
         </div>

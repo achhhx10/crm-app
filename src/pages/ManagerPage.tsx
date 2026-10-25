@@ -29,6 +29,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
+import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useToast } from '../components/ui/toast';
 import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import { formatDateTime } from '../lib/utils';
@@ -37,6 +39,16 @@ export type Tab = TabOf<'manager'>;
 
 /** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
 export const MANAGER_TABS = PAGE_TABS.manager;
+
+const MANAGER_TAB_ITEMS: Array<{
+  id: Tab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'equipe', label: 'Équipe', icon: Users },
+  { id: 'prospects', label: 'Prospects', icon: UserCog },
+  { id: 'coaching', label: 'Coaching', icon: BookOpenCheck },
+];
 
 const STAGE_LABELS: Record<string, string> = {
   identifie: 'Identifié',
@@ -376,19 +388,15 @@ export function ManagerPage() {
         <Metric label="Bloqués" value={overview?.counts.blocked ?? 0} />
       </div>
 
-      <div role="tablist" aria-label="Sections manager" className="flex flex-wrap gap-2">
-        <Button role="tab" aria-selected={tab === 'equipe'} variant={tab === 'equipe' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('equipe')}>
-          <Users className="mr-1.5 h-3.5 w-3.5" /> Équipe
-        </Button>
-        <Button role="tab" aria-selected={tab === 'prospects'} variant={tab === 'prospects' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('prospects')}>
-          <UserCog className="mr-1.5 h-3.5 w-3.5" /> Prospects
-        </Button>
-        <Button role="tab" aria-selected={tab === 'coaching'} variant={tab === 'coaching' ? 'default' : 'outline'} size="sm" onClick={() => selectTab('coaching')}>
-          <BookOpenCheck className="mr-1.5 h-3.5 w-3.5" /> Coaching
-        </Button>
-      </div>
+      <ScreenTabs
+        idPrefix="manager"
+        ariaLabel="Sections manager"
+        tabs={MANAGER_TAB_ITEMS}
+        value={tab}
+        onChange={selectTab}
+      />
 
-      {tab === 'equipe' && (
+      <TabPanel idPrefix="manager" tab="equipe" active={tab === 'equipe'}>
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
@@ -399,7 +407,7 @@ export function ManagerPage() {
               agir que sur les agents listés ici.
             </CardDescription>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
+          <CardContent className="p-0">
             {scopedAgents.length === 0 ? (
               <p className="p-6 text-sm text-muted-foreground">Aucun agent dans votre périmètre.</p>
             ) : (
@@ -411,9 +419,9 @@ export function ManagerPage() {
             )}
           </CardContent>
         </Card>
-      )}
+      </TabPanel>
 
-      {tab === 'prospects' && (
+      <TabPanel idPrefix="manager" tab="prospects" active={tab === 'prospects'}>
         <Card>
           <CardHeader>
             <CardTitle>Prospects de votre périmètre</CardTitle>
@@ -452,9 +460,9 @@ export function ManagerPage() {
             )}
           </CardContent>
         </Card>
-      )}
+      </TabPanel>
 
-      {tab === 'coaching' && (
+      <TabPanel idPrefix="manager" tab="coaching" active={tab === 'coaching'}>
         <Card>
           <CardHeader>
             <CardTitle>Appels récents de votre périmètre</CardTitle>
@@ -474,49 +482,52 @@ export function ManagerPage() {
             {callList.length === 0 ? (
               <p className="text-sm text-muted-foreground">Aucun appel récent dans ce périmètre.</p>
             ) : (
-              <div className="overflow-x-auto rounded-lg border">
-                <table className="w-full min-w-[820px] text-sm">
-                  <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Date</th>
-                      <th className="px-3 py-2 font-medium">Agent</th>
-                      <th className="px-3 py-2 font-medium">Prospect</th>
-                      <th className="px-3 py-2 font-medium">Résultat</th>
-                      <th className="px-3 py-2 font-medium">Revue</th>
-                      <th className="px-3 py-2 text-right font-medium">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {callList.map((call) => (
-                      <tr key={call.id}>
-                        <td className="px-3 py-2 text-xs text-muted-foreground">{formatDateTime(call.date)}</td>
-                        <td className="px-3 py-2">{call.agentName ?? '—'}</td>
-                        <td className="px-3 py-2">{call.contactName ?? '—'}</td>
-                        <td className="px-3 py-2">{call.result}</td>
-                        <td className="px-3 py-2">
-                          {call.reviewId == null ? (
-                            <span className="text-xs text-muted-foreground">Aucune</span>
-                          ) : (
-                            <Badge variant={call.reviewStatus === 'published' ? 'success' : 'secondary'}>
-                              {call.reviewStatus === 'published' ? 'Publiée' : 'Brouillon'}
-                            </Badge>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <Button size="sm" variant="outline" onClick={() => openReview(call)}>
-                            <BookOpenCheck className="mr-1 h-3.5 w-3.5" />
-                            {call.reviewId == null ? 'Créer' : 'Modifier'}
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Table
+                caption="Appels récents du périmètre, avec résultat et revue de coaching associée."
+                density="compact"
+                containerClassName="rounded-lg border"
+                className="min-w-[820px] text-sm"
+              >
+                <TableHeader className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                  <TableRow>
+                    <TableHead className="px-3 py-2 font-medium">Date</TableHead>
+                    <TableHead className="px-3 py-2 font-medium">Agent</TableHead>
+                    <TableHead className="px-3 py-2 font-medium">Prospect</TableHead>
+                    <TableHead className="px-3 py-2 font-medium">Résultat</TableHead>
+                    <TableHead className="px-3 py-2 font-medium">Revue</TableHead>
+                    <TableHead className="px-3 py-2 text-right font-medium">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody className="divide-y">
+                  {callList.map((call) => (
+                    <TableRow key={call.id}>
+                      <TableCell className="px-3 py-2 text-xs text-muted-foreground">{formatDateTime(call.date)}</TableCell>
+                      <TableCell className="px-3 py-2">{call.agentName ?? '—'}</TableCell>
+                      <TableCell className="px-3 py-2">{call.contactName ?? '—'}</TableCell>
+                      <TableCell className="px-3 py-2">{call.result}</TableCell>
+                      <TableCell className="px-3 py-2">
+                        {call.reviewId == null ? (
+                          <span className="text-xs text-muted-foreground">Aucune</span>
+                        ) : (
+                          <Badge variant={call.reviewStatus === 'published' ? 'success' : 'secondary'}>
+                            {call.reviewStatus === 'published' ? 'Publiée' : 'Brouillon'}
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="px-3 py-2 text-right">
+                        <Button size="sm" variant="outline" onClick={() => openReview(call)}>
+                          <BookOpenCheck className="mr-1 h-3.5 w-3.5" />
+                          {call.reviewId == null ? 'Créer' : 'Modifier'}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
           </CardContent>
         </Card>
-      )}
+      </TabPanel>
 
       <Dialog open={certTarget !== null} onClose={() => setCertTarget(null)}>
         <DialogHeader>
@@ -694,21 +705,25 @@ export function ManagerAgentTable({
   onRevoke: (agent: ManagerAgentRow) => void;
 }) {
   return (
-    <table className="w-full min-w-[760px] text-sm">
-      <thead>
-        <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <th className="px-4 py-2.5 font-medium">Agent</th>
-          <th className="px-4 py-2.5 font-medium">Pays</th>
-          <th className="px-4 py-2.5 font-medium">Droits détenus</th>
-          <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-        </tr>
-      </thead>
-      <tbody className="divide-y">
+    <Table
+      caption="Agents du périmètre, avec pays, droits de certification détenus et actions."
+      density="compact"
+      className="min-w-[760px] text-sm"
+    >
+      <TableHeader>
+        <TableRow className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <TableHead className="px-4 py-2.5 font-medium">Agent</TableHead>
+          <TableHead className="px-4 py-2.5 font-medium">Pays</TableHead>
+          <TableHead className="px-4 py-2.5 font-medium">Droits détenus</TableHead>
+          <TableHead className="px-4 py-2.5 text-right font-medium">Actions</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="divide-y">
         {agents.map((agent) => {
           const state = certificationBadgeState(agent);
           return (
-            <tr key={agent.id} className="hover:bg-muted/40">
-              <td className="px-4 py-3">
+            <TableRow key={agent.id} className="hover:bg-muted/40">
+              <TableCell className="px-4 py-3">
                 <Link
                   to={`/admin/agents/${agent.id}`}
                   className="font-medium text-primary hover:underline"
@@ -717,9 +732,9 @@ export function ManagerAgentTable({
                   {agent.name}
                 </Link>
                 <p className="text-xs text-muted-foreground">{agent.email}</p>
-              </td>
-              <td className="px-4 py-3">{agent.country}</td>
-              <td className="px-4 py-3">
+              </TableCell>
+              <TableCell className="px-4 py-3">{agent.country}</TableCell>
+              <TableCell className="px-4 py-3">
                 <div className="flex flex-wrap gap-1" aria-label={`Droits de ${agent.name}`}>
                   {CERTIFICATION_CAPABILITIES.map((capability) => {
                     const held = agent.capabilities.includes(capability);
@@ -756,8 +771,8 @@ export function ManagerAgentTable({
                     {agent.missing.length} point(s) manquant(s)
                   </p>
                 )}
-              </td>
-              <td className="px-4 py-3">
+              </TableCell>
+              <TableCell className="px-4 py-3">
                 <div className="flex justify-end gap-1.5">
                   <Button size="sm" onClick={() => onCertify(agent)}>
                     <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Certifier
@@ -766,12 +781,12 @@ export function ManagerAgentTable({
                     <XCircle className="mr-1 h-3.5 w-3.5" /> Révoquer
                   </Button>
                 </div>
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           );
         })}
-      </tbody>
-    </table>
+      </TableBody>
+    </Table>
   );
 }
 
@@ -785,50 +800,53 @@ export function ManagerContactTable({
   onReassign: (contact: ManagerContactView, raw: string) => void;
 }) {
   return (
-    <div className="overflow-x-auto rounded-lg border">
-      <table className="w-full min-w-[760px] text-sm">
-        <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Prospect</th>
-            <th className="px-3 py-2 font-medium">Ville</th>
-            <th className="px-3 py-2 font-medium">Étape</th>
-            <th className="px-3 py-2 font-medium">Agent</th>
-            <th className="px-3 py-2 font-medium">Réassigner</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y">
-          {contacts.map((contact) => (
-            <tr key={contact.id}>
-              <td className="px-3 py-2">
-                <Link
-                  to={`/contacts/${contact.id}`}
-                  className="font-medium text-primary hover:underline"
-                >
-                  {contact.businessName}
-                </Link>
-                <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
-              </td>
-              <td className="px-3 py-2">{contact.city ?? '—'} · {contact.country}</td>
-              <td className="px-3 py-2">{STAGE_LABELS[contact.stage ?? ''] ?? contact.stage ?? '—'}</td>
-              <td className="px-3 py-2">{contact.agentName ?? '—'}</td>
-              <td className="px-3 py-2">
-                <Select
-                  className="w-auto"
-                  value={contact.assignedTo === null ? '' : String(contact.assignedTo)}
-                  onChange={(event) => onReassign(contact, event.target.value)}
-                  aria-label={`Réassigner ${contact.businessName}`}
-                >
-                  <option value="">File partagée</option>
-                  {agents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>{agent.name}</option>
-                  ))}
-                </Select>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <Table
+      caption="Prospects du périmètre, avec ville, étape et réaffectation éventuelle."
+      density="compact"
+      containerClassName="rounded-lg border"
+      className="min-w-[760px] text-sm"
+    >
+      <TableHeader className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+        <TableRow>
+          <TableHead className="px-3 py-2 font-medium">Prospect</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Ville</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Étape</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Agent</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Réassigner</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="divide-y">
+        {contacts.map((contact) => (
+          <TableRow key={contact.id}>
+            <TableCell className="px-3 py-2">
+              <Link
+                to={`/contacts/${contact.id}`}
+                className="font-medium text-primary hover:underline"
+              >
+                {contact.businessName}
+              </Link>
+              <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
+            </TableCell>
+            <TableCell className="px-3 py-2">{contact.city ?? '—'} · {contact.country}</TableCell>
+            <TableCell className="px-3 py-2">{STAGE_LABELS[contact.stage ?? ''] ?? contact.stage ?? '—'}</TableCell>
+            <TableCell className="px-3 py-2">{contact.agentName ?? '—'}</TableCell>
+            <TableCell className="px-3 py-2">
+              <Select
+                className="w-auto"
+                value={contact.assignedTo === null ? '' : String(contact.assignedTo)}
+                onChange={(event) => onReassign(contact, event.target.value)}
+                aria-label={`Réassigner ${contact.businessName}`}
+              >
+                <option value="">File partagée</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>{agent.name}</option>
+                ))}
+              </Select>
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 

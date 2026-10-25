@@ -9,10 +9,13 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Card, CardContent } from '../components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { EmptyState } from '../components/ui/empty-state';
 import { ErrorState } from '../components/ui/error-state';
+import { PageHeader } from '../components/ui/page-header';
 import { useToast } from '../components/ui/toast';
 import { CandidateTestsPanel } from '../components/admin/CandidateTestsPanel';
 import {
@@ -353,9 +356,9 @@ export function UsersSortHeader({
 }) {
   const active = sort === field;
   return (
-    <th
+    <TableHead
       className={`h-10 px-4 text-left font-medium text-muted-foreground ${className ?? ''}`}
-      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      sortDirection={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
     >
       <button
         type="button"
@@ -369,7 +372,7 @@ export function UsersSortHeader({
           {active ? `tri ${dir === 'asc' ? 'croissant' : 'décroissant'}` : 'non trié'}
         </span>
       </button>
-    </th>
+    </TableHead>
   );
 }
 
@@ -1106,6 +1109,7 @@ export function UsersPage() {
 
   return (
     <div className="space-y-4">
+      <PageHeader title="Équipe" />
       {/* Les tests candidats ne sont plus noyés sous la table : deep link
           `?tab=comptes|candidats`, premier onglet par défaut. */}
       <UsersTabs tab={tab} onChange={selectTab} />
@@ -1182,60 +1186,64 @@ export function UsersPage() {
               />
 
               <Card aria-busy={refreshing}>
-                <CardContent className="p-0 overflow-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b">
+                <CardContent className="p-0">
+                  <Table
+                    caption="Comptes utilisateurs, avec rôle, équipe, dernier accès et état du compte."
+                    density="compact"
+                    className="text-sm"
+                  >
+                    <TableHeader>
+                      <TableRow className="border-b">
                         <UsersSortHeader label="Nom" field="name" sort={sort} dir={dir} onSort={toggleSort} />
-                        <th className="h-10 px-4 text-left font-medium text-muted-foreground">Email</th>
+                        <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Email</TableHead>
                         <UsersSortHeader label="Rôle" field="role" sort={sort} dir={dir} onSort={toggleSort} />
-                        <th className="h-10 px-4 text-left font-medium text-muted-foreground">Équipe</th>
+                        <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Équipe</TableHead>
                         <UsersSortHeader label="Dernier accès" field="lastAccess" sort={sort} dir={dir} onSort={toggleSort} />
-                        <th className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</th>
-                        <th className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+                        <TableHead className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</TableHead>
+                        <TableHead className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
                       {users.map((u) => {
                         const active = !u.disabledAt;
                         const isSelf = u.id === currentUserId;
                         const teamName = u.teamId ? teamNames.get(u.teamId) : null;
                         return (
-                          <tr key={u.id} className="border-b transition-colors hover:bg-muted/50">
-                            <td className="px-4 py-3 font-medium">{u.name}</td>
-                            <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
-                            <td className="px-4 py-3">
+                          <TableRow key={u.id} className="border-b transition-colors hover:bg-muted/50">
+                            <TableCell className="px-4 py-3 font-medium">{u.name}</TableCell>
+                            <TableCell className="px-4 py-3 text-muted-foreground">{u.email}</TableCell>
+                            <TableCell className="px-4 py-3">
                               <CanonicalRoleBadge role={u.role} />
                               {u.canClose && (
                                 <Badge variant="outline" className="ml-1 text-[11px] font-normal">
                                   Droit de conclure
                                 </Badge>
                               )}
-                            </td>
-                            <td className="px-4 py-3 text-muted-foreground">
+                            </TableCell>
+                            <TableCell className="px-4 py-3 text-muted-foreground">
                               {teamName ?? <span className="text-muted-foreground/60">Aucune</span>}
-                            </td>
-                            <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">
+                            </TableCell>
+                            <TableCell className="px-4 py-3 whitespace-nowrap text-muted-foreground">
                               {u.lastAccessAt
                                 ? formatDateTime(u.lastAccessAt)
                                 : <span className="text-muted-foreground/60">—</span>}
-                            </td>
-                            <td className="px-4 py-3">
+                            </TableCell>
+                            <TableCell className="px-4 py-3">
                               <div className={ETAT_COL}>
                                 <AccountStateBadge disabledAt={u.disabledAt} />
                               </div>
-                            </td>
-                            <td className="px-4 py-3 text-right">
+                            </TableCell>
+                            <TableCell className="px-4 py-3 text-right">
                               <div className="flex items-center justify-end gap-1">
                                 {normalizeRole(u.role) === 'agent' && (
-                                  <Button asChild variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                  <Button asChild variant="ghost" size="icon" className="min-h-11 min-w-11"
                                     title={`Voir ${u.name} en lecture seule`}>
                                     <Link to={`/admin/agents/${u.id}`}>
                                       <Eye className="h-3 w-3" />
                                     </Link>
                                   </Button>
                                 )}
-                                <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title={`Modifier ${u.name}`}
+                                <Button variant="ghost" size="icon" className="min-h-11 min-w-11" title={`Modifier ${u.name}`}
                                   onClick={() => openEdit(u)}>
                                   <Pencil className="h-3 w-3" />
                                 </Button>
@@ -1248,25 +1256,25 @@ export function UsersPage() {
                                 {!isSelf && (
                                   <>
                                     {active ? (
-                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
                                         title={`Désactiver le compte de ${u.name}`}
                                         onClick={() => setDisableTarget(u)}>
                                         <UserX className="h-3 w-3 text-destructive" />
                                       </Button>
                                     ) : (
-                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
                                         disabled={actingId === u.id}
                                         title={`Réactiver le compte de ${u.name}`}
                                         onClick={() => doEnableUser(u)}>
                                         <RotateCcw className="h-3 w-3 text-success" />
                                       </Button>
                                     )}
-                                    <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
                                       title={`Réinitialiser le mot de passe de ${u.name}`}
                                       onClick={() => openReset(u)}>
                                       <KeyRound className="h-3 w-3" />
                                     </Button>
-                                    <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
                                       title={`Révoquer toutes les sessions de ${u.name}`}
                                       onClick={() => setRevokeTarget(u)}>
                                       <ShieldOff className="h-3 w-3" />
@@ -1276,7 +1284,7 @@ export function UsersPage() {
                                         qui détiennent encore des prospects actifs — le
                                         bouton n'annonce donc jamais un refus certain. */}
                                     {normalizeRole(u.role) !== 'admin' && (
-                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
                                         title={`Supprimer définitivement le compte de ${u.name}`}
                                         onClick={() => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); }}>
                                         <Trash2 className="h-3 w-3 text-destructive" />
@@ -1285,21 +1293,26 @@ export function UsersPage() {
                                   </>
                                 )}
                               </div>
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         );
                       })}
                       {users.length === 0 && (
-                        <tr>
-                          <td colSpan={7} className="text-center py-8 text-muted-foreground">
-                            {refreshing || loading || searchPending
-                              ? 'Recherche…'
-                              : usersEmptyMessage(hasUsersFilters(filters))}
-                          </td>
-                        </tr>
+                        <TableRow>
+                          <TableCell colSpan={7}>
+                            {refreshing || loading || searchPending ? (
+                              <p className="py-8 text-center text-muted-foreground">Recherche…</p>
+                            ) : (
+                              <EmptyState
+                                variant="inline"
+                                title={usersEmptyMessage(hasUsersFilters(filters))}
+                              />
+                            )}
+                          </TableCell>
+                        </TableRow>
                       )}
-                    </tbody>
-                  </table>
+                    </TableBody>
+                  </Table>
                 </CardContent>
               </Card>
 
@@ -1363,7 +1376,7 @@ export function UsersPage() {
               maxLength={120}
               disabled={departmentBusy}
             />
-            <Button type="submit" disabled={departmentBusy || !departmentName.trim()}>
+            <Button type="submit" loading={departmentBusy} disabled={!departmentName.trim()}>
               Ajouter
             </Button>
           </form>
@@ -1501,7 +1514,7 @@ export function UsersPage() {
                   désactivation — et il ne peut plus recevoir de prospects. Ses appels, ses notes,
                   ses rendez-vous et son portefeuille restent conservés et rattachés à lui.
                 </p>
-                <Button type="button" variant="outline" className="mt-3" disabled={enabling}
+                <Button type="button" variant="outline" className="mt-3" loading={enabling}
                   onClick={handleEnableFromDialog}>
                   <RotateCcw className="h-4 w-4 mr-1" />
                   {enabling ? 'Réactivation…' : 'Réactiver ce compte'}
@@ -1663,7 +1676,7 @@ export function UsersPage() {
           <Button type="button" variant="outline" disabled={resetBusy} onClick={() => { setResetTarget(null); setResetError(null); }}>
             Annuler
           </Button>
-          <Button type="button" disabled={resetBusy} onClick={doResetPassword}>
+          <Button type="button" loading={resetBusy} onClick={doResetPassword}>
             {resetBusy ? 'Réinitialisation…' : 'Réinitialiser le mot de passe'}
           </Button>
         </DialogFooter>
@@ -1779,7 +1792,7 @@ export function UsersPage() {
             onClick={() => { setPurgeTarget(null); setPurgeName(''); setPurgeError(null); }}>
             Annuler
           </Button>
-          <Button type="button" variant="destructive" disabled={purging || purgeName.trim() !== (purgeTarget?.name ?? '')}
+          <Button type="button" variant="destructive" loading={purging} disabled={purgeName.trim() !== (purgeTarget?.name ?? '')}
             onClick={doPurgeUser}>
             {purging ? 'Suppression…' : 'Supprimer définitivement'}
           </Button>
@@ -1853,7 +1866,7 @@ export function UsersPage() {
               className="mt-1"
             />
           </div>
-          <Button type="submit" disabled={teamBusy || !newTeamName.trim()}>
+          <Button type="submit" loading={teamBusy} disabled={!newTeamName.trim()}>
             <Plus className="h-4 w-4 mr-1" /> Créer
           </Button>
         </form>

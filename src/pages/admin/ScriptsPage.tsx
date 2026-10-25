@@ -12,10 +12,12 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { PageHeader } from '../../components/ui/page-header';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
+import { Textarea } from '../../components/ui/textarea';
 import { useToast } from '../../components/ui/toast';
 import {
   api,
@@ -267,7 +269,7 @@ function ScriptFormDialog({
             <label htmlFor="script-body" className="text-xs font-medium">
               Texte <span className="text-destructive">*</span>
             </label>
-            <textarea
+            <Textarea
               id="script-body"
               value={form.body}
               onChange={(event) => patch({ body: event.target.value })}
@@ -275,7 +277,6 @@ function ScriptFormDialog({
               rows={5}
               required
               placeholder="« Bonjour, je suis {votre nom} de {agence}… »"
-              className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             />
             <p className="text-[11px] text-muted-foreground">
               Placeholders : {SCRIPT_PLACEHOLDERS.join(' · ')}
@@ -311,7 +312,7 @@ function ScriptFormDialog({
           <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
             Annuler
           </Button>
-          <Button type="submit" disabled={saving}>
+          <Button type="submit" loading={saving}>
             {saving ? 'Enregistrement…' : initial ? 'Enregistrer' : 'Créer'}
           </Button>
         </DialogFooter>
@@ -423,29 +424,30 @@ export function ScriptsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            <FileText className="h-6 w-6 text-primary" /> Argumentaires
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
+      <PageHeader
+        icon={FileText}
+        title="Argumentaires"
+        subtitle={
+          <>
             Bibliothèque commune : ouvertures, relances, prises de RDV et réponses aux objections.
             {' '}
             <span className="tabular-nums">{activeCount}</span> actif{activeCount > 1 ? 's' : ''} sur{' '}
             <span className="tabular-nums">{scripts.length}</span>.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button type="button" variant="outline" onClick={() => void load()} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-            <span className="ml-2 hidden sm:inline">Actualiser</span>
-          </Button>
-          <Button type="button" onClick={openCreate}>
-            <Plus className="h-4 w-4" />
-            <span className="ml-2">Nouveau script</span>
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <>
+            <Button type="button" variant="outline" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+              <span className="ml-2 hidden sm:inline">Actualiser</span>
+            </Button>
+            <Button type="button" onClick={openCreate}>
+              <Plus className="h-4 w-4" />
+              <span className="ml-2">Nouveau script</span>
+            </Button>
+          </>
+        }
+      />
 
       <Card>
         <CardHeader className="gap-3 border-b bg-muted/20 p-4">

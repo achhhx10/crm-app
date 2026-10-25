@@ -112,7 +112,7 @@ export function DealsPage() {
               <span className="text-[13px] text-muted-foreground">{d.status}</span>
             </div>
             <div className="grid grid-cols-2 gap-2 mt-3">
-              <button onClick={() => setStatus(d, 'signe')} className="min-h-[48px] rounded-xl bg-green-500/15 text-green-600 dark:text-green-400 font-semibold">
+              <button onClick={() => setStatus(d, 'signe')} className="min-h-[48px] rounded-xl bg-success/15 text-success font-semibold">
                 Signé
               </button>
               <button onClick={() => setStatus(d, 'perdu')} className="min-h-[48px] rounded-xl bg-destructive/10 text-destructive font-semibold">

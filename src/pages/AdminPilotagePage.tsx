@@ -12,6 +12,9 @@ import { Select } from '../components/ui/select';
 import { DateRangePicker } from '../components/ui/date-range';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ErrorState } from '../components/ui/error-state';
+import { FOCUS_RING } from '../components/ui/focus';
+import { PageHeader } from '../components/ui/page-header';
+import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
 import { useToast } from '../components/ui/toast';
 import {
   AgentPerformanceTable,
@@ -191,35 +194,39 @@ export function AdminPilotagePage() {
 
   return (
     <div className="space-y-6">
-      <div className="px-1">
-        <h1 className="text-2xl font-bold">Pilotage</h1>
-        <p className="text-sm text-muted-foreground">
-          Décision d&apos;équipe : où en est l&apos;activité, qui la produit, sur quelle base — et ce qui
-          n&apos;est pas encore mesurable.
-        </p>
-      </div>
+      <PageHeader
+        title="Pilotage"
+        subtitle={
+          <>
+            Décision d&apos;équipe : où en est l&apos;activité, qui la produit, sur quelle base — et ce qui
+            n&apos;est pas encore mesurable.
+          </>
+        }
+      />
 
-      <div role="tablist" aria-label="Sections de pilotage" className="flex flex-wrap gap-2">
-        {TABS.map((t) => (
-          <Button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            variant={tab === t.id ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => selectTab(t.id)}
-          >
-            <t.icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-            {t.label}
-          </Button>
-        ))}
-      </div>
+      <ScreenTabs
+        idPrefix="pilotage"
+        ariaLabel="Sections de pilotage"
+        tabs={TABS}
+        value={tab}
+        onChange={selectTab}
+      />
 
-      {tab === 'synthese' && <SyntheseTab />}
-      {tab === 'qualite' && <QualityTab />}
-      {tab === 'objectifs' && <TargetsTab />}
-      {tab === 'previsionnel' && <ForecastTab />}
-      {tab === 'conversion' && <ConversionTab />}
+      <TabPanel idPrefix="pilotage" tab="synthese" active={tab === 'synthese'}>
+        <SyntheseTab />
+      </TabPanel>
+      <TabPanel idPrefix="pilotage" tab="qualite" active={tab === 'qualite'}>
+        <QualityTab />
+      </TabPanel>
+      <TabPanel idPrefix="pilotage" tab="objectifs" active={tab === 'objectifs'}>
+        <TargetsTab />
+      </TabPanel>
+      <TabPanel idPrefix="pilotage" tab="previsionnel" active={tab === 'previsionnel'}>
+        <ForecastTab />
+      </TabPanel>
+      <TabPanel idPrefix="pilotage" tab="conversion" active={tab === 'conversion'}>
+        <ConversionTab />
+      </TabPanel>
     </div>
   );
 }
@@ -318,7 +325,6 @@ interface PilotageSummary {
    * pas — il les croise avec les KPI de la période, côté serveur.
    */
   trainingPerformance?: TrainingPerformanceView | null;
-  agents?: AgentPerformanceRow[];
   scripts?: {
     total: number;
     active: number;
@@ -378,6 +384,13 @@ export interface DiagnosticsView {
 /** Instantané atomique de la Synthèse : jamais un mélange de blocs neufs et anciens. */
 export interface SyntheseSnapshot {
   summary: PilotageSummary;
+  /**
+   * Performance par agent — lue sur SON endpoint (Vague 4), pas dans le
+   * résumé. Elle fait partie du même instantané : les cinq autres sources et
+   * la table sont chargées ensemble, donc jamais un entonnoir d'une période
+   * avec une table d'une autre.
+   */
+  agents: AgentPerformanceRow[];
   funnel: FunnelView;
   sources: SourcesView;
   objections: ObjectionsView;
@@ -420,11 +433,13 @@ function SyntheseTab() {
     if (range.from) params.from = range.from;
     if (range.to) params.to = range.to;
     try {
-      // Instantané ATOMIQUE : les cinq sources de la Synthèse sont lues
-      // ensemble. Un échec partiel ne remplace donc jamais une partie des
-      // chiffres par des zéros.
-      const [summary, funnel, sources, objections, diagnostics] = await Promise.all([
+      // Instantané ATOMIQUE : les sources de la Synthèse sont lues ensemble.
+      // Un échec partiel ne remplace donc jamais une partie des chiffres par
+      // des zéros. La performance par agent a son endpoint (cache 60 s côté
+      // serveur) : elle n'alourdit plus `/dashboard/summary` de son N+1.
+      const [summary, agentsReport, funnel, sources, objections, diagnostics] = await Promise.all([
         api.dashboard.summary(params),
+        api.dashboard.agentPerformance(params),
         api.dashboard.funnel(params),
         api.dashboard.sources(params),
         api.dashboard.objections(params),
@@ -433,6 +448,7 @@ function SyntheseTab() {
       if (requestId !== requestRef.current) return;
       setSnapshot({
         summary,
+        agents: agentsReport?.agents ?? [],
         funnel: {
           steps: funnel?.steps ?? [],
           friction: funnel?.friction ?? null,
@@ -546,7 +562,7 @@ export function SyntheseView({
   }
   if (!snapshot) return null;
 
-  const { summary, funnel, sources, objections, diagnostics } = snapshot;
+  const { summary, agents, funnel, sources, objections, diagnostics } = snapshot;
   const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
@@ -578,7 +594,7 @@ export function SyntheseView({
 
       {/* 2 — PERFORMANCE PAR AGENT (KPI personnels, vue lecture seule) */}
       <AgentPerformanceTable
-        rows={summary.agents ?? []}
+        rows={agents}
         emptyLabel="Aucun commercial à afficher."
       />
 
@@ -1530,7 +1546,7 @@ function QualityTab() {
               ))}
             </ul>
           )}
-          <Button variant="ghost" size="sm" className="mt-3" onClick={() => void load()} disabled={busy}>
+          <Button variant="ghost" size="sm" className="mt-3" onClick={() => void load()} loading={busy}>
             {busy ? 'Fusion…' : 'Ré-analyser'}
           </Button>
         </CardContent>
@@ -1717,7 +1733,7 @@ function TargetsBoardTable({
                     ) : (
                       <button
                         type="button"
-                        className="inline-flex items-center gap-2 underline-offset-2 hover:underline"
+                        className={`inline-flex min-h-11 items-center gap-2 underline-offset-2 hover:underline ${FOCUS_RING}`}
                         onClick={() => {
                           setEditing(r.userId);
                           setDraft({

@@ -10,7 +10,9 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { Segmented } from '../components/ui/segmented';
+import { PageHeader } from '../components/ui/page-header';
 import { Card, CardContent } from '../components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
@@ -79,11 +81,8 @@ function ResizableTh({
   onResize: (field: string, w: number) => void; sortField: string; sortDir: 'asc' | 'desc';
   onSort: (field: string) => void;
 }) {
-  const thRef = useRef<HTMLTableCellElement>(null);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    const th = thRef.current;
-    if (!th) return;
+  const handleMouseDown = (e: React.MouseEvent<HTMLTableCellElement>) => {
+    const th = e.currentTarget;
     const rect = th.getBoundingClientRect();
     const distFromRight = rect.right - e.clientX;
 
@@ -115,9 +114,9 @@ function ResizableTh({
   const isActive = sortField === field;
 
   return (
-    <th
-      ref={thRef}
+    <TableHead
       onMouseDown={handleMouseDown}
+      sortDirection={isActive ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
       className="group relative h-10 px-3 text-left align-middle font-medium text-muted-foreground select-none"
       style={{ width: widths[field], minWidth: 60 }}
     >
@@ -133,7 +132,7 @@ function ResizableTh({
         className="absolute right-0 top-0 h-full w-1 cursor-col-resize bg-primary/0 transition-colors group-hover:bg-primary/30"
         title="Redimensionner la colonne"
       />
-    </th>
+    </TableHead>
   );
 }
 
@@ -204,7 +203,7 @@ export function RowActionsMenu({
       <Button
         variant="ghost"
         size="icon"
-        className="min-h-[44px] min-w-[44px] h-7 w-7"
+        className="min-h-11 min-w-11"
         aria-label="Actions du prospect"
         aria-expanded={open}
         onClick={() => setOpen(o => !o)}
@@ -955,30 +954,36 @@ function BulkAssignCitiesDialog({
                 </div>
 
                 {topCities.length > 0 && (
-                  <div className="rounded-md border">
+                  <div>
                     {/* tableLayout:fixed => chaque ligne démarre au même x, quelle que soit
                         la longueur du nom de la ville. */}
-                    <table className="w-full text-sm" style={{ tableLayout: 'fixed', minWidth: 320 }}>
-                      <thead>
-                        <tr className="border-b">
-                          <th scope="col" className="px-3 py-1.5 text-left text-xs font-medium text-muted-foreground">Ville</th>
-                          <th scope="col" className="w-28 px-3 py-1.5 text-right text-xs font-medium text-muted-foreground">Prospects</th>
-                        </tr>
-                      </thead>
-                      <tbody>
+                    <Table
+                      caption="Répartition des prospects disponibles par ville."
+                      density="compact"
+                      containerClassName="rounded-md border"
+                      className="text-sm"
+                      style={{ tableLayout: 'fixed', minWidth: 320 }}
+                    >
+                      <TableHeader>
+                        <TableRow className="border-b">
+                          <TableHead className="px-3 py-1.5 text-left text-xs font-medium text-muted-foreground">Ville</TableHead>
+                          <TableHead className="w-28 px-3 py-1.5 text-right text-xs font-medium text-muted-foreground">Prospects</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
                         {topCities.map(c => (
-                          <tr key={c.ville} className="border-b last:border-b-0">
-                            <td className="px-3 py-1.5"><span className="block truncate">{c.ville}</span></td>
-                            <td className="px-3 py-1.5 text-right tabular-nums">
+                          <TableRow key={c.ville} className="border-b last:border-b-0">
+                            <TableCell className="px-3 py-1.5"><span className="block truncate">{c.ville}</span></TableCell>
+                            <TableCell className="px-3 py-1.5 text-right tabular-nums">
                               {c.nombre.toLocaleString('fr-CH')}
                               {c.disponibles > c.nombre && (
                                 <span className="text-xs text-muted-foreground"> sur {c.disponibles.toLocaleString('fr-CH')}</span>
                               )}
-                            </td>
-                          </tr>
+                            </TableCell>
+                          </TableRow>
                         ))}
-                      </tbody>
-                    </table>
+                      </TableBody>
+                    </Table>
                     {preview.parVille.length > PREVIEW_CITY_ROWS && (
                       <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
                         … et {preview.parVille.length - PREVIEW_CITY_ROWS} autre{preview.parVille.length - PREVIEW_CITY_ROWS > 1 ? 's' : ''} ville{preview.parVille.length - PREVIEW_CITY_ROWS > 1 ? 's' : ''} ({effectiveCities.length} au total).
@@ -1877,11 +1882,10 @@ export function ContactsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Page header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 px-1">
-        <div>
-          <h1 className="text-2xl font-bold">Prospects</h1>
-          <p className="text-sm text-muted-foreground">
+      <PageHeader
+        title="Prospects"
+        subtitle={
+          <>
             {/* Chiffre de référence = contrat de métriques, pas le total de la
                 page filtrée. Les deux sont affichés quand ils diffèrent, pour
                 qu'un filtre ne fasse jamais passer le portefeuille pour plus
@@ -1897,21 +1901,23 @@ export function ContactsPage() {
             {metrics && total !== metrics.totals.portfolio && (
               <span> · {total.toLocaleString('fr-CH')} dans la vue filtrée</span>
             )}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {isAdmin && (
-            <Button asChild variant="outline">
-              <Link to="/import">
-                <Upload className="h-4 w-4 mr-1" aria-hidden="true" /> Importer
-              </Link>
+          </>
+        }
+        actions={
+          <>
+            {isAdmin && (
+              <Button asChild variant="outline">
+                <Link to="/import">
+                  <Upload className="h-4 w-4 mr-1" aria-hidden="true" /> Importer
+                </Link>
+              </Button>
+            )}
+            <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
+              <Plus className="h-4 w-4 mr-1" /> Ajouter
             </Button>
-          )}
-          <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
-            <Plus className="h-4 w-4 mr-1" /> Ajouter
-          </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Smart views (presets) */}
       <div className="flex flex-wrap items-center gap-2">
@@ -1998,7 +2004,7 @@ export function ContactsPage() {
                     </label>
                     <div className="flex justify-end gap-2">
                       <Button type="button" size="sm" variant="ghost" onClick={() => setSaveViewOpen(false)}>Annuler</Button>
-                      <Button type="button" size="sm" onClick={() => void saveCurrentView()} disabled={!saveViewName.trim() || savingView}>
+                      <Button type="button" size="sm" onClick={() => void saveCurrentView()} loading={savingView} disabled={!saveViewName.trim()}>
                         <Save className="h-3.5 w-3.5 mr-1" /> {savingView ? 'Enregistrement…' : 'Enregistrer'}
                       </Button>
                     </div>
@@ -2264,7 +2270,7 @@ export function ContactsPage() {
 
       {/* Table */}
       <Card>
-        <CardContent className={listState === 'table' ? 'p-0 overflow-x-auto' : 'p-0'}>
+        <CardContent className="p-0">
           {/*
             Liste vide : on remplace la table par un état vide explicite.
             Laisser une table à en-têtes avec « Aucun prospect trouvé » revient
@@ -2287,12 +2293,14 @@ export function ContactsPage() {
             column and the new "Dernier appel" column overlapped its own text.
             A min-width makes the card scroll horizontally instead of squeezing.
           */}
-          <table
-            className="w-full text-sm"
+          <Table
+            caption="Prospects du portefeuille, avec coordonnées, étape, dernier appel et prochaine action."
+            density="compact"
+            className="text-sm"
             style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_WIDTH }}
           >
-            <thead>
-              <tr className="border-b">
+            <TableHeader>
+              <TableRow className="border-b">
                 {/*
                   La case de sélection vit DANS la colonne du nom : la table
                   garde sept colonnes utiles au lieu d'en ajouter une huitième
@@ -2300,7 +2308,11 @@ export function ContactsPage() {
                   « Agent assigné » s'ajoute : c'est l'information qui manquait
                   pour affecter un prospect sans ouvrir sa fiche.
                 */}
-                <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.businessName }}>
+                <TableHead
+                  sortDirection={sortField === 'businessName' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="h-10 px-3 text-left font-medium text-muted-foreground"
+                  style={{ width: widths.businessName }}
+                >
                   <div className="flex items-center gap-2">
                     <input
                       type="checkbox"
@@ -2322,28 +2334,28 @@ export function ContactsPage() {
                       )}
                     </button>
                   </div>
-                </th>
+                </TableHead>
                 <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Étape" field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 {isAdmin && (
-                  <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
+                  <TableHead className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
                     Agent assigné
-                  </th>
+                  </TableHead>
                 )}
                 <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <th className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
+                <TableHead className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
                   Prochaine action
-                </th>
-                <th className="h-10 px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
+                </TableHead>
+                <TableHead className="h-10 px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {visibleContacts.map((contact) => {
                 const isHidden = hiddenView || hiddenIds.has(contact.id);
                 return (
-                  <tr key={contact.id} className="border-b transition-colors hover:bg-muted/50">
-                    <td className="min-w-0 px-3 py-2" style={{ width: widths.businessName }}>
+                  <TableRow key={contact.id} className="border-b transition-colors hover:bg-muted/50">
+                    <TableCell className="min-w-0 px-3 py-2" style={{ width: widths.businessName }}>
                       <div className="flex min-w-0 items-center gap-2">
                         <input
                           type="checkbox"
@@ -2362,8 +2374,8 @@ export function ContactsPage() {
                           <DncBadge reason={contact.dncReason} className="flex-shrink-0 align-middle" />
                         )}
                       </div>
-                    </td>
-                    <td className="px-3 py-2" style={{ width: widths.phone }}>
+                    </TableCell>
+                    <TableCell className="px-3 py-2" style={{ width: widths.phone }}>
                       {contact.phone ? (
                         <a href={`tel:${contact.phone}`} className="text-primary hover:underline">
                           {contact.phone}
@@ -2371,13 +2383,13 @@ export function ContactsPage() {
                       ) : (
                         <span className="text-xs text-muted-foreground">Aucun numéro</span>
                       )}
-                    </td>
-                    <td className="truncate px-3 py-2" style={{ width: widths.city }}>{contact.city || '-'}</td>
-                    <td className="px-3 py-2" style={{ width: widths.stage }}>
+                    </TableCell>
+                    <TableCell className="truncate px-3 py-2" style={{ width: widths.city }}>{contact.city || '-'}</TableCell>
+                    <TableCell className="px-3 py-2" style={{ width: widths.stage }}>
                       <StageBadge stage={contact.stage} />
-                    </td>
+                    </TableCell>
                     {isAdmin && (
-                      <td className="truncate px-3 py-2 text-xs" style={{ width: widths.assignedTo }}>
+                      <TableCell className="truncate px-3 py-2 text-xs" style={{ width: widths.assignedTo }}>
                         {contact.assignedTo ? (
                           <span title={teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}>
                             {teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}
@@ -2385,9 +2397,9 @@ export function ContactsPage() {
                         ) : (
                           <span className="text-muted-foreground">Non assigné</span>
                         )}
-                      </td>
+                      </TableCell>
                     )}
-                    <td className="px-3 py-2" style={{ width: widths.lastCall }}>
+                    <TableCell className="px-3 py-2" style={{ width: widths.lastCall }}>
                       {contact.lastCallAt ? (
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs font-medium">{formatDate(contact.lastCallAt)}</span>
@@ -2399,8 +2411,8 @@ export function ContactsPage() {
                       ) : (
                         <span className="text-xs text-muted-foreground">Jamais appelé</span>
                       )}
-                    </td>
-                    <td className="px-3 py-2" style={{ width: widths.nextStep }}>
+                    </TableCell>
+                    <TableCell className="px-3 py-2" style={{ width: widths.nextStep }}>
                       {contact.nextStepAt || contact.nextStep ? (
                         <div className="flex flex-col gap-0.5">
                           {contact.nextStepAt && (
@@ -2415,8 +2427,8 @@ export function ContactsPage() {
                       ) : (
                         <span className="text-xs text-muted-foreground">Aucune relance</span>
                       )}
-                    </td>
-                    <td className="px-2 py-2 text-right">
+                    </TableCell>
+                    <TableCell className="px-2 py-2 text-right">
                       <RowActionsMenu
                         contact={contact}
                         isHidden={isHidden}
@@ -2428,12 +2440,12 @@ export function ContactsPage() {
                         onArchive={() => handleArchive(contact.id)}
                         onRestore={() => handleRestore(contact.id)}
                       />
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
           </>
           ) : null}
         </CardContent>

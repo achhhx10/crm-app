@@ -18,6 +18,9 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
+import { PageHeader } from '../components/ui/page-header';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { Textarea } from '../components/ui/textarea';
 import { useToast } from '../components/ui/toast';
 import { useAuth } from '../lib/auth';
 import { TrainingReviewConsole } from '../components/admin/TrainingReviewConsole';
@@ -365,29 +368,33 @@ export function TrainingAgentsTable({
     return <p className="text-sm text-muted-foreground">Aucun agent à afficher.</p>;
   }
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm" data-testid="training-agents-table">
-        <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-          <tr>
-            <th className="px-3 py-2 font-medium">Agent</th>
-            <th className="px-3 py-2 font-medium">Modules</th>
-            <th className="px-3 py-2 font-medium">Quiz</th>
-            <th className="px-3 py-2 font-medium">Jeux de rôle</th>
-            <th className="px-3 py-2 font-medium">Certification</th>
-            <th className="px-3 py-2 font-medium">Dernière activité</th>
-            <th className="px-3 py-2 font-medium">
-              <span className="sr-only">Détail</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody className="divide-y">
+    <Table
+      caption="Avancement de la formation des agents, avec modules, quiz, jeux de rôle, certification N1 et dernière activité."
+      density="compact"
+      className="text-sm"
+      data-testid="training-agents-table"
+    >
+      <TableHeader className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+        <TableRow>
+          <TableHead className="px-3 py-2 font-medium">Agent</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Modules</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Quiz</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Jeux de rôle</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Certification</TableHead>
+          <TableHead className="px-3 py-2 font-medium">Dernière activité</TableHead>
+          <TableHead className="px-3 py-2 font-medium">
+            <span className="sr-only">Détail</span>
+          </TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody className="divide-y">
           {rows.map((row) => {
             const kind = agentN1Kind(row);
             const expanded = expandedUserId === row.userId;
             return (
               <React.Fragment key={row.userId}>
-                <tr data-testid={`training-agent-row-${row.userId}`}>
-                  <td className="px-3 py-2.5">
+                <TableRow data-testid={`training-agent-row-${row.userId}`}>
+                  <TableCell className="px-3 py-2.5">
                     <Link
                       to={`/admin/agents/${row.userId}`}
                       className="font-medium hover:underline"
@@ -398,20 +405,20 @@ export function TrainingAgentsTable({
                     {row.disabled && (
                       <Badge variant="destructive" className="mt-1">Compte désactivé</Badge>
                     )}
-                  </td>
-                  <td className="px-3 py-2.5 tabular-nums">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5 tabular-nums">
                     {row.modulesCompleted} / {row.modulesRequired}
-                  </td>
-                  <td className="px-3 py-2.5 tabular-nums">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5 tabular-nums">
                     {row.quizzesPassed} / {row.quizzesTotal}
-                  </td>
-                  <td className="px-3 py-2.5 tabular-nums">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5 tabular-nums">
                     {row.roleplays.published} publiés
                     {row.roleplays.pending > 0 && (
                       <span className="ml-1 text-warning">· {row.roleplays.pending} à relire</span>
                     )}
-                  </td>
-                  <td className="px-3 py-2.5">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5">
                     <Badge variant={n1BadgeVariant(kind)} data-testid={`n1-status-${row.userId}`}>
                       {n1StatusLabel(kind)}
                     </Badge>
@@ -425,11 +432,11 @@ export function TrainingAgentsTable({
                         {row.certification.revokeReason}
                       </p>
                     )}
-                  </td>
-                  <td className="px-3 py-2.5 tabular-nums text-muted-foreground">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5 tabular-nums text-muted-foreground">
                     {formatDateTime(row.lastActivityAt)}
-                  </td>
-                  <td className="px-3 py-2.5 text-right">
+                  </TableCell>
+                  <TableCell className="px-3 py-2.5 text-right">
                     <button
                       type="button"
                       onClick={() => onToggle(row.userId)}
@@ -443,11 +450,11 @@ export function TrainingAgentsTable({
                         <ChevronRight className="h-4 w-4" aria-hidden="true" />
                       )}
                     </button>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
                 {expanded && (
-                  <tr className="bg-muted/30" data-testid={`training-agent-detail-${row.userId}`}>
-                    <td colSpan={7} className="px-3 py-4">
+                  <TableRow className="bg-muted/30" data-testid={`training-agent-detail-${row.userId}`}>
+                    <TableCell colSpan={7} className="px-3 py-4">
                       <div className="grid gap-4 lg:grid-cols-2">
                         <div>
                           <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -534,15 +541,14 @@ export function TrainingAgentsTable({
                           <div className="lg:col-span-2">{renderExpandedFooter(row)}</div>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )}
               </React.Fragment>
             );
           })}
-        </tbody>
-      </table>
-    </div>
+      </TableBody>
+    </Table>
   );
 }
 
@@ -619,7 +625,7 @@ export function RevokeCertificationForm({
       <label className="mt-2 block text-xs font-medium" htmlFor="revoke-reason">
         Motif de la révocation <span aria-hidden="true">*</span>
       </label>
-      <textarea
+      <Textarea
         id="revoke-reason"
         value={reason}
         onChange={(event) => setReason(event.target.value)}
@@ -627,10 +633,10 @@ export function RevokeCertificationForm({
         required
         aria-required="true"
         placeholder="Ex. parcours de formation non validé, réintégration en formation"
-        className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="mt-1"
       />
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button type="submit" variant="destructive" size="sm" disabled={tooShort || busy}>
+        <Button type="submit" variant="destructive" size="sm" loading={busy} disabled={tooShort}>
           <ShieldOff className="h-4 w-4" aria-hidden="true" />
           Révoquer la certification
         </Button>
@@ -727,7 +733,7 @@ export function GrantCertificationForm({
       </fieldset>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button type="submit" size="sm" disabled={capabilities.length === 0 || busy}>
+        <Button type="submit" size="sm" loading={busy} disabled={capabilities.length === 0}>
           <UserCheck className="h-4 w-4" aria-hidden="true" />
           Accorder la certification
         </Button>
@@ -834,7 +840,8 @@ export function RoleplayPublishConfirmation({
           type="button"
           size="sm"
           onClick={onConfirm}
-          disabled={busy || disabled}
+          loading={busy}
+          disabled={disabled}
         >
           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
           Confirmer et publier
@@ -925,13 +932,13 @@ export function RoleplayReviewCard({
           <label className="block text-xs font-medium" htmlFor={`feedback-${roleplay.id}`}>
             Retour écrit <span aria-hidden="true">*</span>
           </label>
-          <textarea
+          <Textarea
             id={`feedback-${roleplay.id}`}
             rows={3}
             value={feedback}
             onChange={(event) => setFeedback(event.target.value)}
             placeholder="Ce qui a bien fonctionné, ce qui doit être repris"
-            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="mt-1"
           />
         </div>
       </div>
@@ -950,7 +957,8 @@ export function RoleplayReviewCard({
             size="sm"
             data-testid={`publish-roleplay-${roleplay.id}`}
             onClick={() => setConfirmingPublish(true)}
-            disabled={!scoreValid || busy}
+            loading={busy}
+            disabled={!scoreValid}
           >
             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
             Publier
@@ -1193,21 +1201,21 @@ function LegacyN1Console() {
 
   return (
     <div className="space-y-6" data-testid="training-n1-console">
-      <div className="flex flex-wrap items-start justify-between gap-3 px-1">
-        <div>
-          <h1 className="text-2xl font-bold">Formation — certification N1</h1>
-          <p className="text-sm text-muted-foreground">
+      <PageHeader
+        title="Formation — certification N1"
+        subtitle={
+          <>
             Qui a fini sa formation, qui est bloqué et pour quoi, et ce qui attend encore une
             relecture. Les chiffres viennent du serveur : rien n&apos;est recompté ici.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+          </>
+        }
+        actions={
           <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             Actualiser
           </Button>
-        </div>
-      </div>
+        }
+      />
 
       {loading && !overview && <p className="text-sm text-muted-foreground">Chargement de la console…</p>}
       {error && !overview && (

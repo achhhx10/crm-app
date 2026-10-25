@@ -15,6 +15,7 @@ import {
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useAuth } from '../lib/auth';
 import {
   ApiError,
@@ -459,38 +460,40 @@ export function AdminAgentViewPage() {
           {data.recentCalls.length === 0 ? (
             <p className="px-6 pb-6 text-sm text-muted-foreground">Aucun appel enregistré.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <tr>
-                    <th className="px-6 py-2 font-medium">Date</th>
-                    <th className="px-3 py-2 font-medium">Prospect</th>
-                    <th className="px-3 py-2 font-medium">Campagne</th>
-                    <th className="px-3 py-2 font-medium">Résultat</th>
-                    <th className="px-3 py-2 text-right font-medium">Durée</th>
-                    <th className="px-6 py-2 font-medium">Suite</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {data.recentCalls.map((call) => (
-                    <tr key={call.id}>
-                      <td className="px-6 py-2.5 tabular-nums text-muted-foreground">{formatDateTime(call.date)}</td>
-                      <td className="px-3 py-2.5">{call.contactName ?? '—'}</td>
-                      <td className="px-3 py-2.5 text-muted-foreground">{call.campaignName ?? '—'}</td>
-                      <td className="px-3 py-2.5">{call.result}</td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">
-                        {call.duration == null ? '—' : `${call.duration} s`}
-                      </td>
-                      <td className="px-6 py-2.5 text-muted-foreground">
-                        {call.nextStep
-                          ? `${call.nextStep}${call.nextStepAt ? ` · ${formatDateTime(call.nextStepAt)}` : ''}`
-                          : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Table
+              caption="Vingt derniers appels de l’agent, avec campagne, résultat, durée et suite donnée."
+              density="compact"
+              className="text-sm"
+            >
+              <TableHeader className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <TableRow>
+                  <TableHead className="px-6 py-2 font-medium">Date</TableHead>
+                  <TableHead className="px-3 py-2 font-medium">Prospect</TableHead>
+                  <TableHead className="px-3 py-2 font-medium">Campagne</TableHead>
+                  <TableHead className="px-3 py-2 font-medium">Résultat</TableHead>
+                  <TableHead className="px-3 py-2 text-right font-medium">Durée</TableHead>
+                  <TableHead className="px-6 py-2 font-medium">Suite</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody className="divide-y">
+                {data.recentCalls.map((call) => (
+                  <TableRow key={call.id}>
+                    <TableCell className="px-6 py-2.5 tabular-nums text-muted-foreground">{formatDateTime(call.date)}</TableCell>
+                    <TableCell className="px-3 py-2.5">{call.contactName ?? '—'}</TableCell>
+                    <TableCell className="px-3 py-2.5 text-muted-foreground">{call.campaignName ?? '—'}</TableCell>
+                    <TableCell className="px-3 py-2.5">{call.result}</TableCell>
+                    <TableCell className="px-3 py-2.5 text-right tabular-nums">
+                      {call.duration == null ? '—' : `${call.duration} s`}
+                    </TableCell>
+                    <TableCell className="px-6 py-2.5 text-muted-foreground">
+                      {call.nextStep
+                        ? `${call.nextStep}${call.nextStepAt ? ` · ${formatDateTime(call.nextStepAt)}` : ''}`
+                        : '—'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>

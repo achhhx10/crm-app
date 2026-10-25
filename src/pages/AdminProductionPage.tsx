@@ -37,7 +37,11 @@ import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { EmptyState } from '../components/ui/empty-state';
 import { Input } from '../components/ui/input';
+import { PageHeader } from '../components/ui/page-header';
+import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
+import { Textarea } from '../components/ui/textarea';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/ui/toast';
 import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
@@ -77,6 +81,16 @@ export type Tab = TabOf<'production'>;
 /** Onglets exposés tels quels au contrat d'URL (`?tab=`). */
 export const PRODUCTION_TABS = PAGE_TABS.production;
 
+const PRODUCTION_TAB_ITEMS: Array<{
+  id: Tab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'production', label: 'Production', icon: Factory },
+  { id: 'payments', label: 'Encaissements', icon: Banknote },
+  { id: 'commissions', label: 'Commissions', icon: Wallet },
+];
+
 export function AdminProductionPage() {
   // L'onglet vit dans l'URL : F5, Retour et partage conservent la même vue.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -85,49 +99,29 @@ export function AdminProductionPage() {
     setSearchParams((prev) => withTab('production', prev, next));
   return (
     <div className="space-y-5" data-testid="admin-production-page">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Production &amp; commissions</h1>
-          <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-            Après-vente/production avec workflow validé. Les commissions restent volontairement
-            désactivées : aucun taux ni montant n&apos;est publié sur ce CRM.
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="Production & commissions"
+        subtitleClassName="max-w-3xl"
+        subtitle="Après-vente/production avec workflow validé. Les commissions restent volontairement désactivées : aucun taux ni montant n'est publié sur ce CRM."
+      />
 
-      <div role="tablist" aria-label="Sections production et commissions" className="flex flex-wrap gap-2">
-        <Button
-          role="tab"
-          aria-selected={tab === 'production'}
-          variant={tab === 'production' ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => selectTab('production')}
-        >
-          <Factory className="mr-1.5 h-3.5 w-3.5" /> Production
-        </Button>
-        <Button
-          role="tab"
-          aria-selected={tab === 'payments'}
-          variant={tab === 'payments' ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => selectTab('payments')}
-        >
-          <Banknote className="mr-1.5 h-3.5 w-3.5" /> Encaissements
-        </Button>
-        <Button
-          role="tab"
-          aria-selected={tab === 'commissions'}
-          variant={tab === 'commissions' ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => selectTab('commissions')}
-        >
-          <Wallet className="mr-1.5 h-3.5 w-3.5" /> Commissions
-        </Button>
-      </div>
+      <ScreenTabs
+        idPrefix="production"
+        ariaLabel="Sections production et commissions"
+        tabs={PRODUCTION_TAB_ITEMS}
+        value={tab}
+        onChange={selectTab}
+      />
 
-      {tab === 'production' && <ProductionTab />}
-      {tab === 'payments' && <PaymentsTab />}
-      {tab === 'commissions' && <CommissionsTab />}
+      <TabPanel idPrefix="production" tab="production" active={tab === 'production'}>
+        <ProductionTab />
+      </TabPanel>
+      <TabPanel idPrefix="production" tab="payments" active={tab === 'payments'}>
+        <PaymentsTab />
+      </TabPanel>
+      <TabPanel idPrefix="production" tab="commissions" active={tab === 'commissions'}>
+        <CommissionsTab />
+      </TabPanel>
     </div>
   );
 }
@@ -299,9 +293,10 @@ function ProductionTab() {
               <Loader2 className="h-4 w-4 animate-spin" /> Chargement des dossiers…
             </div>
           ) : cases.length === 0 ? (
-            <div className="p-6 text-sm text-muted-foreground">
-              Aucun dossier de production. Créez-en un depuis une affaire signée.
-            </div>
+            <EmptyState
+              variant="inline"
+              title="Aucun dossier de production. Créez-en un depuis une affaire signée."
+            />
           ) : (
             <table className="w-full min-w-[820px] text-sm">
               <thead>
@@ -399,14 +394,14 @@ function ProductionTab() {
             <label htmlFor="production-note" className="text-sm font-medium">
               Note de création <span className="font-normal text-muted-foreground">(facultative)</span>
             </label>
-            <textarea
+            <Textarea
               id="production-note"
               value={createNote}
               onChange={(event) => setCreateNote(event.target.value)}
               maxLength={4000}
               rows={3}
               disabled={busy}
-              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-1"
               placeholder="Contraintes, délai, informations de production…"
             />
           </div>
@@ -414,7 +409,7 @@ function ProductionTab() {
             <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={busy}>
               Annuler
             </Button>
-            <Button type="submit" disabled={busy || eligible.length === 0}>
+            <Button type="submit" loading={busy} disabled={eligible.length === 0}>
               {busy ? 'Création…' : 'Créer le dossier'}
             </Button>
           </DialogFooter>
@@ -440,14 +435,14 @@ function ProductionTab() {
               <label htmlFor="production-transition-note" className="text-sm font-medium">
                 Note de validation <span className="font-normal text-muted-foreground">(facultative)</span>
               </label>
-              <textarea
+              <Textarea
                 id="production-transition-note"
                 value={transitionNote}
                 onChange={(event) => setTransitionNote(event.target.value)}
                 maxLength={4000}
                 rows={3}
                 disabled={transitionBusy}
-                className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="mt-1"
                 placeholder="Contrôle effectué, réserve, date de livraison…"
               />
             </div>
@@ -460,7 +455,7 @@ function ProductionTab() {
               <Button type="button" variant="outline" onClick={() => setTransitionTarget(null)} disabled={transitionBusy}>
                 Annuler
               </Button>
-              <Button type="submit" disabled={transitionBusy}>
+              <Button type="submit" loading={transitionBusy}>
                 {transitionBusy ? 'Validation…' : 'Valider la transition'}
               </Button>
             </DialogFooter>
@@ -916,9 +911,10 @@ function PaymentsTab() {
               <Loader2 className="h-4 w-4 animate-spin" /> Chargement…
             </div>
           ) : payments.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">
-              Aucun encaissement sur la période « {period.label} ».
-            </p>
+            <EmptyState
+              variant="inline"
+              title={<>Aucun encaissement sur la période « {period.label} ».</>}
+            />
           ) : (
             <table className="w-full min-w-[1080px] text-sm">
               <thead>
@@ -1084,19 +1080,19 @@ function PaymentsTab() {
           </div>
           <div>
             <label htmlFor="payment-notes" className="text-sm font-medium">Note</label>
-            <textarea
+            <Textarea
               id="payment-notes"
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
               maxLength={2000}
               rows={2}
               disabled={busy}
-              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-1"
             />
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setCreateOpen(false)} disabled={busy}>Annuler</Button>
-            <Button type="submit" disabled={busy || deals.length === 0}>{busy ? 'Saisie…' : 'Saisir'}</Button>
+            <Button type="submit" loading={busy} disabled={deals.length === 0}>{busy ? 'Saisie…' : 'Saisir'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -1139,7 +1135,7 @@ function PaymentsTab() {
               <label htmlFor="payment-rejection-reason" className="text-sm font-medium">
                 Motif du rejet *
               </label>
-              <textarea
+              <Textarea
                 id="payment-rejection-reason"
                 value={rejectReason}
                 onChange={(event) => {
@@ -1150,7 +1146,7 @@ function PaymentsTab() {
                 rows={3}
                 required
                 autoFocus
-                className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="mt-1"
                 placeholder="Ex. : référence introuvable, montant erroné, doublon…"
               />
               <p className="mt-1 text-xs text-muted-foreground">{rejectReason.length}/500</p>

@@ -5,6 +5,8 @@ import { Button } from '../ui/button';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
+import { Textarea } from '../ui/textarea';
 import { useToast } from '../ui/toast';
 
 /**
@@ -222,49 +224,52 @@ export function DealLinesDialog({
               Aucune ligne. Le montant saisi manuellement sur l&apos;affaire reste la référence.
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full min-w-[640px] text-sm">
-                <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">Ligne</th>
-                    <th className="px-3 py-2 text-right font-medium">Qté</th>
-                    <th className="px-3 py-2 text-right font-medium">Prix unitaire</th>
-                    <th className="px-3 py-2 text-right font-medium">Total</th>
-                    <th className="px-3 py-2 text-right font-medium">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {lines.map((line) => (
-                    <tr key={line.id}>
-                      <td className="px-3 py-2">
-                        <p className="font-medium">{line.label}</p>
-                        {line.description && (
-                          <p className="max-w-md truncate text-xs text-muted-foreground">{line.description}</p>
-                        )}
-                        {line.offerId != null && (
-                          <p className="text-[11px] text-muted-foreground">Offre catalogue #{line.offerId}</p>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums">{line.quantity}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{line.unitPrice.toLocaleString('fr-CH')} EUR</td>
-                      <td className="px-3 py-2 text-right tabular-nums font-medium">
-                        {(line.quantity * line.unitPrice).toLocaleString('fr-CH')} EUR
-                      </td>
-                      <td className="px-3 py-2">
-                        <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(line)} title="Modifier">
-                            <Pencil className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button variant="ghost" size="sm" onClick={() => void removeLine(line)} title="Supprimer">
-                            <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Table
+              caption="Lignes du devis, avec quantité, prix unitaire, total et actions."
+              density="compact"
+              containerClassName="rounded-lg border"
+              className="min-w-[640px] text-sm"
+            >
+              <TableHeader className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+                <TableRow>
+                  <TableHead className="px-3 py-2 font-medium">Ligne</TableHead>
+                  <TableHead className="px-3 py-2 text-right font-medium">Qté</TableHead>
+                  <TableHead className="px-3 py-2 text-right font-medium">Prix unitaire</TableHead>
+                  <TableHead className="px-3 py-2 text-right font-medium">Total</TableHead>
+                  <TableHead className="px-3 py-2 text-right font-medium">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody className="divide-y">
+                {lines.map((line) => (
+                  <TableRow key={line.id}>
+                    <TableCell className="px-3 py-2">
+                      <p className="font-medium">{line.label}</p>
+                      {line.description && (
+                        <p className="max-w-md truncate text-xs text-muted-foreground">{line.description}</p>
+                      )}
+                      {line.offerId != null && (
+                        <p className="text-[11px] text-muted-foreground">Offre catalogue #{line.offerId}</p>
+                      )}
+                    </TableCell>
+                    <TableCell className="px-3 py-2 text-right tabular-nums">{line.quantity}</TableCell>
+                    <TableCell className="px-3 py-2 text-right tabular-nums">{line.unitPrice.toLocaleString('fr-CH')} EUR</TableCell>
+                    <TableCell className="px-3 py-2 text-right tabular-nums font-medium">
+                      {(line.quantity * line.unitPrice).toLocaleString('fr-CH')} EUR
+                    </TableCell>
+                    <TableCell className="px-3 py-2">
+                      <div className="flex justify-end gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => openEdit(line)} title="Modifier">
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="sm" onClick={() => void removeLine(line)} title="Supprimer">
+                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </div>
         <DialogFooter>
@@ -308,14 +313,14 @@ export function DealLinesDialog({
           </div>
           <div>
             <label htmlFor="line-description" className="text-sm font-medium">Description</label>
-            <textarea
+            <Textarea
               id="line-description"
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               maxLength={2000}
               rows={2}
               disabled={busy}
-              className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-1"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -350,7 +355,7 @@ export function DealLinesDialog({
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setAddOpen(false)} disabled={busy}>Annuler</Button>
-            <Button type="submit" disabled={busy}>{busy ? 'Ajout…' : 'Ajouter'}</Button>
+            <Button type="submit" loading={busy}>{busy ? 'Ajout…' : 'Ajouter'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -400,7 +405,7 @@ export function DealLinesDialog({
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditTarget(null)} disabled={busy}>Annuler</Button>
-            <Button type="submit" disabled={busy}>{busy ? 'Enregistrement…' : 'Enregistrer'}</Button>
+            <Button type="submit" loading={busy}>{busy ? 'Enregistrement…' : 'Enregistrer'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
