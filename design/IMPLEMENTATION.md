@@ -100,8 +100,8 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/training` : **152 tests** OK.
 - `tests/manager` : **19 tests** OK.
 - `tests/auth` + `tests/settings` : **41 tests** OK.
-- Suite complète : **non terminée dans cet environnement** (très longue, interrompue par deux redémarrages du serveur). Les sous-ensembles ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
-- `tests/e2e` : non relancés après la refonte ; à exécuter avant la mise en production.
+- `npm run test:e2e` : **18 fichiers / 178 tests** OK, y compris les parcours agent, conversion, affaires, formation et administration.
+- Suite unitaire complète : **non relancée en entier** dans cet environnement (très longue). Les sous-ensembles ciblés ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
 
 ## Captures
 

@@ -120,7 +120,10 @@ beforeAll(async () => {
   bobContact = await insertContact('Boulangerie Bob', '+41790000002', bobId);
 
   const now = new Date();
-  const yesterday = new Date(now.getTime() - 24 * 3600 * 1000);
+  // 36 h, pas 24 h : le test tourne aussi près de minuit, et une insertion
+  // directe d'un `Date` dans une colonne timestamp naïve peut basculer dans
+  // la journée Zurich. 36 h garantit « hier » quel que soit l'heure du run.
+  const yesterday = new Date(now.getTime() - 36 * 3600 * 1000);
 
   // Alice : 3 appels aujourd'hui (2 décrochés, 1 RDV) + 1 relance due.
   await db.insert(schema.calls).values([
