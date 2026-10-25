@@ -601,10 +601,14 @@ export function ContactDetailPage() {
     }
   }, []);
 
+  // L'agent propriétaire voit les affaires de son prospect en lecture seule ;
+  // l'admin voit tout. Les autres rôles n'ont pas cette section.
+  const canSeeDeals = isAdmin || (contact ? Number(contact.assignedTo) === Number(currentUser?.id) : false);
+
   useEffect(() => {
-    if (!isAdmin || !id) return;
+    if (!canSeeDeals || !id) return;
     void loadDeals(Number(id));
-  }, [isAdmin, id, loadDeals]);
+  }, [canSeeDeals, id, loadDeals]);
 
   const retryAll = useCallback(() => setReloadKey((key) => key + 1), []);
 
@@ -796,7 +800,7 @@ export function ContactDetailPage() {
       </Card>
 
       {/* Deals (admin only — callers do not need per-contact revenue) */}
-      {isAdmin && (
+      {canSeeDeals && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle className="flex items-center gap-2">

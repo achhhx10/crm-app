@@ -44,20 +44,38 @@
 - **Affaires** : confirmation avant de marquer une affaire « Perdue ».
 - Couleurs codées en dur (`amber-*`, `emerald-*`, `yellow-*`) remplacées par les tokens sémantiques sur tout `src/`.
 
+## P0/P1 livrés dans la dernière vague
+
+- **Approbations Manager V2** : carte « Approbations formation V2 » dans `/manager`, avec approbation du parcours et qualification / révocation de la langue (`agent_approval`, `language_qualified`).
+- **Impact de publication** : le dialogue de publication appelle `publications/impact` et affiche le nombre d'agents de la locale qui perdront leur N1.
+- **Texte de publication corrigé** : révocation ciblée par locale, plus « toutes les locales ».
+- **Badge N1 et CTA** : lisent désormais `trainingV2.me().certified` avec repli legacy.
+- **Phoning portefeuille** : bouton « Prochain » disponible même sans item de file, y compris sur une fiche sans téléphone.
+- **Manager** : liens admin/contact morts supprimés, fenêtres portées à 200 prospects / 100 appels avec mention explicite.
+- **DNC** : confirmation avec état busy, erreur visible, double-clic bloqué.
+- **Fiche prospect** : bouton primaire « Appeler » (tel:) ou « Enregistrer un appel », titre Graphite, affaires visibles par l'agent propriétaire en lecture seule.
+- **Titres de page** : harmonisés sur `font-display` 28 px dans 11 écrans.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
 
-- Formation agent (Académie V2 / legacy / retours).
-- Formation admin (revue, certification, marchés, publication).
+- Formation agent (Académie V2 / legacy / retours) et Formation admin (revue, certification, marchés, publication) : composition fine.
 - Équipe, Production & encaissements, Conformité.
-- Manager, Coaching.
+- Manager / Coaching : composition fine.
 - Messagerie.
 - Import, Campagnes, Argumentaires, Catalogue.
 - Fiche prospect : héros « prochaine action » + 3 onglets.
-- Phoning : cockpit 3 zones et issues « fiche sans téléphone ».
+- Phoning : cockpit 3 zones.
 
-Les P0/P1 fonctionnels du registre (`agent_approval`, `language_qualified`, impact de publication, badge N1, pagination manager, encaissement corrigeable) restent un chantier séparé.
+Les points fonctionnels restants :
+
+- Saisie d'appel : imposer `nextStepMode` côté serveur (le dialogue direct contourne encore la règle de session).
+- Encaissement vérifié : correction / contre-passation auditée.
+- Désactivation : réaffectation obligatoire (l'avertissement est là, pas le blocage).
+- Fiche prospect : création d'affaire depuis la fiche + partage de devis.
+- Chat : références prospect / affaire.
+- P2 : `TargetProgressCard`, `createQuote`, rétention persistée, `outbox`, onboarding, hors-ligne terrain.
 
 ## Lancer l'app
 
@@ -78,7 +96,11 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `npm run build` : OK (PWA 169 entrées).
 - `tests/ui` + `tests/regression/navigation-contract` : **123 tests** OK.
 - `tests/deals` + `tests/acceptance` : **42 tests** OK.
-- Suite complète : **non terminée dans cet environnement** (très longue, interrompue par deux redémarrages du serveur). Les sous-ensembles ci-dessus couvrent les composants, les tokens, les tables, la navigation et les affaires.
+- `tests/ui` + `tests/agent-workspace` : **223 tests** OK.
+- `tests/training` : **152 tests** OK.
+- `tests/manager` : **19 tests** OK.
+- `tests/auth` + `tests/settings` : **41 tests** OK.
+- Suite complète : **non terminée dans cet environnement** (très longue, interrompue par deux redémarrages du serveur). Les sous-ensembles ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
 - `tests/e2e` : non relancés après la refonte ; à exécuter avant la mise en production.
 
 ## Captures
