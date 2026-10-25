@@ -259,6 +259,72 @@ export const verifyPayment = (id: number, actorId: number) =>
 export const rejectPayment = (id: number, actorId: number, reason: string) =>
   decidePayment(id, 'rejected', actorId, reason);
 
+/**
+ * Contre-passation d'un encaissement vérifié.
+ *
+ * On n'efface jamais la preuve : on crée une ligne négative vérifiée, liée à
+ * la même affaire, avec un motif obligatoire. Les soldes ne somment que les
+ * lignes vérifiées : la correction est donc immédiatement visible, auditée,
+ * et la ligne d'origine reste intacte.
+ */
+export async function reversePayment(
+  id: number,
+  actorId: number,
+  reason: string,
+): Promise<PaymentView> {
+  const motif = reason.trim().slice(0, 500);
+  if (!motif) {
+    throw new PaymentError(400, 'reversal_reason_required', 'Le motif de contre-passation est obligatoire');
+  }
+
+  let createdId = 0;
+  await db.transaction(async (tx) => {
+    const [current] = await tx.select().from(payments).where(eq(payments.id, id)).for('update');
+    if (!current) {
+      throw new PaymentError(404, 'payment_not_found', 'Encaissement introuvable');
+    }
+    if (current.status !== 'verified') {
+      throw new PaymentError(409, 'payment_not_verified', 'Seul un encaissement vérifié peut être contre-passé');
+    }
+    if (current.amount <= 0) {
+      throw new PaymentError(409, 'payment_not_reversible', 'Une contre-passation ne peut pas être contre-passée');
+    }
+    const [already] = await tx
+      .select({ id: payments.id })
+      .from(payments)
+      .where(eq(payments.reference, `REV-${id}`))
+      .limit(1);
+    if (already) {
+      throw new PaymentError(409, 'payment_already_reversed', 'Cet encaissement a déjà été contre-passé');
+    }
+    const [created] = await tx
+      .insert(payments)
+      .values({
+        dealId: current.dealId,
+        contactId: current.contactId,
+        amount: -Math.abs(current.amount),
+        currency: current.currency || 'EUR',
+        method: 'contre-passation',
+        reference: `REV-${id}`,
+        receivedAt: new Date(),
+        status: 'verified',
+        verifiedAt: new Date(),
+        verifiedBy: actorId,
+        notes: motif,
+        createdBy: actorId,
+        updatedAt: new Date(),
+      })
+      .returning({ id: payments.id });
+    createdId = created.id;
+  });
+
+  const created = await getPayment(createdId);
+  if (!created) {
+    throw new PaymentError(500, 'payment_missing', 'Contre-passation introuvable après création');
+  }
+  return created;
+}
+
 export interface PayableDeal {
   id: number;
   contactId: number | null;

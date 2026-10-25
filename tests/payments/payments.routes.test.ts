@@ -89,6 +89,11 @@ async function reject(id: number, reason?: string): Promise<request.Response> {
   return reason === undefined ? req.send({}) : req.send({ reason });
 }
 
+async function reverse(id: number, reason?: string): Promise<request.Response> {
+  const req = auth(request(app).post(`/api/admin/payments/${id}/reverse`));
+  return reason === undefined ? req.send({}) : req.send({ reason });
+}
+
 beforeAll(async () => {
   pg = new PGlite();
   await pg.waitReady;
@@ -251,6 +256,55 @@ describe('P03 — encaissements', () => {
       status: 'rejected',
       rejectionReason: 'Référence introuvable',
     });
+  });
+
+  it('contre-passe un encaissement vérifié par une ligne négative auditée', async () => {
+    const created = await createPayment({
+      dealId,
+      amount: 400,
+      method: 'virement',
+      reference: 'REV-TEST',
+    });
+
+    const pending = await reverse(created.id, 'Erreur de saisie');
+    expect(pending.status).toBe(409);
+    expect(pending.body.code).toBe('payment_not_verified');
+
+    await verify(created.id);
+
+    const missing = await reverse(created.id);
+    expect(missing.status).toBe(400);
+    expect(missing.body.code).toBe('reversal_reason_required');
+
+    const reversed = await reverse(created.id, '  Doublon bancaire  ');
+    expect(reversed.status, JSON.stringify(reversed.body)).toBe(201);
+    expect(reversed.body.payment).toMatchObject({
+      dealId,
+      amount: -400,
+      status: 'verified',
+      reference: `REV-${created.id}`,
+      notes: 'Doublon bancaire',
+    });
+
+    const again = await reverse(created.id, 'Encore');
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe('payment_already_reversed');
+
+    const audits = await db
+      .select({ action: schema.auditLog.action, after: schema.auditLog.after })
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.entity, 'payment'));
+    const reversalAudit = audits.find((audit: any) => audit.action === 'reverse');
+    expect(reversalAudit?.after).toMatchObject({
+      reversalPaymentId: reversed.body.payment.id,
+      amount: -400,
+      reason: 'Doublon bancaire',
+    });
+
+    // Les tests de totaux qui suivent partagent la même base : on retire les
+    // deux lignes de ce scénario pour ne pas fausser leurs soldes.
+    await db.delete(schema.payments).where(eq(schema.payments.id, reversed.body.payment.id));
+    await db.delete(schema.payments).where(eq(schema.payments.id, created.id));
   });
 
   it('filtre la liste et les totaux sur la période de réception', async () => {

@@ -559,7 +559,7 @@ function PaymentsTab() {
   const [receivedAt, setReceivedAt] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
-  const [decision, setDecision] = useState<{ payment: PaymentView; action: 'verify' | 'reject' } | null>(null);
+  const [decision, setDecision] = useState<{ payment: PaymentView; action: 'verify' | 'reject' | 'reverse' } | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [rejectError, setRejectError] = useState<string | null>(null);
   /** Numéro de la dernière requête de liste : ignore les réponses obsolètes
@@ -600,6 +600,7 @@ function PaymentsTab() {
   const verifiedTotal = totals?.verifiedAmount ?? 0;
   const pending = totals?.pendingCount ?? 0;
   const rejected = totals?.rejectedCount ?? 0;
+  const reversing = decision?.action === 'reverse';
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -644,14 +645,20 @@ function PaymentsTab() {
 
   const decide = async () => {
     if (!decision) return;
-    if (decision.action === 'reject' && !rejectReason.trim()) {
-      setRejectError('Le motif de rejet est obligatoire.');
+    if (decision.action !== 'verify' && !rejectReason.trim()) {
+      setRejectError(
+        decision.action === 'reverse'
+          ? 'Le motif de contre-passation est obligatoire.'
+          : 'Le motif de rejet est obligatoire.',
+      );
       return;
     }
     try {
       const result = decision.action === 'verify'
         ? await api.payments.verify(decision.payment.id)
-        : await api.payments.reject(decision.payment.id, rejectReason.trim());
+        : decision.action === 'reject'
+          ? await api.payments.reject(decision.payment.id, rejectReason.trim())
+          : await api.payments.reverse(decision.payment.id, rejectReason.trim());
       await load();
       setDecision(null);
       setRejectReason('');
@@ -659,8 +666,10 @@ function PaymentsTab() {
       toast(
         decision.action === 'verify'
           ? `Encaissement de ${result.payment.amount.toLocaleString('fr-CH')} EUR vérifié.`
-          : 'Encaissement rejeté avec son motif ; la ligne reste dans l’historique.',
-        decision.action === 'verify' ? 'success' : 'info',
+          : decision.action === 'reject'
+            ? 'Encaissement rejeté avec son motif ; la ligne reste dans l’historique.'
+            : `Contre-passation de ${Math.abs(result.payment.amount).toLocaleString('fr-CH')} EUR enregistrée.`,
+        decision.action === 'verify' || decision.action === 'reverse' ? 'success' : 'info',
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Décision impossible';
@@ -970,10 +979,25 @@ function PaymentsTab() {
                             </Button>
                           </>
                         ) : (
-                          <span className="text-xs text-muted-foreground">
-                            {payment.verifiedAt ? `Décidé le ${formatDateTime(payment.verifiedAt)}` : '—'}
-                            {payment.verifiedByName ? ` · ${payment.verifiedByName}` : ''}
-                          </span>
+                          <div className="flex items-center justify-end gap-2">
+                            {payment.status === 'verified' && payment.amount > 0 && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setRejectReason('');
+                                  setRejectError(null);
+                                  setDecision({ payment, action: 'reverse' });
+                                }}
+                              >
+                                <RefreshCw className="mr-1 h-3.5 w-3.5" /> Corriger
+                              </Button>
+                            )}
+                            <span className="text-xs text-muted-foreground">
+                              {payment.verifiedAt ? `Décidé le ${formatDateTime(payment.verifiedAt)}` : '—'}
+                              {payment.verifiedByName ? ` · ${payment.verifiedByName}` : ''}
+                            </span>
+                          </div>
                         )}
                       </div>
                     </td>
@@ -1109,7 +1133,7 @@ function PaymentsTab() {
       />
 
       <Dialog
-        open={decision?.action === 'reject'}
+        open={decision?.action === 'reject' || decision?.action === 'reverse'}
         onClose={() => {
           setDecision(null);
           setRejectReason('');
@@ -1117,9 +1141,9 @@ function PaymentsTab() {
         }}
       >
         <DialogHeader>
-          <DialogTitle>Rejeter cet encaissement</DialogTitle>
+          <DialogTitle>{reversing ? 'Contre-passer cet encaissement' : 'Rejeter cet encaissement'}</DialogTitle>
         </DialogHeader>
-        {decision?.action === 'reject' && (
+        {(decision?.action === 'reject' || decision?.action === 'reverse') && (
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -1129,14 +1153,16 @@ function PaymentsTab() {
           >
             <p className="text-sm text-muted-foreground">
               {money(decision.payment.amount)} — {decision.payment.contactName ?? 'prospect supprimé'}.
-              La ligne restera dans l&apos;historique ; le motif est conservé et audité.
+              {reversing
+                ? ' Une ligne négative vérifiée sera créée ; la ligne d’origine reste intacte et auditée.'
+                : ' La ligne restera dans l’historique ; le motif est conservé et audité.'}
             </p>
             <div>
-              <label htmlFor="payment-rejection-reason" className="text-sm font-medium">
-                Motif du rejet *
+              <label htmlFor="payment-decision-reason" className="text-sm font-medium">
+                {reversing ? 'Motif de la contre-passation *' : 'Motif du rejet *'}
               </label>
               <Textarea
-                id="payment-rejection-reason"
+                id="payment-decision-reason"
                 value={rejectReason}
                 onChange={(event) => {
                   setRejectReason(event.target.value);
@@ -1147,7 +1173,11 @@ function PaymentsTab() {
                 required
                 autoFocus
                 className="mt-1"
-                placeholder="Ex. : référence introuvable, montant erroné, doublon…"
+                placeholder={
+                  reversing
+                    ? 'Ex. : montant saisi deux fois, virement annulé, erreur de référence…'
+                    : 'Ex. : référence introuvable, montant erroné, doublon…'
+                }
               />
               <p className="mt-1 text-xs text-muted-foreground">{rejectReason.length}/500</p>
               {rejectError && (
@@ -1168,8 +1198,12 @@ function PaymentsTab() {
               >
                 Annuler
               </Button>
-              <Button type="submit" variant="destructive" disabled={!rejectReason.trim()}>
-                Rejeter
+              <Button
+                type="submit"
+                variant={reversing ? 'default' : 'destructive'}
+                disabled={!rejectReason.trim()}
+              >
+                {reversing ? 'Contre-passer' : 'Rejeter'}
               </Button>
             </DialogFooter>
           </form>

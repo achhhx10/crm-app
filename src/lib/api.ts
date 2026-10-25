@@ -5067,6 +5067,11 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ reason }),
       }),
+    reverse: (id: number, reason: string) =>
+      request<{ payment: PaymentView }>(`/admin/payments/${id}/reverse`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
   },
 
   /** D15/P10 — espace manager strictement scopé. */

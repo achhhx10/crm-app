@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Check,
   ChevronDown,
@@ -885,6 +885,8 @@ export function AffairesPage() {
   const admin = canAccessAdmin(user);
   const manager = isManager(user);
   const { toast } = useToast();
+  const location = useLocation();
+  const createPrefillHandled = useRef(false);
 
   const [deals, setDeals] = useState<Affaire[]>([]);
   const [stats, setStats] = useState<AffaireStats | null>(null);
@@ -1157,6 +1159,18 @@ export function AffairesPage() {
     setFormError('');
     setShowCreate(true);
   };
+
+  // Depuis la fiche prospect : « Nouvelle affaire » arrive avec le contact
+  // déjà choisi, sans ressaisie ni risque de créer l'affaire sur un homonyme.
+  useEffect(() => {
+    const prefill = (location.state as { createForContact?: PickedContact } | null)?.createForContact;
+    if (!prefill || createPrefillHandled.current) return;
+    createPrefillHandled.current = true;
+    setPickedContact(prefill);
+    setForm({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+    setFormError('');
+    setShowCreate(true);
+  }, [location.state]);
 
   const openEdit = (deal: Affaire) => {
     setEditForm({

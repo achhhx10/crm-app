@@ -928,6 +928,18 @@ export function UsersPage() {
   const doDisableUser = async () => {
     if (!disableTarget) return;
     try {
+      // Un compte désactivé ne peut plus travailler : ses prospects actifs
+      // resteraient invisibles pour l'équipe. On exige la réaffectation AVANT
+      // la coupure, au lieu de la découvrir après.
+      const portfolio = await api.contacts.list({
+        assignedTo: String(disableTarget.id),
+        limit: '1',
+      });
+      if ((portfolio.total ?? 0) > 0) {
+        const message = `Réaffectez d’abord les ${portfolio.total} prospect(s) actif(s) de ${disableTarget.name}.`;
+        toast(message, 'error');
+        throw new Error(message);
+      }
       await api.auth.disableUser(disableTarget.id);
       await refreshUsers();
       toast('Compte désactivé — portefeuille et historique conservés', 'success');

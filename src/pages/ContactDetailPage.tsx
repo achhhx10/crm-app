@@ -9,7 +9,7 @@ import { Select } from '../components/ui/select';
 import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useToast } from '../components/ui/toast';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
-import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban, MessageCircleQuestion, ShieldCheck, ShieldOff, Download } from 'lucide-react';
+import { ArrowLeft, Phone, Mail, MapPin, Star, ExternalLink, Gift, Pencil, PhoneCall, Wallet, Ban, MessageCircleQuestion, ShieldCheck, ShieldOff, Download, Plus } from 'lucide-react';
 import { formatDate, formatDateTime, formatDuration, formatCurrency, OBJECTIONS } from '../lib/utils';
 import { StageBadge, CallResultBadge, ReferralStatusBadge, DealStatusBadge } from '../components/ui/status-badges';
 import { CallFormDialog } from '../components/ui/call-form-dialog';
@@ -807,7 +807,23 @@ export function ContactDetailPage() {
               <Wallet className="h-5 w-5" />
               Devis & Deals
             </CardTitle>
-            <Badge variant="secondary">{deals.length}</Badge>
+            <div className="flex items-center gap-2">
+              <Badge variant="secondary">{deals.length}</Badge>
+              <Button asChild size="sm" variant="outline">
+                <Link
+                  to="/affaires"
+                  state={{
+                    createForContact: {
+                      id: contact.id,
+                      businessName: contact.businessName,
+                      phone: contact.phone,
+                    },
+                  }}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" /> Nouvelle affaire
+                </Link>
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="p-0">
             {dealsError && (

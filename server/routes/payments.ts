@@ -9,6 +9,7 @@ import {
   listPayableDeals,
   listPayments,
   rejectPayment,
+  reversePayment,
   verifyPayment,
 } from '../services/payments.js';
 import { authMiddleware, requireRole, type AuthRequest } from '../middleware/auth.js';
@@ -45,6 +46,10 @@ const createSchema = z.object({
 const rejectSchema = z.object({
   /** Obligatoire, y compris espaces : le trim est fait dans le service. */
   reason: z.string().min(1).max(500),
+});
+
+const reverseSchema = z.object({
+  reason: z.string().min(3).max(500),
 });
 
 /**
@@ -204,6 +209,41 @@ router.post('/:id/reject', async (req: AuthRequest, res: Response) => {
       after: { status: updated.status, rejectionReason: updated.rejectionReason },
     });
     res.json({ payment: updated });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/:id/reverse', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Encaissement introuvable', code: 'payment_not_found' });
+      return;
+    }
+    const before = await getPayment(id);
+    if (!before) {
+      res.status(404).json({ error: 'Encaissement introuvable', code: 'payment_not_found' });
+      return;
+    }
+    const parsed = reverseSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Le motif de contre-passation est obligatoire (3 caractères minimum)',
+        code: 'reversal_reason_required',
+      });
+      return;
+    }
+    const created = await reversePayment(id, req.user!.userId, parsed.data.reason);
+    await audit({
+      entity: 'payment',
+      entityId: created.id,
+      action: 'reverse',
+      actorUserId: req.user!.userId,
+      before: { originalPaymentId: id, status: before.status, amount: before.amount },
+      after: { reversalPaymentId: created.id, amount: created.amount, reason: parsed.data.reason.trim() },
+    });
+    res.status(201).json({ payment: created });
   } catch (error) {
     sendError(res, error);
   }

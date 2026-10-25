@@ -38,6 +38,7 @@ import {
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { KpiStrip } from './KpiStrip';
+import { TargetProgressCard } from './TargetProgressCard';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
@@ -1034,6 +1035,7 @@ export function AgentWorkspacePage() {
                 calls={sessionStart && kpis ? Math.max(0, kpis.today.calls - sessionStart.calls) : 0}
                 rdv={sessionStart && kpis ? Math.max(0, kpis.today.rdv - sessionStart.rdv) : 0}
               />
+              <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
             </>
           )}
 
