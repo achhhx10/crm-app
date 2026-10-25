@@ -53,8 +53,11 @@
 - **Phoning portefeuille** : bouton « Prochain » disponible même sans item de file, y compris sur une fiche sans téléphone.
 - **Manager** : liens admin/contact morts supprimés, fenêtres portées à 200 prospects / 100 appels avec mention explicite.
 - **DNC** : confirmation avec état busy, erreur visible, double-clic bloqué.
-- **Fiche prospect** : bouton primaire « Appeler » (tel:) ou « Enregistrer un appel », titre Graphite, affaires visibles par l'agent propriétaire en lecture seule.
+- **Fiche prospect** : bouton primaire « Appeler » (tel:) ou « Enregistrer un appel », titre Graphite, affaires visibles par l'agent propriétaire en lecture seule, bouton **Nouvelle affaire** avec contact prérempli.
 - **Titres de page** : harmonisés sur `font-display` 28 px dans 11 écrans.
+- **Encaissements** : contre-passation d'un paiement vérifié par une ligne négative auditée (migration `0031`), motif obligatoire, double contre-passation refusée.
+- **Objectif mensuel** : `TargetProgressCard` monté dans le poste d'appel, rafraîchi après chaque compte rendu.
+- **Désactivation** : bloquée tant que le compte a des prospects actifs ; la réaffectation est exigée avant la coupure.
 
 ## Ce qui reste
 
@@ -71,11 +74,9 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 Les points fonctionnels restants :
 
 - Saisie d'appel : imposer `nextStepMode` côté serveur (le dialogue direct contourne encore la règle de session).
-- Encaissement vérifié : correction / contre-passation auditée.
-- Désactivation : réaffectation obligatoire (l'avertissement est là, pas le blocage).
-- Fiche prospect : création d'affaire depuis la fiche + partage de devis.
+- Fiche prospect : partage de devis.
 - Chat : références prospect / affaire.
-- P2 : `TargetProgressCard`, `createQuote`, rétention persistée, `outbox`, onboarding, hors-ligne terrain.
+- P2 : `createQuote`, rétention persistée, `outbox`, onboarding, hors-ligne terrain.
 
 ## Lancer l'app
 
@@ -100,7 +101,9 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/training` : **152 tests** OK.
 - `tests/manager` : **19 tests** OK.
 - `tests/auth` + `tests/settings` : **41 tests** OK.
+- `tests/payments` : **7 tests** OK, dont la contre-passation.
 - `npm run test:e2e` : **18 fichiers / 178 tests** OK, y compris les parcours agent, conversion, affaires, formation et administration.
+- Base locale : **32 migrations** (`0000` → `0031`).
 - Suite unitaire complète : **non relancée en entier** dans cet environnement (très longue). Les sous-ensembles ciblés ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
 
 ## Captures
