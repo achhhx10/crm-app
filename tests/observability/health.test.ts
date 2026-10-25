@@ -206,6 +206,18 @@ describe('sondes publiques de santé', () => {
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', version: '1.1.1' });
     expect(typeof res.body.uptime).toBe('number');
+    expect(res.body.checks.db).toMatchObject({ ok: true });
+  });
+
+  it('GET /api/health répond 503 quand la base échoue', async () => {
+    state.blockDb = true;
+    const res = await request(app).get('/api/health');
+
+    expect(res.status).toBe(503);
+    expect(res.body.status).toBe('degraded');
+    expect(res.body.checks.db).toEqual({ ok: false, latencyMs: null });
+    // La sonde ne doit pas divulguer le DSN ni le message d'erreur interne.
+    expect(JSON.stringify(res.body)).not.toMatch(/postgres(ql)?:\/\/|database must not be touched/i);
   });
 
   it('GET /api/health/ready répond 200 avec la base, mais degraded sans workers', async () => {

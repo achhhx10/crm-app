@@ -233,6 +233,8 @@ n'est jamais bloqué par ce gate.
 - `docs/training-v2-schema.md`, `docs/training-v2-import.md`,
   `docs/training-v2-gate.md` — détails schéma / import / gate ;
 - `docs/v2-recette.md` — recette des lots 0 à 6 et invariants V2 ;
+- `docs/deployment.md` — déploiement Vercel + Railway, variables, migrations,
+  rollback et checklist go-live ;
 - `docs/migrations.md` — migrations, schéma et procédure de baseline ;
 - `docs/operations.md` — sondes, workers, sauvegardes et gestes d'exploitation ;
 - `docs/ownership.md` — ownership des prospects et file de travail.

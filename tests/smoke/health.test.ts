@@ -36,7 +36,10 @@ vi.mock('express', async (importOriginal) => {
 });
 
 vi.mock('../../server/db/index.js', () => ({
-  db: {},
+  // `/api/health` exécute un vrai `SELECT 1` (db.execute) depuis le durcissement
+  // déploiement. Le mock doit donc exposer execute, sinon la sonde rendrait 503
+  // dans un test où la base est censée être saine.
+  db: { execute: vi.fn().mockResolvedValue({ rows: [{ '?column?': 1 }] }) },
   dbReady: Promise.resolve(),
   pool: { end: vi.fn(), on: vi.fn(), query: vi.fn(), connect: vi.fn() },
   default: {},

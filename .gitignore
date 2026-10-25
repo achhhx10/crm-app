@@ -19,8 +19,11 @@ backups/
 .env.*
 !.env.example
 *.log
+*.zip
 .DS_Store
 .demo-seed.json
 .shots/
 shot.mjs
 .hive/
+test-results/
+.vercel/

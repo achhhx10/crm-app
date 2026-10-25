@@ -3,11 +3,16 @@ import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { eventBusStatus } from '../utils/events.js';
 import { queueWorkerStatus } from '../workers/index.js';
+import { healthProbeLimiter } from '../middleware/rateLimit.js';
 
 /**
  * Sondes de santé — publiques par construction.
  *
- * Deux niveaux, volontairement séparés :
+ * Trois niveaux, volontairement séparés :
+ *   - `GET /api/health`       : contrat historique, désormais DB-aware. Vérifie
+ *     la base (`SELECT 1`, plafonné à 2 s) et rend 503 si elle est injoignable.
+ *     C'est la sonde utilisée par Railway (`railway.json`) : un déploiement ne
+ *     doit pas être déclaré sain si l'API ne peut pas lire la base.
  *   - `GET /api/health/live`  : le PROCESS répond. Aucune base, aucun worker,
  *     aucun secret. C'est la seule sonde qu'une plateforme doit utiliser pour
  *     décider d'un redémarrage : une base momentanément injoignable ne doit
@@ -68,12 +73,27 @@ export async function probeDatabase(timeoutMs = DB_PROBE_TIMEOUT_MS): Promise<Da
 
 const router = Router();
 
-/** Contrat historique conservé à l'identique (uptime en secondes entières). */
-router.get('/health', (_req, res) => {
-  res.json({
-    status: 'ok',
+// Une sonde ne doit jamais être servie depuis un cache intermédiaire (CDN,
+// proxy d'entreprise) : le cache masquerait une base tombée entre deux probes.
+router.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+/**
+ * Contrat historique conservé (status/uptime/version, uptime en secondes
+ * entières), enrichi du seul résultat DB. Ajouter `checks.db` ne casse aucun
+ * client existant ; le passer à 503 quand la base est muette est le changement
+ * attendu par les plateformes. Aucun DSN, message d'erreur ou chemin n'est
+ * renvoyé : `probeDatabase` ne produit qu'un booléen et une latence.
+ */
+router.get('/health', healthProbeLimiter, async (_req, res) => {
+  const dbCheck = await probeDatabase();
+  res.status(dbCheck.ok ? 200 : 503).json({
+    status: dbCheck.ok ? 'ok' : 'degraded',
     uptime: Math.floor(process.uptime()),
     version: SERVICE_VERSION,
+    checks: { db: dbCheck },
   });
 });
 
@@ -91,7 +111,7 @@ router.get('/health/live', (_req, res) => {
  * Readiness : DB obligatoire. Le bus PG non écouté et les workers arrêtés sont
  * des dégradations visibles, pas des refus de trafic.
  */
-router.get('/health/ready', async (_req, res) => {
+router.get('/health/ready', healthProbeLimiter, async (_req, res) => {
   const dbCheck = await probeDatabase();
   const bus = eventBusStatus();
   const workers = queueWorkerStatus();

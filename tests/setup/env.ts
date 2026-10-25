@@ -1,7 +1,10 @@
 /**
  * Environnement de test.
  *
- * - NODE_ENV=test évite les gardes « production » du serveur (JWT_SECRET).
+ * - NODE_ENV=test désactive le préflight d'exploitation (`server/config/env.ts`)
+ *   qui exigerait DATABASE_URL. Le JWT_SECRET de test ci-dessous reste
+ *   obligatoire : `server/utils/jwt.ts` refuse désormais tout secret absent ou
+ *   faible, quel que soit NODE_ENV.
  * - Aucune DATABASE_URL n'est posée : les tests unitaires ne doivent jamais
  *   ouvrir de connexion. Les tests DB utilisent PGlite (WASM, embarqué).
  * - PORT=0 rend le port éphémère ; le test de fumée intercepte de toute façon

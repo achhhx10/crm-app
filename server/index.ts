@@ -1,3 +1,6 @@
+// Préflight d'environnement : doit rester le PREMIER import. En ESM, ce module
+// est évalué avant le reste du graphe, donc avant la création du pool PG.
+import './config/env.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -64,9 +67,20 @@ export function createApp(): express.Express {
   // Origines autorisées (CORS et CSP). Calculées avant Helmet : la CSP doit
   // connaître les mêmes origines que le CORS, sinon un front séparé reçoit une
   // politique qui bloque ses propres appels.
-  const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map(s => s.trim());
+  //
+  // CORS_ORIGIN accepte plusieurs origines séparées par des virgules. Elles
+  // sont normalisées (espaces et slash final retirés) : `https://app.vercel.app/`
+  // ne matcherait jamais l'en-tête `Origin` d'un navigateur, qui n'a pas de
+  // slash final. Les entrées vides sont ignorées.
+  const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
 
-  // Trust the platform reverse proxy (Railway) so req.ip / rate limits are correct.
+  // Trust exactly ONE reverse proxy (Railway edge). With trust proxy = 1,
+  // Express reads the client address from X-Forwarded-For instead of the
+  // proxy's address, so each client gets its own 300/15 min quota. Never set
+  // this to `true`: a client could forge X-Forwarded-For and rotate its quota.
   app.set('trust proxy', 1);
 
   // Security headers — F0.2 : la CSP était explicitement désactivée. Elle est

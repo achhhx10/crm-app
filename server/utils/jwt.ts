@@ -39,11 +39,11 @@ function describeSecretProblem(value: string | undefined): string | null {
 
 const secretProblem = describeSecretProblem(JWT_SECRET);
 if (secretProblem) {
-  if (process.env.NODE_ENV === 'production') {
-    console.error(`FATAL: ${secretProblem}. Générer une vraie valeur avec : openssl rand -base64 64`);
-    process.exit(1);
-  }
-  console.warn(`WARNING: ${secretProblem}. Repli sur le secret de développement.`);
+  // Aucun repli, même en développement : un jeton signé avec un secret public
+  // reste un jeton forgeable, et le repli rendait le problème invisible jusqu'au
+  // jour où NODE_ENV=production était oublié sur la plateforme.
+  console.error(`FATAL: ${secretProblem}. Générer une vraie valeur avec : openssl rand -base64 64`);
+  process.exit(1);
 }
 
 export interface JwtPayload {

@@ -15,6 +15,7 @@ import type { AuthRequest } from './auth.js';
  * ├─────────────────────────────────────────┼──────────────┼───────────┼───────────────────┤
  * │ toutes les routes (globalLimiter)        │ 300          │ 15 min    │ IP                │
  * │ POST /api/auth/login (loginLimiter)      │ 20           │ 15 min    │ IP + email        │
+ * │ sondes DB /api/health[/ready]            │ 300          │ 15 min    │ IP                │
  * │ jeton de flux (streamTokenLimiter)       │ 30           │ 15 min    │ IP + utilisateur  │
  * │ POST /api/admin/retention/purge         │ 5            │ 15 min    │ IP + utilisateur  │
  * │ POST /api/admin/digest/send             │ 10           │ 15 min    │ IP + utilisateur  │
@@ -140,6 +141,25 @@ export const globalLimiter = createLimiter({
     const path = (req.originalUrl || req.url || '').split('?')[0];
     return GLOBAL_LIMITER_EXEMPT_PATHS.has(path) || GLOBAL_LIMITER_EXEMPT_PATHS.has(req.path);
   },
+});
+
+/**
+ * Sondes de santé qui interrogent la base (`/api/health`, `/api/health/ready`) :
+ * 300 / 15 min / IP.
+ *
+ * Pourquoi un quota dédié alors que `globalLimiter` exempte les sondes ?
+ * L'exemption est nécessaire pour qu'un pic de trafic utilisateur ne fasse
+ * jamais échouer le healthcheck de la plateforme. Mais depuis que `/api/health`
+ * exécute un `SELECT 1`, l'exemption laissait aussi un client marteler la sonde
+ * et monopoliser le pool PG (`max: 10`). Ce limiteur garde la sonde indépendante
+ * du trafic métier tout en bornant l'abus par IP. `/api/health/live` reste
+ * volontairement hors quota : elle ne touche ni la base ni aucun état partagé et
+ * doit toujours répondre pour distinguer « process mort » de « base en panne ».
+ */
+export const healthProbeLimiter = createLimiter({
+  limit: 300,
+  windowMs: FENETRE_15_MIN,
+  message: 'Trop de sondes de santé, veuillez réessayer plus tard',
 });
 
 /**
