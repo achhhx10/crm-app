@@ -1,0 +1,190 @@
+import { Router, Response } from 'express';
+import { and, asc, desc, eq, gt, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import { activityEvents, users } from '../db/schema.js';
+import { onActivityEvent, onNotification, visibleToUser } from '../utils/events.js';
+import { authMiddleware, AuthRequest } from '../middleware/auth.js';
+import { verifyStreamToken } from '../utils/jwt.js';
+import { decrementSseConnection, incrementSseConnection } from '../utils/sseMetrics.js';
+
+/**
+ * Flux temps réel (cahier des charges §7, §8).
+ *
+ * - GET /api/stream : SSE authentifié par jeton court (verifyStreamToken).
+ *   Heartbeat `: ping` 25 s, `retry: 3000`, reprise par Last-Event-ID/cursor.
+ * - GET /api/activity : repli polling (et chargement initial de la bannière),
+ *   lecture cursor-paginée, jamais d'OFFSET.
+ *
+ * Le filtrage est fait AVANT émission : les cold bytes ne quittent jamais le
+ * serveur vers un utilisateur qui n'a pas le droit de les lire.
+ */
+const router = Router();
+
+const SECONDS_BETWEEN_PINGS = 25;
+
+/** Condition de visibilité côté SQL (les admins voient tout). */
+function visibilityCondition(role: string | undefined, userId: number): SQL | undefined {
+  if (role === 'admin') return undefined;
+  return or(
+    eq(activityEvents.actorUserId, userId),
+    isNull(activityEvents.visibleUserIds),
+    sql`${userId}::int = ANY(${activityEvents.visibleUserIds})`,
+  );
+}
+
+type StreamDiscriminator = {
+  id: number;
+  kind: string;
+  actorUserId: number | null;
+  actorName: string | null;
+  contactId: number | null;
+  dealId: number | null;
+  summary: string;
+  payload: Record<string, unknown>;
+  visibleUserIds: number[] | null;
+  createdAt: string;
+};
+
+function selectFields() {
+  return {
+    id: activityEvents.id,
+    kind: activityEvents.kind,
+    actorUserId: activityEvents.actorUserId,
+    actorName: users.name,
+    contactId: activityEvents.contactId,
+    dealId: activityEvents.dealId,
+    summary: activityEvents.summary,
+    payload: activityEvents.payload,
+    visibleUserIds: activityEvents.visibleUserIds,
+    createdAt: activityEvents.createdAt,
+  };
+}
+
+const serialize = (row: any): StreamDiscriminator => ({
+  ...row,
+  payload: (row.payload ?? {}) as Record<string, unknown>,
+  visibleUserIds: row.visibleUserIds ?? null,
+  createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
+});
+
+router.get('/stream', async (req: AuthRequest, res: Response) => {
+  try {
+    const decoded = verifyStreamToken(String(req.query.t || ''));
+    if (!decoded) {
+      res.status(401).json({ error: 'Jeton de flux invalide' });
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    // Compteur d'exploitation : incrémenté SEULEMENT une fois les en-têtes SSE
+    // acceptés (une réponse 401/500 ne compte pas comme connexion ouverte).
+    // Le booléen local garantit un unique décrément même si `close` puis
+    // `error` se déclenchent tous les deux ; le module plancher à zéro couvre
+    // le cas résiduel d'un double appel. Aucun changement du protocole SSE.
+    incrementSseConnection();
+    let sseMetricsReleased = false;
+    const releaseSseMetrics = () => {
+      if (sseMetricsReleased) return;
+      sseMetricsReleased = true;
+      decrementSseConnection();
+    };
+    req.once('close', releaseSseMetrics);
+    req.once('error', releaseSseMetrics);
+
+    res.write('retry: 3000\n\n');
+
+    const isAdmin = decoded.role === 'admin';
+    const userId = decoded.userId;
+
+    // Reprise après coupure : Last-Event-ID (reconnexion native) ou ?cursor=
+    const lastId = Number(req.headers['last-event-id'] as string || (req.query as any).cursor || 0) || 0;
+
+    const send = (e: StreamDiscriminator) => {
+      res.write(`id: ${e.id}\nevent: activity\ndata: ${JSON.stringify(e)}\n\n`);
+    };
+
+    if (lastId > 0) {
+      // Rejoue (plafonné) ce qui s'est produit pendant la déconnexion.
+      const conditions: SQL[] = [gt(activityEvents.id, lastId)];
+      const vis = visibilityCondition(decoded.role, userId);
+      if (vis) conditions.push(vis);
+      const missed = await db
+        .select(selectFields())
+        .from(activityEvents)
+        .leftJoin(users, eq(activityEvents.actorUserId, users.id))
+        .where(and(...conditions))
+        .orderBy(asc(activityEvents.id))
+        .limit(50);
+      missed.forEach((r) => send(serialize(r)));
+    } else {
+      res.write(`event: ready\ndata: {"cursor":0}\n\n`);
+    }
+
+    const off = onActivityEvent((e) => {
+      if (!isAdmin && !visibleToUser(e, userId)) return;
+      send(e as StreamDiscriminator);
+      // Backpressure : client trop lent (buffer > 1 Mo) → coupure propre.
+      if (res.writableLength > 1_000_000) {
+        off();
+        res.end();
+      }
+    });
+
+    // Notifications in-app : routées vers le SEUL destinataire.
+    const offNotif = onNotification((n) => {
+      if (n.userId !== userId) return;
+      res.write(`event: notification\ndata: ${JSON.stringify(n)}\n\n`);
+    });
+
+    const ping = setInterval(() => {
+      res.write(': ping\n\n');
+    }, SECONDS_BETWEEN_PINGS * 1000);
+
+    req.on('close', () => {
+      off();
+      offNotif();
+      clearInterval(ping);
+    });
+  } catch (error: any) {
+    console.error('Stream SSE error:', error?.message ?? error);
+    if (!res.headersSent) res.status(500).json({ error: 'Erreur serveur' });
+    else res.end();
+  }
+});
+
+// Repli polling + chargement initial de la bannière « En direct ».
+router.get('/activity', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const limit = Math.min(Math.max(Number(req.query.limit) || 30, 1), 100);
+    const after = Number(req.query.after) || 0; // > 0 → lecture ascendante (curseur)
+
+    const conditions: SQL[] = [];
+    if (after > 0) conditions.push(gt(activityEvents.id, after));
+    const vis = visibilityCondition(req.user!.role, req.user!.userId);
+    if (vis) conditions.push(vis);
+
+    const rows = await db
+      .select(selectFields())
+      .from(activityEvents)
+      .leftJoin(users, eq(activityEvents.actorUserId, users.id))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .orderBy(after > 0 ? asc(activityEvents.id) : desc(activityEvents.id))
+      .limit(limit);
+
+    const events = rows.map(serialize);
+    res.json({
+      events,
+      cursor: events.length ? (after > 0 ? Number(events[events.length - 1].id) : Number(events[0].id)) : after,
+    });
+  } catch (error) {
+    console.error('Activity error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+export default router;

@@ -1,0 +1,112 @@
+import { integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { users } from './users';
+import { contacts } from './contacts';
+import { deals } from './deals';
+
+/**
+ * Exploitation : activité temps réel, alertes, audit, demandes admin et
+ * objectifs/présence de l'équipe. Ce sont les tables lues par le poste de
+ * commandement et les workers, pas par le parcours commercial de base.
+ */
+
+// Journal d'activité temps réel : source de vérité de l'écran « En direct ».
+// visibleUserIds null = public (tous les reps) ; [] = réservé aux admins.
+export const activityEvents = pgTable('activity_events', {
+  id: serial('id').primaryKey(),
+  kind: text('kind').notNull(),
+  actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+  actorRole: text('actor_role'),
+  actorName: text('actor_name'),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  dealId: integer('deal_id').references(() => deals.id, { onDelete: 'set null' }),
+  summary: text('summary').notNull(),
+  payload: jsonb('payload').notNull().default({}),
+  visibleUserIds: integer('visible_user_ids').array(),
+  dedupeKey: text('dedupe_key').unique(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// Moteur d'alertes (P1) : règles = définitions activables, alertes =
+// instances dédupliquées par dedupe_key (idempotence des évaluations).
+export const alertRules = pgTable('alert_rules', {
+  id: serial('id').primaryKey(),
+  code: text('code').unique().notNull(),
+  label: text('label').notNull(),
+  severity: text('severity').default('warn'),
+  params: jsonb('params').notNull().default({}),
+  enabled: integer('enabled').default(1),
+  recipients: text('recipients').array(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const alerts = pgTable('alerts', {
+  id: serial('id').primaryKey(),
+  ruleCode: text('rule_code').notNull(),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+  dedupeKey: text('dedupe_key').unique(),
+  openedAt: timestamp('opened_at').defaultNow(),
+  ackedAt: timestamp('acked_at'),
+  ackedBy: integer('acked_by').references(() => users.id, { onDelete: 'set null' }),
+  status: text('status').default('open'),
+  summary: text('summary').notNull(),
+});
+
+// P4 — journal d'audit (avant/après des écritures sensibles).
+export const auditLog = pgTable('audit_log', {
+  id: serial('id').primaryKey(),
+  entity: text('entity').notNull(),
+  entityId: integer('entity_id'),
+  action: text('action').notNull(),
+  actorUserId: integer('actor_user_id'),
+  /**
+   * NOM de l'acteur, figé au moment de la suppression du compte.
+   *
+   * Même raison que `contact_notes.author_name` : `actor_user_id` est en
+   * ON DELETE SET NULL. Sans cette copie, supprimer un démarcheur ferait dire
+   * au journal que ses modifications ont été faites par « système » — ce qui
+   * est faux, et pire qu'une absence de trace.
+   */
+  actorName: text('actor_name'),
+  before: jsonb('before'),
+  after: jsonb('after'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// P3 — demandes rep → admin (arbitrage, recherche technique, lead douteux).
+export const adminRequests = pgTable('admin_requests', {
+  id: serial('id').primaryKey(),
+  contactId: integer('contact_id').references(() => contacts.id, { onDelete: 'cascade' }),
+  requestedBy: integer('requested_by').references(() => users.id, { onDelete: 'set null' }),
+  reasonCode: text('reason_code').default('autre'),
+  message: text('message'),
+  status: text('status').default('open'),
+  assignedTo: integer('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+  answer: text('answer'),
+  openedAt: timestamp('opened_at').defaultNow(),
+  answeredAt: timestamp('answered_at'),
+  answeredBy: integer('answered_by').references(() => users.id, { onDelete: 'set null' }),
+});
+
+// P2 — présence déclarée du rep (visible par l'admin en direct).
+export const repPresence = pgTable('rep_presence', {
+  userId: integer('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  status: text('status').default('off'),
+  note: text('note'),
+  since: timestamp('since').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+// P2 — objectifs mensuels par commercial.
+export const repTargets = pgTable('rep_targets', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  periodStart: text('period_start').notNull(),
+  periodEnd: text('period_end').notNull(),
+  calls: integer('calls').default(0),
+  rdv: integer('rdv').default(0),
+  deals: integer('deals').default(0),
+  revenue: integer('revenue').default(0),
+  createdBy: integer('created_by'),
+  createdAt: timestamp('created_at').defaultNow(),
+});

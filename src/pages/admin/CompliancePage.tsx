@@ -1,0 +1,832 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ChevronLeft, ChevronRight, Download, Filter, RotateCcw, Trash2,
+} from 'lucide-react';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
+import { Button } from '../../components/ui/button';
+import { Badge } from '../../components/ui/badge';
+import { Input } from '../../components/ui/input';
+import { Select } from '../../components/ui/select';
+import { ErrorState } from '../../components/ui/error-state';
+import { Dialog, DialogHeader, DialogTitle } from '../../components/ui/dialog';
+import { useToast } from '../../components/ui/toast';
+import { api, userFacingErrorMessage, type TeamUser } from '../../lib/api';
+import {
+  AUDIT_PAGE_LIMIT,
+  EMPTY_AUDIT_FILTERS,
+  fetchAuditPage,
+  fetchRetentionPreview,
+  type AuditFilters,
+  type AuditPage,
+  type AuditRow,
+  type RetentionDays,
+  type RetentionPreview,
+} from '../../components/compliance/auditClient';
+
+/**
+ * CONFORMITÉ — un seul métier : prouver et configurer la conservation.
+ *
+ * L'écran a quitté l'onglet de Pilotage : il n'emprunte plus ni ses filtres de
+ * période, ni ses composants de décision. Trois blocs seulement :
+ *   1. le journal d'audit, filtrable et paginé par curseur ;
+ *   2. la politique de rétention, lue puis appliquée ;
+ *   3. les exports de preuve (opt-out et audit).
+ *
+ * Règle constante : une panne n'invente ni 90/365 jours, ni « aucune entrée ».
+ * Les dernières données lues restent affichées et l'erreur est dite.
+ */
+
+export const PURGE_CONFIRMATION = 'PURGER';
+
+/** Confirmation explicite de la purge : le mot exact, aux espaces de bord près. */
+export function isPurgeConfirmed(value: string): boolean {
+  return value.trim() === PURGE_CONFIRMATION;
+}
+
+export interface RetentionDraft {
+  eventsDays: string;
+  auditDays: string;
+}
+
+export const EMPTY_RETENTION_DRAFT: RetentionDraft = { eventsDays: '', auditDays: '' };
+
+/** Une durée de rétention valide : entier de 1 à 3650 jours (contrat serveur). */
+export function normalizeRetentionDays(raw: string): number | null {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 3650) return null;
+  return value;
+}
+
+export function retentionDraftFromPreview(preview: RetentionPreview): RetentionDraft {
+  return { eventsDays: String(preview.eventsDays), auditDays: String(preview.auditDays) };
+}
+
+export function parseRetentionDraft(draft: RetentionDraft): Required<RetentionDays> | null {
+  const eventsDays = normalizeRetentionDays(draft.eventsDays);
+  const auditDays = normalizeRetentionDays(draft.auditDays);
+  if (eventsDays === null || auditDays === null) return null;
+  return { eventsDays, auditDays };
+}
+
+export interface ActorOption {
+  id: number;
+  name: string;
+}
+
+export interface ComplianceViewProps {
+  preview: RetentionPreview | null;
+  /**
+   * Ancienne forme (tableau déjà lu). Conservée pour les appelants qui
+   * n'utilisent pas la pagination.
+   */
+  auditRows?: AuditRow[] | null;
+  auditPage?: AuditPage | null;
+  filters?: AuditFilters;
+  onFiltersChange?: (next: AuditFilters) => void;
+  onApplyFilters?: () => void;
+  onResetFilters?: () => void;
+  actorOptions?: ActorOption[];
+  pageIndex?: number;
+  canPrevious?: boolean;
+  canNext?: boolean;
+  onPreviousPage?: () => void;
+  onNextPage?: () => void;
+  retentionDraft?: RetentionDraft;
+  onRetentionDraftChange?: (next: RetentionDraft) => void;
+  onPreviewRetention?: () => void;
+  previewingRetention?: boolean;
+  loading: boolean;
+  /** Erreur de LECTURE : les données déjà chargées restent affichées. */
+  error: string | null;
+  /** Erreur d'ACTION (export, purge) : message persistant. */
+  actionError: string | null;
+  lastUpdated: string | null;
+  exporting: 'optouts' | 'audit' | null;
+  busy: boolean;
+  onRetry: () => void;
+  onExport: (kind: 'optouts' | 'audit') => void;
+  onPurgeRequest?: () => void;
+  /** Compatibilité avec l'ancienne vue (purge directe). */
+  onPurge?: () => void;
+}
+
+const dateFmt = new Intl.DateTimeFormat('fr-CH', {
+  dateStyle: 'short',
+  timeStyle: 'medium',
+});
+
+function retentionSummary(preview: RetentionPreview): string {
+  const total = preview.events + preview.audit;
+  if (total === 0) return 'Aucun enregistrement au-delà de la politique.';
+  return `${preview.events} événement${preview.events > 1 ? 's' : ''} et ${preview.audit} entrée${preview.audit > 1 ? 's' : ''} d’audit dépasseraient la période.`;
+}
+
+/**
+ * Rendu PUR de la conformité. Aucun accès réseau : tout vient des props, ce
+ * qui permet de figer les états de panne, de pagination et de purge en SSR.
+ */
+export function ComplianceView({
+  preview,
+  auditRows,
+  auditPage,
+  filters = EMPTY_AUDIT_FILTERS,
+  onFiltersChange,
+  onApplyFilters,
+  onResetFilters,
+  actorOptions = [],
+  pageIndex = 0,
+  canPrevious = false,
+  canNext = false,
+  onPreviousPage,
+  onNextPage,
+  retentionDraft = EMPTY_RETENTION_DRAFT,
+  onRetentionDraftChange,
+  onPreviewRetention,
+  previewingRetention = false,
+  loading,
+  error,
+  actionError,
+  lastUpdated,
+  exporting,
+  busy,
+  onRetry,
+  onExport,
+  onPurgeRequest,
+  onPurge,
+}: ComplianceViewProps) {
+  const rows: AuditRow[] | null = auditPage?.audit ?? auditRows ?? null;
+
+  if (loading && !preview && rows === null) {
+    return <p className="text-sm text-muted-foreground">Chargement de la conformité…</p>;
+  }
+
+  if (error && !preview && rows === null) {
+    return (
+      <ErrorState
+        variant="page"
+        title="Impossible de charger la conformité"
+        description={error}
+        onRetry={onRetry}
+      />
+    );
+  }
+
+  const lastUpdatedLabel = lastUpdated
+    ? new Date(lastUpdated).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' })
+    : '';
+  const purgeAction = onPurgeRequest ?? onPurge;
+  const purgeCount = preview ? preview.events + preview.audit : 0;
+  // Une configuration modifiée sans nouvel aperçu ne peut pas servir de base
+  // à une purge : les compteurs affichés ne correspondraient plus aux jours.
+  const retentionDirty = preview
+    ? retentionDraft.eventsDays !== String(preview.eventsDays)
+      || retentionDraft.auditDays !== String(preview.auditDays)
+    : false;
+
+  return (
+    <div className="space-y-4">
+      {error && (
+        <ErrorState
+          variant="inline"
+          title="Mise à jour impossible — données conservées"
+          description={
+            lastUpdatedLabel
+              ? `${error} Dernière mise à jour réussie : ${lastUpdatedLabel}.`
+              : error
+          }
+          onRetry={onRetry}
+        />
+      )}
+      {actionError && (
+        <ErrorState
+          variant="inline"
+          title="Dernière action non appliquée"
+          description={actionError}
+        />
+      )}
+      {lastUpdatedLabel && (
+        <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
+      )}
+
+      {/* 1. Le journal, avec SES filtres. */}
+      <Card data-testid="audit-filters">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Filter className="h-4 w-4 text-primary" aria-hidden="true" />
+            Filtres du journal
+          </CardTitle>
+          <CardDescription>
+            Type d’entité, action, acteur et période. Les filtres s’appliquent au journal
+            affiché ; les exports restent explicites.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="space-y-1">
+              <label htmlFor="audit-filter-entity" className="text-xs font-medium text-muted-foreground">
+                Type d’entité
+              </label>
+              <Input
+                id="audit-filter-entity"
+                placeholder="contacts, deals…"
+                value={filters.entity}
+                onChange={(e) => onFiltersChange?.({ ...filters, entity: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="audit-filter-action" className="text-xs font-medium text-muted-foreground">
+                Action
+              </label>
+              <Input
+                id="audit-filter-action"
+                placeholder="update, purge…"
+                value={filters.action}
+                onChange={(e) => onFiltersChange?.({ ...filters, action: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="audit-filter-actor" className="text-xs font-medium text-muted-foreground">
+                Acteur
+              </label>
+              <Select
+                id="audit-filter-actor"
+                className="w-full"
+                value={filters.actorUserId}
+                onChange={(e) => onFiltersChange?.({ ...filters, actorUserId: e.target.value })}
+              >
+                <option value="">Tous les acteurs</option>
+                {actorOptions.map((actor) => (
+                  <option key={actor.id} value={String(actor.id)}>{actor.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="audit-filter-from" className="text-xs font-medium text-muted-foreground">
+                Du
+              </label>
+              <Input
+                id="audit-filter-from"
+                type="date"
+                value={filters.from}
+                onChange={(e) => onFiltersChange?.({ ...filters, from: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="audit-filter-to" className="text-xs font-medium text-muted-foreground">
+                Au
+              </label>
+              <Input
+                id="audit-filter-to"
+                type="date"
+                value={filters.to}
+                onChange={(e) => onFiltersChange?.({ ...filters, to: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" onClick={onApplyFilters} data-testid="audit-filter-apply">
+              <Filter className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Appliquer
+            </Button>
+            <Button size="sm" variant="outline" onClick={onResetFilters} data-testid="audit-filter-reset">
+              <RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              Réinitialiser
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 2. Rétention : lecture, configuration, purge confirmée. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Card data-testid="retention-config">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Trash2 className="h-4 w-4 text-primary" aria-hidden="true" />
+              Politique de rétention
+            </CardTitle>
+            <CardDescription>
+              {preview
+                ? `Événements ${preview.eventsDays} j · audit ${preview.auditDays} j.`
+                : 'Politique de rétention indisponible — aucune valeur par défaut affichée.'}
+            </CardDescription>
+            <p className="text-xs text-muted-foreground">
+              Les durées ci-dessous paramètrent l’aperçu et la purge ; elles ne réécrivent
+              pas les constantes serveur.
+            </p>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="retention-events-days" className="text-xs font-medium text-muted-foreground">
+                  Événements (jours)
+                </label>
+                <Input
+                  id="retention-events-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  inputMode="numeric"
+                  value={retentionDraft.eventsDays}
+                  onChange={(e) => onRetentionDraftChange?.({
+                    ...retentionDraft,
+                    eventsDays: e.target.value,
+                  })}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="retention-audit-days" className="text-xs font-medium text-muted-foreground">
+                  Audit (jours)
+                </label>
+                <Input
+                  id="retention-audit-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  inputMode="numeric"
+                  value={retentionDraft.auditDays}
+                  onChange={(e) => onRetentionDraftChange?.({
+                    ...retentionDraft,
+                    auditDays: e.target.value,
+                  })}
+                />
+              </div>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {preview
+                ? retentionSummary(preview)
+                : 'Le nombre d’enregistrements à purger est inconnu tant que la politique n’a pas été lue.'}
+            </p>
+            {retentionDirty && (
+              <p className="text-xs text-warning" data-testid="retention-dirty">
+                Configuration modifiée : actualisez l’aperçu avant de purger.
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onPreviewRetention}
+                disabled={previewingRetention}
+                aria-busy={previewingRetention}
+                data-testid="retention-preview"
+              >
+                {previewingRetention ? 'Lecture…' : 'Actualiser l’aperçu'}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={purgeAction}
+                disabled={busy || !preview || purgeCount === 0 || retentionDirty}
+                data-testid="retention-purge-open"
+              >
+                {busy ? 'Purge…' : 'Purger maintenant'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Download className="h-4 w-4 text-primary" aria-hidden="true" />
+              Preuves d’opt-out (LPD)
+            </CardTitle>
+            <CardDescription>
+              Export CSV : motif et date pour chaque prospect ayant refusé le contact.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => onExport('optouts')}
+              disabled={exporting !== null}
+              aria-busy={exporting === 'optouts'}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              {exporting === 'optouts' ? 'Export…' : 'Opt-outs.csv'}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => onExport('audit')}
+              disabled={exporting !== null}
+              aria-busy={exporting === 'audit'}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              {exporting === 'audit' ? 'Export…' : 'Audit.csv'}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 3. Le journal paginé. */}
+      <Card data-testid="audit-log">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>Journal d’audit</CardTitle>
+            {auditPage && (
+              <Badge variant="secondary">
+                Page {pageIndex + 1} · {rows?.length ?? 0} entrée{(rows?.length ?? 0) > 1 ? 's' : ''}
+              </Badge>
+            )}
+          </div>
+          <CardDescription>
+            {auditPage
+              ? auditPage.hasMore
+                ? 'D’autres entrées existent au-delà de cette page.'
+                : 'Fin du journal atteinte.'
+              : 'Lecture du journal en cours.'}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="p-0">
+          {rows === null ? (
+            error ? (
+              <div className="p-6">
+                <ErrorState
+                  variant="inline"
+                  title="Journal d’audit indisponible"
+                  description={error}
+                  onRetry={onRetry}
+                />
+              </div>
+            ) : (
+              <p className="p-6 text-sm text-muted-foreground">Chargement du journal d’audit…</p>
+            )
+          ) : rows.length === 0 ? (
+            <p className="p-6 text-sm text-muted-foreground">
+              {error
+                ? 'Aucune entrée lors de la dernière lecture réussie.'
+                : 'Aucune entrée pour ces critères.'}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                  <tr>
+                    <th className="px-6 py-2 font-medium">Horodatage</th>
+                    <th className="px-3 py-2 font-medium">Action</th>
+                    <th className="px-3 py-2 font-medium">Entité</th>
+                    <th className="px-3 py-2 font-medium">Acteur</th>
+                    <th className="px-6 py-2 font-medium">Champs modifiés</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {rows.map((row) => (
+                    <tr key={row.id} data-testid={`audit-row-${row.id}`}>
+                      <td className="whitespace-nowrap px-6 py-2 text-xs tabular-nums text-muted-foreground">
+                        {dateFmt.format(new Date(row.createdAt))}
+                      </td>
+                      <td className="px-3 py-2">
+                        <Badge variant="secondary">{row.action}</Badge>
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {row.entity}{row.entityId ? ` #${row.entityId}` : ''}
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {row.actorName ?? (row.actorUserId != null ? `Utilisateur #${row.actorUserId}` : 'Système')}
+                      </td>
+                      <td className="px-6 py-2">
+                        {row.changedFields && row.changedFields.length > 0 ? (
+                          <span className="flex flex-wrap gap-1">
+                            {row.changedFields.slice(0, 6).map((field) => (
+                              <Badge key={field} variant="outline">{field}</Badge>
+                            ))}
+                            {row.changedFields.length > 6 && (
+                              <span className="text-xs text-muted-foreground">
+                                +{row.changedFields.length - 6}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {auditPage && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-4">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onPreviousPage}
+                disabled={!canPrevious || loading}
+                data-testid="audit-prev"
+              >
+                <ChevronLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                Précédent
+              </Button>
+              <span className="text-sm text-muted-foreground" data-testid="audit-page">
+                Page {pageIndex + 1}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={onNextPage}
+                disabled={!canNext || loading}
+                data-testid="audit-next"
+              >
+                Suivant
+                <ChevronRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export interface PurgeDialogProps {
+  open: boolean;
+  preview: RetentionPreview | null;
+  days: Required<RetentionDays> | null;
+  phrase: string;
+  onPhraseChange: (value: string) => void;
+  onConfirm: () => void;
+  onClose: () => void;
+  busy: boolean;
+}
+
+/** Confirmation de purge : le mot PURGER est saisi, pas coché. */
+export function PurgeDialog({
+  open,
+  preview,
+  days,
+  phrase,
+  onPhraseChange,
+  onConfirm,
+  onClose,
+  busy,
+}: PurgeDialogProps) {
+  const confirmed = isPurgeConfirmed(phrase);
+  return (
+    <Dialog open={open} onClose={onClose} className="max-w-lg" aria-label="Confirmer la purge">
+      <DialogHeader>
+        <DialogTitle className="flex items-center gap-2">
+          <Trash2 className="h-5 w-5 text-destructive" aria-hidden="true" />
+          Confirmer la purge
+        </DialogTitle>
+        <p className="text-sm text-muted-foreground">
+          Cette action supprime définitivement les enregistrements au-delà de la politique.
+          Elle est tracée dans le journal d’audit.
+        </p>
+      </DialogHeader>
+      <div className="mt-4 space-y-3">
+        <p className="text-sm">
+          {preview
+            ? `${preview.events} événement(s) et ${preview.audit} entrée(s) d’audit seraient supprimés`
+            : 'Le volume à purger est inconnu'}
+          {days ? ` (événements ${days.eventsDays} j · audit ${days.auditDays} j).` : '.'}
+        </p>
+        <div className="space-y-1">
+          <label htmlFor="purge-confirmation" className="text-sm font-medium">
+            Saisissez <strong>{PURGE_CONFIRMATION}</strong> pour confirmer
+          </label>
+          <Input
+            id="purge-confirmation"
+            value={phrase}
+            onChange={(e) => onPhraseChange(e.target.value)}
+            autoComplete="off"
+            aria-describedby="purge-confirmation-help"
+          />
+          <p id="purge-confirmation-help" className="text-xs text-muted-foreground">
+            Le bouton reste désactivé tant que le mot exact n’est pas saisi.
+          </p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>Annuler</Button>
+          <Button
+            variant="destructive"
+            onClick={onConfirm}
+            disabled={!confirmed || busy}
+            data-testid="retention-purge-confirm"
+          >
+            {busy ? 'Purge…' : 'Purger définitivement'}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * Conteneur : une seule porte d'entrée, un seul état. Le journal est lu par
+ * curseur (pas d'offset instable) et la rétention est relue après chaque
+ * changement de politique.
+ */
+export function CompliancePage() {
+  const { toast } = useToast();
+  const [filters, setFilters] = useState<AuditFilters>({ ...EMPTY_AUDIT_FILTERS });
+  /**
+   * Filtres réellement envoyés à la page courante. Le brouillon peut changer
+   * sans « Appliquer » : paginer avec le brouillon ferait sauter des lignes
+   * sans que l'utilisateur l'ait demandé.
+   */
+  const [appliedFilters, setAppliedFilters] = useState<AuditFilters>({ ...EMPTY_AUDIT_FILTERS });
+  const [cursorStack, setCursorStack] = useState<Array<string | null>>([null]);
+  const [auditPage, setAuditPage] = useState<AuditPage | null>(null);
+  const [preview, setPreview] = useState<RetentionPreview | null>(null);
+  const [actors, setActors] = useState<ActorOption[]>([]);
+  const [retentionDraft, setRetentionDraft] = useState<RetentionDraft>({ ...EMPTY_RETENTION_DRAFT });
+  const [loading, setLoading] = useState(true);
+  const [previewingRetention, setPreviewingRetention] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [retentionError, setRetentionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<'optouts' | 'audit' | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [purgeOpen, setPurgeOpen] = useState(false);
+  const [purgePhrase, setPurgePhrase] = useState('');
+
+  const cursor = cursorStack[cursorStack.length - 1];
+
+  const loadAudit = useCallback(async (nextFilters: AuditFilters, nextCursor: string | null) => {
+    setLoading(true);
+    try {
+      const page = await fetchAuditPage(nextFilters, nextCursor, AUDIT_PAGE_LIMIT);
+      setAuditPage(page);
+      setAuditError(null);
+      setLastUpdated(new Date().toISOString());
+    } catch (err) {
+      // La page déjà lue reste affichée : une panne ne vide pas la preuve.
+      setAuditError(userFacingErrorMessage(err, 'Impossible de charger le journal d’audit.'));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadRetention = useCallback(async (days?: RetentionDays) => {
+    setPreviewingRetention(true);
+    try {
+      const value = await fetchRetentionPreview(days);
+      setPreview(value);
+      setRetentionDraft(retentionDraftFromPreview(value));
+      setRetentionError(null);
+    } catch (err) {
+      // Aucune valeur 90/365 inventée : le brouillon reste vide si rien n'a
+      // encore été lu, et les valeurs précédentes survivent à un rafraîchissement raté.
+      setRetentionError(userFacingErrorMessage(err, 'Impossible de lire la politique de rétention.'));
+    } finally {
+      setPreviewingRetention(false);
+    }
+  }, []);
+
+  const loadActors = useCallback(async () => {
+    try {
+      const users = await api.auth.users();
+      setActors((users || []).map((user: TeamUser) => ({ id: user.id, name: user.name })));
+    } catch {
+      // Le filtre acteur reste utilisable à vide ; le journal n'est pas bloqué.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadActors();
+    void loadRetention();
+    void loadAudit(EMPTY_AUDIT_FILTERS, null);
+  }, [loadActors, loadRetention, loadAudit]);
+
+  const applyFilters = () => {
+    setAppliedFilters(filters);
+    setCursorStack([null]);
+    void loadAudit(filters, null);
+  };
+
+  const resetFilters = () => {
+    const empty = { ...EMPTY_AUDIT_FILTERS };
+    setFilters(empty);
+    setAppliedFilters(empty);
+    setCursorStack([null]);
+    void loadAudit(empty, null);
+  };
+
+  const goNext = () => {
+    const next = auditPage?.nextCursor ?? null;
+    if (!next) return;
+    setCursorStack((prev) => [...prev, next]);
+    void loadAudit(appliedFilters, next);
+  };
+
+  const goPrevious = () => {
+    if (cursorStack.length <= 1) return;
+    const nextStack = cursorStack.slice(0, -1);
+    setCursorStack(nextStack);
+    void loadAudit(appliedFilters, nextStack[nextStack.length - 1]);
+  };
+
+  const previewRetention = () => {
+    const days = parseRetentionDraft(retentionDraft);
+    if (!days) {
+      setActionError('Indiquez des durées de rétention valides (1 à 3650 jours).');
+      return;
+    }
+    setActionError(null);
+    void loadRetention(days);
+  };
+
+  const requestPurge = () => {
+    if (!preview || preview.events + preview.audit === 0) return;
+    const dirty = retentionDraft.eventsDays !== String(preview.eventsDays)
+      || retentionDraft.auditDays !== String(preview.auditDays);
+    if (dirty) {
+      setActionError('Actualisez l’aperçu de rétention avant de purger.');
+      return;
+    }
+    setPurgePhrase('');
+    setActionError(null);
+    setPurgeOpen(true);
+  };
+
+  const confirmPurge = async () => {
+    if (!preview || !isPurgeConfirmed(purgePhrase)) return;
+    const days = { eventsDays: preview.eventsDays, auditDays: preview.auditDays };
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.retentionPurge({ confirm: true, ...days });
+      setPurgeOpen(false);
+      // Après une purge, la page courante peut être devenue vide : on repart
+      // de la première page, avec les filtres réellement appliqués.
+      setCursorStack([null]);
+      await Promise.all([loadAudit(appliedFilters, null), loadRetention(days)]);
+      toast('Purge de rétention effectuée.', 'success');
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Purge impossible.');
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
+  const runExport = async (kind: 'optouts' | 'audit') => {
+    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l’audit';
+    setExporting(kind);
+    setActionError(null);
+    try {
+      const { filename } = kind === 'optouts'
+        ? await api.exportOptoutsCsv()
+        : await api.exportAuditCsv();
+      toast(`${label} téléchargé (${filename})`, 'success');
+    } catch (err) {
+      const message = `${label} impossible : ${userFacingErrorMessage(err, 'erreur inconnue.')}`;
+      setActionError(message);
+      toast(message, 'error');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const error = [auditError, retentionError].filter(Boolean).join(' ') || null;
+
+  return (
+    <>
+      <ComplianceView
+        preview={preview}
+        auditPage={auditPage}
+        filters={filters}
+        onFiltersChange={setFilters}
+        onApplyFilters={applyFilters}
+        onResetFilters={resetFilters}
+        actorOptions={actors}
+        pageIndex={cursorStack.length - 1}
+        canPrevious={cursorStack.length > 1}
+        canNext={Boolean(auditPage?.hasMore && auditPage.nextCursor)}
+        onPreviousPage={goPrevious}
+        onNextPage={goNext}
+        retentionDraft={retentionDraft}
+        onRetentionDraftChange={setRetentionDraft}
+        onPreviewRetention={previewRetention}
+        previewingRetention={previewingRetention}
+        loading={loading}
+        error={error}
+        actionError={actionError}
+        lastUpdated={lastUpdated}
+        exporting={exporting}
+        busy={busy}
+        onRetry={() => {
+          void loadAudit(appliedFilters, cursor);
+          void loadRetention(parseRetentionDraft(retentionDraft) ?? undefined);
+        }}
+        onExport={(kind) => void runExport(kind)}
+        onPurgeRequest={requestPurge}
+      />
+      <PurgeDialog
+        open={purgeOpen}
+        preview={preview}
+        days={preview ? { eventsDays: preview.eventsDays, auditDays: preview.auditDays } : null}
+        phrase={purgePhrase}
+        onPhraseChange={setPurgePhrase}
+        onConfirm={() => void confirmPurge()}
+        onClose={() => setPurgeOpen(false)}
+        busy={busy}
+      />
+    </>
+  );
+}

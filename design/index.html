@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="fr" data-theme="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Refonte CRM — Galerie de comparaison</title>
+  <meta name="description" content="Galerie de comparaison des trois directions design de la refonte CRM : Ivoire, Graphite et Signal. Maquettes statiques.">
+  <link rel="stylesheet" href="mockups/base.css">
+  <link rel="stylesheet" href="mockups/theme-a.css">
+  <link rel="stylesheet" href="mockups/theme-b.css">
+  <link rel="stylesheet" href="mockups/theme-c.css">
+  <style>
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--space-4);
+      align-items: start;
+    }
+
+    .compare-col {
+      min-width: 0;
+      padding: var(--space-4);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-ui);
+      box-shadow: var(--shadow);
+    }
+
+    .compare-head {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+      padding-bottom: var(--space-4);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .compare-title {
+      font-family: var(--font-display);
+      font-size: 34px;
+      font-weight: var(--weight-regular);
+      line-height: 1;
+      letter-spacing: -0.025em;
+    }
+
+    [data-theme="b"] .compare-title {
+      font-family: var(--font-ui);
+      font-weight: var(--weight-semibold);
+    }
+
+    [data-theme="c"] .compare-title {
+      font-family: var(--font-ui);
+      font-weight: var(--weight-bold);
+      letter-spacing: -0.04em;
+    }
+
+    .compare-desc {
+      min-height: 5.2em;
+      color: var(--ink-muted);
+      font-size: var(--text-sm);
+      line-height: 1.5;
+    }
+
+    .palette-row {
+      display: flex;
+      gap: 4px;
+      margin-top: var(--space-1);
+    }
+
+    .palette-row span {
+      flex: 1;
+      height: 16px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+    }
+
+    .thumbs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-2);
+      margin-block: var(--space-4);
+    }
+
+    .thumb {
+      margin: 0;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      box-shadow: var(--shadow);
+    }
+
+    .thumb--wide {
+      grid-column: 1 / -1;
+    }
+
+    .thumb-bar {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 24px;
+      padding: 0 7px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-2);
+    }
+
+    .thumb-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: var(--radius-full);
+      background: var(--border);
+    }
+
+    .thumb-name {
+      margin-left: auto;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 7px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .thumb-body {
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr);
+      height: 112px;
+    }
+
+    .thumb--wide .thumb-body {
+      height: 100px;
+    }
+
+    .thumb-side {
+      display: grid;
+      grid-template-rows: repeat(5, 5px);
+      gap: 6px;
+      align-content: start;
+      padding: 8px 6px;
+      border-right: 1px solid var(--border);
+    }
+
+    .thumb-side i {
+      display: block;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--border);
+    }
+
+    .thumb-side i:first-child {
+      background: var(--accent);
+      opacity: 0.8;
+    }
+
+    .thumb-main {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      padding: 8px;
+    }
+
+    .thumb-line {
+      display: block;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--border);
+    }
+
+    .w-25 { width: 25%; }
+    .w-30 { width: 30%; }
+    .w-40 { width: 40%; }
+    .w-50 { width: 50%; }
+    .w-65 { width: 65%; }
+    .w-75 { width: 75%; }
+
+    .thumb-kpis {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .thumb-kpi {
+      height: 22px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--surface-2);
+    }
+
+    .thumb-chart {
+      display: flex;
+      flex: 1;
+      align-items: flex-end;
+      gap: 2px;
+      min-height: 20px;
+    }
+
+    .thumb-chart i {
+      flex: 1;
+      border-radius: 1px 1px 0 0;
+      background: var(--accent);
+      opacity: 0.62;
+    }
+
+    .thumb-chart i:nth-child(2) { height: 46%; }
+    .thumb-chart i:nth-child(3) { height: 32%; }
+    .thumb-chart i:nth-child(4) { height: 68%; }
+    .thumb-chart i:nth-child(5) { height: 54%; }
+    .thumb-chart i:nth-child(6) { height: 80%; }
+    .thumb-chart i:nth-child(7) { height: 64%; }
+    .thumb-chart i:nth-child(8) { height: 92%; }
+    .thumb-chart i:nth-child(9) { height: 72%; }
+    .thumb-chart i:nth-child(10) { height: 100%; }
+    .thumb-chart i:nth-child(1) { height: 38%; }
+
+    .thumb--pilotage .thumb-chart {
+      min-height: 44px;
+    }
+
+    .thumb-rows {
+      display: grid;
+      gap: 4px;
+    }
+
+    .thumb-row {
+      display: grid;
+      grid-template-columns: 12px minmax(0, 1fr) 26px;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .thumb-avatar {
+      width: 12px;
+      height: 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-full);
+      background: var(--surface-2);
+    }
+
+    .thumb-cols {
+      display: grid;
+      flex: 1;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .thumb-col {
+      display: grid;
+      gap: 3px;
+      align-content: start;
+      padding: 3px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--surface-2);
+    }
+
+    .thumb-card {
+      height: 9px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: var(--surface);
+    }
+
+    .thumb-col:first-child .thumb-card:first-child {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .thumb-chat {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 4px;
+      justify-content: flex-end;
+    }
+
+    .thumb-bubble {
+      width: 72%;
+      height: 9px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface-2);
+    }
+
+    .thumb-bubble.me {
+      align-self: flex-end;
+      width: 58%;
+      border-color: transparent;
+      background: var(--accent);
+      opacity: 0.55;
+    }
+
+    .compare-foot {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+    }
+
+    .compare-foot .btn {
+      width: 100%;
+    }
+
+    .compare-meta {
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    @media (max-width: 1100px) {
+      .compare-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .compare-desc {
+        min-height: 0;
+      }
+
+      .thumbs {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+      }
+
+      .thumb--wide {
+        grid-column: auto;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .thumbs {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 420px) {
+      .thumbs {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <header class="topbar">
+    <div class="row">
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <span class="brand-text">
+        <span class="brand-name">CRM</span>
+        <span class="brand-sub">Refonte design</span>
+      </span>
+    </div>
+    <div class="topbar-actions">
+      <a class="btn btn--ghost btn--sm" href="components/buttons.html">Composants</a>
+      <a class="btn btn--secondary btn--sm" href="mockups/direction-a/index.html">Explorer A</a>
+    </div>
+  </header>
+
+  <main class="content" id="main">
+    <header class="page-header">
+      <div class="page-heading">
+        <span class="page-eyebrow">Refonte CRM · Galerie</span>
+        <h1 class="page-title">Trois directions. Un même socle.</h1>
+        <p class="page-subtitle">Trois systèmes visuels complets, construits sur les mêmes tokens et les mêmes composants. Chaque direction propose cinq écrans livrés, en 1440 et 390 px. Les vignettes ci-dessous sont des aperçus stylisés ; ouvrez une direction ou la planche de captures pour voir les écrans réels.</p>
+      </div>
+      <div class="actions">
+        <span class="badge badge--warning">Maquettes statiques</span>
+        <a class="btn btn--primary" href="screenshots/index.html">Voir les 30 captures</a>
+        <a class="btn btn--secondary" href="components/buttons.html">Références</a>
+      </div>
+    </header>
+
+    <div class="grid grid-4">
+      <div class="kpi">
+        <span class="kpi-label">Directions</span>
+        <span class="kpi-value">03</span>
+        <span class="kpi-meta">A · B · C</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Écrans livrés</span>
+        <span class="kpi-value">15</span>
+        <span class="kpi-meta">5 par direction</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Captures</span>
+        <span class="kpi-value">30</span>
+        <span class="kpi-meta">1440 + 390 px</span>
+      </div>
+      <div class="kpi">
+        <span class="kpi-label">Dépendances JS</span>
+        <span class="kpi-value">00</span>
+        <span class="kpi-meta">CSS uniquement</span>
+      </div>
+    </div>
+
+    <div class="compare-grid" style="margin-top:var(--space-6)">
+      <!-- Direction A -->
+      <section class="compare-col" data-theme="a" aria-labelledby="dir-a">
+        <header class="compare-head">
+          <div class="row row--between">
+            <span class="badge badge--outline">Direction A</span>
+            <span class="badge badge--accent">Éditorial</span>
+          </div>
+          <h2 class="compare-title" id="dir-a">Ivoire</h2>
+          <p class="compare-desc">Papier ivoire, filets fins, serif de titrage et bordeaux profond. La hiérarchie vient du texte et de l’espace.</p>
+          <div class="palette-row" aria-hidden="true">
+            <span style="background:var(--bg)"></span>
+            <span style="background:var(--surface-2)"></span>
+            <span style="background:var(--ink)"></span>
+            <span style="background:var(--accent)"></span>
+            <span style="background:var(--success)"></span>
+          </div>
+        </header>
+
+        <div class="thumbs">
+          <figure class="thumb" role="img" aria-label="Vignette tableau de bord, direction Ivoire">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Tableau de bord</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-40"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Tableau de bord — direction A, Ivoire</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette contacts, direction Ivoire">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Contacts</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-rows">
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Contacts — direction A, Ivoire</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette pipeline, direction Ivoire">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pipeline</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-30"></span>
+                <div class="thumb-cols">
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pipeline — direction A, Ivoire</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette messagerie, direction Ivoire">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Messagerie</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-chat">
+                  <span class="thumb-bubble"></span>
+                  <span class="thumb-bubble me"></span>
+                  <span class="thumb-bubble"></span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Messagerie — direction A, Ivoire</figcaption>
+          </figure>
+
+          <figure class="thumb thumb--wide" role="img" aria-label="Vignette pilotage, direction Ivoire">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pilotage</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-25"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pilotage — direction A, Ivoire</figcaption>
+          </figure>
+        </div>
+
+        <div class="compare-foot">
+          <span class="compare-meta">5 écrans · serif · sans ombre</span>
+          <a class="btn btn--primary" href="mockups/direction-a/index.html">Ouvrir Ivoire <span aria-hidden="true">→</span></a>
+        </div>
+      </section>
+
+      <!-- Direction B -->
+      <section class="compare-col" data-theme="b" aria-labelledby="dir-b">
+        <header class="compare-head">
+          <div class="row row--between">
+            <span class="badge badge--outline">Direction B</span>
+            <span class="badge badge--accent">Précision</span>
+          </div>
+          <h2 class="compare-title" id="dir-b">Graphite</h2>
+          <p class="compare-desc">Fond graphite, un seul accent bleu acier, densité assumée et chiffres tabulaires. Le contrôle sans le bruit.</p>
+          <div class="palette-row" aria-hidden="true">
+            <span style="background:var(--bg)"></span>
+            <span style="background:var(--surface-2)"></span>
+            <span style="background:var(--ink)"></span>
+            <span style="background:var(--accent)"></span>
+            <span style="background:var(--success)"></span>
+          </div>
+        </header>
+
+        <div class="thumbs">
+          <figure class="thumb" role="img" aria-label="Vignette tableau de bord, direction Graphite">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Tableau de bord</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-40"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Tableau de bord — direction B, Graphite</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette contacts, direction Graphite">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Contacts</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-rows">
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Contacts — direction B, Graphite</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette pipeline, direction Graphite">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pipeline</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-30"></span>
+                <div class="thumb-cols">
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pipeline — direction B, Graphite</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette messagerie, direction Graphite">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Messagerie</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-chat">
+                  <span class="thumb-bubble"></span>
+                  <span class="thumb-bubble me"></span>
+                  <span class="thumb-bubble"></span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Messagerie — direction B, Graphite</figcaption>
+          </figure>
+
+          <figure class="thumb thumb--wide" role="img" aria-label="Vignette pilotage, direction Graphite">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pilotage</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-25"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pilotage — direction B, Graphite</figcaption>
+          </figure>
+        </div>
+
+        <div class="compare-foot">
+          <span class="compare-meta">5 écrans · dense · sombre</span>
+          <a class="btn btn--primary" href="mockups/direction-b/index.html">Ouvrir Graphite <span aria-hidden="true">→</span></a>
+        </div>
+      </section>
+
+      <!-- Direction C -->
+      <section class="compare-col" data-theme="c" aria-labelledby="dir-c">
+        <header class="compare-head">
+          <div class="row row--between">
+            <span class="badge badge--outline">Direction C</span>
+            <span class="badge badge--accent">Data</span>
+          </div>
+          <h2 class="compare-title" id="dir-c">Signal</h2>
+          <p class="compare-desc">Surfaces froides, ambre réservé aux données, KPI monumentaux et panneaux sombres pour les graphes. Une question par écran.</p>
+          <div class="palette-row" aria-hidden="true">
+            <span style="background:var(--bg)"></span>
+            <span style="background:var(--surface-2)"></span>
+            <span style="background:var(--ink)"></span>
+            <span style="background:var(--accent)"></span>
+            <span style="background:var(--panel-dark)"></span>
+          </div>
+        </header>
+
+        <div class="thumbs">
+          <figure class="thumb" role="img" aria-label="Vignette tableau de bord, direction Signal">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Tableau de bord</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-40"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Tableau de bord — direction C, Signal</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette contacts, direction Signal">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Contacts</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-rows">
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                  <div class="thumb-row"><span class="thumb-avatar"></span><span class="thumb-line"></span><span class="thumb-line"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Contacts — direction C, Signal</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette pipeline, direction Signal">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pipeline</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-30"></span>
+                <div class="thumb-cols">
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                  <div class="thumb-col"><span class="thumb-card"></span><span class="thumb-card"></span><span class="thumb-card"></span></div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pipeline — direction C, Signal</figcaption>
+          </figure>
+
+          <figure class="thumb" role="img" aria-label="Vignette messagerie, direction Signal">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Messagerie</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-50"></span>
+                <div class="thumb-chat">
+                  <span class="thumb-bubble"></span>
+                  <span class="thumb-bubble me"></span>
+                  <span class="thumb-bubble"></span>
+                </div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Messagerie — direction C, Signal</figcaption>
+          </figure>
+
+          <figure class="thumb thumb--wide thumb--pilotage" role="img" aria-label="Vignette pilotage, direction Signal">
+            <div class="thumb-bar" aria-hidden="true"><span class="thumb-dot"></span><span class="thumb-dot"></span><span class="thumb-name">Pilotage</span></div>
+            <div class="thumb-body" aria-hidden="true">
+              <div class="thumb-side"><i></i><i></i><i></i><i></i><i></i></div>
+              <div class="thumb-main">
+                <span class="thumb-line w-25"></span>
+                <div class="thumb-kpis"><span class="thumb-kpi"></span><span class="thumb-kpi"></span></div>
+                <div class="thumb-chart"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <figcaption class="sr-only">Pilotage — direction C, Signal</figcaption>
+          </figure>
+        </div>
+
+        <div class="compare-foot">
+          <span class="compare-meta">5 écrans · data · panneaux sombres</span>
+          <a class="btn btn--primary" href="mockups/direction-c/index.html">Ouvrir Signal <span aria-hidden="true">→</span></a>
+        </div>
+      </section>
+    </div>
+
+    <section class="section" aria-labelledby="lire">
+      <div class="section-head">
+        <h2 class="section-title" id="lire">Comment lire cette galerie</h2>
+        <span class="section-note">Les mêmes composants, trois systèmes</span>
+      </div>
+      <div class="grid grid-3">
+        <div class="card">
+          <div class="card-body stack stack--sm">
+            <span class="badge badge--outline">Socle</span>
+            <h3 class="card-title">Tokens communs</h3>
+            <p class="muted text-sm">Mêmes noms de variables, mêmes composants. Seuls les tokens et quelques règles typographiques changent.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-body stack stack--sm">
+            <span class="badge badge--outline">Comparer</span>
+            <h3 class="card-title">Références</h3>
+            <p class="muted text-sm">Boutons, tableaux, formulaires et états sont disponibles avec un sélecteur A/B/C pour tester chaque thème.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-body stack stack--sm">
+            <span class="badge badge--outline">Limite</span>
+            <h3 class="card-title">Maquettes statiques</h3>
+            <p class="muted text-sm">Aucun écran applicatif, aucune donnée réelle, aucun appel réseau hors Google Fonts.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <hr class="divider" style="margin-top:var(--space-7)">
+    <div class="row row--between wrap">
+      <p class="muted text-xs">Refonte CRM · Galerie de comparaison · v0.1</p>
+      <p class="muted text-xs"><a href="README.md">Lire le README</a> · <a href="components/buttons.html">Composants</a> · <a href="mockups/direction-a/index.html">Direction A</a> · <a href="mockups/direction-b/index.html">Direction B</a> · <a href="mockups/direction-c/index.html">Direction C</a></p>
+    </div>
+  </main>
+</body>
+</html>

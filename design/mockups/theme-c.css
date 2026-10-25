@@ -1,0 +1,268 @@
+/* ============================================================
+   Direction C — « Signal »
+   Data-driven : surfaces froides, ambre réservé aux données,
+   KPI monumentaux, panneaux sombres pour les graphes.
+   ============================================================ */
+
+[data-theme="c"] {
+  color-scheme: light;
+
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #edf1f5;
+  --sidebar-bg: #ffffff;
+  --topbar-bg: rgb(244 246 248 / 0.9);
+
+  --ink: #0e1116;
+  --ink-muted: #5b6573;
+  --border: #dde2e8;
+
+  --accent: #f5a524;
+  --accent-ink: #1a1204;
+  --accent-soft: #fef3dc;
+
+  --success: #0f7a5a;
+  --success-ink: #0b5f46;
+  --success-soft: #e5f4ef;
+
+  --warning: #b45309;
+  --warning-ink: #8a3f06;
+  --warning-soft: #fdf0e1;
+
+  --danger: #b91c1c;
+  --danger-ink: #991b1b;
+  --danger-soft: #fceaea;
+  --danger-on: #ffffff;
+
+  --info: #1d4ed8;
+  --info-ink: #1d4ed8;
+  --info-soft: #e8edfc;
+
+  --link: #8a5200;
+  --focus: #b45309;
+  --focus-ring: rgb(245 165 36 / 0.32);
+  --selection-bg: #f5a524;
+  --selection-ink: #1a1204;
+
+  --panel-dark: #0e1116;
+  --panel-ink: #f8fafc;
+  --panel-muted: #a6b0bd;
+
+  --radius: 10px;
+  --radius-sm: 6px;
+  --radius-lg: 14px;
+  --shadow: 0 1px 2px rgb(15 23 42 / 0.06);
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.06);
+
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono",
+    Menlo, Consolas, "Liberation Mono", monospace;
+
+  --page-title-size: 34px;
+}
+
+[data-theme="c"] .page-title {
+  font-family: var(--font-ui);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.035em;
+}
+
+[data-theme="c"] .page-eyebrow {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+}
+
+[data-theme="c"] .page-subtitle {
+  font-size: 14px;
+}
+
+[data-theme="c"] .card-title {
+  font-family: var(--font-ui);
+  font-size: 17px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.015em;
+  text-transform: none;
+}
+
+[data-theme="c"] .kpi {
+  padding-top: var(--space-5);
+  border-top: 3px solid var(--accent);
+}
+
+[data-theme="c"] .kpi-value {
+  font-size: clamp(30px, 3vw, 40px);
+  font-weight: var(--weight-medium);
+  letter-spacing: -0.04em;
+}
+
+[data-theme="c"] .kpi-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+[data-theme="c"] .brand-mark {
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: var(--font-ui);
+  font-size: 17px;
+  font-weight: var(--weight-bold);
+}
+
+[data-theme="c"] .brand-name {
+  font-family: var(--font-ui);
+  font-size: 20px;
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.03em;
+}
+
+[data-theme="c"] .sidebar-link.is-active {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+[data-theme="c"] .sidebar-link.is-active::before {
+  width: 3px;
+  background: var(--accent);
+}
+
+[data-theme="c"] .badge {
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+[data-theme="c"] .badge--accent {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--warning-ink);
+}
+
+[data-theme="c"] .btn--primary {
+  font-weight: var(--weight-bold);
+}
+
+[data-theme="c"] .theme-chip {
+  font-family: var(--font-mono);
+}
+
+[data-theme="c"] thead th {
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+}
+
+[data-theme="c"] .table-wrap {
+  box-shadow: var(--shadow);
+}
+
+[data-theme="c"] .tabs {
+  border-bottom-color: var(--border);
+}
+
+[data-theme="c"] .tab {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+[data-theme="c"] .empty:not(.empty--danger):not(.empty--success) {
+  background: var(--surface);
+}
+
+[data-theme="c"] .empty:not(.empty--danger):not(.empty--success) .empty-icon {
+  background: var(--accent-soft);
+  color: var(--warning-ink);
+}
+
+[data-theme="c"] .sparkline span {
+  background: color-mix(in srgb, var(--accent) 34%, var(--surface-2));
+}
+
+[data-theme="c"] .sparkline span:last-child {
+  background: var(--accent);
+}
+
+/* Panneaux de data-visualisation ------------------------------------------------ */
+
+[data-theme="c"] .panel-dark {
+  --ink: var(--panel-ink);
+  --ink-muted: var(--panel-muted);
+  --border: #232b36;
+  --surface: #151a21;
+  --surface-2: #1b222b;
+  --shadow: none;
+  padding: var(--space-5);
+  border: 1px solid #1d242e;
+  border-radius: var(--radius);
+  background: var(--panel-dark);
+  color: var(--panel-ink);
+}
+
+[data-theme="c"] .panel-dark .card-title,
+[data-theme="c"] .panel-dark .kpi-value,
+[data-theme="c"] .panel-dark .empty-title {
+  color: var(--panel-ink);
+}
+
+[data-theme="c"] .panel-dark .muted,
+[data-theme="c"] .panel-dark .kpi-label,
+[data-theme="c"] .panel-dark .hint {
+  color: var(--panel-muted);
+}
+
+[data-theme="c"] .panel-dark .card {
+  border-color: #232b36;
+  background: #151a21;
+}
+
+[data-theme="c"] .panel-dark .kpi {
+  border-color: #232b36;
+  border-top-color: var(--accent);
+  background: #151a21;
+}
+
+[data-theme="c"] .panel-dark thead th {
+  background: #1b222b;
+  border-bottom-color: #232b36;
+  color: var(--panel-muted);
+}
+
+[data-theme="c"] .panel-dark tbody td {
+  border-bottom-color: #232b36;
+}
+
+[data-theme="c"] .panel-dark tbody tr:hover {
+  background: #1a2028;
+}
+
+[data-theme="c"] .panel-dark .divider {
+  background: #232b36;
+}
+
+[data-theme="c"] .panel-dark .sparkline span {
+  background: color-mix(in srgb, var(--accent) 28%, #1b222b);
+}
+
+[data-theme="c"] .panel-dark .sparkline span:last-child {
+  background: var(--accent);
+}
+
+[data-theme="c"] .panel-dark .badge--accent {
+  border-color: rgb(245 165 36 / 0.35);
+  background: rgb(245 165 36 / 0.16);
+  color: #f5a524;
+}
+
+[data-theme="c"] .panel-dark .badge--outline {
+  border-color: #2c3540;
+  color: var(--panel-muted);
+}

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="fr" data-theme="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Formulaires — Références design</title>
+  <meta name="description" content="Référence statique des formulaires de la refonte CRM : champs, aides, erreurs, choix et zone sensible.">
+  <link rel="stylesheet" href="../mockups/base.css">
+  <link rel="stylesheet" href="../mockups/theme-a.css">
+  <link rel="stylesheet" href="../mockups/theme-b.css">
+  <link rel="stylesheet" href="../mockups/theme-c.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v8Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5M12 17.5v.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+  </svg>
+
+  <div class="app">
+    <input type="checkbox" id="nav-open" class="nav-state" aria-label="Basculer la navigation">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span class="brand-text">
+          <span class="brand-name">CRM</span>
+          <span class="brand-sub">Refonte design</span>
+        </span>
+      </div>
+      <label for="nav-open" class="icon-btn sidebar-close" aria-label="Fermer la navigation">×</label>
+      <nav class="sidebar-nav" aria-label="Références design">
+        <span class="sidebar-section">Fondations</span>
+        <a class="sidebar-link" href="../index.html"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Galerie</a>
+        <span class="sidebar-section">Composants</span>
+        <a class="sidebar-link" href="buttons.html"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Boutons</a>
+        <a class="sidebar-link" href="tables.html"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Tableaux</a>
+        <a class="sidebar-link is-active" href="forms.html" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>Formulaires</a>
+        <a class="sidebar-link" href="states.html"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>États</a>
+        <span class="sidebar-section">Directions</span>
+        <a class="sidebar-link" href="../mockups/direction-a/index.html"><span class="badge badge--outline">A</span>Ivoire</a>
+        <a class="sidebar-link" href="../mockups/direction-b/index.html"><span class="badge badge--outline">B</span>Graphite</a>
+        <a class="sidebar-link" href="../mockups/direction-c/index.html"><span class="badge badge--outline">C</span>Signal</a>
+      </nav>
+      <div class="sidebar-footer">Maquettes statiques<br>v0.1 · aucun JS applicatif</div>
+    </aside>
+    <label for="nav-open" class="nav-scrim" aria-hidden="true"></label>
+
+    <div class="main">
+      <header class="topbar">
+        <label for="nav-open" class="icon-btn nav-toggle" aria-label="Ouvrir la navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></label>
+        <div class="topbar-crumbs">
+          <span class="crumb-context">Références</span>
+          <span class="crumb-sep">/</span>
+          <strong>Formulaires</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="theme-switch" role="group" aria-label="Choisir un thème">
+            <button class="theme-chip is-active" type="button" data-theme-set="a" aria-pressed="true" title="Direction A — Ivoire">A</button>
+            <button class="theme-chip" type="button" data-theme-set="b" aria-pressed="false" title="Direction B — Graphite">B</button>
+            <button class="theme-chip" type="button" data-theme-set="c" aria-pressed="false" title="Direction C — Signal">C</button>
+          </div>
+          <button class="icon-btn" type="button" aria-label="Notifications"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+          <span class="avatar avatar--sm" aria-hidden="true">LM</span>
+        </div>
+      </header>
+
+      <main class="content" id="main">
+        <header class="page-header">
+          <div class="page-heading">
+            <span class="page-eyebrow">Références · Composants</span>
+            <h1 class="page-title">Formulaires</h1>
+            <p class="page-subtitle">Champs, aides, erreurs et choix. Les contrôles font 44 px de haut, les erreurs sont reliées au champ et la zone sensible reste séparée de l’action principale.</p>
+          </div>
+          <div class="actions">
+            <a class="btn btn--secondary" href="states.html">États <span aria-hidden="true">→</span></a>
+          </div>
+        </header>
+
+        <section class="section" aria-labelledby="identite">
+          <div class="section-head">
+            <h2 class="section-title" id="identite">Fiche contact</h2>
+            <span class="section-note">Formulaire de référence</span>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Identité</h3>
+                <p class="card-subtitle">Les champs marqués d’un astérisque sont requis.</p>
+              </div>
+              <span class="badge badge--outline">Brouillon</span>
+            </div>
+            <div class="card-body">
+              <form class="stack stack--lg" novalidate>
+                <div class="grid grid-2">
+                  <div class="field">
+                    <label class="label" for="first-name">Prénom <span aria-hidden="true">*</span></label>
+                    <input class="input" id="first-name" name="first-name" type="text" value="Camille" autocomplete="given-name" required>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="last-name">Nom <span aria-hidden="true">*</span></label>
+                    <input class="input" id="last-name" name="last-name" type="text" value="Roux" autocomplete="family-name" required>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="email">E-mail <span aria-hidden="true">*</span></label>
+                    <input class="input" id="email" name="email" type="email" value="camille@maison-roux.fr" autocomplete="email" required>
+                    <p class="hint">Sert d’identifiant de connexion et de canal de relance.</p>
+                  </div>
+                  <div class="field has-error">
+                    <label class="label" for="phone">Téléphone</label>
+                    <input class="input" id="phone" name="phone" type="tel" value="06 12 34" autocomplete="tel" aria-invalid="true" aria-describedby="phone-error">
+                    <p class="error" id="phone-error"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>Numéro incomplet — 10 chiffres attendus.</p>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="company">Société</label>
+                    <select class="select" id="company" name="company">
+                      <option>Maison Roux</option>
+                      <option>Atlas Énergie</option>
+                      <option>Studio M</option>
+                      <option>Nord Logistique</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="source">Source</label>
+                    <select class="select" id="source" name="source" aria-describedby="source-hint">
+                      <option>Formulaire site web</option>
+                      <option>Appel entrant</option>
+                      <option>Salon</option>
+                      <option>Recommandation</option>
+                    </select>
+                    <p class="hint" id="source-hint">Utilisée pour attribuer le lead au bon canal.</p>
+                  </div>
+                  <div class="field" style="grid-column:1/-1">
+                    <label class="label" for="notes">Notes de qualification</label>
+                    <textarea class="textarea" id="notes" name="notes" rows="4" aria-describedby="notes-hint">Budget confirmé, décision fin novembre. Souhaite un devis multi-sites.</textarea>
+                    <div class="row row--between">
+                      <p class="hint" id="notes-hint">Visible par l’équipe et l’agent assigné.</p>
+                      <p class="hint mono">84 / 500</p>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="crm-id">Identifiant CRM</label>
+                    <input class="input" id="crm-id" name="crm-id" type="text" value="CRM-2049" readonly>
+                    <p class="hint">Attribué automatiquement, non modifiable.</p>
+                  </div>
+                  <div class="field">
+                    <label class="label" for="assigned">Agente assignée</label>
+                    <select class="select" id="assigned" name="assigned" disabled>
+                      <option>Léa Martin</option>
+                    </select>
+                    <p class="hint">Désactivé : l’assignation se fait depuis la vue Équipe.</p>
+                  </div>
+                </div>
+                <div class="row row--between wrap">
+                  <p class="hint">Dernière modification : aujourd’hui à 09:42.</p>
+                  <div class="actions">
+                    <button class="btn btn--secondary" type="button">Annuler</button>
+                    <button class="btn btn--primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Enregistrer</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="section" aria-labelledby="etats-champ">
+            <div class="section-head">
+              <h2 class="section-title" id="etats-champ">États de champ</h2>
+              <span class="section-note">Le message explique, pas seulement il signale</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack stack--lg">
+                <div class="field">
+                  <label class="label" for="state-default">Par défaut</label>
+                  <input class="input" id="state-default" type="text" placeholder="Valeur d’exemple">
+                </div>
+                <div class="field">
+                  <label class="label" for="state-hint">Avec aide</label>
+                  <input class="input" id="state-hint" type="text" value="Maison Roux" aria-describedby="state-hint-text">
+                  <p class="hint" id="state-hint-text">Raison sociale complète, telle qu’elle apparaît sur le devis.</p>
+                </div>
+                <div class="field has-error">
+                  <label class="label" for="state-error">Avec erreur</label>
+                  <input class="input" id="state-error" type="text" value="camille@" aria-invalid="true" aria-describedby="state-error-text">
+                  <p class="error" id="state-error-text"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>Adresse e-mail invalide.</p>
+                </div>
+                <div class="field">
+                  <label class="label" for="state-disabled">Désactivé</label>
+                  <input class="input" id="state-disabled" type="text" value="Non disponible" disabled>
+                </div>
+                <div class="field">
+                  <label class="label" for="state-readonly">Lecture seule</label>
+                  <input class="input" id="state-readonly" type="text" value="CRM-2049" readonly>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="choix">
+            <div class="section-head">
+              <h2 class="section-title" id="choix">Choix</h2>
+              <span class="section-note">Cible de 44 px autour de chaque option</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack stack--lg">
+                <fieldset class="stack">
+                  <legend>Préférences de contact</legend>
+                  <label class="choice" for="opt-email">
+                    <input id="opt-email" name="preference" type="checkbox" checked>
+                    <span class="choice-text">E-mail<span class="hint">Résumé quotidien à 08:00.</span></span>
+                  </label>
+                  <label class="choice" for="opt-sms">
+                    <input id="opt-sms" name="preference" type="checkbox">
+                    <span class="choice-text">SMS<span class="hint">Uniquement pour les rendez-vous confirmés.</span></span>
+                  </label>
+                  <label class="choice" for="opt-disabled">
+                    <input id="opt-disabled" name="preference" type="checkbox" disabled>
+                    <span class="choice-text">Courrier postal<span class="hint">Désactivé pour ce pays.</span></span>
+                  </label>
+                </fieldset>
+
+                <hr class="divider">
+
+                <fieldset class="stack">
+                  <legend>Priorité de relance</legend>
+                  <label class="choice" for="prio-low">
+                    <input id="prio-low" name="priority" type="radio" value="low">
+                    <span class="choice-text">Basse</span>
+                  </label>
+                  <label class="choice" for="prio-normal">
+                    <input id="prio-normal" name="priority" type="radio" value="normal" checked>
+                    <span class="choice-text">Normale<span class="hint">Délai cible : 48 h.</span></span>
+                  </label>
+                  <label class="choice" for="prio-high">
+                    <input id="prio-high" name="priority" type="radio" value="high">
+                    <span class="choice-text">Haute<span class="hint">Délai cible : 4 h.</span></span>
+                  </label>
+                </fieldset>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="section" aria-labelledby="sensible">
+          <div class="section-head">
+            <h2 class="section-title" id="sensible">Zone sensible</h2>
+            <span class="section-note">Séparée, explicite, réversible si possible</span>
+          </div>
+          <div class="card">
+            <div class="card-body row row--between wrap">
+              <div>
+                <h3 class="card-title">Archiver ce contact</h3>
+                <p class="muted text-sm" style="margin-top:4px">Le contact disparaît des listes actives. L’historique reste consultable par un administrateur.</p>
+              </div>
+              <button class="btn btn--danger" type="button">Archiver le contact</button>
+            </div>
+          </div>
+        </section>
+
+        <p class="muted text-xs" style="margin-top:var(--space-7)">Maquette statique · Aucun formulaire n’est envoyé. Les états sont volontairement figés pour la revue.</p>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var chips = Array.prototype.slice.call(document.querySelectorAll("[data-theme-set]"));
+      function apply(theme) {
+        root.setAttribute("data-theme", theme);
+        chips.forEach(function (chip) {
+          var on = chip.getAttribute("data-theme-set") === theme;
+          chip.classList.toggle("is-active", on);
+          chip.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        try { localStorage.setItem("refonte-theme", theme); } catch (error) {}
+      }
+      chips.forEach(function (chip) {
+        chip.addEventListener("click", function () {
+          apply(chip.getAttribute("data-theme-set"));
+        });
+      });
+      var saved = null;
+      try { saved = localStorage.getItem("refonte-theme"); } catch (error) {}
+      apply(saved && /^[abc]$/.test(saved) ? saved : "a");
+    })();
+  </script>
+</body>
+</html>

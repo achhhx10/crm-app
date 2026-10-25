@@ -1,0 +1,33 @@
+/* ============================================================
+   Refonte CRM — tokens/spacing.css
+   Échelle d'espacement 4/8, rayons, élévation et dimensions
+   de la coque applicative.
+   ============================================================ */
+
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 64px;
+
+  --radius-sm: 5px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  --shadow: none;
+  --shadow-sm: none;
+  --shadow-lg: 0 18px 48px rgb(15 23 42 / 0.16);
+
+  --sidebar-w: 248px;
+  --topbar-h: 64px;
+  --content-max: 1400px;
+
+  --z-sidebar: 30;
+  --z-topbar: 20;
+  --z-overlay: 40;
+}

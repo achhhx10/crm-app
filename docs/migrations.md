@@ -1,0 +1,463 @@
+# Migrations et schéma de données
+
+Documentation de la plateforme de données (V1, puis lots V2) : migrations
+versionnées, organisation modulaire du schéma Drizzle, procédure de baseline et
+harnais de tests.
+
+## 1. Vue d'ensemble
+
+```
+server/db/
+├── index.ts                 # pool pg + drizzle + dbReady (applique les migrations)
+├── schema.ts                # compatibilité : réexporte schema/index.ts
+├── schema/
+│   ├── index.ts             # barrel de tous les domaines
+│   ├── users.ts             # users
+│   ├── contacts.ts          # contacts, contact_stage_history, referrals,
+│   │                        #   contact_preferences, contact_saved_views
+│   ├── calls.ts             # calls, meetings
+│   ├── deals.ts             # deals, stage_probabilities, quote_links, quote_views
+│   ├── ops.ts               # activity_events, alert_rules, alerts, audit_log,
+│   │                        #   admin_requests, rep_presence, rep_targets
+│   ├── collab.ts            # contact_notes, briefs, brief_acks, notifications
+│   ├── queue.ts             # email_outbox (+ futures files de jobs)
+│   ├── scripts.ts           # scripts d'appel
+│   ├── qa.ts                # réserve vide pour les futures tables qualité
+│   ├── chat.ts              # chat_channels, chat_channel_members,
+│   │                        #   chat_messages, chat_reads
+│   ├── imports.ts           # import_jobs
+│   └── training.ts          # domaine formation (contenu, parcours, certification)
+└── migrations/
+    ├── runner.ts            # runner (découverte, checksums, transactions, baseline)
+    ├── 0000_baseline.sql    # tables, index, contraintes, trigger d'attribution
+    ├── 0001_reference_data.sql # seeds + normalisations + backfills
+    ├── 0002_search_indexes.sql # index pg_trgm si l'extension est disponible
+    ├── 0003_teams_rbac.sql  # équipes, rôles canoniques, révocation de session
+    ├── 0004_integrity.sql   # intégrité et ownership unifié
+    ├── 0005_queue.sql       # file de travail, campagnes, claims, quotas
+    ├── 0006_call_sessions.sql # sessions d'appel et dispositions
+    ├── 0007_chat.sql        # canaux, messages, curseurs de lecture
+    ├── 0008_scripts_context.sql # contexte des argumentaires
+    ├── 0009_call_reviews.sql # revues d'appels (coaching)
+    ├── 0010_import_jobs.sql # jobs d'import asynchrone
+    ├── 0011_perf_indexes.sql # index de performance
+    ├── 0012_contact_anonymization.sql # anonymisation RGPD
+    ├── 0013_training.sql    # domaine formation + backfill des certifications legacy
+    ├── 0014_contact_preferences.sql # masquage par utilisateur + vues enregistrées
+    ├── 0015_chat_direct.sql # canaux personnalisés + messages directs
+    ├── 0016_brief_sections.sql # rubriques, priorité et expiration des briefs
+    ├── 0017_partial_certification.sql # capacités de certification + can_close
+    ├── 0018_chat_message_lifecycle.sql # édition et tombstone des messages
+    ├── 0019_city_aliases.sql # villes canoniques, alias et normalisation
+    ├── 0020_candidate_tests.sql # tests candidats + cooldowns
+    ├── 0021_module_configurations.sql # état des modules production/commissions
+    ├── 0022_cooldown_30_days.sql # cooldown candidat 30 jours
+    ├── 0023_production_cases.sql # dossiers production + transitions
+    ├── 0024_catalog_offers.sql # offres + lignes de devis
+    ├── 0025_payments.sql # encaissements vérifiés manuellement
+    ├── 0026_manager_scopes.sql # départements, pays, rôle manager
+    ├── 0027_module_statuses.sql # production active, commissions désactivées
+    ├── 0028_training_v2_schema.sql # socle Formation V2 (additif, program_id nullable)
+    └── 0029_training_v2_seed_legacy.sql # backfill crm-n1, NOT NULL, unicité par programme
+```
+
+`server/db/schema.ts` reste l'import public historique. Tous les imports
+existants (`import { contacts } from '../db/schema.js'`) continuent de compiler
+et `drizzle(pool, { schema })` reçoit toujours l'ensemble des tables.
+
+## 2. Pourquoi des migrations versionnées
+
+L'ancien `server/db/index.ts` exécutait un DDL monolithique à chaque démarrage.
+Il était idempotent, mais :
+
+- impossible de savoir ce qui avait été appliqué sur une base ;
+- le bloc était une transaction implicite unique : une erreur annulait tout ;
+- les seeds et les index optionnels (`pg_trgm`) pouvaient faire échouer le
+  schéma alors qu'ils ne sont pas critiques ;
+- aucun historique relisible en revue de code.
+
+Le DDL est désormais découpé en fichiers SQL numérotés, appliqués une seule
+fois par base, avec checksum et trace dans `schema_migrations`.
+
+### Table de suivi
+
+```sql
+CREATE TABLE schema_migrations (
+  version TEXT PRIMARY KEY,
+  checksum TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  execution_ms INTEGER,
+  baseline BOOLEAN NOT NULL DEFAULT FALSE
+);
+```
+
+- `version` = nom de fichier sans `.sql` (`0000_baseline`).
+- `checksum` = SHA-256 du SQL (fins de ligne normalisées).
+- Une migration déjà appliquée dont le checksum change est **refusée** :
+  on ne modifie jamais une migration appliquée, on en crée une nouvelle.
+- Une migration appliquée dont le fichier a disparu (renommé/supprimé) est
+  également refusée : l'historique doit rester reconstructible.
+
+## 3. Commandes
+
+Aucun `.env` n'est chargé automatiquement : exportez explicitement
+`DATABASE_URL`. C'est volontaire, pour qu'un fichier `.env` contenant la
+production ne soit pas utilisé par accident.
+
+> **Attention** : `npm run dev:server` charge `.env` via `tsx --env-file=.env`.
+> Si ce fichier contient une `DATABASE_URL` de production, le démarrage du
+> serveur appliquera les migrations à la production. Gardez un `.env` local
+> pour le développement ; le CLI `migrate`, lui, ne charge jamais `.env`.
+
+```bash
+export DATABASE_URL="postgresql://postgres:postgres@localhost:5433/crm"
+
+npm run migrate            # applique les migrations en attente
+npm run migrate:status     # état applied / pending
+npm run migrate -- --dry-run
+npm run db:generate        # brouillon drizzle-kit dans migrations/drafts/
+```
+
+### Garde-fou « pas de production »
+
+Le script `scripts/migrate.mjs` refuse tout hôte non local
+(`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`) sauf autorisation explicite :
+
+```bash
+MIGRATE_ALLOW_REMOTE=1 npm run migrate
+# ou
+npm run migrate -- --allow-remote
+```
+
+Ne l'utilisez que pour une base de recette distante, jamais pour la production
+sans sauvegarde vérifiée.
+
+## 4. Démarrage du serveur
+
+`server/db/index.ts` expose toujours `dbReady`. Au démarrage, `dbReady` exécute
+`runMigrations()` :
+
+1. crée `schema_migrations` si absente ;
+2. vérifie les checksums des migrations déjà appliquées ;
+3. applique chaque migration en attente dans sa propre transaction ;
+4. échoue clairement (et le serveur ne démarre pas) si une migration casse.
+
+Une base neuve est donc utilisable au premier boot, sans étape manuelle. En
+production, les migrations en attente sont appliquées au redémarrage — d'où la
+règle : une migration doit rester **additive et idempotente**.
+
+## 5. Baseline sur une base existante
+
+La production existante n'a pas de table `schema_migrations`. Deux options :
+
+### Option A — laisser le serveur appliquer la baseline
+
+`0000_baseline.sql` est entièrement idempotent (`CREATE TABLE IF NOT EXISTS`,
+`ADD COLUMN IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` + `ADD`). L'exécuter sur
+la base existante ne recrée ni ne vide aucune table. C'est le comportement
+actuel de l'ancien DDL de démarrage, mais une seule fois grâce au tracking.
+
+### Option B — marquer la baseline sans l'exécuter (recommandé)
+
+Pour une base dont on sait déjà qu'elle est conforme, on peut marquer `0000`
+comme appliquée sans exécuter son SQL, puis laisser les migrations suivantes
+s'appliquer :
+
+```bash
+# 1. Sauvegarde vérifiée AVANT toute opération
+npm run backup:db
+
+# 2. Marquer la structure existante comme baselinée
+MIGRATE_ALLOW_REMOTE=1 npm run migrate:baseline
+#    (équivalent : npm run migrate -- --baseline 0000_baseline)
+
+# 3. Vérifier l'état
+MIGRATE_ALLOW_REMOTE=1 npm run migrate:status
+```
+
+`--baseline` marque uniquement les migrations jusqu'à la version indiquée
+(défaut : la première). Les migrations suivantes restent additives et
+idempotentes et s'appliquent normalement. Pour marquer tout l'historique sans
+rien exécuter — réservé à une base **déjà conforme à `0016`** — :
+`npm run migrate -- --baseline 0016_brief_sections`. Sur une base V1 qui ne
+possède pas encore les tables V2, ne pas dépasser `0002` : `0013` → `0016`
+doivent s'appliquer.
+
+## 6. Ajouter une migration
+
+1. Créer `server/db/migrations/000N_description.sql` (numéro suivant).
+2. Écrire du SQL **additif et idempotent** :
+   - `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS` ;
+   - `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` ;
+   - pour une contrainte : `DROP CONSTRAINT IF EXISTS` puis `ADD CONSTRAINT` ;
+   - pour des données : `ON CONFLICT DO NOTHING` ou `UPDATE ... WHERE` qui
+     devient vide après la première exécution.
+3. Tester localement avec PGlite (voir §8) et, si possible, sur une base de
+   recette.
+4. Ne jamais modifier un fichier déjà appliqué : créer `000N+1`.
+5. Mettre à jour `docs/migrations.md` si la procédure change.
+
+Les fichiers générés par `drizzle-kit generate` atterrissent dans
+`migrations/drafts/` : ils sont relus, rendus idempotents, puis promus à la
+main sous le numéro suivant. Le runner ne lit que les `.sql` à la racine de
+`migrations/`.
+
+### Rollback
+
+Pas de rollback automatique. La politique est **forward-only** : une migration
+qui a un effet de bord indésirable est corrigée par une nouvelle migration.
+Les sauvegardes (`npm run backup:db`) restent le filet opérationnel.
+
+## 7. Modèle de schéma modulaire
+
+Les tables sont réparties par domaine, sans duplication :
+
+| Module | Tables |
+| --- | --- |
+| `users` | `users`, `teams`, `team_members`, `departments` |
+| `contacts` | `contacts`, `contact_stage_history`, `referrals`, `contact_preferences`, `contact_saved_views`, `city_aliases` |
+| `calls` | `calls`, `meetings` |
+| `deals` | `deals`, `stage_probabilities`, `quote_links`, `quote_views`, `offers`, `deal_line_items`, `payments` |
+| `ops` | `activity_events`, `alert_rules`, `alerts`, `audit_log`, `admin_requests`, `rep_presence`, `rep_targets` |
+| `collab` | `contact_notes`, `briefs`, `brief_acks`, `notifications` |
+| `queue` | `email_outbox` |
+| `scripts` | `scripts` |
+| `qa` | *(réserve vide)* |
+| `chat` | `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reads` |
+| `imports` | `import_jobs` |
+| `training` | `training_modules`, `training_lessons`, `training_quizzes`, `training_questions`, `training_lesson_progress`, `training_module_progress`, `training_attempts`, `training_roleplays`, `training_certifications` |
+| `candidates` | `candidate_tests`, `contact_cooldowns` |
+| `modules` | `module_configurations` |
+| `production` | `production_cases`, `production_transitions` |
+
+Pour ajouter une table : la définir dans le module du domaine, l'exporter, et
+ajouter la migration SQL correspondante. Aucun import existant ne doit changer.
+
+### 7.1 Contenu de formation : versionné, PAS dans une migration
+
+Le domaine `training` sépare deux choses :
+
+- la **STRUCTURE** (les neuf tables, leurs index et leurs contraintes) vit dans
+  `server/db/migrations/0013_training.sql` — additive, comme toute migration ;
+- le **CONTENU** (les 7 modules, leurs leçons, quiz et questions) vit dans
+  `server/services/trainingContent.ts` et est appliqué par UPSERT sur les clés
+  métier (`training_modules.key`, `training_lessons.key`, …) au démarrage, dans
+  `server/db/index.ts`.
+
+Pourquoi le contenu n'est PAS dans une migration : les migrations sont
+immuables (le runner refuse qu'un checksum appliqué change), alors que le
+contenu pédagogique, lui, doit pouvoir évoluer — un module révisé est un
+`content_version` de plus, pas une nouvelle migration. L'application est
+idempotente : la relancer ne duplique aucune ligne et ne réinitialise aucune
+progression (les tables de parcours ne sont jamais écrites par le service).
+
+La seule donnée de formation produite par une migration est le **backfill des
+certifications legacy** (0013) : les comptes qui existaient au moment de la
+migration reçoivent une certification `N1` / `source='legacy'` / `status='active'`
+sans expiration ; les comptes créés après n'en ont aucune et restent donc
+bloqués par le gate de phoning. Une frontière de date (`users.created_at`)
+protège cette règle même si le fichier est ré-exécuté manuellement.
+
+### 7.2 Migrations 0014 à 0016 (lots V2)
+
+| Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
+| --- | --- | --- | --- | --- |
+| `0014_contact_preferences` | masquage d'un prospect par utilisateur et vues de liste enregistrées | `contact_preferences`, `contact_saved_views` | oui : deux tables neuves, `CREATE TABLE/INDEX IF NOT EXISTS`, aucun `ALTER` sur `contacts` | aucune lecture de `contacts` ; deux `CREATE TABLE` |
+| `0015_chat_direct` | canaux personnalisés, messages directs, archivage | `created_by`, `is_archived`, `direct_key` sur `chat_channels` ; table `chat_channel_members` | oui : colonnes nullables/defaultées, vocabulaire `kind` élargi, contraintes recréées sous condition | métadonnées seulement ; contraintes `NOT VALID` pour éviter un balayage |
+| `0016_brief_sections` | briefs structurés, priorité et expiration | `sections`, `priority`, `expires_at` sur `briefs` ; index `idx_briefs_expires_at` | oui : `body` conservé, `sections`/`expires_at` nullables, `priority DEFAULT 'normal'` | `DEFAULT` sans réécriture sur PostgreSQL 11+ ; index court |
+
+Points de conception à retenir :
+
+- **0014** traite le masquage comme une préférence de vue, pas comme une
+  propriété du prospect. Le filtre ne s'applique qu'à `GET /api/contacts` :
+  métriques, pipeline, export et visibilité admin restent inchangés. Une seule
+  vue par défaut est garantie par un index partiel unique.
+- **0015** rend l'archivage réversible : un canal archivé sort de la liste,
+  son historique reste lisible et l'écriture renvoie 409 ; aucune ligne n'est
+  supprimée. Un fil direct est identifié par la paire ordonnée
+  `min(user_id):max(user_id)` protégée par un index unique ; les canaux
+  `custom`/`direct` portent leur appartenance explicite dans
+  `chat_channel_members`, les canaux historiques gardent leur appartenance
+  dérivée.
+- **0016** ne fait aucun backfill : `sections = NULL` marque un brief
+  historique, dont le corps reste lu via `body`. Un brief expiré reste dans
+  l'historique et reste acquittable, mais ne compte plus dans les non-lus ni
+  dans `?pending=1`.
+
+Ces trois migrations s'appliquent au démarrage via `dbReady` ou avec le CLI.
+Elles restent **forward-only** : aucun `down`, la correction se fait par une
+migration additive suivante.
+
+### 7.3 Migrations 0017 à 0027 (V2.3)
+
+| Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
+| --- | --- | --- | --- | --- |
+| `0017_partial_certification` | certification par capacités et droit de conclure | `users.can_close` ; `training_certifications.capabilities` | oui : colonne booléenne `DEFAULT false`, JSONB `DEFAULT` liste complète, backfill des lignes existantes ; contrainte de tableau ajoutée après normalisation | `ALTER TABLE` court ; le backfill d'une table de certification reste petit |
+| `0018_chat_message_lifecycle` | édition et suppression logique des messages | `edited_at`, `deleted_at`, `deleted_by` sur `chat_messages` ; index partiel ; contrainte de corps réécrite | oui : colonnes nullables, index `IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` puis `ADD` ; un second passage réécrit la même contrainte | métadonnées seulement, aucun balayage des messages |
+| `0019_city_aliases` | villes canoniques et alias (D14) | table `city_aliases` (`alias_key` PK, `alias`, `canonical`, `created_by`, `created_at`) ; index `canonical` ; seed des variantes historiques | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, seed `ON CONFLICT DO NOTHING`, compactage des espaces et alignement des alias ; un second passage ne réécrit rien de plus | création de table + un `UPDATE contacts` borné aux lignes qui changent |
+| `0020_candidate_tests` | tests candidats et cooldowns (D16/D17) | tables `candidate_tests`, `contact_cooldowns` ; index partiels « un test actif par candidat » et « un cooldown actif par prospect » | oui : deux tables neuves, `CREATE TABLE/INDEX IF NOT EXISTS`, contraintes de statut et de décision ; aucun backfill | création de tables seulement ; aucun balayage des prospects |
+| `0021_module_configurations` | socle D20/D21 en `unconfigured` | table `module_configurations` (`module` PK, `status`, `config` JSONB vide, `updated_by`) ; seed `after_sales` et `commissions` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, seed `ON CONFLICT DO NOTHING` ; un second passage ne réinitialise jamais un statut | création de table seulement ; deux lignes seed |
+| `0022_cooldown_30_days` | cooldown candidat 30 jours | `contact_cooldowns.until` ; défaut 30 jours ; backfill des cooldowns NULL | oui : `UPDATE ... WHERE until IS NULL AND released_at IS NULL`, `ALTER COLUMN SET DEFAULT` | mise à jour bornée aux cooldowns actifs |
+| `0023_production_cases` | production/après-vente | `production_cases`, `production_transitions`, statuts et index | oui : tables neuves, `CREATE TABLE/INDEX IF NOT EXISTS` | création de tables seulement |
+| `0024_catalog_offers` | catalogue P06 | `offers`, `deal_line_items` | oui : tables neuves, contraintes EUR/prix/quantité | création de tables seulement |
+| `0025_payments` | encaissements P03 | `payments`, statut pending/verified/rejected, montant EUR | oui : table neuve, contraintes de statut/devise/montant | création de table seulement |
+| `0026_manager_scopes` | rôles manager et pays | `departments`, `users.department_id`, `users.country`, `contacts.country` ; contrainte de rôle élargie | oui : colonnes/defaults, backfill CH par défaut, contraintes recréées | `ALTER TABLE` court + index |
+| `0027_module_statuses` | statuts finaux D20/D21 | `after_sales=active`, `commissions=disabled` | oui : `UPDATE ... WHERE status='unconfigured'`, ne réécrit jamais un statut déjà décidé | deux lignes |
+
+Points de conception à retenir :
+
+- **0017** ne fabrique aucune certification : il rend le modèle capable de
+  porter une liste de capacités (`call`, `book_meeting`, `close_deal`,
+  `view_amounts`) et ajoute le flag de gouvernance `users.can_close`. Les
+  certifications antérieures reçoivent la liste complète pour conserver leur
+  comportement (une N1 historique reste une N1 complète). Une nouvelle
+  certification peut être partielle ; `certified` et `fullyCertified` restent
+  distincts dans l'API.
+- **Le droit de conclure n'est pas une capacité** : il exige le flag
+  `can_close` **et** une certification complète ou la capacité `close_deal`.
+  Le contrôle est serveur (`PUT /api/deals/:id`), les admins en sont exemptés
+  pour corriger une affaire. Une révocation de capacité est immédiate et
+  auditée.
+- **0018** est un tombstone : la ligne reste dans le fil avec son auteur et sa
+  date ; `body` et `mentions` sont vidés, `deleted_at` et `deleted_by` sont
+  renseignés. La contrainte `chat_messages_body_check` autorise un corps vide
+  **uniquement** pour une ligne supprimée ; un message actif reste borné à
+  1..2000 caractères. L'édition est réservée à l'auteur, la suppression à
+  l'auteur ou à un admin, et les deux sont auditées.
+- **PENDING P08** : la fenêtre d'édition et la durée de rétention ne sont pas
+  tranchées. Le code n'invente donc ni délai ni purge : un message reste
+  éditable/supprimable selon les droits ci-dessus, et les tombstones sont
+  conservés avec le fil. Toute purge future devra être une migration ou une
+  tâche de rétention explicite, jamais un `DELETE` implicite.
+- **0019** normalise `contacts.city` par compactage des espaces et résolution
+  d'alias. La clé `alias_key` ignore casse, accents et ponctuation, mais elle
+  ne décide jamais que deux communes sont identiques : l'alias est une
+  décision explicite de l'admin. Ajouter un alias réaligne les fiches
+  existantes **sans** toucher à `assigned_to`, aux réservations de file ni aux
+  deals. L'indicateur « villes sans agent actif » est calculé à la lecture et
+  n'écrit rien.
+- **0020** ne crée aucun prospect : un test candidat sélectionne des prospects
+  éligibles de la file partagée et les place dans une campagne dédiée. Le refus
+  désactive le compte (`users.disabled_at`, jamais de `DELETE`), laisse les
+  non-travaillés au pool et pose un cooldown sur les travaillés. La durée du
+  cooldown est de 30 jours (D24) ; `until` peut être libéré manuellement et le
+  worker de file libère les échéances. Aucun contact n'est supprimé ; appels,
+  notes, deals et audit restent liés au candidat.
+- **0021 à 0027** matérialisent D20/D21 puis les décisions : production active
+  (workflow linéaire validé), catalogue simple, encaissements vérifiés
+  manuellement, commissions laissées **désactivées**. Aucun taux de commission
+  n'est publié. `/api/admin/modules/readiness` reste en lecture seule.
+
+### 7.4 Migrations 0028 / 0029 (Formation V2)
+
+| Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
+| --- | --- | --- | --- | --- |
+| `0028_training_v2_schema` | socle multi-programme et multi-locale | `training_programs` + **11 tables neuves** (`training_open_answers`, `training_decision_cases`, `training_simulations`, `training_exam_variants`, `training_scoring_keys`, `training_review_queue`, `training_market_approvals`, `training_agent_approvals`, `training_language_qualifications`, `training_competency_map`, `training_publications`) ; colonnes `program_id` **nullable** sur modules/leçons/quiz/questions ; colonnes de tentative polymorphique | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes nullables ; aucune contrainte historique retirée | création de tables + `ALTER TABLE` courts |
+| `0029_training_v2_seed_legacy` | programme historique et unicité par programme | lignes `crm-n1` (`fr`, `fr-v1`, `published`) ; backfill de `program_id` ; `SET NOT NULL` ; remplacement des `UNIQUE (key)` globales par `UNIQUE (program_id, key)` ; index partiels module/FINAL | oui : `ON CONFLICT DO NOTHING`, `UPDATE ... WHERE program_id IS NULL`, `DROP CONSTRAINT IF EXISTS` avant `ADD` | un `UPDATE` borné aux lignes sans `program_id`, puis métadonnées |
+
+Points de conception à retenir :
+
+- **Contenu ≠ migration.** Les migrations restent immuables (checksum) ; le
+  contenu pédagogique évolue par des versions de programme et
+  `scripts/import-academy-pack.mjs`. `0028/0029` ne créent que le **programme
+  legacy** nécessaire au backfill.
+- **Aucune perte.** Ni `DROP TABLE`, ni `DELETE`, ni `TRUNCATE`. Seuls des
+  `DROP CONSTRAINT IF EXISTS` sont exécutés, dans la même transaction que les
+  `ADD` de remplacement.
+- **Ordre obligatoire.** On ne supprime les unicité globales qu'après avoir
+  rempli `program_id` ; un contenu non rattachable fait échouer le `SET NOT
+  NULL` plutôt que de rester orphelin.
+- **Compatibilité.** Après `0029`, `server/services/trainingContent.ts` cible
+  `(program_id, key)` et `(program_id, module_id)` : le démarrage réapplique le
+  catalogue legacy à `crm-n1` sans dupliquer (vérifié 7 modules / 48 blocs /
+  7 quiz / 42 questions).
+- **Serveur-only.** `training_scoring_keys` et les colonnes de traçabilité ne
+  doivent jamais être projetées par une route agent. Voir
+  `docs/training-v2.md` §3 et `docs/training-v2-schema.md` §4.
+- **Rollback.** Point de restauration `crm_pre_academy.dump` (avant `0027`) et
+  `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
+  `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
+
+## 8. Tests et limites de la machine
+
+Le projet n'exige **aucun service externe** pour ses tests : les tests DB
+utilisent **PGlite** (`@electric-sql/pglite`), PostgreSQL compilé en WASM,
+exécuté dans le process Node. Un PostgreSQL local (Docker, port 5433) peut
+servir à la recette manuelle ; aucune suite ne l'exige.
+
+```bash
+npm test          # tous les tests
+npm run test:db   # uniquement les tests de migration PGlite
+npm run test:watch
+```
+
+Couverture actuelle :
+
+- `tests/unit/schema.test.ts` : les **71 tables** sont exportées, réparties dans
+  un seul module, et `schema.ts` réexporte exactement le barrel.
+- `tests/unit/migrations.test.ts` : découverte, ordre, checksum normalisé.
+- `tests/db/migrations.pglite.test.ts` : baseline complète sur une base vide,
+  idempotence au second passage, seeds, trigger d'attribution, baseline d'une
+  base existante, refus d'une migration modifiée, dry-run, domaine formation
+  (0013), règle des certifications legacy, préférences de prospect et vues
+  enregistrées (0014), chat direct et canaux personnalisés (0015), briefs
+  structurés et expiration (0016), capacités de certification et `can_close`
+  (0017), édition/tombstone des messages (0018), villes canoniques et alias
+  (0019), tests candidats et cooldowns (0020), modules D20/D21 (0021),
+  cooldown 30 jours (0022), production (0023), catalogue (0024), paiements
+  (0025), scopes manager (0026), puis statuts finaux (0027).
+- `tests/db/training-v2.migration.test.ts` : `0028` (tables/colonnes V2) et
+  `0029` (programme `crm-n1`, backfill, `NOT NULL`, unicité par programme,
+  rejeu idempotent) sur PGlite vide.
+- `tests/contacts/cities.routes.test.ts` : normalisation à l'écriture, alias
+  rétroactif sans changement d'affectation, refus des chaînes d'alias,
+  suppression non réversible, seed historique et indicateur de couverture
+  non bloquant.
+- `tests/candidates/candidate-tests.routes.test.ts` : lot réservé, progression,
+  refus avec soft delete, pool, cooldown exclu des campagnes, libération
+  manuelle et acceptation.
+- `tests/modules/module-readiness.routes.test.ts` : production active,
+  commissions désactivées, EUR HT, lecture seule admin, absence de taux/montant.
+- `tests/production/production.routes.test.ts` : création depuis une affaire
+  signée, workflow linéaire, validations admin et conservation des snapshots.
+- `tests/catalog/catalog.routes.test.ts` : offres admin, lignes libres/offres,
+  recalcul serveur du montant et isolation par affaire.
+- `tests/payments/payments.routes.test.ts` : saisie/manual check, vérification
+  et rejet exclusifs, audit, devise EUR.
+- `tests/manager/manager.routes.test.ts` : scope département + pays, routes
+  admin interdites, réassignation, certification et coaching bornés.
+- `tests/training/training.content.test.ts` : structure et qualité du catalogue
+  de formation (7 modules, leçons, exercices, checklists, quiz), respect des
+  règles d'adaptation du script, et idempotence de l'application du contenu.
+- `tests/smoke/health.test.ts` : `GET /api/health` et 404 JSON de l'app Express
+  réelle, avec `server/db/index.js` mocké (aucune connexion).
+
+### Tests contre un PostgreSQL réel (optionnel)
+
+Si un `TEST_DATABASE_URL` est fourni, un test d'intégration supplémentaire
+pourrait être activé. Il n'est **pas** branché par défaut : aucun test ne doit
+exiger une base distante. La variable ne doit jamais pointer vers la production.
+
+```bash
+# Exemple de convention (non requis par la CI actuelle)
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/crm_test npm test
+```
+
+### Ce que PGlite ne couvre pas
+
+- les performances réelles et les plans d'exécution ;
+- les privilèges/RLS propres à un serveur managé ;
+- `pg_trgm` selon la build PGlite : la migration `0002` est écrite pour ne
+  jamais échouer si l'extension manque (elle journalise un NOTICE et crée les
+  index uniquement si l'extension est présente) ;
+- les particularités de sauvegarde/restauration (voir `backups/`).
+
+## 9. CI
+
+`.github/workflows/ci.yml` exécute sur `push` (main) et `pull_request` :
+
+1. `npm ci` (avec `PUPPETEER_SKIP_DOWNLOAD=true`) ;
+2. `npm run typecheck` ;
+3. `npm test`.
+
+Aucun secret, aucune base de données et aucun déploiement ne sont nécessaires.

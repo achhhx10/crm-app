@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="fr" data-theme="c">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Direction C — Signal · Prospection</title>
+  <meta name="description" content="Direction C « Signal » : canvas clair, panneaux sombres, ambre réservé à la donnée. Palette, typographie, principes et cinq écrans de la refonte CRM.">
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="../theme-c.css">
+  <link rel="stylesheet" href="screens.css">
+</head>
+<body class="c-page c-page--index">
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-login" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2Z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  </svg>
+
+  <div class="app">
+    <input type="checkbox" id="nav-open" class="nav-state" aria-label="Basculer la navigation">
+
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">P</span>
+        <span class="brand-text">
+          <span class="brand-name">Prospection</span>
+          <span class="brand-sub">Direction C · Signal</span>
+        </span>
+      </div>
+      <label for="nav-open" class="icon-btn sidebar-close" aria-label="Fermer la navigation">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-x"/></svg>
+      </label>
+
+      <nav class="sidebar-nav" aria-label="Direction C">
+        <span class="sidebar-section">Direction</span>
+        <a class="sidebar-link is-active" href="index.html" aria-current="page">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-grid"/></svg>
+          Aperçu
+        </a>
+
+        <span class="sidebar-section">Les 5 écrans</span>
+        <a class="sidebar-link" href="login.html">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-login"/></svg>
+          Connexion
+        </a>
+        <a class="sidebar-link" href="today.html">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-calendar"/></svg>
+          Ma journée
+        </a>
+        <a class="sidebar-link" href="phoning.html">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-phone"/></svg>
+          Mon poste
+        </a>
+        <a class="sidebar-link" href="contacts.html">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg>
+          Prospects
+        </a>
+        <a class="sidebar-link" href="pilotage.html">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-chart"/></svg>
+          Pilotage
+        </a>
+
+        <span class="sidebar-section">Références</span>
+        <a class="sidebar-link" href="../../index.html">Galerie de comparaison</a>
+        <a class="sidebar-link" href="../../components/buttons.html">Composants</a>
+      </nav>
+
+      <div class="sidebar-footer">
+        5 écrans · maquette statique<br>
+        <span class="muted">Aucun comportement applicatif</span>
+      </div>
+    </aside>
+
+    <label for="nav-open" class="nav-scrim" aria-hidden="true"></label>
+
+    <div class="main">
+      <header class="topbar">
+        <label for="nav-open" class="icon-btn nav-toggle" aria-label="Ouvrir la navigation">
+          <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-menu"/></svg>
+        </label>
+        <div class="topbar-crumbs">
+          <span class="crumb-context">Directions</span>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <strong>C — Signal</strong>
+        </div>
+        <div class="topbar-actions">
+          <nav class="theme-switch" aria-label="Changer de direction">
+            <a class="theme-chip" href="../direction-a/index.html" title="Direction A — Ivoire">A</a>
+            <a class="theme-chip" href="../direction-b/index.html" title="Direction B — Graphite">B</a>
+            <a class="theme-chip is-active" href="index.html" aria-current="page" title="Direction C — Signal">C</a>
+          </nav>
+          <span class="avatar avatar--sm avatar--accent" aria-hidden="true">C</span>
+        </div>
+      </header>
+
+      <main class="content" id="main">
+        <section class="panel-dark c-index-hero" aria-labelledby="direction-title">
+          <div>
+            <span class="page-eyebrow">Direction C · Maquette statique</span>
+            <h1 class="page-title" id="direction-title">Signal</h1>
+            <p class="page-subtitle">Un CRM de pilotage : canvas clair, panneaux sombres pour les données, ambre réservé aux valeurs et aux actions clés. Chaque écran commence par la question à laquelle il répond.</p>
+            <div class="actions" style="margin-top: var(--space-5)">
+              <a class="btn btn--primary" href="#ecrans">
+                Voir les 5 écrans
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg>
+              </a>
+              <a class="btn btn--secondary" href="../../index.html">Galerie</a>
+            </div>
+          </div>
+
+          <div class="c-index-spec" aria-label="Principes de la direction">
+            <div class="c-index-spec-row">
+              <span class="c-index-spec-num">01</span>
+              <span class="c-index-spec-text"><strong>Canvas clair</strong>Fond froid #F4F6F8, surfaces blanches.</span>
+            </div>
+            <div class="c-index-spec-row">
+              <span class="c-index-spec-num">02</span>
+              <span class="c-index-spec-text"><strong>Panneaux sombres</strong>Les graphes et la session vivent dans <span class="mono">.panel-dark</span>.</span>
+            </div>
+            <div class="c-index-spec-row">
+              <span class="c-index-spec-num">03</span>
+              <span class="c-index-spec-text"><strong>Ambre = donnée</strong>Un seul accent #F5A524, réservé aux chiffres et aux actions clés.</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="palette-title">
+          <div class="section-head">
+            <h2 class="section-title" id="palette-title">Palette</h2>
+            <span class="section-note">Canvas froid, encre dense, un seul accent</span>
+          </div>
+          <div class="card">
+            <div class="card-body">
+              <div class="c-swatches">
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--bg)"></span>
+                  <span class="c-swatch-name">--bg</span>
+                  <span class="c-swatch-hex">#F4F6F8</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--surface)"></span>
+                  <span class="c-swatch-name">--surface</span>
+                  <span class="c-swatch-hex">#FFFFFF</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--surface-2)"></span>
+                  <span class="c-swatch-name">--surface-2</span>
+                  <span class="c-swatch-hex">#EDF1F5</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--ink)"></span>
+                  <span class="c-swatch-name">--ink</span>
+                  <span class="c-swatch-hex">#0E1116</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--ink-muted)"></span>
+                  <span class="c-swatch-name">--ink-muted</span>
+                  <span class="c-swatch-hex">#5B6573</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--border)"></span>
+                  <span class="c-swatch-name">--border</span>
+                  <span class="c-swatch-hex">#DDE2E8</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--accent)"></span>
+                  <span class="c-swatch-name">--accent</span>
+                  <span class="c-swatch-hex">#F5A524</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--accent-ink)"></span>
+                  <span class="c-swatch-name">--accent-ink</span>
+                  <span class="c-swatch-hex">#1A1204</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--panel-dark)"></span>
+                  <span class="c-swatch-name">--panel-dark</span>
+                  <span class="c-swatch-hex">#0E1116</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--panel-ink)"></span>
+                  <span class="c-swatch-name">--panel-ink</span>
+                  <span class="c-swatch-hex">#F8FAFC</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--panel-muted)"></span>
+                  <span class="c-swatch-name">--panel-muted</span>
+                  <span class="c-swatch-hex">#A6B0BD</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--success)"></span>
+                  <span class="c-swatch-name">--success</span>
+                  <span class="c-swatch-hex">#0F7A5A</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--warning)"></span>
+                  <span class="c-swatch-name">--warning</span>
+                  <span class="c-swatch-hex">#B45309</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--danger)"></span>
+                  <span class="c-swatch-name">--danger</span>
+                  <span class="c-swatch-hex">#B91C1C</span>
+                </div>
+                <div class="c-swatch-item">
+                  <span class="swatch" style="background: var(--info)"></span>
+                  <span class="c-swatch-name">--info</span>
+                  <span class="c-swatch-hex">#1D4ED8</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="section" aria-labelledby="typo-title">
+            <div class="section-head">
+              <h2 class="section-title" id="typo-title">Typographie</h2>
+              <span class="section-note">Inter · JetBrains Mono</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack stack--lg">
+                <div class="stack stack--sm">
+                  <span class="page-eyebrow">Display · Inter 700</span>
+                  <p class="c-type-sample">Lire la donnée.</p>
+                  <span class="hint">Titres sans, graisse 700, interlignage court.</span>
+                </div>
+                <hr class="divider">
+                <div class="grid grid-2">
+                  <div class="stack stack--sm">
+                    <span class="page-eyebrow">KPI · JetBrains Mono</span>
+                    <p class="c-type-kpi">18,4 %</p>
+                    <span class="hint">Chiffres tabulaires, montants, pourcentages.</span>
+                  </div>
+                  <div class="stack stack--sm">
+                    <span class="page-eyebrow">UI · Inter</span>
+                    <p class="c-screen-title">Inter 600</p>
+                    <span class="hint">Libellés, navigation, formulaires.</span>
+                  </div>
+                </div>
+                <hr class="divider">
+                <div class="row row--between wrap">
+                  <span class="hint">Échelle</span>
+                  <span class="mono text-sm">40 · 34 · 17 · 14 · 12</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="principes-title">
+            <div class="section-head">
+              <h2 class="section-title" id="principes-title">Principes</h2>
+              <span class="section-note">Ce qui reste vrai sur les 5 écrans</span>
+            </div>
+            <div class="card">
+              <div class="card-body">
+                <ul class="c-principles">
+                  <li class="c-principle">
+                    <span class="c-principle-num">01</span>
+                    <p class="c-principle-text"><strong>La donnée d'abord.</strong> Chaque écran commence par la question à laquelle il répond.</p>
+                  </li>
+                  <li class="c-principle">
+                    <span class="c-principle-num">02</span>
+                    <p class="c-principle-text"><strong>Ambre = donnée.</strong> L'accent souligne une valeur, une tendance ou un point de vigilance.</p>
+                  </li>
+                  <li class="c-principle">
+                    <span class="c-principle-num">03</span>
+                    <p class="c-principle-text"><strong>Panneaux sombres.</strong> Les graphes et la session vivent dans <span class="mono">.panel-dark</span>, jamais dans une carte blanche.</p>
+                  </li>
+                  <li class="c-principle">
+                    <span class="c-principle-num">04</span>
+                    <p class="c-principle-text"><strong>KPI monumentaux.</strong> Un KPI par question, chiffres tabulaires, 40 px.</p>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="section" id="ecrans" aria-labelledby="ecrans-title">
+          <div class="section-head">
+            <h2 class="section-title" id="ecrans-title">Les 5 écrans</h2>
+            <span class="section-note">Même contenu, même chiffres, lecture data</span>
+          </div>
+          <div class="c-index-screens">
+            <a class="card c-screen-card" href="login.html">
+              <div class="row row--between">
+                <span class="c-screen-index">01</span>
+                <span class="badge badge--outline">Accès</span>
+              </div>
+              <span class="c-screen-title">Connexion</span>
+              <span class="c-screen-desc">Split sombre / clair, preuve chiffrée 18,4 % et carte de connexion.</span>
+              <span class="c-screen-link">Ouvrir l'écran <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></span>
+            </a>
+
+            <a class="card c-screen-card" href="today.html">
+              <div class="row row--between">
+                <span class="c-screen-index">02</span>
+                <span class="badge badge--outline">Agent</span>
+              </div>
+              <span class="c-screen-title">Ma journée</span>
+              <span class="c-screen-desc">KPI d'abord, prochaine action, session chiffrée, priorités, N1 et brief.</span>
+              <span class="c-screen-link">Ouvrir l'écran <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></span>
+            </a>
+
+            <a class="card c-screen-card" href="phoning.html">
+              <div class="row row--between">
+                <span class="c-screen-index">03</span>
+                <span class="badge badge--outline">Agent</span>
+              </div>
+              <span class="c-screen-title">Mon poste</span>
+              <span class="c-screen-desc">Fiche lead sombre, timer ambre, script, quatre résultats et file d'appel.</span>
+              <span class="c-screen-link">Ouvrir l'écran <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></span>
+            </a>
+
+            <a class="card c-screen-card" href="contacts.html">
+              <div class="row row--between">
+                <span class="c-screen-index">04</span>
+                <span class="badge badge--outline">Agent</span>
+              </div>
+              <span class="c-screen-title">Prospects</span>
+              <span class="c-screen-desc">Compteur 1 248, filtres, data grid, sélection multiple et pagination.</span>
+              <span class="c-screen-link">Ouvrir l'écran <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></span>
+            </a>
+
+            <a class="card c-screen-card" href="pilotage.html">
+              <div class="row row--between">
+                <span class="c-screen-index">05</span>
+                <span class="badge badge--outline">Admin</span>
+              </div>
+              <span class="c-screen-title">Pilotage</span>
+              <span class="c-screen-desc">Décision du jour, KPI monumentaux, entonnoir, performance et alertes.</span>
+              <span class="c-screen-link">Ouvrir l'écran <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow-right"/></svg></span>
+            </a>
+          </div>
+        </section>
+
+        <p class="muted text-xs" style="margin-top: var(--space-7)">Direction C · Signal · Maquette statique, données fictives, aucun comportement applicatif.</p>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

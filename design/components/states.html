@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="fr" data-theme="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>États &amp; données — Références design</title>
+  <meta name="description" content="Référence statique des états et des données de la refonte CRM : badges, onglets, avatars, KPI, progression, sparkline, vide, chargement, erreur, succès.">
+  <link rel="stylesheet" href="../mockups/base.css">
+  <link rel="stylesheet" href="../mockups/theme-a.css">
+  <link rel="stylesheet" href="../mockups/theme-b.css">
+  <link rel="stylesheet" href="../mockups/theme-c.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v8Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5M12 17.5v.5"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/><path d="M4 14h5l2 3h2l2-3h5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v6h-6"/></symbol>
+  </svg>
+
+  <div class="app">
+    <input type="checkbox" id="nav-open" class="nav-state" aria-label="Basculer la navigation">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span class="brand-text">
+          <span class="brand-name">CRM</span>
+          <span class="brand-sub">Refonte design</span>
+        </span>
+      </div>
+      <label for="nav-open" class="icon-btn sidebar-close" aria-label="Fermer la navigation">×</label>
+      <nav class="sidebar-nav" aria-label="Références design">
+        <span class="sidebar-section">Fondations</span>
+        <a class="sidebar-link" href="../index.html"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Galerie</a>
+        <span class="sidebar-section">Composants</span>
+        <a class="sidebar-link" href="buttons.html"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Boutons</a>
+        <a class="sidebar-link" href="tables.html"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Tableaux</a>
+        <a class="sidebar-link" href="forms.html"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>Formulaires</a>
+        <a class="sidebar-link is-active" href="states.html" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>États</a>
+        <span class="sidebar-section">Directions</span>
+        <a class="sidebar-link" href="../mockups/direction-a/index.html"><span class="badge badge--outline">A</span>Ivoire</a>
+        <a class="sidebar-link" href="../mockups/direction-b/index.html"><span class="badge badge--outline">B</span>Graphite</a>
+        <a class="sidebar-link" href="../mockups/direction-c/index.html"><span class="badge badge--outline">C</span>Signal</a>
+      </nav>
+      <div class="sidebar-footer">Maquettes statiques<br>v0.1 · aucun JS applicatif</div>
+    </aside>
+    <label for="nav-open" class="nav-scrim" aria-hidden="true"></label>
+
+    <div class="main">
+      <header class="topbar">
+        <label for="nav-open" class="icon-btn nav-toggle" aria-label="Ouvrir la navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></label>
+        <div class="topbar-crumbs">
+          <span class="crumb-context">Références</span>
+          <span class="crumb-sep">/</span>
+          <strong>États &amp; données</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="theme-switch" role="group" aria-label="Choisir un thème">
+            <button class="theme-chip is-active" type="button" data-theme-set="a" aria-pressed="true" title="Direction A — Ivoire">A</button>
+            <button class="theme-chip" type="button" data-theme-set="b" aria-pressed="false" title="Direction B — Graphite">B</button>
+            <button class="theme-chip" type="button" data-theme-set="c" aria-pressed="false" title="Direction C — Signal">C</button>
+          </div>
+          <button class="icon-btn" type="button" aria-label="Notifications"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+          <span class="avatar avatar--sm" aria-hidden="true">LM</span>
+        </div>
+      </header>
+
+      <main class="content" id="main">
+        <header class="page-header">
+          <div class="page-heading">
+            <span class="page-eyebrow">Références · Système</span>
+            <h1 class="page-title">États &amp; données</h1>
+            <p class="page-subtitle">Badges, onglets, avatars, progression, KPI et panneaux de données. Puis les quatre états de contenu à couvrir sur chaque écran : vide, chargement, erreur et succès.</p>
+          </div>
+          <div class="actions">
+            <a class="btn btn--secondary" href="../index.html">Galerie <span aria-hidden="true">→</span></a>
+          </div>
+        </header>
+
+        <section class="section" aria-labelledby="badges">
+          <div class="section-head">
+            <h2 class="section-title" id="badges">Badges et statuts</h2>
+            <span class="section-note">Toujours un libellé, jamais la couleur seule</span>
+          </div>
+          <div class="card">
+            <div class="card-body">
+              <div class="row wrap row--loose">
+                <span class="badge">Brouillon</span>
+                <span class="badge badge--accent"><span class="badge-dot"></span>Nouveau</span>
+                <span class="badge badge--success"><span class="badge-dot"></span>Qualifié</span>
+                <span class="badge badge--warning"><span class="badge-dot"></span>Relance</span>
+                <span class="badge badge--danger"><span class="badge-dot"></span>Perdu</span>
+                <span class="badge badge--info"><span class="badge-dot"></span>À qualifier</span>
+                <span class="badge badge--outline">Archivé</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="section" aria-labelledby="onglets">
+            <div class="section-head">
+              <h2 class="section-title" id="onglets">Onglets</h2>
+              <span class="section-note">Un seul onglet actif</span>
+            </div>
+            <div class="card">
+              <div class="card-body">
+                <div class="tabs" role="tablist" aria-label="Détail du contact">
+                  <button class="tab is-active" type="button" role="tab" aria-selected="true">Vue d’ensemble</button>
+                  <button class="tab" type="button" role="tab" aria-selected="false">Activité</button>
+                  <button class="tab" type="button" role="tab" aria-selected="false">Notes <span class="badge">3</span></button>
+                  <button class="tab" type="button" role="tab" aria-selected="false">Fichiers</button>
+                </div>
+                <p class="muted text-sm" style="margin-top:var(--space-4)">Contenu de l’onglet actif. Les onglets ne doivent jamais masquer une action critique.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="avatars">
+            <div class="section-head">
+              <h2 class="section-title" id="avatars">Avatars</h2>
+              <span class="section-note">Initiales par défaut, photo si disponible</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack">
+                <div class="row wrap row--loose">
+                  <span class="avatar avatar--sm" aria-hidden="true">YB</span>
+                  <span class="avatar" aria-hidden="true">CR</span>
+                  <span class="avatar avatar--lg avatar--accent" aria-hidden="true">LM</span>
+                  <span class="avatar-wrap">
+                    <span class="avatar" aria-hidden="true">SM</span>
+                    <span class="status-dot status-dot--online" aria-hidden="true"></span>
+                  </span>
+                  <span class="avatar-wrap">
+                    <span class="avatar" aria-hidden="true">TL</span>
+                    <span class="status-dot status-dot--warning" aria-hidden="true"></span>
+                  </span>
+                </div>
+                <hr class="divider">
+                <div class="row row--between wrap">
+                  <div class="avatar-stack" aria-label="Quatre membres assignés">
+                    <span class="avatar avatar--sm" aria-hidden="true">CR</span>
+                    <span class="avatar avatar--sm" aria-hidden="true">YB</span>
+                    <span class="avatar avatar--sm" aria-hidden="true">SM</span>
+                    <span class="avatar avatar--sm" aria-hidden="true">+4</span>
+                  </div>
+                  <span class="muted text-xs">Taille 28 · 36 · 48 px</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="progression">
+            <div class="section-head">
+              <h2 class="section-title" id="progression">Progression</h2>
+              <span class="section-note">Valeur numérique toujours visible</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack stack--lg">
+                <div class="stack stack--sm">
+                  <div class="row row--between"><span class="text-sm">Pipeline couvert</span><span class="mono text-xs">68 %</span></div>
+                  <div class="progress" role="progressbar" aria-label="Pipeline couvert" aria-valuenow="68" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar" style="--value:68%"></div>
+                  </div>
+                </div>
+                <div class="stack stack--sm">
+                  <div class="row row--between"><span class="text-sm">Objectif trimestriel</span><span class="mono text-xs">42 %</span></div>
+                  <div class="progress" role="progressbar" aria-label="Objectif trimestriel" aria-valuenow="42" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar" style="--value:42%"></div>
+                  </div>
+                </div>
+                <div class="stack stack--sm">
+                  <div class="row row--between"><span class="text-sm">Conformité des dossiers</span><span class="mono text-xs">92 %</span></div>
+                  <div class="progress progress--success" role="progressbar" aria-label="Conformité des dossiers" aria-valuenow="92" aria-valuemin="0" aria-valuemax="100">
+                    <div class="progress-bar" style="--value:92%"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="sparkline">
+            <div class="section-head">
+              <h2 class="section-title" id="sparkline">Sparkline</h2>
+              <span class="section-note">Cinq points suffisent pour une tendance</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack">
+                <div class="row row--between">
+                  <div>
+                    <span class="kpi-label">Appels · 7 jours</span>
+                    <div class="kpi-value">312</div>
+                  </div>
+                  <span class="delta delta--up">+14,2 %</span>
+                </div>
+                <div class="sparkline" aria-hidden="true">
+                  <span style="--h:38%"></span>
+                  <span style="--h:52%"></span>
+                  <span style="--h:44%"></span>
+                  <span style="--h:68%"></span>
+                  <span style="--h:82%"></span>
+                  <span style="--h:61%"></span>
+                  <span style="--h:74%"></span>
+                  <span style="--h:92%"></span>
+                  <span style="--h:70%"></span>
+                  <span style="--h:100%"></span>
+                </div>
+                <div class="row row--between muted text-xs">
+                  <span>18 oct.</span>
+                  <span>25 oct.</span>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="section" aria-labelledby="kpi">
+          <div class="section-head">
+            <h2 class="section-title" id="kpi">KPI</h2>
+            <span class="section-note">Chiffres tabulaires, libellé court, delta explicite</span>
+          </div>
+          <div class="grid grid-4">
+            <article class="kpi">
+              <span class="kpi-label">Pipeline ouvert</span>
+              <span class="kpi-value">248 400 €</span>
+              <span class="kpi-meta"><span class="delta delta--up">+12,4 %</span> vs mois dernier</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">Taux de conversion</span>
+              <span class="kpi-value">31,8 %</span>
+              <span class="kpi-meta"><span class="delta delta--up">+4,2 pts</span> vs mois dernier</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">Appels aujourd’hui</span>
+              <span class="kpi-value">47</span>
+              <span class="kpi-meta"><span class="delta delta--up">+8</span> objectif 40</span>
+            </article>
+            <article class="kpi">
+              <span class="kpi-label">Délai de réponse</span>
+              <span class="kpi-value">2 h 14</span>
+              <span class="kpi-meta"><span class="delta delta--up">−18 min</span> cette semaine</span>
+            </article>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="panneau">
+          <div class="section-head">
+            <h2 class="section-title" id="panneau">Panneau de données</h2>
+            <span class="section-note">Classe <span class="mono">.panel-dark</span> · inchangée d’un thème à l’autre</span>
+          </div>
+          <div class="panel-dark">
+            <div class="row row--between wrap">
+              <div>
+                <span class="page-eyebrow" style="color:var(--panel-muted);margin-bottom:4px">Signal · 30 jours</span>
+                <h3 class="card-title">Taux de conversion</h3>
+              </div>
+              <span class="badge badge--accent">Temps réel</span>
+            </div>
+            <div class="row row--between wrap" style="margin-top:var(--space-4);align-items:flex-end">
+              <div>
+                <div class="kpi-value">31,8 %</div>
+                <p class="muted text-xs">+4,2 pts vs période précédente</p>
+              </div>
+              <p class="mono text-xs" style="color:var(--panel-muted)">MAJ 09:42:18</p>
+            </div>
+            <div class="sparkline" style="height:96px;margin-top:var(--space-5)" aria-hidden="true">
+              <span style="--h:34%"></span>
+              <span style="--h:48%"></span>
+              <span style="--h:41%"></span>
+              <span style="--h:62%"></span>
+              <span style="--h:57%"></span>
+              <span style="--h:74%"></span>
+              <span style="--h:66%"></span>
+              <span style="--h:86%"></span>
+              <span style="--h:78%"></span>
+              <span style="--h:92%"></span>
+              <span style="--h:83%"></span>
+              <span style="--h:100%"></span>
+            </div>
+            <div class="row row--between muted text-xs" style="margin-top:var(--space-3)">
+              <span>01 oct.</span>
+              <span>15 oct.</span>
+              <span>25 oct.</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="etats-contenu">
+          <div class="section-head">
+            <h2 class="section-title" id="etats-contenu">États de contenu</h2>
+            <span class="section-note">Chaque écran doit prévoir les quatre</span>
+          </div>
+          <div class="grid grid-2">
+            <div class="empty">
+              <span class="empty-icon" aria-hidden="true"><svg class="icon icon--lg"><use href="#i-inbox"/></svg></span>
+              <h3 class="empty-title">Aucun contact</h3>
+              <p class="empty-text">Votre première liste est vide. Créez un contact ou importez un fichier pour démarrer.</p>
+              <div class="actions">
+                <button class="btn btn--primary btn--sm" type="button">Créer un contact</button>
+                <button class="btn btn--secondary btn--sm" type="button">Importer</button>
+              </div>
+            </div>
+
+            <div class="card" aria-busy="true">
+              <div class="card-header">
+                <h3 class="card-title">Chargement</h3>
+                <span class="badge badge--outline">Skeleton</span>
+              </div>
+              <div class="card-body">
+                <span class="sr-only" role="status">Chargement des contacts en cours</span>
+                <div class="skeleton skeleton--title" aria-hidden="true"></div>
+                <div class="skeleton-lines" style="margin-top:var(--space-4)" aria-hidden="true">
+                  <div class="skeleton skeleton--text"></div>
+                  <div class="skeleton skeleton--text"></div>
+                  <div class="skeleton skeleton--text-short"></div>
+                </div>
+                <div class="row" style="margin-top:var(--space-5)" aria-hidden="true">
+                  <div class="skeleton skeleton--avatar"></div>
+                  <div class="grow skeleton-lines">
+                    <div class="skeleton skeleton--text"></div>
+                    <div class="skeleton skeleton--text-short"></div>
+                  </div>
+                </div>
+                <div class="skeleton skeleton--block" style="margin-top:var(--space-5)" aria-hidden="true"></div>
+              </div>
+            </div>
+
+            <div class="empty empty--danger">
+              <span class="empty-icon" aria-hidden="true"><svg class="icon icon--lg"><use href="#i-alert"/></svg></span>
+              <h3 class="empty-title">Impossible de charger les contacts</h3>
+              <p class="empty-text">Le serveur n’a pas répondu dans le délai imparti. Vos données n’ont pas été modifiées.</p>
+              <div class="actions">
+                <button class="btn btn--primary btn--sm" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>Réessayer</button>
+                <button class="btn btn--secondary btn--sm" type="button">Copier l’identifiant</button>
+              </div>
+            </div>
+
+            <div class="empty empty--success">
+              <span class="empty-icon" aria-hidden="true"><svg class="icon icon--lg"><use href="#i-check"/></svg></span>
+              <h3 class="empty-title">Import terminé</h3>
+              <p class="empty-text">42 contacts ajoutés, 3 doublons ignorés. Le journal complet est disponible dans les paramètres.</p>
+              <div class="actions">
+                <button class="btn btn--primary btn--sm" type="button">Voir les 42 contacts</button>
+                <button class="btn btn--link btn--sm" type="button">Ouvrir le journal</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <p class="muted text-xs" style="margin-top:var(--space-7)">Maquette statique · Aucun état n’est piloté par du code applicatif.</p>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var chips = Array.prototype.slice.call(document.querySelectorAll("[data-theme-set]"));
+      function apply(theme) {
+        root.setAttribute("data-theme", theme);
+        chips.forEach(function (chip) {
+          var on = chip.getAttribute("data-theme-set") === theme;
+          chip.classList.toggle("is-active", on);
+          chip.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        try { localStorage.setItem("refonte-theme", theme); } catch (error) {}
+      }
+      chips.forEach(function (chip) {
+        chip.addEventListener("click", function () {
+          apply(chip.getAttribute("data-theme-set"));
+        });
+      });
+      var saved = null;
+      try { saved = localStorage.getItem("refonte-theme"); } catch (error) {}
+      apply(saved && /^[abc]$/.test(saved) ? saved : "a");
+    })();
+  </script>
+</body>
+</html>

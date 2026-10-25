@@ -1,0 +1,2243 @@
+import { and, asc, desc, eq, gte, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import {
+  agentQuotas,
+  assignmentRules,
+  calls,
+  campaigns,
+  contacts,
+  queueClaims,
+  queueItems,
+  users,
+  type AgentQuota,
+  type AssignmentRule,
+  type Campaign,
+  type QueueClaim,
+  type QueueItem,
+} from '../db/schema.js';
+import { emitEvent, notify, type EventKind } from '../utils/events.js';
+import { zurichDayStartSql } from '../utils/zurichTime.js';
+import { assignContactOwner, reserveQueueItemForAgent } from './ownership.js';
+
+/**
+ * FILE DE TRAVAIL SERVEUR (P1.1)
+ *
+ * Le produit : l'admin fournit des prospects, les agents appellent depuis leur
+ * propre téléphone. La file vit donc ENTIÈREMENT côté serveur ; le client ne
+ * décide jamais quel prospect il reçoit. Deux agents ne doivent JAMAIS recevoir
+ * la même fiche.
+ *
+ * COMMENT L'ATOMICITÉ EST GARANTIE (deux verrous indépendants) :
+ *   1. `SELECT … FOR UPDATE SKIP LOCKED` sur `queue_items` : deux transactions
+ *      concurrentes sautent la ligne que l'autre a déjà verrouillée. C'est le
+ *      mécanisme qui rend `GET /api/queue/next` sûr sous charge.
+ *   2. `queue_claims_one_active` (index unique partiel `WHERE released_at IS
+ *      NULL`) : même si le code oubliait un jour le verrou, la base refuserait
+ *      le second claim actif. C'est la garantie de dernier recours, testée
+ *      explicitement (tests/queue/queue.service.test.ts).
+ *
+ * PGlite (tests) est un PostgreSQL mono-connexion : il ne peut pas exécuter
+ * deux transactions en parallèle, donc les tests prouvent (a) que deux agents
+ * successifs reçoivent des fiches différentes, (b) que la base refuse un second
+ * claim actif. La concurrence réelle est couverte par le couple
+ * SKIP LOCKED + index unique, que PGlite sait exécuter (vérifié).
+ *
+ * QUOTAS : les plafonds sont appliqués DANS la requête de sélection (sous-
+ * requêtes corrélées), pas dans une lecture préalable : une lecture puis un
+ * claim laisserait une fenêtre où un agent dépasse son quota. Un quota de
+ * campagne prime sur le quota global (`campaign_id IS NULL`). NULL = illimité.
+ */
+
+export const QUEUE_ITEM_STATUSES = ['pending', 'claimed', 'in_progress', 'done', 'skipped'] as const;
+export const CAMPAIGN_STATUSES = ['draft', 'active', 'paused', 'closed'] as const;
+export const ASSIGNMENT_STRATEGIES = ['round_robin', 'scoring', 'manual'] as const;
+
+export type QueueItemStatus = (typeof QUEUE_ITEM_STATUSES)[number];
+export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+export type AssignmentStrategy = (typeof ASSIGNMENT_STRATEGIES)[number];
+
+/** 15 minutes : assez pour un appel + notes, assez court pour récupérer un abandon. */
+export const DEFAULT_CLAIM_TTL_SECONDS = 900;
+/** Plafond "aucune limite" passé aux sous-requêtes SQL (jamais atteignable). */
+const UNLIMITED = 2_000_000_000;
+
+/** Erreur métier avec statut HTTP : les routes la traduisent sans deviner. */
+export class QueueError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'QueueError';
+  }
+}
+
+export interface ScoringConfig {
+  baseline?: number;
+  ratingWeight?: number;
+  reviewsWeight?: number;
+  ageWeight?: number;
+  ageCapDays?: number;
+  attemptPenalty?: number;
+  sourceWeights?: Record<string, number>;
+  dueBoost?: number;
+}
+
+export const DEFAULT_SCORING_CONFIG: Required<Omit<ScoringConfig, 'sourceWeights'>> & {
+  sourceWeights: Record<string, number>;
+} = {
+  baseline: 0,
+  ratingWeight: 2,
+  reviewsWeight: 0.5,
+  ageWeight: 0.02,
+  ageCapDays: 365,
+  attemptPenalty: 4,
+  sourceWeights: { google_maps: 0, referral: 2, manuel: 1, site_web: 1 },
+  dueBoost: 5,
+};
+
+/**
+ * Score de priorité d'un prospect dans une campagne.
+ *
+ * Volontairement simple et explicable à un commercial :
+ *   note Google × poids  +  avis (log)  +  ancienneté  −  tentatives  +  source
+ * `attempts` est passé séparément : le contact ne le porte pas, c'est l'item de
+ * file qui l'accumule. Un score plus haut passe devant.
+ */
+export function computePriorityScore(
+  contact: {
+    googleRating?: number | null;
+    googleReviews?: number | null;
+    source?: string | null;
+    createdAt?: Date | string | null;
+  },
+  options: { attempts?: number; config?: ScoringConfig | null; now?: Date } = {},
+): number {
+  const cfg = { ...DEFAULT_SCORING_CONFIG, ...(options.config ?? {}) };
+  const rating = Number(contact.googleRating ?? 0) || 0;
+  const reviews = Math.log10(Math.max(0, Number(contact.googleReviews ?? 0)) + 1);
+  const created = contact.createdAt ? new Date(contact.createdAt).getTime() : NaN;
+  const nowMs = (options.now ?? new Date()).getTime();
+  const ageDays = Number.isFinite(created) ? Math.max(0, (nowMs - created) / 86_400_000) : 0;
+  const cappedAge = Math.min(ageDays, Math.max(0, cfg.ageCapDays));
+  const attempts = Math.max(0, Number(options.attempts ?? 0));
+  const sourceWeight = cfg.sourceWeights[String(contact.source ?? '')] ?? 0;
+
+  const score =
+    cfg.baseline +
+    rating * cfg.ratingWeight +
+    reviews * cfg.reviewsWeight +
+    cappedAge * cfg.ageWeight -
+    attempts * cfg.attemptPenalty +
+    sourceWeight;
+
+  return Math.round(score * 100) / 100;
+}
+
+// ---------------------------------------------------------------------------
+// Petites aides d'exécution (compatibles node-postgres ET PGlite)
+// ---------------------------------------------------------------------------
+
+interface Executor {
+  execute(query: SQL): Promise<unknown>;
+}
+
+/**
+ * `db.execute` renvoie `{ rows }` avec les deux drivers, mais PGlite a déjà
+ * renvoyé un tableau dans certaines versions. On accepte les deux pour que le
+ * service ne dépende pas du driver.
+ */
+async function executeRows<T>(executor: Executor, query: SQL): Promise<T[]> {
+  const result = (await executor.execute(query)) as { rows?: T[] } | T[];
+  if (Array.isArray(result)) return result;
+  return (result?.rows ?? []) as T[];
+}
+
+interface QueueUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  teamId: number | null;
+  disabledAt: Date | null;
+}
+
+async function loadUser(executor: Executor, userId: number): Promise<QueueUser | null> {
+  const [row] = await executeRows<QueueUser>(
+    executor,
+    sql`SELECT id, name, email, role, team_id AS "teamId", disabled_at AS "disabledAt"
+          FROM users WHERE id = ${userId} LIMIT 1`,
+  );
+  return row ?? null;
+}
+
+function isAdminRole(role: string | undefined | null): boolean {
+  return role === 'admin';
+}
+
+function isAgentRole(role: string | undefined | null): boolean {
+  return role === 'agent' || role === 'demarcheur';
+}
+
+async function getCampaignRow(campaignId: number): Promise<Campaign | null> {
+  const [row] = await db.select().from(campaigns).where(eq(campaigns.id, campaignId)).limit(1);
+  return row ?? null;
+}
+
+export async function getCampaign(campaignId: number): Promise<Campaign> {
+  const row = await getCampaignRow(campaignId);
+  if (!row) throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
+  return row;
+}
+
+async function getRule(campaignId: number): Promise<AssignmentRule | null> {
+  const [row] = await db.select().from(assignmentRules).where(eq(assignmentRules.campaignId, campaignId)).limit(1);
+  return row ?? null;
+}
+
+/** Stratégie effective d'une campagne ; `round_robin` si aucune règle. */
+export async function getCampaignStrategy(campaignId: number): Promise<AssignmentStrategy> {
+  const rule = await getRule(campaignId);
+  const strategy = (rule?.enabled ? rule.strategy : 'round_robin') as AssignmentStrategy;
+  return ASSIGNMENT_STRATEGIES.includes(strategy) ? strategy : 'round_robin';
+}
+
+// ---------------------------------------------------------------------------
+// Événements (Epic 2 — supervision)
+// ---------------------------------------------------------------------------
+
+type QueueEventKind = Extract<EventKind, 'queue.claimed' | 'queue.released' | 'queue.completed'>;
+
+async function emitQueueEvent(
+  kind: QueueEventKind,
+  opts: {
+    summary: string;
+    contactId: number | null;
+    payload: Record<string, unknown>;
+    dedupeKey?: string;
+  },
+): Promise<void> {
+  try {
+    await emitEvent({
+      kind,
+      summary: opts.summary,
+      contactIds: opts.contactId ? [opts.contactId] : [],
+      payload: { ...opts.payload, queueEvent: kind },
+      dedupeKey: opts.dedupeKey,
+    });
+  } catch (err) {
+    // Principe 3 : le temps réel ne bloque jamais l'écriture métier.
+    console.error('[queue] événement non émis (non bloquant):', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Campagnes — CRUD admin
+// ---------------------------------------------------------------------------
+
+export interface CreateCampaignInput {
+  name: string;
+  description?: string | null;
+  status?: CampaignStatus;
+  startAt?: Date | null;
+  endAt?: Date | null;
+  priority?: number;
+  scoringConfig?: ScoringConfig | null;
+  teamId?: number | null;
+  createdBy?: number | null;
+  strategy?: AssignmentStrategy;
+}
+
+export async function createCampaign(input: CreateCampaignInput): Promise<{ campaign: Campaign; rule: AssignmentRule }> {
+  if (!input.name?.trim()) throw new QueueError(400, 'invalid_campaign', 'Le nom de la campagne est requis');
+  if (input.startAt && input.endAt && input.endAt < input.startAt) {
+    throw new QueueError(400, 'invalid_dates', 'La date de fin doit être postérieure à la date de début');
+  }
+
+  return db.transaction(async (tx) => {
+    const [campaign] = await tx
+      .insert(campaigns)
+      .values({
+        name: input.name.trim(),
+        description: input.description ?? null,
+        status: input.status ?? 'draft',
+        startAt: input.startAt ?? null,
+        endAt: input.endAt ?? null,
+        priority: input.priority ?? 0,
+        scoringConfig: (input.scoringConfig ?? {}) as Record<string, unknown>,
+        teamId: input.teamId ?? null,
+        createdBy: input.createdBy ?? null,
+        updatedAt: new Date(),
+      })
+      .returning();
+
+    const [rule] = await tx
+      .insert(assignmentRules)
+      .values({
+        campaignId: campaign.id,
+        strategy: input.strategy ?? 'round_robin',
+        config: {},
+        enabled: true,
+        updatedAt: new Date(),
+      })
+      .returning();
+
+    return { campaign, rule };
+  });
+}
+
+export interface UpdateCampaignInput {
+  name?: string;
+  description?: string | null;
+  status?: CampaignStatus;
+  startAt?: Date | null;
+  endAt?: Date | null;
+  priority?: number;
+  scoringConfig?: ScoringConfig | null;
+  teamId?: number | null;
+}
+
+export async function updateCampaign(campaignId: number, patch: UpdateCampaignInput): Promise<Campaign> {
+  await getCampaign(campaignId);
+  if (patch.status && !CAMPAIGN_STATUSES.includes(patch.status)) {
+    throw new QueueError(400, 'invalid_status', 'Statut de campagne invalide');
+  }
+  if (patch.name !== undefined && !patch.name.trim()) {
+    throw new QueueError(400, 'invalid_campaign', 'Le nom de la campagne ne peut pas être vide');
+  }
+
+  const [row] = await db
+    .update(campaigns)
+    .set({
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.startAt !== undefined ? { startAt: patch.startAt } : {}),
+      ...(patch.endAt !== undefined ? { endAt: patch.endAt } : {}),
+      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.scoringConfig !== undefined
+        ? { scoringConfig: (patch.scoringConfig ?? {}) as Record<string, unknown> }
+        : {}),
+      ...(patch.teamId !== undefined ? { teamId: patch.teamId } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(campaigns.id, campaignId))
+    .returning();
+  return row;
+}
+
+export async function setCampaignStatus(campaignId: number, status: CampaignStatus): Promise<Campaign> {
+  return updateCampaign(campaignId, { status });
+}
+
+/**
+ * Suppression définitive : réservée aux campagnes sans travail entamé. Une
+ * campagne active se ferme (`closed`) — supprimer une file en cours effacerait
+ * des claims et l'historique d'appels associé par cascade.
+ */
+export async function deleteCampaign(campaignId: number): Promise<void> {
+  const campaign = await getCampaign(campaignId);
+  if (campaign.status === 'active' || campaign.status === 'paused') {
+    throw new QueueError(409, 'campaign_in_progress', 'Fermez la campagne avant de la supprimer');
+  }
+  await db.delete(campaigns).where(eq(campaigns.id, campaignId));
+}
+
+export async function listCampaigns(options: { status?: CampaignStatus; includeClosed?: boolean } = {}): Promise<
+  Array<Campaign & { strategy: AssignmentStrategy; ruleEnabled: boolean }>
+> {
+  const conditions: SQL[] = [];
+  if (options.status) conditions.push(eq(campaigns.status, options.status) as SQL);
+  if (!options.includeClosed && !options.status) conditions.push(sql`${campaigns.status} <> 'closed'`);
+
+  const rows = await db
+    .select({ campaign: campaigns, rule: assignmentRules })
+    .from(campaigns)
+    .leftJoin(assignmentRules, eq(assignmentRules.campaignId, campaigns.id))
+    .where(conditions.length ? and(...conditions) : undefined)
+    .orderBy(desc(campaigns.priority), desc(campaigns.id));
+
+  return rows.map(({ campaign, rule }) => ({
+    ...campaign,
+    strategy: ((rule?.enabled ? rule.strategy : 'round_robin') ?? 'round_robin') as AssignmentStrategy,
+    ruleEnabled: rule?.enabled ?? true,
+  }));
+}
+
+export async function upsertAssignmentRule(
+  campaignId: number,
+  input: { strategy: AssignmentStrategy; config?: Record<string, unknown>; enabled?: boolean },
+): Promise<AssignmentRule> {
+  await getCampaign(campaignId);
+  if (!ASSIGNMENT_STRATEGIES.includes(input.strategy)) {
+    throw new QueueError(400, 'invalid_strategy', 'Stratégie de distribution invalide');
+  }
+  const [row] = await db
+    .insert(assignmentRules)
+    .values({
+      campaignId,
+      strategy: input.strategy,
+      config: input.config ?? {},
+      enabled: input.enabled ?? true,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: assignmentRules.campaignId,
+      set: {
+        strategy: input.strategy,
+        ...(input.config !== undefined ? { config: input.config } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Ajout de prospects à une campagne
+// ---------------------------------------------------------------------------
+
+export interface ContactFilters {
+  city?: string;
+  activity?: string;
+  source?: string;
+  minRating?: number;
+  maxRating?: number;
+  hasSite?: string;
+  stage?: string;
+  search?: string;
+  onlyUnassigned?: boolean;
+  createdBefore?: Date;
+  createdAfter?: Date;
+}
+
+export interface EnqueueInput {
+  filters?: ContactFilters;
+  contactIds?: number[];
+  limit?: number;
+}
+
+/** Filtres d'ÉLIGIBILITÉ communs à l'ajout et à la sélection : jamais un DNC. */
+function eligibleContactConditions(): SQL[] {
+  return [
+    sql`COALESCE(${contacts.dnc}, 0) = 0`,
+    isNull(contacts.archivedAt) as SQL,
+    isNull(contacts.mergedInto) as SQL,
+    // D17 — un prospect en cooldown (candidat refusé) ne rentre dans aucune
+    // nouvelle campagne tant que l'admin ne l'a pas libéré.
+    sql`NOT EXISTS (
+      SELECT 1 FROM contact_cooldowns cc
+       WHERE cc.contact_id = ${contacts.id}
+         AND cc.released_at IS NULL
+    )` as SQL,
+  ];
+}
+
+function filterConditions(filters: ContactFilters): SQL[] {
+  const conditions: SQL[] = [];
+  if (filters.city?.trim()) {
+    conditions.push(sql`lower(${contacts.city}) = lower(${filters.city.trim()})` as SQL);
+  }
+  if (filters.activity?.trim()) {
+    conditions.push(sql`lower(${contacts.activity}) = lower(${filters.activity.trim()})` as SQL);
+  }
+  if (filters.source?.trim()) {
+    conditions.push(sql`lower(${contacts.source}) = lower(${filters.source.trim()})` as SQL);
+  }
+  if (filters.stage?.trim()) {
+    conditions.push(sql`lower(${contacts.stage}) = lower(${filters.stage.trim()})` as SQL);
+  }
+  if (filters.hasSite?.trim()) {
+    conditions.push(sql`lower(${contacts.hasSite}) = lower(${filters.hasSite.trim()})` as SQL);
+  }
+  if (typeof filters.minRating === 'number') {
+    conditions.push(gte(contacts.googleRating, filters.minRating) as SQL);
+  }
+  if (typeof filters.maxRating === 'number') {
+    conditions.push(lte(contacts.googleRating, filters.maxRating) as SQL);
+  }
+  if (filters.search?.trim()) {
+    const needle = `%${filters.search.trim()}%`;
+    conditions.push(sql`(${contacts.businessName} ILIKE ${needle} OR ${contacts.contactName} ILIKE ${needle} OR ${contacts.city} ILIKE ${needle})` as SQL);
+  }
+  if (filters.onlyUnassigned) {
+    conditions.push(isNull(contacts.assignedTo) as SQL);
+  }
+  if (filters.createdBefore) {
+    conditions.push(lte(contacts.createdAt, filters.createdBefore) as SQL);
+  }
+  if (filters.createdAfter) {
+    conditions.push(gte(contacts.createdAt, filters.createdAfter) as SQL);
+  }
+  return conditions;
+}
+
+/**
+ * Ajoute des prospects à une campagne, par identifiants ou par filtres.
+ *
+ * Idempotent : `ON CONFLICT DO NOTHING` sur (campagne, contact) absorbe les
+ * doublons. Les contacts DNC, archivés ou fusionnés sont TOUJOURS exclus, même
+ * si l'appelant les demande explicitement par identifiant.
+ */
+export async function enqueueContacts(
+  campaignId: number,
+  input: EnqueueInput,
+): Promise<{ added: number; skipped: number; total: number; campaignId: number }> {
+  const campaign = await getCampaign(campaignId);
+  const limit = Math.min(Math.max(Number(input.limit ?? 500), 1), 5_000);
+  const ids = (input.contactIds ?? []).filter((id) => Number.isInteger(id) && id > 0);
+
+  const conditions: SQL[] = [...eligibleContactConditions()];
+  if (ids.length > 0) conditions.push(inArray(contacts.id, ids) as SQL);
+  else if (input.filters) conditions.push(...filterConditions(input.filters));
+  else throw new QueueError(400, 'no_contacts_selected', 'Indiquez des contacts ou au moins un filtre');
+
+  const candidates = await db
+    .select({
+      id: contacts.id,
+      businessName: contacts.businessName,
+      googleRating: contacts.googleRating,
+      googleReviews: contacts.googleReviews,
+      source: contacts.source,
+      createdAt: contacts.createdAt,
+      // Le contact est la source de vérité : s'il appartient déjà à un agent,
+      // l'item naît RÉSERVÉ à cet agent. Sans cela, la fiche entrait dans la
+      // campagne sans être réclamable par son propriétaire (le claim exige
+      // `qi.assigned_to IS NULL OR = moi`) ni par les autres (le contact leur
+      // appartient pas), donc elle disparaissait des deux côtés.
+      assignedTo: contacts.assignedTo,
+    })
+    .from(contacts)
+    .where(and(...conditions))
+    .orderBy(asc(contacts.id))
+    .limit(ids.length > 0 ? ids.length : limit);
+
+  const [maxRow] = await executeRows<{ max_position: number | null }>(
+    db,
+    sql`SELECT COALESCE(MAX(position), 0) AS max_position FROM queue_items WHERE campaign_id = ${campaignId}`,
+  );
+  let position = Number(maxRow?.max_position ?? 0);
+
+  const values = candidates.map((contact) => {
+    position += 1;
+    return {
+      campaignId,
+      contactId: contact.id,
+      assignedTo: contact.assignedTo ?? null,
+      status: 'pending' as const,
+      priorityScore: computePriorityScore(contact, {
+        attempts: 0,
+        config: campaign.scoringConfig as ScoringConfig,
+      }),
+      position,
+      attempts: 0,
+      updatedAt: new Date(),
+    };
+  });
+
+  if (values.length === 0) {
+    const [existing] = await executeRows<{ count: number }>(
+      db,
+      sql`SELECT COUNT(*)::int AS count FROM queue_items WHERE campaign_id = ${campaignId}`,
+    );
+    return { added: 0, skipped: 0, total: Number(existing?.count ?? 0), campaignId };
+  }
+
+  let added = 0;
+  for (let index = 0; index < values.length; index += 200) {
+    const chunk = values.slice(index, index + 200);
+    const inserted = await db
+      .insert(queueItems)
+      .values(chunk)
+      .onConflictDoNothing()
+      .returning({ id: queueItems.id });
+    added += inserted.length;
+  }
+
+  const [existing] = await executeRows<{ count: number }>(
+    db,
+    sql`SELECT COUNT(*)::int AS count FROM queue_items WHERE campaign_id = ${campaignId}`,
+  );
+  return {
+    added,
+    skipped: candidates.length - added,
+    total: Number(existing?.count ?? 0),
+    campaignId,
+  };
+}
+
+export async function reorderCampaignItems(campaignId: number, itemIds: number[]): Promise<{ reordered: number }> {
+  const campaign = await getCampaign(campaignId);
+  if (campaign.status === 'closed') {
+    throw new QueueError(409, 'campaign_closed', 'Une campagne fermée ne se réordonne plus');
+  }
+  const clean = itemIds.filter((id) => Number.isInteger(id) && id > 0);
+  if (clean.length !== itemIds.length || new Set(clean).size !== clean.length) {
+    throw new QueueError(400, 'invalid_items', 'Liste d’identifiants invalide ou en double');
+  }
+  if (clean.length === 0) return { reordered: 0 };
+
+  const owned = await db
+    .select({ id: queueItems.id })
+    .from(queueItems)
+    .where(and(eq(queueItems.campaignId, campaignId), inArray(queueItems.id, clean)));
+  const ownedIds = new Set(owned.map((row) => row.id));
+  const foreign = clean.filter((id) => !ownedIds.has(id));
+  if (foreign.length > 0) {
+    throw new QueueError(400, 'item_not_in_campaign', `Items hors campagne : ${foreign.join(', ')}`);
+  }
+
+  await db.transaction(async (tx) => {
+    for (let index = 0; index < clean.length; index += 1) {
+      await tx
+        .update(queueItems)
+        .set({ position: index + 1, updatedAt: new Date() })
+        .where(and(eq(queueItems.campaignId, campaignId), eq(queueItems.id, clean[index])));
+    }
+  });
+  return { reordered: clean.length };
+}
+
+// ---------------------------------------------------------------------------
+// CLAIM ATOMIQUE
+// ---------------------------------------------------------------------------
+
+export type ClaimFailureReason =
+  | 'no_items'
+  | 'manual'
+  | 'quota_concurrent'
+  | 'quota_daily_calls'
+  | 'quota_daily_rdv'
+  | 'disabled'
+  | 'not_found'
+  | 'not_available'
+  | 'not_owned';
+
+export interface ClaimSuccess {
+  ok: true;
+  /**
+   * Origine de la fiche servie.
+   *
+   * `queue` = item de campagne réel (claim en base). `portfolio` = prospect
+   * assigné à l'agent mais absent de toute campagne exploitable : le poste
+   * d'appel doit pouvoir le servir quand même (voir `claimPortfolioLead`).
+   * Le champ est ADDITIF : les clients antérieurs l'ignorent et continuent de
+   * lire `item`/`contact`/`campaign`/`claim`.
+   */
+  source: 'queue' | 'portfolio';
+  item: QueueItem;
+  contact: typeof contacts.$inferSelect;
+  campaign: Campaign;
+  claim: QueueClaim;
+}
+
+export interface ClaimFailure {
+  ok: false;
+  reason: ClaimFailureReason;
+  detail?: string;
+}
+
+export type ClaimResult = ClaimSuccess | ClaimFailure;
+
+export interface ClaimOptions {
+  campaignId?: number | null;
+  ttlSeconds?: number;
+  /**
+   * Ouvre un prospect précis (deep link `/phoning?contact=<id>`).
+   *
+   * Sans ce filtre, `/next` peut servir n'importe quel prospect du portefeuille
+   * ou de la file. Avec lui, l'agent demande explicitement CETTE fiche : on
+   * renvoie son claim actif s'il existe, sinon on la claim, sinon on la sert
+   * depuis son portefeuille. Un id appartenant à un pair reste un 204
+   * `no_items` — jamais une erreur qui confirmerait son existence.
+   */
+  contactId?: number | null;
+}
+
+interface ClaimTarget {
+  itemId?: number;
+  campaignId?: number | null;
+  ttlSeconds?: number;
+  contactId?: number | null;
+  /**
+   * `false` : ne pas transformer un `no_items` en diagnostic.
+   *
+   * `claimNext` doit pouvoir tenter le portefeuille APRÈS un `no_items` brut,
+   * tout en gardant le diagnostic (quota/manuel) comme dernière réponse. Sans
+   * ce drapeau, `claimOnce` renvoyait déjà `manual` et la fiche du portefeuille
+   * n'était jamais servie. `claimItem` garde le diagnostic automatique.
+   */
+  diagnose?: boolean;
+}
+
+/**
+ * Construit et exécute la sélection + prise en charge dans UNE transaction.
+ *
+ * Pourquoi une transaction et pas un simple UPDATE ... RETURNING : il faut
+ * écrire trois choses cohérentes — l'item, le claim et l'ownership du contact.
+ * Le `SELECT … FOR UPDATE SKIP LOCKED` tient le verrou de l'item jusqu'au
+ * COMMIT, donc le second agent saute la ligne même si son INSERT de claim
+ * n'est pas encore visible.
+ */
+async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResult> {
+  const ttlSeconds = Math.min(Math.max(Number(target.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
+
+  let result: ClaimResult;
+  try {
+    result = await db.transaction(async (tx): Promise<ClaimResult> => {
+    const user = await loadUser(tx, userId);
+    if (!user || user.disabledAt) return { ok: false, reason: 'disabled' };
+    if (!isAgentRole(user.role) && !isAdminRole(user.role)) return { ok: false, reason: 'disabled' };
+
+    const admin = isAdminRole(user.role);
+    const teamId = user.teamId ?? null;
+    const campaignFilter = target.campaignId ?? null;
+    const itemFilter = target.itemId ?? null;
+    const contactFilter = target.contactId ?? null;
+
+    // La sous-requête de quota est répétée trois fois : c'est le prix pour que
+    // la limite soit évaluée au moment exact du verrou, sans aller-retour
+    // applicatif entre la lecture du compteur et l'écriture.
+    const candidateIds = await executeRows<{ id: number }>(
+      tx,
+      sql`
+        SELECT qi.id
+          FROM queue_items qi
+          JOIN campaigns c ON c.id = qi.campaign_id
+          JOIN contacts ct ON ct.id = qi.contact_id
+          LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+         WHERE qi.status = 'pending'
+           AND ${itemFilter === null ? sql`TRUE` : sql`qi.id = ${itemFilter}`}
+           AND ${campaignFilter === null ? sql`TRUE` : sql`qi.campaign_id = ${campaignFilter}`}
+           AND ${contactFilter === null ? sql`TRUE` : sql`qi.contact_id = ${contactFilter}`}
+           AND c.status = 'active'
+           AND (c.start_at IS NULL OR c.start_at <= NOW())
+           AND (c.end_at IS NULL OR c.end_at >= NOW())
+           AND COALESCE(ct.dnc, 0) = 0
+           AND ct.archived_at IS NULL
+           AND ct.merged_into IS NULL
+           AND NOT EXISTS (
+                 SELECT 1 FROM contact_cooldowns cc
+                  WHERE cc.contact_id = ct.id AND cc.released_at IS NULL
+               )
+           AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId} OR qi.assigned_to = ${userId})
+           AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
+           AND (${admin}::boolean
+                OR c.team_id IS NULL
+                OR ${teamId}::int = c.team_id
+                OR EXISTS (
+                     SELECT 1 FROM team_members tm
+                      WHERE tm.user_id = ${userId} AND tm.team_id = c.team_id
+                   ))
+           AND (COALESCE(ar.strategy, 'round_robin') <> 'manual' OR qi.assigned_to = ${userId})
+           AND NOT EXISTS (
+                 SELECT 1 FROM queue_claims qc
+                  WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+               )
+           AND (
+                 SELECT COUNT(*) FROM queue_claims qa
+                  WHERE qa.user_id = ${userId}
+                    AND qa.released_at IS NULL
+                    AND qa.expires_at > NOW()
+               ) < COALESCE(
+                 (SELECT aq.max_concurrent FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id = c.id),
+                 (SELECT aq.max_concurrent FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL),
+                 ${UNLIMITED}
+               )
+           AND (
+                 SELECT COUNT(*) FROM calls cl
+                  WHERE cl.user_id = ${userId}
+                    AND cl.date >= ${zurichDayStartSql}
+               ) < COALESCE(
+                 (SELECT aq.daily_calls FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id = c.id),
+                 (SELECT aq.daily_calls FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL),
+                 ${UNLIMITED}
+               )
+           AND (
+                 SELECT COUNT(*) FROM calls cl
+                  WHERE cl.user_id = ${userId}
+                    AND cl.result = 'rdv_obtenu'
+                    AND cl.date >= ${zurichDayStartSql}
+               ) < COALESCE(
+                 (SELECT aq.daily_rdv FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id = c.id),
+                 (SELECT aq.daily_rdv FROM agent_quotas aq
+                   WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL),
+                 ${UNLIMITED}
+               )
+         ORDER BY
+           CASE WHEN qi.assigned_to = ${userId} THEN 0 ELSE 1 END,
+           c.priority DESC,
+           CASE WHEN COALESCE(ar.strategy, 'round_robin') = 'scoring'
+                THEN qi.priority_score ELSE 0 END DESC,
+           qi.position ASC,
+           qi.due_at ASC NULLS LAST,
+           qi.id ASC
+         LIMIT 1
+         FOR UPDATE OF qi SKIP LOCKED
+      `,
+    );
+
+    const itemId = candidateIds[0]?.id;
+    if (!itemId) return { ok: false, reason: 'no_items' };
+
+    // Item verrouillé. On lit le contact dans la même transaction pour décider
+    // de l'ownership AVANT de le déplacer.
+    const [before] = await executeRows<{ id: number; contact_id: number; campaign_id: number }>(
+      tx,
+      sql`SELECT id, contact_id AS contact_id, campaign_id AS campaign_id
+            FROM queue_items WHERE id = ${itemId} FOR UPDATE`,
+    );
+    if (!before) return { ok: false, reason: 'no_items' };
+
+    const [contactBefore] = await executeRows<{ assigned_to: number | null }>(
+      tx,
+      sql`SELECT assigned_to AS assigned_to FROM contacts WHERE id = ${before.contact_id} FOR UPDATE`,
+    );
+
+    const [item] = await tx
+      .update(queueItems)
+      .set({
+        status: 'claimed',
+        assignedTo: userId,
+        claimedAt: sql`NOW()` as unknown as Date,
+        claimExpiresAt: sql`NOW() + (${ttlSeconds} * INTERVAL '1 second')` as unknown as Date,
+        attempts: sql`${queueItems.attempts} + 1` as unknown as number,
+        updatedAt: sql`NOW()` as unknown as Date,
+      })
+      .where(and(eq(queueItems.id, itemId), eq(queueItems.status, 'pending')))
+      .returning();
+
+    if (!item) return { ok: false, reason: 'not_available' };
+
+    const previousOwner = contactBefore?.assigned_to ?? null;
+    const contactWasUnassigned = previousOwner === null;
+    if (previousOwner !== userId) {
+      // Deux cas mènent ici :
+      //   • contact libre (prise normale depuis la file partagée) ;
+      //   • contact appartenant à un pair MAIS item explicitement réservé à
+      //     l'agent (`qi.assigned_to = userId`). La réservation admin est
+      //     l'instruction la plus récente : le claim transfère l'ownership et
+      //     le journalise (A→B), au lieu de laisser les deux sources diverger
+      //     et de rendre la fiche inréclamable.
+      await assignContactOwner(tx, {
+        contactId: before.contact_id,
+        toUserId: userId,
+        assignedBy: userId,
+        reason: contactWasUnassigned ? 'queue_claim' : 'queue_claim_transfer',
+        moveDeals: false,
+      });
+    }
+
+    // Les bornes du claim sont recopiées DEPUIS LA LIGNE mise à jour, en SQL :
+    // `claimed_at`/`claim_expires_at` viennent de l'horloge de la base, pas
+    // d'un `new Date()` applicatif. Mélanger les deux fait diverger l'horloge
+    // applicative et celle du serveur (visible sous PGlite, dont le fuseau
+    // n'est pas celui du process) et peut violer `expires_at > claimed_at`.
+    const [insertedClaim] = await executeRows<{ id: number }>(
+      tx,
+      sql`
+        INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at, contact_reassigned)
+        SELECT id, ${userId}, claimed_at, claim_expires_at, ${contactWasUnassigned}
+          FROM queue_items
+         WHERE id = ${itemId}
+        RETURNING id
+      `,
+    );
+    const [claim] = await tx
+      .select()
+      .from(queueClaims)
+      .where(eq(queueClaims.id, insertedClaim.id))
+      .limit(1);
+
+    const [contact] = await tx.select().from(contacts).where(eq(contacts.id, before.contact_id)).limit(1);
+    const [campaign] = await tx.select().from(campaigns).where(eq(campaigns.id, before.campaign_id)).limit(1);
+
+    return { ok: true, source: 'queue', item, contact, campaign, claim };
+    });
+  } catch (error) {
+    // Filet de dernier recours : si deux claims actifs se croisaient malgré
+    // SKIP LOCKED, l'index unique partiel lève 23505. La fiche est déjà prise :
+    // l'agent peut simplement redemander /next.
+    if ((error as { code?: string })?.code === '23505') {
+      return { ok: false, reason: 'not_available' };
+    }
+    throw error;
+  }
+
+  if (result.ok) {
+    await emitQueueEvent('queue.claimed', {
+      summary: `File : ${result.contact.businessName} pris par l'agent #${userId}`,
+      contactId: result.contact.id,
+      payload: {
+        queueItemId: result.item.id,
+        campaignId: result.campaign.id,
+        claimId: result.claim.id,
+        userId,
+        expiresAt: result.claim.expiresAt,
+      },
+    });
+    return result;
+  }
+
+  if (result.reason === 'no_items' && target.diagnose !== false) {
+    return diagnoseClaimFailure(userId, target);
+  }
+  return result;
+}
+
+/**
+ * Diagnostique un refus de claim pour que l'API puisse répondre 204 avec une
+ * cause utile (quota vs file vide) sans exposer de données d'un autre agent.
+ */
+async function diagnoseClaimFailure(userId: number, target: ClaimTarget): Promise<ClaimFailure> {
+  const user = await loadUser(db, userId);
+  if (!user || user.disabledAt) return { ok: false, reason: 'disabled' };
+
+  const campaignFilter = target.campaignId ?? null;
+  const itemFilter = target.itemId ?? null;
+  if (itemFilter !== null) {
+    const [item] = await executeRows<{ id: number; status: string; assigned_to: number | null; campaign_id: number }>(
+      db,
+      sql`SELECT id, status, assigned_to AS assigned_to, campaign_id AS campaign_id
+            FROM queue_items WHERE id = ${itemFilter}`,
+    );
+    if (!item) return { ok: false, reason: 'not_found' };
+    if (item.status !== 'pending') return { ok: false, reason: 'not_available' };
+    const strategy = await getCampaignStrategy(item.campaign_id);
+    if (strategy === 'manual' && item.assigned_to !== userId) return { ok: false, reason: 'not_found' };
+    return { ok: false, reason: 'not_found' };
+  }
+
+  const [pending] = await executeRows<{ count: number }>(
+    db,
+    sql`
+      SELECT COUNT(*)::int AS count
+        FROM queue_items qi
+        JOIN campaigns c ON c.id = qi.campaign_id
+        JOIN contacts ct ON ct.id = qi.contact_id
+        LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+       WHERE qi.status = 'pending'
+         AND ${campaignFilter === null ? sql`TRUE` : sql`qi.campaign_id = ${campaignFilter}`}
+         AND c.status = 'active'
+         AND (c.start_at IS NULL OR c.start_at <= NOW())
+         AND (c.end_at IS NULL OR c.end_at >= NOW())
+         AND COALESCE(ct.dnc, 0) = 0
+         AND ct.archived_at IS NULL
+         AND ct.merged_into IS NULL
+         AND NOT EXISTS (
+               SELECT 1 FROM contact_cooldowns cc
+                WHERE cc.contact_id = ct.id AND cc.released_at IS NULL
+             )
+         AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId})
+         AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
+         AND (COALESCE(ar.strategy, 'round_robin') <> 'manual' OR qi.assigned_to = ${userId})
+         AND NOT EXISTS (
+               SELECT 1 FROM queue_claims qc
+                WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+             )
+    `,
+  );
+  if (Number(pending?.count ?? 0) === 0) {
+    if (campaignFilter !== null) {
+      const strategy = await getCampaignStrategy(campaignFilter);
+      if (strategy === 'manual') return { ok: false, reason: 'manual' };
+    }
+    return { ok: false, reason: 'no_items' };
+  }
+
+  // Il reste des fiches mais elles sont peut-être toutes bloquées par une
+  // distribution MANUELLE (item non réservé). Sans ce test, le front affichait
+  // « file vide » alors que l'admin devait simplement affecter les fiches.
+  // On ne compte que les items réellement destinés à cet agent (contact libre
+  // ou à lui) et sans claim actif : le reste ne le regarde pas.
+  if (campaignFilter === null) {
+    const [manualBlocked] = await executeRows<{ count: number }>(
+      db,
+      sql`
+        SELECT COUNT(*)::int AS count
+          FROM queue_items qi
+          JOIN campaigns c ON c.id = qi.campaign_id
+          JOIN contacts ct ON ct.id = qi.contact_id
+          LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+         WHERE qi.status = 'pending'
+           AND c.status = 'active'
+           AND (c.start_at IS NULL OR c.start_at <= NOW())
+           AND (c.end_at IS NULL OR c.end_at >= NOW())
+           AND COALESCE(ct.dnc, 0) = 0
+           AND ct.archived_at IS NULL
+           AND ct.merged_into IS NULL
+           AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId})
+           AND qi.assigned_to IS NULL
+           AND COALESCE(ar.strategy, 'round_robin') = 'manual'
+           AND NOT EXISTS (
+                 SELECT 1 FROM queue_claims qc
+                  WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+               )
+      `,
+    );
+    if (Number(manualBlocked?.count ?? 0) > 0) return { ok: false, reason: 'manual' };
+  }
+
+  // Il reste des fiches : c'est donc un quota (ou un cas déjà couvert plus
+  // haut, mais le helper ne renvoie que les quotas).
+  return (await diagnoseQuotaFailure(userId, campaignFilter)) ?? { ok: false, reason: 'no_items' };
+}
+
+/**
+ * Quota atteint, ou `null` si l'agent peut encore travailler.
+ *
+ * Extrait de `diagnoseClaimFailure` pour être appelé AUSSI avant le
+ * portefeuille : une file de campagne vide ne doit pas permettre de contourner
+ * un plafond en puisant dans les contacts assignés.
+ */
+async function diagnoseQuotaFailure(
+  userId: number,
+  campaignFilter: number | null,
+): Promise<ClaimFailure | null> {
+  // On résout le quota de campagne s'il existe, sinon le global (même
+  // précédence que la requête de claim).
+  const [quota] = await executeRows<{
+    max_concurrent: number | null;
+    daily_calls: number | null;
+    daily_rdv: number | null;
+  }>(
+    db,
+    sql`
+      SELECT
+        COALESCE(
+          (SELECT aq.max_concurrent FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id = ${campaignFilter}),
+          (SELECT aq.max_concurrent FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL)
+        ) AS max_concurrent,
+        COALESCE(
+          (SELECT aq.daily_calls FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id = ${campaignFilter}),
+          (SELECT aq.daily_calls FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL)
+        ) AS daily_calls,
+        COALESCE(
+          (SELECT aq.daily_rdv FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id = ${campaignFilter}),
+          (SELECT aq.daily_rdv FROM agent_quotas aq WHERE aq.user_id = ${userId} AND aq.campaign_id IS NULL)
+        ) AS daily_rdv
+    `,
+  );
+
+  const [counts] = await executeRows<{ active_claims: number; calls_today: number; rdv_today: number }>(
+    db,
+    sql`
+      SELECT
+        (SELECT COUNT(*)::int FROM queue_claims qc
+          WHERE qc.user_id = ${userId} AND qc.released_at IS NULL AND qc.expires_at > NOW()) AS active_claims,
+        (SELECT COUNT(*)::int FROM calls cl
+          WHERE cl.user_id = ${userId} AND cl.date >= ${zurichDayStartSql}) AS calls_today,
+        (SELECT COUNT(*)::int FROM calls cl
+          WHERE cl.user_id = ${userId} AND cl.result = 'rdv_obtenu' AND cl.date >= ${zurichDayStartSql}) AS rdv_today
+    `,
+  );
+
+  const maxConcurrent = quota?.max_concurrent ?? null;
+  if (maxConcurrent !== null && Number(counts?.active_claims ?? 0) >= Number(maxConcurrent)) {
+    return { ok: false, reason: 'quota_concurrent' };
+  }
+  const dailyCalls = quota?.daily_calls ?? null;
+  if (dailyCalls !== null && Number(counts?.calls_today ?? 0) >= Number(dailyCalls)) {
+    return { ok: false, reason: 'quota_daily_calls' };
+  }
+  const dailyRdv = quota?.daily_rdv ?? null;
+  if (dailyRdv !== null && Number(counts?.rdv_today ?? 0) >= Number(dailyRdv)) {
+    return { ok: false, reason: 'quota_daily_rdv' };
+  }
+  return null;
+}
+
+/**
+ * Claim actif de l'agent sur un contact précis, s'il existe.
+ *
+ * Sert au deep link `/phoning?contact=<id>` : recharger la page pendant un
+ * appel ne doit pas créer un second claim ni renvoyer une autre fiche. La
+ * fenêtre d'activité est la même que `/queue/mine` (non libéré, non expiré).
+ */
+async function findActiveClaimForContact(userId: number, contactId: number): Promise<ClaimSuccess | null> {
+  const [row] = await db
+    .select({ claim: queueClaims, item: queueItems, contact: contacts, campaign: campaigns })
+    .from(queueClaims)
+    .innerJoin(queueItems, eq(queueClaims.queueItemId, queueItems.id))
+    .innerJoin(contacts, eq(queueItems.contactId, contacts.id))
+    .innerJoin(campaigns, eq(queueItems.campaignId, campaigns.id))
+    .where(
+      and(
+        eq(queueClaims.userId, userId),
+        isNull(queueClaims.releasedAt),
+        sql`${queueClaims.expiresAt} > NOW()`,
+        eq(queueItems.contactId, contactId),
+      ),
+    )
+    .limit(1);
+  if (!row) return null;
+  return { ok: true, source: 'queue', ...row };
+}
+
+/**
+ * SERT UN PROSPECT DU PORTEFEUILLE SANS ITEM DE CAMPAGNE.
+ *
+ * C'est le trou de visibilité corrigé ici : `contacts.assigned_to` peut être
+ * renseigné par l'affectation en masse ou par une campagne fermée, alors
+ * qu'aucune ligne `queue_items` active n'existe. Le poste n'interrogeait que
+ * `queue_items`, donc le commercial ne voyait jamais un prospect qui lui
+ * appartenait pourtant.
+ *
+ * Ce que la sélection NE fait PAS :
+ *   • elle ne sert jamais le prospect d'un pair (`assigned_to = userId`) ;
+ *   • elle exclut DNC, archivés, fusionnés et les étapes terminales
+ *     (`signe`/`perdu`) — un gagné/perdu n'est pas un lead de prospection ;
+ *   • elle exclut tout contact ayant encore un item dans une campagne NON
+ *     fermée, même `done`/`skipped` : une fiche déjà travaillée dans une
+ *     campagne ne doit pas revenir en boucle par le portefeuille ;
+ *   • elle exclut un contact déjà appelé AUJOURD'HUI par cet agent, pour que
+ *     « prochain lead » avance au lieu de resservir la même fiche ;
+ *   • elle exclut un contact sous claim actif d'un pair (transfert en cours).
+ *
+ * La fiche est renvoyée avec un item/campagne/claim SYNTHÉTIQUES (`id = 0`,
+ * campagne « Mon portefeuille »). Aucun claim n'est écrit : il n'existe pas de
+ * ligne de file à verrouiller. L'atomicité inter-agents est portée par
+ * `contacts.assigned_to` (un seul propriétaire), et l'appel se démarre avec
+ * `queueItemId = null` — chemin déjà supporté par `services/calls.ts`.
+ */
+async function claimPortfolioLead(
+  userId: number,
+  options: { contactId?: number | null; ttlSeconds?: number } = {},
+): Promise<ClaimSuccess | ClaimFailure> {
+  const now = new Date();
+  const ttlSeconds = Math.min(Math.max(Number(options.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
+  const contactFilter = options.contactId ?? null;
+
+  const [contact] = await db
+    .select()
+    .from(contacts)
+    .where(
+      and(
+        eq(contacts.assignedTo, userId),
+        sql`COALESCE(${contacts.dnc}, 0) = 0`,
+        isNull(contacts.archivedAt),
+        isNull(contacts.mergedInto),
+        sql`NOT EXISTS (
+          SELECT 1 FROM contact_cooldowns cc
+           WHERE cc.contact_id = ${contacts.id} AND cc.released_at IS NULL
+        )`,
+        sql`COALESCE(${contacts.stage}, 'identifie') NOT IN ('signe', 'perdu')`,
+        contactFilter === null ? undefined : eq(contacts.id, contactFilter),
+        sql`NOT EXISTS (
+          SELECT 1
+            FROM queue_items qi
+            JOIN campaigns cp ON cp.id = qi.campaign_id
+           WHERE qi.contact_id = ${contacts.id}
+             AND cp.status <> 'closed'
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1
+            FROM queue_claims qc
+            JOIN queue_items qi2 ON qi2.id = qc.queue_item_id
+           WHERE qi2.contact_id = ${contacts.id}
+             AND qc.released_at IS NULL
+             AND qc.expires_at > NOW()
+             AND qc.user_id IS DISTINCT FROM ${userId}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1
+            FROM calls cl
+           WHERE cl.contact_id = ${contacts.id}
+             AND cl.user_id = ${userId}
+             AND cl.date >= ${zurichDayStartSql}
+        )`,
+      ),
+    )
+    .orderBy(desc(contacts.updatedAt), desc(contacts.id))
+    .limit(1);
+
+  if (!contact) return { ok: false, reason: 'no_items' };
+
+  // Dernier appel DE CET AGENT : la fiche doit afficher « jamais appelé » ou
+  // la vraie date, sans exposer l'activité d'un pair.
+  const [lastCall] = await db
+    .select({ date: calls.date, nextStepAt: calls.nextStepAt })
+    .from(calls)
+    .where(and(eq(calls.contactId, contact.id), eq(calls.userId, userId)))
+    .orderBy(desc(calls.date), desc(calls.id))
+    .limit(1);
+
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1_000);
+
+  const item: QueueItem = {
+    id: 0,
+    campaignId: 0,
+    contactId: contact.id,
+    assignedTo: userId,
+    status: 'claimed',
+    priorityScore: 0,
+    position: 0,
+    attempts: 0,
+    dueAt: null,
+    claimedAt: now,
+    claimExpiresAt: expiresAt,
+    lastOutcome: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const campaign: Campaign = {
+    id: 0,
+    name: 'Mon portefeuille',
+    description: 'Prospects qui vous sont attribués hors campagne active.',
+    status: 'active',
+    startAt: null,
+    endAt: null,
+    priority: 0,
+    scoringConfig: {},
+    teamId: null,
+    createdBy: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const claim: QueueClaim = {
+    id: 0,
+    queueItemId: 0,
+    userId,
+    claimedAt: now,
+    expiresAt,
+    releasedAt: null,
+    releaseReason: null,
+    contactReassigned: false,
+  };
+
+  return {
+    ok: true,
+    source: 'portfolio',
+    item,
+    contact: {
+      ...contact,
+      lastCallAt: lastCall?.date ?? null,
+      nextStepAt: lastCall?.nextStepAt ?? null,
+    } as typeof contacts.$inferSelect,
+    campaign,
+    claim,
+  };
+}
+
+/**
+ * Tire le prochain prospect (agent). 204 côté route si `ok === false`.
+ *
+ * ORDRE DE DÉCISION — il est volontaire :
+ *   1. deep link : un claim actif sur ce contact est renvoyé tel quel ;
+ *   2. claim atomique d'un item de campagne (comportement historique) ;
+ *   3. diagnostic (quota / manuel / vide) — un quota atteint ARRÊTE tout,
+ *      y compris le portefeuille, pour ne pas contourner les plafonds ;
+ *   4. portefeuille assigné sans item de campagne (si aucune campagne n'est
+ *      explicitement demandée — un filtre `campaignId` reste une consigne).
+ */
+export async function claimNext(userId: number, options: ClaimOptions = {}): Promise<ClaimResult> {
+  const target: ClaimTarget = {
+    campaignId: options.campaignId ?? null,
+    ttlSeconds: options.ttlSeconds,
+    contactId: options.contactId ?? null,
+    // Diagnostic fait UNE fois, ici, après la tentative de portefeuille.
+    diagnose: false,
+  };
+
+  const requestedContactId = target.contactId ?? null;
+  if (requestedContactId !== null) {
+    const existing = await findActiveClaimForContact(userId, requestedContactId);
+    if (existing) return existing;
+  }
+
+  const result = await claimOnce(userId, target);
+  if (result.ok) return result;
+  if (result.reason !== 'no_items') return result;
+
+  const diagnosis = await diagnoseClaimFailure(userId, target);
+  // Un quota atteint arrête TOUT, y compris le portefeuille : le contourner
+  // viderait de son sens le plafond quotidien. Une distribution manuelle, elle,
+  // ne doit pas cacher les prospects déjà attribués à l'agent.
+  if (diagnosis.reason !== 'no_items' && diagnosis.reason !== 'manual') {
+    return diagnosis;
+  }
+
+  if (target.campaignId === null) {
+    // Le portefeuille est soumis AUX MÊMES quotas : sans ce contrôle, un agent
+    // à maxConcurrent 0 recevrait quand même ses contacts assignés.
+    const quotaFailure = await diagnoseQuotaFailure(userId, null);
+    if (quotaFailure) return quotaFailure;
+
+    const portfolio = await claimPortfolioLead(userId, {
+      contactId: target.contactId,
+      ttlSeconds: target.ttlSeconds,
+    });
+    if (portfolio.ok) return portfolio;
+  }
+
+  return diagnosis;
+}
+
+/** Prise en charge d'un item précis (lien direct, réservation admin). */
+export async function claimItem(userId: number, itemId: number, options: ClaimOptions = {}): Promise<ClaimResult> {
+  return claimOnce(userId, {
+    itemId,
+    campaignId: options.campaignId ?? null,
+    ttlSeconds: options.ttlSeconds,
+    contactId: options.contactId ?? null,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Libération / skip / completion
+// ---------------------------------------------------------------------------
+
+interface ActiveClaimRow {
+  id: number;
+  queue_item_id: number;
+  user_id: number | null;
+  contact_reassigned: boolean;
+}
+
+async function findActiveClaim(
+  tx: Executor,
+  itemId: number,
+  options: { forUpdate?: boolean } = {},
+): Promise<ActiveClaimRow | null> {
+  const [row] = await executeRows<ActiveClaimRow>(
+    tx,
+    options.forUpdate
+      ? sql`SELECT id, queue_item_id, user_id, contact_reassigned
+              FROM queue_claims
+             WHERE queue_item_id = ${itemId} AND released_at IS NULL
+             FOR UPDATE`
+      : sql`SELECT id, queue_item_id, user_id, contact_reassigned
+              FROM queue_claims
+             WHERE queue_item_id = ${itemId} AND released_at IS NULL`,
+  );
+  return row ?? null;
+}
+
+/**
+ * Rend le contact à la file partagée UNIQUEMENT si le claim l'y avait mis.
+ * Un prospect déjà possédé par l'agent avant le claim reste le sien : libérer
+ * une prise en charge ne doit pas lui retirer son portefeuille.
+ */
+async function restoreContactOwnership(
+  tx: Executor,
+  contactId: number,
+  claimantId: number | null,
+  contactReassigned: boolean,
+  actorId: number,
+  reason: string,
+): Promise<void> {
+  if (!contactReassigned || claimantId === null) return;
+  const [contact] = await executeRows<{ assigned_to: number | null }>(
+    tx,
+    sql`SELECT assigned_to AS assigned_to FROM contacts WHERE id = ${contactId} FOR UPDATE`,
+  );
+  if (!contact || contact.assigned_to !== claimantId) return;
+  await executeRows(
+    tx,
+    sql`UPDATE contacts SET assigned_to = NULL, updated_at = NOW() WHERE id = ${contactId}`,
+  );
+  await executeRows(
+    tx,
+    sql`INSERT INTO contact_assignments (contact_id, from_user_id, to_user_id, assigned_by, reason)
+        VALUES (${contactId}, ${claimantId}, NULL, ${actorId}, ${reason})`,
+  );
+}
+
+export interface ItemActionResult {
+  ok: boolean;
+  item?: QueueItem;
+  reason?: ClaimFailureReason;
+}
+
+/** Libération volontaire : la fiche redevient disponible pour les autres. */
+export async function releaseItem(userId: number, itemId: number, options: { admin?: boolean } = {}): Promise<ItemActionResult> {
+  const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
+    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
+    if (!item) return { ok: false, reason: 'not_found' };
+
+    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
+    const admin = Boolean(options.admin);
+    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+
+    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
+    if (item.status === 'done' || item.status === 'skipped') return { ok: false, reason: 'not_available' };
+
+    if (claim) {
+      await tx
+        .update(queueClaims)
+        .set({ releasedAt: new Date(), releaseReason: 'released' })
+        .where(eq(queueClaims.id, claim.id));
+    }
+    const [updated] = await tx
+      .update(queueItems)
+      .set({
+        status: 'pending',
+        assignedTo: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(queueItems.id, itemId))
+      .returning();
+
+    await restoreContactOwnership(tx, item.contactId, claim?.user_id ?? null, Boolean(claim?.contact_reassigned), userId, 'queue_release');
+
+    return { ok: true, item: updated };
+  });
+
+  if (result.ok && result.item) {
+    await emitQueueEvent('queue.released', {
+      summary: `File : ${result.item.id} libéré par l'agent #${userId}`,
+      contactId: result.item.contactId,
+      payload: {
+        queueItemId: result.item.id,
+        campaignId: result.item.campaignId,
+        userId,
+        reason: 'released',
+      },
+    });
+  }
+  return result;
+}
+
+/** Skip : la fiche ne revient pas dans la file de cette campagne. */
+export async function skipItem(userId: number, itemId: number, options: { admin?: boolean } = {}): Promise<ItemActionResult> {
+  const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
+    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
+    if (!item) return { ok: false, reason: 'not_found' };
+
+    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
+    const admin = Boolean(options.admin);
+    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
+    if (item.status === 'done' || item.status === 'skipped') return { ok: false, reason: 'not_available' };
+
+    if (claim) {
+      await tx
+        .update(queueClaims)
+        .set({ releasedAt: new Date(), releaseReason: 'skipped' })
+        .where(eq(queueClaims.id, claim.id));
+    }
+    const [updated] = await tx
+      .update(queueItems)
+      .set({
+        status: 'skipped',
+        assignedTo: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        lastOutcome: 'skipped',
+        updatedAt: new Date(),
+      })
+      .where(eq(queueItems.id, itemId))
+      .returning();
+
+    await restoreContactOwnership(tx, item.contactId, claim?.user_id ?? null, Boolean(claim?.contact_reassigned), userId, 'queue_skip');
+    return { ok: true, item: updated };
+  });
+
+  if (result.ok && result.item) {
+    await emitQueueEvent('queue.released', {
+      summary: `File : ${result.item.id} passé (skip) par l'agent #${userId}`,
+      contactId: result.item.contactId,
+      payload: {
+        queueItemId: result.item.id,
+        campaignId: result.item.campaignId,
+        userId,
+        reason: 'skipped',
+      },
+    });
+  }
+  return result;
+}
+
+export interface CompleteOptions {
+  outcome?: string | null;
+  admin?: boolean;
+}
+
+export interface CompleteResult extends ItemActionResult {
+  alreadyCompleted?: boolean;
+}
+
+/**
+ * CONTRAT P1.2 — `POST /api/queue/:id/complete`
+ *
+ * Appelée après l'enregistrement de l'appel (ou depuis la fiche prospect).
+ * - `outcome` : résultat libre, recopié dans `queue_items.last_outcome` ;
+ * - idempotent : rejouer la complétion d'un item déjà `done` répond ok ;
+ * - ne retire PAS le contact à l'agent : un travail terminé reste son
+ *   portefeuille (c'est l'inverse d'un release) ;
+ * - un claim expiré entre-temps n'empêche pas la complétion : l'item est
+ *   encore `assigned_to` l'agent, qui a bien travaillé la fiche.
+ */
+export async function completeItem(userId: number, itemId: number, options: CompleteOptions = {}): Promise<CompleteResult> {
+  const outcome = options.outcome?.trim() || null;
+
+  const result = await db.transaction(async (tx): Promise<CompleteResult> => {
+    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
+    if (!item) return { ok: false, reason: 'not_found' };
+
+    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
+    const admin = Boolean(options.admin);
+    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+
+    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
+    if (item.status === 'done') return { ok: true, item, alreadyCompleted: true };
+    if (item.status === 'skipped') return { ok: false, reason: 'not_available' };
+
+    if (claim) {
+      await tx
+        .update(queueClaims)
+        .set({ releasedAt: new Date(), releaseReason: 'completed' })
+        .where(eq(queueClaims.id, claim.id));
+    }
+
+    const [updated] = await tx
+      .update(queueItems)
+      .set({
+        status: 'done',
+        assignedTo: claim?.user_id ?? item.assignedTo ?? userId,
+        claimedAt: null,
+        claimExpiresAt: null,
+        lastOutcome: outcome ?? item.lastOutcome ?? 'done',
+        updatedAt: new Date(),
+      })
+      .where(eq(queueItems.id, itemId))
+      .returning();
+
+    return { ok: true, item: updated };
+  });
+
+  if (result.ok && result.item && !result.alreadyCompleted) {
+    await emitQueueEvent('queue.completed', {
+      summary: `File : ${result.item.id} terminé par l'agent #${userId}${result.item.lastOutcome ? ` (${result.item.lastOutcome})` : ''}`,
+      contactId: result.item.contactId,
+      payload: {
+        queueItemId: result.item.id,
+        campaignId: result.item.campaignId,
+        userId,
+        outcome: result.item.lastOutcome,
+      },
+    });
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Expiration des claims (worker 60 s)
+// ---------------------------------------------------------------------------
+
+export interface ExpiryResult {
+  expiredClaims: number;
+  releasedItems: number;
+  items: Array<{ itemId: number; contactId: number; campaignId: number; userId: number | null }>;
+}
+
+/**
+ * Rend à la file tout claim dont `expires_at` est dépassé.
+ *
+ * Une seule requête pour identifier/libérer les claims (batch de 500, pour ne
+ * pas bloquer une transaction sur une file géante), puis remise à `pending` des
+ * items concernés. Un item déjà `done`/`skipped` n'est jamais réouvert : seul
+ * un item encore `claimed`/`in_progress` revient dans la file.
+ */
+export async function expireStaleClaims(now: Date = new Date()): Promise<ExpiryResult> {
+  const expired = await db.transaction(async (tx) => {
+    // `NOW()` et non `now` : l'horloge de la base est la seule qui décide si un
+    // claim est expiré. Le paramètre ne sert qu'à la clé d'idempotence de
+    // l'événement (rejeu d'un même tick).
+    const claims = await executeRows<ActiveClaimRow>(
+      tx,
+      sql`
+        WITH stale AS (
+          SELECT id
+            FROM queue_claims
+           WHERE released_at IS NULL AND expires_at <= NOW()
+           ORDER BY expires_at
+           LIMIT 500
+           FOR UPDATE SKIP LOCKED
+        )
+        UPDATE queue_claims qc
+           SET released_at = NOW(), release_reason = 'expired'
+          FROM stale
+         WHERE qc.id = stale.id
+        RETURNING qc.id, qc.queue_item_id, qc.user_id, qc.contact_reassigned
+      `,
+    );
+
+    const released: ExpiryResult['items'] = [];
+    for (const claim of claims) {
+      const [item] = await tx
+        .update(queueItems)
+        .set({
+          status: 'pending',
+          assignedTo: null,
+          claimedAt: null,
+          claimExpiresAt: null,
+          lastOutcome: 'expired',
+          updatedAt: sql`NOW()` as unknown as Date,
+        })
+        .where(
+          and(
+            eq(queueItems.id, claim.queue_item_id),
+            inArray(queueItems.status, ['claimed', 'in_progress']),
+          ),
+        )
+        .returning();
+
+      if (item) {
+        released.push({
+          itemId: item.id,
+          contactId: item.contactId,
+          campaignId: item.campaignId,
+          userId: claim.user_id,
+        });
+        await restoreContactOwnership(
+          tx,
+          item.contactId,
+          claim.user_id,
+          Boolean(claim.contact_reassigned),
+          claim.user_id ?? 0,
+          'queue_expired',
+        );
+      }
+    }
+    return { claimCount: claims.length, released };
+  });
+
+  for (const item of expired.released) {
+    await emitQueueEvent('queue.released', {
+      summary: `File : ${item.itemId} expiré, remis à disposition`,
+      contactId: item.contactId,
+      payload: {
+        queueItemId: item.itemId,
+        campaignId: item.campaignId,
+        userId: item.userId,
+        reason: 'expired',
+      },
+      dedupeKey: `queue.released:expired:${item.itemId}:${now.toISOString()}`,
+    });
+  }
+
+  return {
+    expiredClaims: expired.claimCount,
+    releasedItems: expired.released.length,
+    items: expired.released,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Distribution (round-robin / scoring / manual)
+// ---------------------------------------------------------------------------
+
+interface DistributionAgent {
+  userId: number;
+  name: string;
+  activeClaims: number;
+  callsToday: number;
+  maxConcurrent: number | null;
+  dailyCalls: number | null;
+}
+
+export interface DistributionResult {
+  strategy: AssignmentStrategy;
+  assigned: number;
+  agents: Array<{ userId: number; name: string; assigned: number; capacity: number | null }>;
+  reason?: 'manual' | 'no_agents' | 'no_items';
+}
+
+/**
+ * Distribue les items NON RÉSERVÉS d'une campagne aux agents actifs.
+ *
+ * La rotation est la même pour `round_robin` et `scoring` ; seule change
+ * l'ordre des fiches (manuel pour RR, score décroissant pour scoring). Les
+ * capacités tiennent compte des claims actifs ET des appels déjà passés
+ * aujourd'hui : distribuer au-delà du quota créerait des réservations que
+ * l'agent ne pourrait jamais réclamer.
+ *
+ * DEUX GARDE-FOUS D'OWNERSHIP :
+ *   • un contact déjà possédé par un agent n'est JAMAIS distribué à un autre
+ *     (`contacts.assigned_to IS NULL`). Une distribution ne vole pas une fiche ;
+ *   • réserver l'item ET écrire `contacts.assigned_to` partagent la même
+ *     transaction (`reserveQueueItemForAgent`). L'agent reçoit donc une fiche
+ *     qu'il peut réellement réclamer, et le portefeuille reste la source de
+ *     vérité.
+ *
+ * `manual` ne distribue rien : c'est l'admin qui affecte (`reassignItem`).
+ */
+export async function distributeCampaign(
+  campaignId: number,
+  options: { limit?: number; actorId?: number | null } = {},
+): Promise<DistributionResult> {
+  const campaign = await getCampaign(campaignId);
+  const strategy = await getCampaignStrategy(campaignId);
+  if (strategy === 'manual') return { strategy, assigned: 0, agents: [], reason: 'manual' };
+
+  const agents = await executeRows<QueueUser>(
+    db,
+    sql`
+      SELECT u.id, u.name, u.email, u.role, u.team_id AS "teamId", u.disabled_at AS "disabledAt"
+        FROM users u
+       WHERE u.disabled_at IS NULL
+         AND u.role IN ('agent', 'demarcheur')
+         AND (
+           ${campaign.teamId === null}::boolean
+           OR u.team_id = ${campaign.teamId}
+           OR EXISTS (
+                SELECT 1 FROM team_members tm
+                 WHERE tm.user_id = u.id AND tm.team_id = ${campaign.teamId}
+              )
+         )
+       ORDER BY u.id
+    `,
+  );
+  if (agents.length === 0) return { strategy, assigned: 0, agents: [], reason: 'no_agents' };
+
+  const agentIds = agents.map((agent) => agent.id);
+  const quotaRows = await db
+    .select()
+    .from(agentQuotas)
+    .where(inArray(agentQuotas.userId, agentIds));
+
+  const claimCounts = await executeRows<{ user_id: number; count: number }>(
+    db,
+    sql`SELECT user_id, COUNT(*)::int AS count
+          FROM queue_claims
+         WHERE released_at IS NULL AND expires_at > NOW() AND user_id IN (${sql.join(agentIds.map((id) => sql`${id}`), sql`, `)})
+         GROUP BY user_id`,
+  );
+  const callsToday = await executeRows<{ user_id: number; count: number }>(
+    db,
+    sql`SELECT user_id, COUNT(*)::int AS count
+          FROM calls
+         WHERE date >= ${zurichDayStartSql} AND user_id IN (${sql.join(agentIds.map((id) => sql`${id}`), sql`, `)})
+         GROUP BY user_id`,
+  );
+
+  const claimByUser = new Map(claimCounts.map((row) => [Number(row.user_id), Number(row.count)]));
+  const callsByUser = new Map(callsToday.map((row) => [Number(row.user_id), Number(row.count)]));
+
+  const pool: DistributionAgent[] = agents.map((agent) => {
+    const campaignQuota = quotaRows.find((q) => q.userId === agent.id && q.campaignId === campaignId);
+    const globalQuota = quotaRows.find((q) => q.userId === agent.id && q.campaignId === null);
+    // Précédence PAR CHAMP : un quota de campagne qui ne fixe que
+    // `max_concurrent` ne doit pas annuler le plafond quotidien global.
+    return {
+      userId: agent.id,
+      name: agent.name,
+      activeClaims: claimByUser.get(agent.id) ?? 0,
+      callsToday: callsByUser.get(agent.id) ?? 0,
+      maxConcurrent: campaignQuota?.maxConcurrent ?? globalQuota?.maxConcurrent ?? null,
+      dailyCalls: campaignQuota?.dailyCalls ?? globalQuota?.dailyCalls ?? null,
+    };
+  });
+
+  const limit = Math.min(Math.max(Number(options.limit ?? 5_000), 1), 5_000);
+  const order = strategy === 'scoring'
+    ? sql`ORDER BY qi.priority_score DESC, qi.position ASC, qi.id ASC`
+    : sql`ORDER BY qi.position ASC, qi.id ASC`;
+
+  const items = await executeRows<{ id: number; contact_id: number }>(
+    db,
+    sql`
+      SELECT qi.id, qi.contact_id
+        FROM queue_items qi
+        JOIN contacts ct ON ct.id = qi.contact_id
+       WHERE qi.campaign_id = ${campaignId}
+         AND qi.status = 'pending'
+         AND qi.assigned_to IS NULL
+         AND ct.assigned_to IS NULL
+         AND COALESCE(ct.dnc, 0) = 0
+         AND ct.archived_at IS NULL
+         AND ct.merged_into IS NULL
+       ${order}
+       LIMIT ${limit}
+    `,
+  );
+  if (items.length === 0) {
+    return {
+      strategy,
+      assigned: 0,
+      agents: pool.map((agent) => ({ userId: agent.userId, name: agent.name, assigned: 0, capacity: capacityOf(agent) })),
+      reason: 'no_items',
+    };
+  }
+
+  // Capacité restante : claims actifs + appels du jour, plafonnés par les deux.
+  const remaining = new Map<number, number>();
+  for (const agent of pool) {
+    const capacity = capacityOf(agent);
+    remaining.set(agent.userId, capacity === null ? Number.POSITIVE_INFINITY : capacity);
+  }
+
+  const assignments: Array<{ itemId: number; contactId: number; userId: number }> = [];
+  let cursor = 0;
+  for (const item of items) {
+    let attempts = 0;
+    while (attempts < pool.length) {
+      const agent = pool[cursor % pool.length];
+      const left = remaining.get(agent.userId) ?? 0;
+      if (left > 0) {
+        remaining.set(agent.userId, left - 1);
+        assignments.push({ itemId: item.id, contactId: Number(item.contact_id), userId: agent.userId });
+        cursor += 1;
+        break;
+      }
+      cursor += 1;
+      attempts += 1;
+    }
+    if (attempts >= pool.length) break; // tout le monde est plein
+  }
+
+  let assignedCount = 0;
+  // Compteurs PAR AGENT des réservations RÉELLEMENT acceptées.
+  //
+  // AVANT : `agent.assigned` était incrémenté au moment de la PLANIFICATION.
+  // Or `reserveQueueItemForAgent` peut refuser une réservation (item réservé
+  // entre-temps, ou contact affecté à quelqu'un d'autre pendant la
+  // distribution). L'agent était alors crédité d'une fiche qu'il n'avait pas,
+  // alors que le total `assigned` restait juste : `agents[].assigned`
+  // sur-comptait. Le compteur n'est désormais incrémenté qu'après un retour
+  // non nul de la réservation, donc `sum(agents[].assigned) === assigned`.
+  const assignedByAgent = new Map<number, number>();
+  if (assignments.length > 0) {
+    await db.transaction(async (tx) => {
+      for (const assignment of assignments) {
+        // Item + contact dans la MÊME transaction. `reserveQueueItemForAgent`
+        // refuse un item déjà réservé entre-temps et annule la réservation si
+        // le contact vient d'être affecté à quelqu'un d'autre. Une distribution
+        // ne vole donc jamais un prospect.
+        const result = await reserveQueueItemForAgent(tx, {
+          itemId: assignment.itemId,
+          contactId: assignment.contactId,
+          userId: assignment.userId,
+          assignedBy: options.actorId ?? null,
+          reason: 'campaign_distribution',
+          requireUnassigned: true,
+        });
+        if (result) {
+          assignedCount += 1;
+          assignedByAgent.set(
+            assignment.userId,
+            (assignedByAgent.get(assignment.userId) ?? 0) + 1,
+          );
+        }
+      }
+    });
+  }
+
+  return {
+    strategy,
+    assigned: assignedCount,
+    agents: pool.map((agent) => ({
+      userId: agent.userId,
+      name: agent.name,
+      // Compteur des réservations acceptées, jamais des intentions.
+      assigned: assignedByAgent.get(agent.userId) ?? 0,
+      capacity: capacityOf(agent),
+    })),
+  };
+}
+
+function capacityOf(agent: {
+  maxConcurrent: number | null;
+  activeClaims: number;
+  dailyCalls: number | null;
+  callsToday: number;
+}): number | null {
+  const limits: number[] = [];
+  if (agent.maxConcurrent !== null) limits.push(Math.max(0, Number(agent.maxConcurrent) - agent.activeClaims));
+  if (agent.dailyCalls !== null) limits.push(Math.max(0, Number(agent.dailyCalls) - agent.callsToday));
+  if (limits.length === 0) return null; // aucune limite
+  return Math.min(...limits);
+}
+
+/**
+ * Affectation / réaffectation manuelle d'un item (admin).
+ *
+ * Si l'item est actuellement réclamé par quelqu'un d'autre, le claim est
+ * libéré (traçable : `release_reason = 'reassigned'`) avant la réservation.
+ *
+ * OWNERSHIP : une réaffectation vers un agent DÉPLACE aussi
+ * `contacts.assigned_to` (dans la même transaction). L'item réservé et le
+ * portefeuille ne peuvent donc plus diverger : le nouveau destinataire peut
+ * réclamer la fiche, et elle apparaît dans son poste même sans campagne.
+ *
+ * `assignedTo = null` libère seulement la RÉSERVATION de l'item ; le prospect
+ * ne quitte pas le portefeuille de son propriétaire (une désassignation
+ * explicite passe par `PUT /contacts/:id` ou l'affectation en masse).
+ */
+export async function reassignItem(itemId: number, targetUserId: number | null, actorId: number): Promise<QueueItem> {
+  if (targetUserId !== null) {
+    const target = await loadUser(db, targetUserId);
+    if (!target) throw new QueueError(404, 'user_not_found', 'Agent introuvable');
+    if (!isAgentRole(target.role) && !isAdminRole(target.role)) {
+      throw new QueueError(400, 'invalid_agent', 'La cible n’est pas un commercial');
+    }
+    if (target.disabledAt) throw new QueueError(400, 'agent_disabled', 'Cet agent est désactivé');
+  }
+
+  const changed = await db.transaction(async (tx) => {
+    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
+    if (!item) throw new QueueError(404, 'item_not_found', 'Item de file introuvable');
+
+    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
+    if (claim && claim.user_id !== targetUserId) {
+      await tx
+        .update(queueClaims)
+        .set({ releasedAt: new Date(), releaseReason: 'reassigned' })
+        .where(eq(queueClaims.id, claim.id));
+      // Vers un agent : l'ownership est transféré directement (A→B), sans
+      // passer par un retour à vide. Vers `null` : on annule uniquement
+      // l'ownership que le claim avait lui-même créé.
+      if (targetUserId === null) {
+        await restoreContactOwnership(tx, item.contactId, claim.user_id, Boolean(claim.contact_reassigned), actorId, 'queue_reassign');
+      }
+      await tx
+        .update(queueItems)
+        .set({ status: 'pending', claimedAt: null, claimExpiresAt: null })
+        .where(eq(queueItems.id, itemId));
+    }
+
+    if (targetUserId !== null) {
+      await assignContactOwner(tx, {
+        contactId: item.contactId,
+        toUserId: targetUserId,
+        assignedBy: actorId,
+        reason: 'queue_reassign',
+      });
+    }
+
+    const [updated] = await tx
+      .update(queueItems)
+      .set({ assignedTo: targetUserId, updatedAt: new Date() })
+      .where(eq(queueItems.id, itemId))
+      .returning();
+
+    return {
+      updated,
+      previousAssignedTo: item.assignedTo,
+      releasedClaim: claim && claim.user_id !== targetUserId ? claim : null,
+    };
+  });
+
+  if (changed.releasedClaim) {
+    await emitQueueEvent('queue.released', {
+      summary: `File : ${itemId} réaffecté par l'admin #${actorId}`,
+      contactId: changed.updated.contactId,
+      payload: {
+        queueItemId: itemId,
+        campaignId: changed.updated.campaignId,
+        userId: changed.releasedClaim.user_id,
+        reason: 'reassigned',
+        targetUserId,
+      },
+    });
+  }
+
+  // Notification instantanée du NOUVEAU destinataire. On ne notifie que si
+  // l'affectation change réellement : ré-enregistrer le même agent (double
+  // clic admin, rejeu de requête) ne doit pas produire une seconde pastille.
+  // La clé de déduplication couvre en plus les allers-retours A→B→A.
+  if (targetUserId !== null && changed.previousAssignedTo !== targetUserId) {
+    try {
+      const [info] = await executeRows<{ contact_name: string | null; campaign_name: string | null }>(
+        db,
+        sql`
+          SELECT COALESCE(c.contact_name, c.business_name) AS contact_name,
+                 ca.name AS campaign_name
+            FROM queue_items qi
+            JOIN contacts c ON c.id = qi.contact_id
+            LEFT JOIN campaigns ca ON ca.id = qi.campaign_id
+           WHERE qi.id = ${itemId}
+           LIMIT 1
+        `,
+      );
+      const contactName = info?.contact_name?.trim() || `Prospect #${changed.updated.contactId}`;
+      const campaignName = info?.campaign_name?.trim();
+      await notify({
+        userId: targetUserId,
+        kind: 'queue.assigned',
+        title: 'Nouveau prospect assigné',
+        body: campaignName ? `${contactName} — ${campaignName}` : contactName,
+        link: '/phoning',
+        dedupeKey: `queue-assigned:${itemId}:${targetUserId}`,
+      });
+    } catch (err) {
+      // Principe 3 : une notification ne fait jamais échouer l'affectation.
+      console.error('[queue] notification d’affectation non émise (non bloquant):', err);
+    }
+  }
+
+  return changed.updated;
+}
+
+// ---------------------------------------------------------------------------
+// Lecture : file de l'agent, items admin, stats
+// ---------------------------------------------------------------------------
+
+export interface AgentClaimView {
+  claim: QueueClaim;
+  item: QueueItem;
+  contact: typeof contacts.$inferSelect;
+  campaign: Campaign;
+}
+
+/** Claims actifs de l'agent (son travail en cours), du plus urgent au plus ancien. */
+export async function listAgentClaims(userId: number): Promise<AgentClaimView[]> {
+  const rows = await db
+    .select({ claim: queueClaims, item: queueItems, contact: contacts, campaign: campaigns })
+    .from(queueClaims)
+    .innerJoin(queueItems, eq(queueClaims.queueItemId, queueItems.id))
+    .innerJoin(contacts, eq(queueItems.contactId, contacts.id))
+    .innerJoin(campaigns, eq(queueItems.campaignId, campaigns.id))
+    .where(
+      and(
+        eq(queueClaims.userId, userId),
+        isNull(queueClaims.releasedAt),
+        sql`${queueClaims.expiresAt} > NOW()`,
+      ),
+    )
+    .orderBy(asc(queueClaims.expiresAt));
+  return rows;
+}
+
+export interface ListItemsFilters {
+  status?: QueueItemStatus;
+  assignedTo?: number | null;
+  limit?: number;
+  offset?: number;
+  order?: 'position' | 'score' | 'recent';
+}
+
+export async function listCampaignItems(
+  campaignId: number,
+  filters: ListItemsFilters = {},
+): Promise<{ items: Array<{ item: QueueItem; contact: typeof contacts.$inferSelect }>; total: number }> {
+  await getCampaign(campaignId);
+  const conditions: SQL[] = [eq(queueItems.campaignId, campaignId) as SQL];
+  if (filters.status) conditions.push(eq(queueItems.status, filters.status) as SQL);
+  if (filters.assignedTo === null) conditions.push(isNull(queueItems.assignedTo) as SQL);
+  else if (typeof filters.assignedTo === 'number') conditions.push(eq(queueItems.assignedTo, filters.assignedTo) as SQL);
+
+  const limit = Math.min(Math.max(Number(filters.limit ?? 100), 1), 500);
+  const offset = Math.max(Number(filters.offset ?? 0), 0);
+  const orderBy =
+    filters.order === 'score'
+      ? [desc(queueItems.priorityScore), asc(queueItems.id)]
+      : filters.order === 'recent'
+        ? [desc(queueItems.id)]
+        : [asc(queueItems.position), asc(queueItems.id)];
+
+  const rows = await db
+    .select({ item: queueItems, contact: contacts })
+    .from(queueItems)
+    .innerJoin(contacts, eq(queueItems.contactId, contacts.id))
+    .where(and(...conditions))
+    .orderBy(...orderBy)
+    .limit(limit)
+    .offset(offset);
+
+  const [count] = await executeRows<{ count: number }>(
+    db,
+    sql`SELECT COUNT(*)::int AS count FROM queue_items WHERE ${and(...conditions)}`,
+  );
+
+  return { items: rows, total: Number(count?.count ?? 0) };
+}
+
+export interface QueueStats {
+  campaignId: number | null;
+  total: number;
+  pending: number;
+  claimed: number;
+  inProgress: number;
+  done: number;
+  skipped: number;
+  activeAgents: number;
+  activeClaims: number;
+  expiredToday: number;
+  completedToday: number;
+  /** Part des fiches déjà prises en charge (claimed + done + skipped) / total. */
+  claimRate: number;
+  /** Part des fiches terminées / total. */
+  completionRate: number;
+}
+
+export async function queueStats(campaignId: number | null = null): Promise<QueueStats> {
+  const filter = campaignId === null ? sql`TRUE` : sql`qi.campaign_id = ${campaignId}`;
+
+  const [row] = await executeRows<{
+    total: number;
+    pending: number;
+    claimed: number;
+    in_progress: number;
+    done: number;
+    skipped: number;
+    completed_today: number;
+  }>(
+    db,
+    sql`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE qi.status = 'pending')::int AS pending,
+        COUNT(*) FILTER (WHERE qi.status = 'claimed')::int AS claimed,
+        COUNT(*) FILTER (WHERE qi.status = 'in_progress')::int AS in_progress,
+        COUNT(*) FILTER (WHERE qi.status = 'done')::int AS done,
+        COUNT(*) FILTER (WHERE qi.status = 'skipped')::int AS skipped,
+        COUNT(*) FILTER (WHERE qi.status = 'done' AND qi.updated_at >= ${zurichDayStartSql})::int AS completed_today
+       FROM queue_items qi
+      WHERE ${filter}
+    `,
+  );
+
+  const [claims] = await executeRows<{ active_agents: number; active_claims: number; expired_today: number }>(
+    db,
+    sql`
+      SELECT
+        COUNT(DISTINCT qc.user_id) FILTER (WHERE qc.released_at IS NULL)::int AS active_agents,
+        COUNT(*) FILTER (WHERE qc.released_at IS NULL)::int AS active_claims,
+        COUNT(*) FILTER (
+          WHERE qc.release_reason = 'expired'
+            AND qc.released_at >= ${zurichDayStartSql}
+        )::int AS expired_today
+       FROM queue_claims qc
+       ${campaignId === null ? sql`` : sql`JOIN queue_items qi ON qi.id = qc.queue_item_id`}
+      ${campaignId === null ? sql`` : sql`WHERE qi.campaign_id = ${campaignId}`}
+    `,
+  );
+
+  const total = Number(row?.total ?? 0);
+  const done = Number(row?.done ?? 0);
+  const claimed = Number(row?.claimed ?? 0);
+  const inProgress = Number(row?.in_progress ?? 0);
+  const skipped = Number(row?.skipped ?? 0);
+
+  return {
+    campaignId,
+    total,
+    pending: Number(row?.pending ?? 0),
+    claimed,
+    inProgress,
+    done,
+    skipped,
+    activeAgents: Number(claims?.active_agents ?? 0),
+    activeClaims: Number(claims?.active_claims ?? 0),
+    expiredToday: Number(claims?.expired_today ?? 0),
+    completedToday: Number(row?.completed_today ?? 0),
+    claimRate: total === 0 ? 0 : Math.round(((claimed + inProgress + done + skipped) / total) * 10_000) / 10_000,
+    completionRate: total === 0 ? 0 : Math.round((done / total) * 10_000) / 10_000,
+  };
+}
+
+/** Campagnes visibles d'un agent : actives, dans sa fenêtre et son équipe. */
+export async function listCampaignsForAgent(userId: number): Promise<Array<Campaign & { strategy: AssignmentStrategy }>> {
+  const user = await loadUser(db, userId);
+  if (!user) return [];
+  const teamId = user.teamId ?? null;
+  const rows = await db
+    .select({ campaign: campaigns, rule: assignmentRules })
+    .from(campaigns)
+    .leftJoin(assignmentRules, eq(assignmentRules.campaignId, campaigns.id))
+    .where(
+      and(
+        eq(campaigns.status, 'active'),
+        sql`(${campaigns.startAt} IS NULL OR ${campaigns.startAt} <= NOW())`,
+        sql`(${campaigns.endAt} IS NULL OR ${campaigns.endAt} >= NOW())`,
+        sql`(${campaigns.teamId} IS NULL OR ${teamId}::int = ${campaigns.teamId} OR EXISTS (
+              SELECT 1 FROM team_members tm WHERE tm.user_id = ${userId} AND tm.team_id = ${campaigns.teamId}
+            ))`,
+      ),
+    )
+    .orderBy(desc(campaigns.priority), desc(campaigns.id));
+  return rows.map(({ campaign, rule }) => ({
+    ...campaign,
+    strategy: ((rule?.enabled ? rule.strategy : 'round_robin') ?? 'round_robin') as AssignmentStrategy,
+  }));
+}
+
+export async function getCampaignDetail(campaignId: number): Promise<{
+  campaign: Campaign;
+  rule: AssignmentRule | null;
+  stats: QueueStats;
+}> {
+  const campaign = await getCampaign(campaignId);
+  const [rule, stats] = await Promise.all([getRule(campaignId), queueStats(campaignId)]);
+  return { campaign, rule, stats };
+}
+
+// ---------------------------------------------------------------------------
+// Quotas — admin
+// ---------------------------------------------------------------------------
+
+export interface UpsertQuotaInput {
+  userId: number;
+  campaignId?: number | null;
+  dailyCalls?: number | null;
+  dailyRdv?: number | null;
+  maxConcurrent?: number | null;
+}
+
+function validateQuotaValue(value: number | null | undefined, label: string): void {
+  if (value !== null && value !== undefined && (!Number.isInteger(value) || value < 0)) {
+    throw new QueueError(400, 'invalid_quota', `${label} doit être un entier positif ou null`);
+  }
+}
+
+/**
+ * Upsert d'un quota. On passe par du SQL brut : l'index unique est une
+ * EXPRESSION `(user_id, COALESCE(campaign_id, 0))`, qu'`onConflictDoUpdate`
+ * (Drizzle) ne sait pas cibler.
+ */
+export async function upsertQuota(input: UpsertQuotaInput): Promise<AgentQuota> {
+  validateQuotaValue(input.dailyCalls, 'dailyCalls');
+  validateQuotaValue(input.dailyRdv, 'dailyRdv');
+  validateQuotaValue(input.maxConcurrent, 'maxConcurrent');
+
+  const user = await loadUser(db, input.userId);
+  if (!user) throw new QueueError(404, 'user_not_found', 'Agent introuvable');
+  const campaignId = input.campaignId ?? null;
+  if (campaignId !== null) await getCampaign(campaignId);
+
+  const [row] = await executeRows<AgentQuota>(
+    db,
+    sql`
+      INSERT INTO agent_quotas (user_id, campaign_id, daily_calls, daily_rdv, max_concurrent, updated_at)
+      VALUES (${input.userId}, ${campaignId}, ${input.dailyCalls ?? null}, ${input.dailyRdv ?? null}, ${input.maxConcurrent ?? null}, NOW())
+      ON CONFLICT (user_id, COALESCE(campaign_id, 0))
+      DO UPDATE SET
+        daily_calls = EXCLUDED.daily_calls,
+        daily_rdv = EXCLUDED.daily_rdv,
+        max_concurrent = EXCLUDED.max_concurrent,
+        updated_at = NOW()
+      RETURNING id, user_id AS "userId", campaign_id AS "campaignId",
+                daily_calls AS "dailyCalls", daily_rdv AS "dailyRdv", max_concurrent AS "maxConcurrent",
+                created_at AS "createdAt", updated_at AS "updatedAt"
+    `,
+  );
+  return row;
+}
+
+export async function listQuotas(): Promise<AgentQuota[]> {
+  return db.select().from(agentQuotas).orderBy(asc(agentQuotas.userId), asc(agentQuotas.campaignId));
+}
+
+export async function deleteQuota(quotaId: number): Promise<void> {
+  const deleted = await db.delete(agentQuotas).where(eq(agentQuotas.id, quotaId)).returning({ id: agentQuotas.id });
+  if (deleted.length === 0) throw new QueueError(404, 'quota_not_found', 'Quota introuvable');
+}
+
+// ---------------------------------------------------------------------------
+// Ré-exports utiles aux tests / routes
+// ---------------------------------------------------------------------------
+
+export { isAgentRole };

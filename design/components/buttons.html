@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="fr" data-theme="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Boutons — Références design</title>
+  <meta name="description" content="Référence statique des boutons de la refonte CRM : variantes, tailles, icônes et états.">
+  <link rel="stylesheet" href="../mockups/base.css">
+  <link rel="stylesheet" href="../mockups/theme-a.css">
+  <link rel="stylesheet" href="../mockups/theme-b.css">
+  <link rel="stylesheet" href="../mockups/theme-c.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Aller au contenu</a>
+
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-funnel" viewBox="0 0 24 24"><path d="M3 4h18l-7 8v7l-4 2v-9L3 4Z"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v8Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 21h16"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  </svg>
+
+  <div class="app">
+    <input type="checkbox" id="nav-open" class="nav-state" aria-label="Basculer la navigation">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">C</span>
+        <span class="brand-text">
+          <span class="brand-name">CRM</span>
+          <span class="brand-sub">Refonte design</span>
+        </span>
+      </div>
+      <label for="nav-open" class="icon-btn sidebar-close" aria-label="Fermer la navigation">×</label>
+      <nav class="sidebar-nav" aria-label="Références design">
+        <span class="sidebar-section">Fondations</span>
+        <a class="sidebar-link" href="../index.html"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg>Galerie</a>
+        <span class="sidebar-section">Composants</span>
+        <a class="sidebar-link is-active" href="buttons.html" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Boutons</a>
+        <a class="sidebar-link" href="tables.html"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg>Tableaux</a>
+        <a class="sidebar-link" href="forms.html"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>Formulaires</a>
+        <a class="sidebar-link" href="states.html"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>États</a>
+        <span class="sidebar-section">Directions</span>
+        <a class="sidebar-link" href="../mockups/direction-a/index.html"><span class="badge badge--outline">A</span>Ivoire</a>
+        <a class="sidebar-link" href="../mockups/direction-b/index.html"><span class="badge badge--outline">B</span>Graphite</a>
+        <a class="sidebar-link" href="../mockups/direction-c/index.html"><span class="badge badge--outline">C</span>Signal</a>
+      </nav>
+      <div class="sidebar-footer">Maquettes statiques<br>v0.1 · aucun JS applicatif</div>
+    </aside>
+    <label for="nav-open" class="nav-scrim" aria-hidden="true"></label>
+
+    <div class="main">
+      <header class="topbar">
+        <label for="nav-open" class="icon-btn nav-toggle" aria-label="Ouvrir la navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></label>
+        <div class="topbar-crumbs">
+          <span class="crumb-context">Références</span>
+          <span class="crumb-sep">/</span>
+          <strong>Boutons</strong>
+        </div>
+        <div class="topbar-actions">
+          <div class="theme-switch" role="group" aria-label="Choisir un thème">
+            <button class="theme-chip is-active" type="button" data-theme-set="a" aria-pressed="true" title="Direction A — Ivoire">A</button>
+            <button class="theme-chip" type="button" data-theme-set="b" aria-pressed="false" title="Direction B — Graphite">B</button>
+            <button class="theme-chip" type="button" data-theme-set="c" aria-pressed="false" title="Direction C — Signal">C</button>
+          </div>
+          <button class="icon-btn" type="button" aria-label="Notifications"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+          <span class="avatar avatar--sm" aria-hidden="true">LM</span>
+        </div>
+      </header>
+
+      <main class="content" id="main">
+        <header class="page-header">
+          <div class="page-heading">
+            <span class="page-eyebrow">Références · Composants</span>
+            <h1 class="page-title">Boutons</h1>
+            <p class="page-subtitle">Variantes, tailles, icônes et états. La cible tactile minimale est de 44 px, le focus est toujours visible, et aucun comportement ne dépend de JavaScript.</p>
+          </div>
+          <div class="actions">
+            <a class="btn btn--secondary" href="tables.html">Tableaux <span aria-hidden="true">→</span></a>
+          </div>
+        </header>
+
+        <section class="section" aria-labelledby="variantes">
+          <div class="section-head">
+            <h2 class="section-title" id="variantes">Variantes</h2>
+            <span class="section-note">Une seule action principale par zone</span>
+          </div>
+          <div class="card">
+            <div class="card-body">
+              <div class="row wrap row--loose">
+                <button class="btn btn--primary" type="button">Créer un contact</button>
+                <button class="btn btn--secondary" type="button">Exporter</button>
+                <button class="btn btn--ghost" type="button">Annuler</button>
+                <button class="btn btn--danger" type="button">Supprimer</button>
+                <button class="btn btn--link" type="button">Voir l’historique</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" aria-labelledby="tailles">
+          <div class="section-head">
+            <h2 class="section-title" id="tailles">Tailles</h2>
+            <span class="section-note">La variante compacte conserve une cible de 44 px</span>
+          </div>
+          <div class="card">
+            <div class="card-body stack">
+              <div class="row wrap row--loose">
+                <button class="btn btn--primary btn--sm" type="button">Petit</button>
+                <button class="btn btn--primary" type="button">Standard</button>
+                <button class="btn btn--primary btn--lg" type="button">Grand</button>
+              </div>
+              <hr class="divider">
+              <button class="btn btn--primary btn--block" type="button">Action pleine largeur</button>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid grid-2">
+          <section class="section" aria-labelledby="icones">
+            <div class="section-head">
+              <h2 class="section-title" id="icones">Icônes</h2>
+              <span class="section-note">Trait 1,75 px</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack">
+                <div class="row wrap">
+                  <button class="btn btn--primary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Ajouter</button>
+                  <button class="btn btn--secondary" type="button"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Exporter</button>
+                </div>
+                <hr class="divider">
+                <div class="row wrap">
+                  <button class="icon-btn icon-btn--outline" type="button" aria-label="Rechercher"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+                  <button class="icon-btn icon-btn--outline" type="button" aria-label="Filtrer"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg></button>
+                  <button class="icon-btn icon-btn--outline" type="button" aria-label="Plus d’actions"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+                  <button class="icon-btn" type="button" aria-label="Notifications"><svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg></button>
+                </div>
+                <p class="hint">Les boutons-icônes sont carrés, 44 × 44 px, et toujours accompagnés d’un libellé accessible.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="etats">
+            <div class="section-head">
+              <h2 class="section-title" id="etats">États</h2>
+              <span class="section-note">Survolez et tabulez pour tester</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack">
+                <div class="row wrap row--loose">
+                  <button class="btn btn--primary" type="button">Normal</button>
+                  <button class="btn btn--primary" type="button" disabled>Désactivé</button>
+                  <button class="btn btn--primary" type="button" aria-disabled="true">Indisponible</button>
+                </div>
+                <div class="row wrap row--loose">
+                  <button class="btn btn--primary is-loading" type="button" aria-busy="true">Enregistrement</button>
+                  <button class="btn btn--secondary is-loading" type="button" aria-busy="true">Chargement</button>
+                </div>
+                <p class="hint">État de chargement : le libellé reste dans le DOM, le spinner est purement CSS.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="groupe">
+            <div class="section-head">
+              <h2 class="section-title" id="groupe">Groupe segmenté</h2>
+              <span class="section-note">Filtres mutuellement exclusifs</span>
+            </div>
+            <div class="card">
+              <div class="card-body stack">
+                <div class="btn-group" role="group" aria-label="Période">
+                  <button class="btn btn--primary" type="button" aria-pressed="true">7 jours</button>
+                  <button class="btn btn--secondary" type="button" aria-pressed="false">30 jours</button>
+                  <button class="btn btn--secondary" type="button" aria-pressed="false">90 jours</button>
+                </div>
+                <p class="hint">Un seul segment actif. Les rayons externes suivent le token <span class="mono">--radius-sm</span>.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="section" aria-labelledby="regles">
+            <div class="section-head">
+              <h2 class="section-title" id="regles">Règles</h2>
+              <span class="section-note">À respecter dans les écrans</span>
+            </div>
+            <div class="card">
+              <div class="card-body">
+                <ul class="stack stack--sm text-sm" style="list-style:none">
+                  <li class="row"><span class="badge badge--outline">44 px</span><span>Hauteur minimale de toute cible interactive.</span></li>
+                  <li class="row"><span class="badge badge--outline">Focus</span><span>Anneau 2 px, décalé de 2 px, jamais supprimé.</span></li>
+                  <li class="row"><span class="badge badge--outline">Hiérarchie</span><span>Un primaire par écran ou par carte.</span></li>
+                  <li class="row"><span class="badge badge--outline">Texte</span><span>Verbe à l’infinitif, 1 à 3 mots, pas de ponctuation finale.</span></li>
+                  <li class="row"><span class="badge badge--outline">Danger</span><span>Toujours accompagné d’une confirmation explicite.</span></li>
+                </ul>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <p class="muted text-xs" style="margin-top:var(--space-7)">Maquette statique · Les trois thèmes sont chargés, le sélecteur ne change que <span class="mono">data-theme</span>.</p>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var chips = Array.prototype.slice.call(document.querySelectorAll("[data-theme-set]"));
+      function apply(theme) {
+        root.setAttribute("data-theme", theme);
+        chips.forEach(function (chip) {
+          var on = chip.getAttribute("data-theme-set") === theme;
+          chip.classList.toggle("is-active", on);
+          chip.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        try { localStorage.setItem("refonte-theme", theme); } catch (error) {}
+      }
+      chips.forEach(function (chip) {
+        chip.addEventListener("click", function () {
+          apply(chip.getAttribute("data-theme-set"));
+        });
+      });
+      var saved = null;
+      try { saved = localStorage.getItem("refonte-theme"); } catch (error) {}
+      apply(saved && /^[abc]$/.test(saved) ? saved : "a");
+    })();
+  </script>
+</body>
+</html>

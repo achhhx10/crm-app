@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Captures — Refonte CRM</title>
+  <style>
+    :root { --bg:#0b0c0e; --surface:#131518; --surface-2:#181b1f; --border:#23262b; --ink:#f2f4f7; --muted:#9aa3af; --accent:#8ab4ff; --mono:"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
+    a { color:var(--accent); text-decoration:none; }
+    header { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; padding:28px 40px; border-bottom:1px solid var(--border); }
+    h1 { margin:0; font-size:30px; letter-spacing:-.035em; }
+    header p { margin:8px 0 0; color:var(--muted); font-size:13px; }
+    nav { display:flex; flex-wrap:wrap; gap:8px; }
+    nav a { display:inline-flex; align-items:center; min-height:40px; padding:0 14px; border:1px solid var(--border); border-radius:6px; color:var(--ink); font-size:12px; font-weight:600; }
+    nav a:hover { border-color:var(--accent); color:var(--accent); }
+    main { padding:34px 40px 72px; }
+    section { margin-bottom:56px; }
+    h2 { display:flex; align-items:center; gap:10px; margin:0; font-size:19px; letter-spacing:-.02em; }
+    .dot { width:9px; height:9px; border-radius:50%; background:var(--dot); }
+    .section-sub { margin:6px 0 16px; color:var(--muted); font-size:12px; }
+    .grid { display:grid; gap:18px; }
+    .card { overflow:hidden; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
+    .card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--border); }
+    .card-head strong { font-size:13px; }
+    .card-head span { color:var(--muted); font-family:var(--mono); font-size:10px; letter-spacing:.08em; text-transform:uppercase; }
+    .shot { display:grid; grid-template-columns:minmax(0,1fr) 220px; gap:16px; padding:16px; align-items:start; }
+    .shot img { display:block; width:100%; height:auto; border:1px solid var(--border); border-radius:6px; background:#fff; }
+    .mobile { position:relative; max-height:420px; overflow:hidden; }
+    .mobile::after { content:""; position:absolute; right:0; bottom:0; left:0; height:90px; background:linear-gradient(transparent,var(--surface)); }
+    .caption { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:0 16px 16px; color:var(--muted); font-size:11px; }
+    .caption a { color:var(--ink); text-decoration:underline; text-underline-offset:3px; }
+    .caption a:hover { color:var(--accent); }
+    @media (max-width:900px) {
+      header { flex-direction:column; align-items:flex-start; padding:24px 20px; }
+      main { padding:24px 20px 56px; }
+      .shot { grid-template-columns:1fr; }
+      .mobile { max-height:360px; }
+      .caption { flex-direction:column; align-items:flex-start; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>30 captures. Trois directions.</h1>
+      <p>Les 5 écrans de chaque direction, en desktop 1440 et mobile 390. Données fictives, aucun comportement applicatif.</p>
+    </div>
+    <nav>
+      <a href="../index.html">Galerie</a>
+      <a href="../mockups/direction-a/index.html">Direction A</a>
+      <a href="../mockups/direction-b/index.html">Direction B</a>
+      <a href="../mockups/direction-c/index.html">Direction C</a>
+    </nav>
+  </header>
+  <main>
+    <section>
+      <h2><span class="dot" style="--dot:#c98b8b"></span>Direction A — Ivoire</h2>
+      <p class="section-sub">Clair éditorial · serif · bordeaux · 5 écrans · 10 captures</p>
+      <div class="grid">
+      <article class="card">
+        <div class="card-head"><strong>01 · Connexion</strong><span>Direction A — Ivoire</span></div>
+        <div class="shot">
+          <a href="a/login-1440.png"><img src="a/login-1440.png" alt="Connexion — Direction A — Ivoire, desktop 1440"></a>
+          <div class="mobile"><a href="a/login-390.png"><img src="a/login-390.png" alt="Connexion — Direction A — Ivoire, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Marque, preuves et formulaire.</span>
+          <span><a href="../mockups/direction-a/login.html">Voir l'écran</a> · <a href="a/login-1440.png">1440</a> · <a href="a/login-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>02 · Ma journée</strong><span>Direction A — Ivoire</span></div>
+        <div class="shot">
+          <a href="a/today-1440.png"><img src="a/today-1440.png" alt="Ma journée — Direction A — Ivoire, desktop 1440"></a>
+          <div class="mobile"><a href="a/today-390.png"><img src="a/today-390.png" alt="Ma journée — Direction A — Ivoire, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Prochaine action, priorités, N1 et activité.</span>
+          <span><a href="../mockups/direction-a/today.html">Voir l'écran</a> · <a href="a/today-1440.png">1440</a> · <a href="a/today-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>03 · Mon poste</strong><span>Direction A — Ivoire</span></div>
+        <div class="shot">
+          <a href="a/phoning-1440.png"><img src="a/phoning-1440.png" alt="Mon poste — Direction A — Ivoire, desktop 1440"></a>
+          <div class="mobile"><a href="a/phoning-390.png"><img src="a/phoning-390.png" alt="Mon poste — Direction A — Ivoire, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Lead, script, disposition et file.</span>
+          <span><a href="../mockups/direction-a/phoning.html">Voir l'écran</a> · <a href="a/phoning-1440.png">1440</a> · <a href="a/phoning-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>04 · Prospects</strong><span>Direction A — Ivoire</span></div>
+        <div class="shot">
+          <a href="a/contacts-1440.png"><img src="a/contacts-1440.png" alt="Prospects — Direction A — Ivoire, desktop 1440"></a>
+          <div class="mobile"><a href="a/contacts-390.png"><img src="a/contacts-390.png" alt="Prospects — Direction A — Ivoire, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Filtres, sélection, table et pagination.</span>
+          <span><a href="../mockups/direction-a/contacts.html">Voir l'écran</a> · <a href="a/contacts-1440.png">1440</a> · <a href="a/contacts-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>05 · Pilotage</strong><span>Direction A — Ivoire</span></div>
+        <div class="shot">
+          <a href="a/pilotage-1440.png"><img src="a/pilotage-1440.png" alt="Pilotage — Direction A — Ivoire, desktop 1440"></a>
+          <div class="mobile"><a href="a/pilotage-390.png"><img src="a/pilotage-390.png" alt="Pilotage — Direction A — Ivoire, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Décision, KPI, entonnoir et performance.</span>
+          <span><a href="../mockups/direction-a/pilotage.html">Voir l'écran</a> · <a href="a/pilotage-1440.png">1440</a> · <a href="a/pilotage-390.png">390</a></span>
+        </div>
+      </article>
+      </div>
+    </section>
+    <section>
+      <h2><span class="dot" style="--dot:#8ab4ff"></span>Direction B — Graphite</h2>
+      <p class="section-sub">Dark precision · dense · bleu acier · 5 écrans · 10 captures</p>
+      <div class="grid">
+      <article class="card">
+        <div class="card-head"><strong>01 · Connexion</strong><span>Direction B — Graphite</span></div>
+        <div class="shot">
+          <a href="b/login-1440.png"><img src="b/login-1440.png" alt="Connexion — Direction B — Graphite, desktop 1440"></a>
+          <div class="mobile"><a href="b/login-390.png"><img src="b/login-390.png" alt="Connexion — Direction B — Graphite, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Marque, preuves et formulaire.</span>
+          <span><a href="../mockups/direction-b/login.html">Voir l'écran</a> · <a href="b/login-1440.png">1440</a> · <a href="b/login-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>02 · Ma journée</strong><span>Direction B — Graphite</span></div>
+        <div class="shot">
+          <a href="b/today-1440.png"><img src="b/today-1440.png" alt="Ma journée — Direction B — Graphite, desktop 1440"></a>
+          <div class="mobile"><a href="b/today-390.png"><img src="b/today-390.png" alt="Ma journée — Direction B — Graphite, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Prochaine action, priorités, N1 et activité.</span>
+          <span><a href="../mockups/direction-b/today.html">Voir l'écran</a> · <a href="b/today-1440.png">1440</a> · <a href="b/today-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>03 · Mon poste</strong><span>Direction B — Graphite</span></div>
+        <div class="shot">
+          <a href="b/phoning-1440.png"><img src="b/phoning-1440.png" alt="Mon poste — Direction B — Graphite, desktop 1440"></a>
+          <div class="mobile"><a href="b/phoning-390.png"><img src="b/phoning-390.png" alt="Mon poste — Direction B — Graphite, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Lead, script, disposition et file.</span>
+          <span><a href="../mockups/direction-b/phoning.html">Voir l'écran</a> · <a href="b/phoning-1440.png">1440</a> · <a href="b/phoning-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>04 · Prospects</strong><span>Direction B — Graphite</span></div>
+        <div class="shot">
+          <a href="b/contacts-1440.png"><img src="b/contacts-1440.png" alt="Prospects — Direction B — Graphite, desktop 1440"></a>
+          <div class="mobile"><a href="b/contacts-390.png"><img src="b/contacts-390.png" alt="Prospects — Direction B — Graphite, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Filtres, sélection, table et pagination.</span>
+          <span><a href="../mockups/direction-b/contacts.html">Voir l'écran</a> · <a href="b/contacts-1440.png">1440</a> · <a href="b/contacts-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>05 · Pilotage</strong><span>Direction B — Graphite</span></div>
+        <div class="shot">
+          <a href="b/pilotage-1440.png"><img src="b/pilotage-1440.png" alt="Pilotage — Direction B — Graphite, desktop 1440"></a>
+          <div class="mobile"><a href="b/pilotage-390.png"><img src="b/pilotage-390.png" alt="Pilotage — Direction B — Graphite, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Décision, KPI, entonnoir et performance.</span>
+          <span><a href="../mockups/direction-b/pilotage.html">Voir l'écran</a> · <a href="b/pilotage-1440.png">1440</a> · <a href="b/pilotage-390.png">390</a></span>
+        </div>
+      </article>
+      </div>
+    </section>
+    <section>
+      <h2><span class="dot" style="--dot:#f5a524"></span>Direction C — Signal</h2>
+      <p class="section-sub">Canvas clair · panneaux sombres · ambre · 5 écrans · 10 captures</p>
+      <div class="grid">
+      <article class="card">
+        <div class="card-head"><strong>01 · Connexion</strong><span>Direction C — Signal</span></div>
+        <div class="shot">
+          <a href="c/login-1440.png"><img src="c/login-1440.png" alt="Connexion — Direction C — Signal, desktop 1440"></a>
+          <div class="mobile"><a href="c/login-390.png"><img src="c/login-390.png" alt="Connexion — Direction C — Signal, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Marque, preuves et formulaire.</span>
+          <span><a href="../mockups/direction-c/login.html">Voir l'écran</a> · <a href="c/login-1440.png">1440</a> · <a href="c/login-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>02 · Ma journée</strong><span>Direction C — Signal</span></div>
+        <div class="shot">
+          <a href="c/today-1440.png"><img src="c/today-1440.png" alt="Ma journée — Direction C — Signal, desktop 1440"></a>
+          <div class="mobile"><a href="c/today-390.png"><img src="c/today-390.png" alt="Ma journée — Direction C — Signal, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Prochaine action, priorités, N1 et activité.</span>
+          <span><a href="../mockups/direction-c/today.html">Voir l'écran</a> · <a href="c/today-1440.png">1440</a> · <a href="c/today-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>03 · Mon poste</strong><span>Direction C — Signal</span></div>
+        <div class="shot">
+          <a href="c/phoning-1440.png"><img src="c/phoning-1440.png" alt="Mon poste — Direction C — Signal, desktop 1440"></a>
+          <div class="mobile"><a href="c/phoning-390.png"><img src="c/phoning-390.png" alt="Mon poste — Direction C — Signal, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Lead, script, disposition et file.</span>
+          <span><a href="../mockups/direction-c/phoning.html">Voir l'écran</a> · <a href="c/phoning-1440.png">1440</a> · <a href="c/phoning-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>04 · Prospects</strong><span>Direction C — Signal</span></div>
+        <div class="shot">
+          <a href="c/contacts-1440.png"><img src="c/contacts-1440.png" alt="Prospects — Direction C — Signal, desktop 1440"></a>
+          <div class="mobile"><a href="c/contacts-390.png"><img src="c/contacts-390.png" alt="Prospects — Direction C — Signal, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Filtres, sélection, table et pagination.</span>
+          <span><a href="../mockups/direction-c/contacts.html">Voir l'écran</a> · <a href="c/contacts-1440.png">1440</a> · <a href="c/contacts-390.png">390</a></span>
+        </div>
+      </article>
+      <article class="card">
+        <div class="card-head"><strong>05 · Pilotage</strong><span>Direction C — Signal</span></div>
+        <div class="shot">
+          <a href="c/pilotage-1440.png"><img src="c/pilotage-1440.png" alt="Pilotage — Direction C — Signal, desktop 1440"></a>
+          <div class="mobile"><a href="c/pilotage-390.png"><img src="c/pilotage-390.png" alt="Pilotage — Direction C — Signal, mobile 390" loading="lazy"></a></div>
+        </div>
+        <div class="caption">
+          <span>Décision, KPI, entonnoir et performance.</span>
+          <span><a href="../mockups/direction-c/pilotage.html">Voir l'écran</a> · <a href="c/pilotage-1440.png">1440</a> · <a href="c/pilotage-390.png">390</a></span>
+        </div>
+      </article>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

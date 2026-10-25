@@ -1,0 +1,58 @@
+/* ============================================================
+   Refonte CRM — tokens/colors.css
+   Palette neutre de secours. Les directions A/B/C surchargent
+   ces mêmes variables via [data-theme="a|b|c"].
+   ============================================================ */
+
+:root {
+  /* Surfaces */
+  --bg: #faf9f6;
+  --surface: #ffffff;
+  --surface-2: #f1efea;
+  --sidebar-bg: var(--surface);
+  --topbar-bg: color-mix(in srgb, var(--bg) 88%, transparent);
+
+  /* Texte */
+  --ink: #171717;
+  --ink-muted: #6b665e;
+  --border: #e4dfd5;
+
+  /* Accent et sémantique */
+  --accent: #2f5d8a;
+  --accent-ink: #ffffff;
+  --accent-soft: #eaf0f7;
+
+  --success: #1f6f4a;
+  --success-ink: #1f6f4a;
+  --success-soft: #e9f2ec;
+
+  --warning: #a76a00;
+  --warning-ink: #7a4c00;
+  --warning-soft: #fbf1de;
+
+  --danger: #a32b2b;
+  --danger-ink: #a32b2b;
+  --danger-soft: #f7e8e6;
+  --danger-on: #ffffff;
+
+  --info: #2f5d8a;
+  --info-ink: #2f5d8a;
+  --info-soft: #eaf0f6;
+
+  /* Liens et focus (accessibles sur les surfaces claires) */
+  --link: var(--accent);
+  --focus: var(--accent);
+  --focus-ring: rgb(47 93 138 / 0.22);
+
+  /* Sélection */
+  --selection-bg: var(--accent);
+  --selection-ink: var(--accent-ink);
+
+  /* Panneaux de data-visualisation (direction C) */
+  --panel-dark: #0e1116;
+  --panel-ink: #f8fafc;
+  --panel-muted: #a6b0bd;
+
+  /* Voile mobile */
+  --overlay: rgb(15 23 42 / 0.45);
+}
