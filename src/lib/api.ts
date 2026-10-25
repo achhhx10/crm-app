@@ -802,6 +802,101 @@ export interface TeamUser {
    * perte de temps déguisée en garde-fou.
    */
   prospectsActifs?: number;
+  /**
+   * Dernière présence connue (`rep_presence.updated_at`), ISO 8601.
+   * `null`/absent = jamais vu. Sert au tri « dernier accès » ; le schéma users
+   * n'a pas d'horodatage de connexion, on n'invente donc pas de valeur.
+   */
+  lastAccessAt?: string | null;
+}
+
+/* ------------------------------------------------------------------ *
+ * Roster admin : recherche, filtres, pagination, tri
+ * ------------------------------------------------------------------ */
+
+/** Colonnes de tri acceptées par `GET /auth/users` (contrat paginé). */
+export type UsersSortField = 'name' | 'role' | 'lastAccess';
+
+/**
+ * Paramètres du contrat paginé de `GET /auth/users`.
+ *
+ * Tous facultatifs : les pages qui appellent `api.auth.users()` sans argument
+ * continuent de recevoir le TABLEAU complet historique. Dès qu'un objet est
+ * fourni, l'API renvoie une enveloppe `UsersResult` (page + total).
+ */
+export interface UsersQuery {
+  /** Recherche littérale sur le nom OU l'email, insensible à la casse. */
+  q?: string;
+  role?: CanonicalRole | string;
+  status?: 'active' | 'disabled';
+  departmentId?: number | string;
+  country?: string;
+  page?: number;
+  /** 1 à 100 côté serveur ; l'écran propose 25 / 50 / 100. */
+  limit?: number;
+  sort?: UsersSortField;
+  dir?: 'asc' | 'desc';
+}
+
+/** Enveloppe paginée de `GET /auth/users?...`. */
+export interface UsersResult {
+  users: TeamUser[];
+  /** Nombre total de comptes correspondant aux filtres, toutes pages. */
+  total: number;
+  /** Total actifs / désactivés correspondant aux filtres (en-tête honnête). */
+  activeTotal: number;
+  disabledTotal: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+/**
+ * Construit la query string du contrat paginé.
+ *
+ * `page` et `limit` sont TOUJOURS émis : c'est ce qui distingue, côté serveur,
+ * le contrat paginé du tableau historique. Sans cela, `users({})` enverrait
+ * `/auth/users` nu et recevrait un tableau au lieu de l'enveloppe attendue.
+ */
+export function buildUsersQuery(params: UsersQuery = {}): string {
+  const query = new URLSearchParams();
+  const rawPage = Number(params.page);
+  const rawLimit = Number(params.limit);
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.trunc(rawPage) : 1;
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.trunc(rawLimit) : 25;
+  query.set('page', String(page));
+  query.set('limit', String(limit));
+
+  const q = params.q?.trim();
+  if (q) query.set('q', q);
+  if (params.role) query.set('role', String(params.role));
+  if (params.status) query.set('status', params.status);
+  if (params.departmentId !== undefined && params.departmentId !== null && String(params.departmentId) !== '') {
+    query.set('departmentId', String(params.departmentId));
+  }
+  const country = params.country?.trim();
+  if (country) query.set('country', country);
+  if (params.sort) query.set('sort', params.sort);
+  if (params.dir) query.set('dir', params.dir);
+
+  return query.toString();
+}
+
+/**
+ * Surcharge volontaire : sans argument → tableau (compatibilité) ; avec
+ * paramètres → enveloppe paginée. Les pages existantes appellent la
+ * première forme et ne voient donc aucun changement.
+ */
+export interface AuthUsersCall {
+  (): Promise<TeamUser[]>;
+  (params: UsersQuery): Promise<UsersResult>;
+}
+
+function fetchUsers(): Promise<TeamUser[]>;
+function fetchUsers(params: UsersQuery): Promise<UsersResult>;
+function fetchUsers(params?: UsersQuery): Promise<TeamUser[] | UsersResult> {
+  if (!params) return request<TeamUser[]>('/auth/users');
+  return request<UsersResult>(`/auth/users?${buildUsersQuery(params)}`);
 }
 
 /**
@@ -5409,17 +5504,20 @@ export const api = {
     refresh: () => refreshAccessToken(),
     me: () => request<AuthUser>('/auth/me'),
     /**
-     * Roster complète, comptes DÉSACTIVÉS COMPRIS — c'est voulu : un rep qui
-     * part reste l'auteur de son historique, et l'admin doit pouvoir le voir et
-     * le réactiver.
+     * Roster admin — DEUX contrats, une seule fonction.
      *
-     * Deux usages, donc deux traitements, à choisir explicitement :
-     *   - contexte d'HISTORIQUE (filtre par commercial, portefeuille, journal) :
-     *     garder la liste entière et distinguer via `repLabel()` ;
-     *   - contexte d'AFFECTATION (destinataire d'un prospect) : passer par
-     *     `assignableReps()`, sinon on propose un compte qui ne peut rien recevoir.
+     *   - `api.auth.users()` : TABLEAU complet historique, comptes désactivés
+     *     compris. Utilisé par les sélecteurs des autres pages (affectation,
+     *     filtres d'historique) : ce comportement ne change pas.
+     *   - `api.auth.users({ q, role, status, departmentId, country, page,
+     *     limit, sort, dir })` : enveloppe paginée `UsersResult` avec `total`,
+     *     `activeTotal`, `disabledTotal` et `totalPages`.
+     *
+     * Dans les deux cas, un rep parti reste l'auteur de son historique : on
+     * garde les désactivés et on les distingue. Le filtrage des destinataires
+     * d'une affectation reste le rôle de `assignableReps()`.
      */
-    users: () => request<TeamUser[]>('/auth/users'),
+    users: fetchUsers as AuthUsersCall,
     /**
      * Création d'un compte.
      *

@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { FileText, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog } from 'lucide-react';
+import { FileText, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
 import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { navigationForRole, roleLabel, type NavEntry } from '../../lib/permissions';
+import { navigationSectionsForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
 import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
 import { chatBadgeLabel } from '../chat/mentions';
@@ -105,6 +105,83 @@ export function trainingBadgeFor(
   };
 }
 
+export interface NavCounterBadge {
+  count: number;
+  ariaLabel: string;
+}
+
+/**
+ * Badge compteur d'une entrée.
+ *
+ * La décision est prise sur la DESTINATION de l'entrée, jamais sur son rang
+ * dans une section : déplacer « Relances & suivi » d'une section à l'autre ne
+ * peut donc pas déplacer son badge sur une autre ligne, ni l'attacher à un
+ * titre de section.
+ */
+export function counterBadgeFor(
+  item: Pick<NavEntry, 'to'>,
+  dueCount: number,
+  chatUnread: number,
+): NavCounterBadge | null {
+  const count = item.to === '/followups' ? dueCount : item.to === '/chat' ? chatUnread : 0;
+  if (count <= 0) return null;
+  const ariaLabel =
+    item.to === '/chat'
+      ? `${count} message${count > 1 ? 's' : ''} non lu${count > 1 ? 's' : ''}`
+      : `${count} relance${count > 1 ? 's' : ''} à faire`;
+  return { count, ariaLabel };
+}
+
+interface NavSectionProps {
+  title: string;
+  id: string;
+  collapsed: boolean;
+  children: React.ReactNode;
+}
+
+/**
+ * Section repliable de la barre latérale.
+ *
+ * Le titre est un bouton (repli clavier/souris), ouvert par défaut : aucune
+ * entrée n'est cachée au premier rendu. En mode rail desktop, les titres
+ * disparaissent et les entrées restent visibles même si la section avait été
+ * repliée sur mobile.
+ */
+function NavSection({ title, id, collapsed, children }: NavSectionProps) {
+  const [open, setOpen] = useState(true);
+  const itemsId = `${id}-items`;
+  return (
+    <section aria-labelledby={`${id}-title`} data-section={title}>
+      <button
+        type="button"
+        id={`${id}-title`}
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        aria-controls={itemsId}
+        className={cn(
+          'mb-1.5 flex w-full items-center gap-2 rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70 transition-colors hover:text-foreground',
+          collapsed && 'lg:hidden',
+        )}
+      >
+        <span className="truncate">{title}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            'ml-auto h-3 w-3 shrink-0 transition-transform duration-200',
+            !open && '-rotate-90',
+          )}
+        />
+      </button>
+      <div
+        id={itemsId}
+        className={cn('space-y-1', !open && 'hidden', collapsed && 'lg:block')}
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
+
 interface SidebarProps {
   isOpen?: boolean;
   onClose?: () => void;
@@ -122,8 +199,9 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   // admin/agent), plus jamais d'une lecture directe de `crm_user`.
   const { user, role, logout } = useAuth();
   // Source unique : la matrice de `lib/permissions.ts`. Un admin ne reçoit
-  // jamais les entrées agent (phoning, suivi) et inversement.
-  const navItems = navigationForRole(user);
+  // jamais les entrées agent (phoning, suivi) et inversement. Les entrées sont
+  // déjà groupées par section, dans l'ordre de la matrice.
+  const navSections = navigationSectionsForRole(user);
 
   const [dueCount, setDueCount] = useState(0);
   const [chatUnread, setChatUnread] = useState(0);
@@ -230,13 +308,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
 
   const renderLink = (item: NavEntry) => {
     const Icon = NAV_ICONS[item.key] ?? MessageSquare;
-    const rawBadge =
-      item.to === '/followups' ? dueCount : item.to === '/chat' ? chatUnread : 0;
-    const badge = rawBadge > 0 ? rawBadge : null;
-    const badgeAria =
-      item.to === '/chat'
-        ? `${rawBadge} message${rawBadge > 1 ? 's' : ''} non lu${rawBadge > 1 ? 's' : ''}`
-        : `${rawBadge} relance${rawBadge > 1 ? 's' : ''} à faire`;
+    const badge = counterBadgeFor(item, dueCount, chatUnread);
     // Le badge N1 n'est PAS un compteur : il vit sur l'entrée Formation et
     // reflète le gate `canCall`, jamais un total d'équipe.
     const trainingBadge = item.key === 'agent-training' ? trainingBadgeFor(trainingStatus) : null;
@@ -276,14 +348,14 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
               // stays available because the visited page lists every item.
               <span
                 className="absolute right-2.5 top-2 hidden h-2.5 w-2.5 rounded-full bg-destructive text-destructive neon lg:block"
-                aria-label={badgeAria}
+                aria-label={badge.ariaLabel}
               />
             ) : (
               <span
                 className="ml-auto rounded-full bg-destructive px-2 py-0.5 text-xs font-semibold text-destructive-foreground tabular-nums"
-                aria-label={badgeAria}
+                aria-label={badge.ariaLabel}
               >
-                {chatBadgeLabel(badge)}
+                {chatBadgeLabel(badge.count)}
               </span>
             )
           )}
@@ -375,18 +447,17 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
             </Link>
           </div>
 
-          <nav className="flex-1 space-y-5 overflow-y-auto p-3">
-            <div>
-              <p className={cn(
-                'mb-2 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70',
-                collapsed && 'lg:hidden',
-              )}>
-                {role === 'admin' ? 'Administration' : 'Mon espace'}
-              </p>
-              <div className="space-y-1">
-                {navItems.map(renderLink)}
-              </div>
-            </div>
+          <nav className="flex-1 space-y-4 overflow-y-auto p-3">
+            {navSections.map(({ section, entries }, index) => (
+              <NavSection
+                key={section}
+                id={`nav-section-${index}`}
+                title={section}
+                collapsed={collapsed}
+              >
+                {entries.map(renderLink)}
+              </NavSection>
+            ))}
           </nav>
 
           <div className="border-t p-3">

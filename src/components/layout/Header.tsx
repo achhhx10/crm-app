@@ -5,6 +5,7 @@ import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { pageTitleForPath } from '../../lib/permissions';
 import { NotificationBell } from '../NotificationBell';
+import { SearchTrigger } from '../search/SearchTrigger';
 
 interface HeaderProps {
   onMenuClick?: () => void;
@@ -13,6 +14,8 @@ interface HeaderProps {
   collapsed?: boolean;
   /** État réel du tiroir mobile, pour `aria-expanded`. */
   sidebarOpen?: boolean;
+  /** Ouvre la recherche globale (⌘K). */
+  onSearch?: () => void;
 }
 
 /** Identifiant du tiroir mobile, référencé par `aria-controls`. */
@@ -58,6 +61,7 @@ export function Header({
   onToggleCollapse,
   collapsed = false,
   sidebarOpen = false,
+  onSearch,
 }: HeaderProps) {
   const location = useLocation();
   const { scrollY } = useScroll();
@@ -100,8 +104,9 @@ export function Header({
       >
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
-      {title && <h1 className="text-xl font-semibold tracking-tight">{title}</h1>}
-      <div className="ml-auto">
+      {title && <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>}
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <SearchTrigger onClick={onSearch} />
         <NotificationBell />
       </div>
     </header>

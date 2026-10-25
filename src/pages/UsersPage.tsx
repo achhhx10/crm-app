@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, userFacingErrorMessage, type Team, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
 import { formatDate, formatDateTime } from '../lib/utils';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -32,6 +33,11 @@ import {
   UsersRound,
   X,
   UserCog,
+  FlaskConical,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpDown,
 } from 'lucide-react';
 
 /**
@@ -47,7 +53,7 @@ const ETAT_COL = 'w-[13rem]';
 /**
  * V1 — L'ERREUR N'EST PAS « 0 COMPTE ».
  *
- * Avant, `loadPage` avalait l'échec (`console.error`) et l'écran affichait
+ * Avant, le chargement avalait l'échec (`console.error`) et l'écran affichait
  * « 0 compte(s) » avec un tableau vide. Un admin pouvait croire que son
  * organisation n'avait plus aucun compte alors que l'API était simplement
  * injoignable.
@@ -82,6 +88,288 @@ export function UsersLoadFailure({
       description={message}
       onRetry={onRetry}
     />
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Onglets Comptes / Tests candidats — deep links `?tab=`
+ * ------------------------------------------------------------------ */
+
+export type UsersTab = TabOf<'users'>;
+
+/**
+ * Catalogue des onglets, exposé tel quel au contrat d'URL (`?tab=`).
+ *
+ * Les tests candidats ne sont plus mélangés à la liste des comptes : ils ont
+ * leur propre onglet. Le fonctionnement du panneau (API, décisions, lots) est
+ * inchangé — seule sa place dans l'écran change.
+ */
+export const USERS_TABS = PAGE_TABS.users;
+
+const USERS_TAB_LABELS: Record<UsersTab, string> = {
+  comptes: 'Comptes',
+  candidats: 'Tests candidats',
+};
+
+export function UsersTabs({
+  tab,
+  onChange,
+}: {
+  tab: UsersTab;
+  onChange: (tab: UsersTab) => void;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label="Comptes et tests candidats"
+      data-testid="users-tabs"
+      className="flex flex-wrap gap-2"
+    >
+      {USERS_TABS.map((id) => (
+        <Button
+          key={id}
+          type="button"
+          role="tab"
+          aria-selected={tab === id}
+          variant={tab === id ? 'default' : 'outline'}
+          size="sm"
+          onClick={() => onChange(id)}
+        >
+          {id === 'comptes' ? (
+            <UsersRound className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <FlaskConical className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+          )}
+          {USERS_TAB_LABELS[id]}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Recherche, filtres, pagination — composants PRÉSENTATIONNELS
+ * ------------------------------------------------------------------ */
+
+export interface UsersFilterValues {
+  q: string;
+  role: string;
+  status: string;
+  departmentId: string;
+  country: string;
+}
+
+export const EMPTY_USERS_FILTERS: UsersFilterValues = {
+  q: '',
+  role: '',
+  status: '',
+  departmentId: '',
+  country: '',
+};
+
+export function hasUsersFilters(values: UsersFilterValues): boolean {
+  return Boolean(
+    values.q.trim() || values.role || values.status || values.departmentId || values.country,
+  );
+}
+
+/** Message de vide : ne jamais laisser croire que la base est vide après un filtre. */
+export function usersEmptyMessage(hasFilters: boolean): string {
+  return hasFilters
+    ? 'Aucun compte ne correspond à ces critères.'
+    : 'Aucun utilisateur';
+}
+
+export function UsersFilters({
+  values,
+  departments,
+  onChange,
+  onReset,
+  busy = false,
+}: {
+  values: UsersFilterValues;
+  departments: Array<{ id: number; name: string }>;
+  onChange: (patch: Partial<UsersFilterValues>) => void;
+  onReset: () => void;
+  busy?: boolean;
+}) {
+  return (
+    <div className="flex flex-wrap items-end gap-2" data-testid="users-filters">
+      <div className="relative min-w-[14rem] flex-1">
+        <Search
+          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <Input
+          aria-label="Rechercher un compte"
+          placeholder="Rechercher par nom ou email…"
+          value={values.q}
+          onChange={(event) => onChange({ q: event.target.value })}
+          className="pl-9"
+        />
+      </div>
+      <Select
+        aria-label="Filtrer par rôle"
+        value={values.role}
+        onChange={(event) => onChange({ role: event.target.value })}
+        className="w-auto"
+      >
+        <option value="">Tous les rôles</option>
+        <option value="admin">Admin</option>
+        <option value="manager">Manager</option>
+        <option value="agent">Agent</option>
+      </Select>
+      <Select
+        aria-label="Filtrer par statut"
+        value={values.status}
+        onChange={(event) => onChange({ status: event.target.value })}
+        className="w-auto"
+      >
+        <option value="">Tous les statuts</option>
+        <option value="active">Actif</option>
+        <option value="disabled">Désactivé</option>
+      </Select>
+      <Select
+        aria-label="Filtrer par département"
+        value={values.departmentId}
+        onChange={(event) => onChange({ departmentId: event.target.value })}
+        className="w-auto"
+      >
+        <option value="">Tous les départements</option>
+        <option value="none">Aucun département</option>
+        {departments.map((department) => (
+          <option key={department.id} value={department.id}>{department.name}</option>
+        ))}
+      </Select>
+      <Select
+        aria-label="Filtrer par pays"
+        value={values.country}
+        onChange={(event) => onChange({ country: event.target.value })}
+        className="w-auto"
+      >
+        <option value="">Tous les pays</option>
+        <option value="CH">Suisse</option>
+        <option value="FR">France</option>
+        <option value="DE">Allemagne</option>
+      </Select>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={onReset}
+        disabled={!hasUsersFilters(values)}
+      >
+        Réinitialiser
+      </Button>
+      {busy && (
+        <span role="status" aria-live="polite" className="text-xs text-muted-foreground">
+          Recherche…
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function UsersPagination({
+  page,
+  totalPages,
+  total,
+  limit,
+  onPageChange,
+  onLimitChange,
+  disabled = false,
+}: {
+  page: number;
+  totalPages: number;
+  total: number;
+  limit: number;
+  onPageChange: (page: number) => void;
+  onLimitChange: (limit: number) => void;
+  disabled?: boolean;
+}) {
+  const first = total === 0 ? 0 : (page - 1) * limit + 1;
+  const last = Math.min(total, page * limit);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="text-muted-foreground" aria-live="polite">
+        {first}–{last} sur {total} compte(s)
+      </span>
+      <div className="flex items-center gap-2">
+        <Select
+          aria-label="Comptes par page"
+          value={String(limit)}
+          onChange={(event) => onLimitChange(Number(event.target.value))}
+          disabled={disabled}
+          className="w-auto"
+        >
+          <option value="25">25 par page</option>
+          <option value="50">50 par page</option>
+          <option value="100">100 par page</option>
+        </Select>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Page précédente"
+          disabled={disabled || page <= 1}
+          onClick={() => onPageChange(page - 1)}
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+        </Button>
+        <span className="whitespace-nowrap text-muted-foreground">
+          Page {page} sur {totalPages}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Page suivante"
+          disabled={disabled || page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+        >
+          <ChevronRight className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export type UsersSortField = 'name' | 'role' | 'lastAccess';
+
+/** En-tête de colonne triable : le tri est serveur, pas un tri local de page. */
+export function UsersSortHeader({
+  label,
+  field,
+  sort,
+  dir,
+  onSort,
+  className,
+}: {
+  label: string;
+  field: UsersSortField;
+  sort: UsersSortField;
+  dir: 'asc' | 'desc';
+  onSort: (field: UsersSortField) => void;
+  className?: string;
+}) {
+  const active = sort === field;
+  return (
+    <th
+      className={`h-10 px-4 text-left font-medium text-muted-foreground ${className ?? ''}`}
+      aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 hover:text-foreground"
+        onClick={() => onSort(field)}
+        title={`Trier par ${label.toLowerCase()}`}
+      >
+        {label}
+        <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+        <span className="sr-only">
+          {active ? `tri ${dir === 'asc' ? 'croissant' : 'décroissant'}` : 'non trié'}
+        </span>
+      </button>
+    </th>
   );
 }
 
@@ -265,12 +553,37 @@ export function UsersPage() {
   const { user: currentUser } = useAuth();
   const currentUserId = currentUser?.id;
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = readTab('users', searchParams);
+  const selectTab = (next: UsersTab) =>
+    setSearchParams((prev) => withTab('users', prev, next));
+
   const [users, setUsers] = useState<TeamUser[]>([]);
+  /** Roster complète, uniquement pour le sélecteur de candidats (jamais paginée). */
+  const [candidateUsers, setCandidateUsers] = useState<TeamUser[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [departments, setDepartments] = useState<Array<{ id: number; name: string }>>([]);
+
+  const [total, setTotal] = useState(0);
+  const [activeTotal, setActiveTotal] = useState(0);
+  const [disabledTotal, setDisabledTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState<25 | 50 | 100>(25);
+  const [filters, setFilters] = useState<UsersFilterValues>(EMPTY_USERS_FILTERS);
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [sort, setSort] = useState<UsersSortField>('name');
+  const [dir, setDir] = useState<'asc' | 'desc'>('asc');
+
   const [loading, setLoading] = useState(true);
+  /** Rechargement d'une liste déjà affichée : jamais « aucun compte » pendant ce temps. */
+  const [refreshing, setRefreshing] = useState(false);
   /** Échec du chargement initial ou d'un rafraîchissement (liste conservée). */
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** Échec des données de support (équipes/départements/roster candidats). */
+  const [supportError, setSupportError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
+  /** Numéro de la dernière requête : une réponse lente ne doit pas écraser la suivante. */
+  const requestSeqRef = useRef(0);
 
   const [disableTarget, setDisableTarget] = useState<TeamUser | null>(null);
   /**
@@ -320,13 +633,26 @@ export function UsersPage() {
   const [renameValue, setRenameValue] = useState('');
   const [teamDeleteTarget, setTeamDeleteTarget] = useState<Team | null>(null);
 
+  /**
+   * La recherche est débouncée : taper « ali » ne doit pas envoyer une requête
+   * par frappe. Toute nouvelle saisie ramène en page 1 (une page 4 de l'ancien
+   * filtre n'a aucun sens sur le nouveau).
+   */
   useEffect(() => {
-    void loadPage();
-  }, []);
+    const next = filters.q.trim();
+    if (next === debouncedQ) return;
+    const timer = setTimeout(() => {
+      setDebouncedQ(next);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [filters.q, debouncedQ]);
 
-  const fetchUsers = async () => {
+  const fetchCandidateUsers = async () => {
+    // Appel SANS paramètre : contrat historique, tableau complet. Le sélecteur
+    // de candidats doit voir tous les agents, pas seulement la page courante.
     const data = await api.auth.users();
-    setUsers(Array.isArray(data) ? data : []);
+    setCandidateUsers(Array.isArray(data) ? data : []);
   };
 
   const fetchTeams = async () => {
@@ -339,33 +665,82 @@ export function UsersPage() {
     setDepartments(Array.isArray(data) ? data : []);
   };
 
-  const loadPage = async () => {
-    setLoading(true);
-    setLoadError(null);
+  /** Données de support : une panne ici ne doit pas masquer la liste des comptes. */
+  const loadSupport = useCallback(async () => {
+    setSupportError(null);
     try {
-      await Promise.all([fetchUsers(), fetchTeams(), fetchDepartments()]);
+      await Promise.all([fetchCandidateUsers(), fetchTeams(), fetchDepartments()]);
     } catch (err) {
-      // Une panne doit être DITE. Le render ci-dessous choisit entre l'état
-      // plein page (aucune donnée) et le bandeau persistant (liste déjà lue).
-      setLoadError(usersLoadErrorMessage(err));
-    } finally {
-      setLoading(false);
+      setSupportError(
+        userFacingErrorMessage(err, 'Impossible de charger les équipes et départements.'),
+      );
     }
-  };
+  }, []);
 
   /**
-   * Recharge la liste SANS repasser par l'état `loading`.
+   * Charge UNIQUEMENT la page courante, avec recherche/filtres/tri serveur.
    *
-   * `loading` remplace toute la page par « Chargement… ». L'utiliser après une
-   * action en ligne (réactiver un seul compte) ferait clignoter l'écran entier
-   * et fermer le dialogue d'édition en cours — pour un changement d'une ligne.
+   * `loading` n'est posé qu'au premier chargement : filtrer ou paginer ne doit
+   * pas remplacer l'écran par « Chargement… » ni afficher « aucun compte »
+   * entre deux requêtes. Les réponses obsolètes sont ignorées (`requestSeqRef`).
+   */
+  const loadUsers = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    if (hasLoadedRef.current) setRefreshing(true);
+    else setLoading(true);
+    setLoadError(null);
+
+    try {
+      const data = await api.auth.users({
+        q: debouncedQ || undefined,
+        role: filters.role || undefined,
+        status: filters.status === 'active' || filters.status === 'disabled'
+          ? filters.status
+          : undefined,
+        departmentId: filters.departmentId || undefined,
+        country: filters.country || undefined,
+        page,
+        limit,
+        sort,
+        dir,
+      });
+      if (seq !== requestSeqRef.current) return;
+
+      setUsers(data.users);
+      setTotal(data.total);
+      setActiveTotal(data.activeTotal);
+      setDisabledTotal(data.disabledTotal);
+      if (data.page !== page) setPage(data.page);
+      hasLoadedRef.current = true;
+    } catch (err) {
+      if (seq === requestSeqRef.current) setLoadError(usersLoadErrorMessage(err));
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [debouncedQ, filters.role, filters.status, filters.departmentId, filters.country, page, limit, sort, dir]);
+
+  useEffect(() => {
+    void loadSupport();
+  }, [loadSupport]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  /**
+   * Recharge la page courante + les données de support, SANS repasser par
+   * l'état `loading` plein écran. Utilisé après une action en ligne et par le
+   * panneau de tests candidats (`onChanged`).
    */
   const refreshUsers = async () => {
-    try {
-      await fetchUsers();
-    } catch (err) {
-      console.error(err);
-    }
+    await Promise.all([loadUsers(), loadSupport()]);
+  };
+
+  const reloadAll = async () => {
+    await Promise.all([loadUsers(), loadSupport()]);
   };
 
   const refreshTeams = async () => {
@@ -374,6 +749,28 @@ export function UsersPage() {
     } catch (err) {
       console.error(err);
     }
+  };
+
+  const updateFilters = (patch: Partial<UsersFilterValues>) => {
+    setFilters((previous) => ({ ...previous, ...patch }));
+    setPage(1);
+  };
+
+  const resetFilters = () => {
+    setFilters(EMPTY_USERS_FILTERS);
+    setDebouncedQ('');
+    setPage(1);
+  };
+
+  const toggleSort = (field: UsersSortField) => {
+    if (sort === field) {
+      setDir((previous) => (previous === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSort(field);
+      // « Dernier accès » : le plus récent d'abord est la lecture utile.
+      setDir(field === 'lastAccess' ? 'desc' : 'asc');
+    }
+    setPage(1);
   };
 
   const createDepartment = async (event: React.FormEvent) => {
@@ -408,17 +805,19 @@ export function UsersPage() {
     try {
       await api.auth.deleteDepartment(id);
       await fetchDepartments();
+      // Le filtre peut encore pointer sur le département supprimé : on le
+      // remet à « tous », sinon la liste resterait filtrée sur un id mort.
+      if (filters.departmentId === String(id)) {
+        updateFilters({ departmentId: '' });
+      } else {
+        await refreshUsers();
+      }
       toast(`Département « ${name} » supprimé`, 'success');
     } catch (err: any) {
       toast(err?.message || 'Suppression impossible', 'error');
       throw err;
     }
   };
-
-  const activeCount = useMemo(
-    () => users.filter((u) => !u.disabledAt).length,
-    [users],
-  );
 
   const teamNames = useMemo(
     () => new Map(teams.map((team) => [team.id, team.name])),
@@ -701,161 +1100,227 @@ export function UsersPage() {
     }
   };
 
-  if (loading) {
-    return <div className="flex items-center justify-center h-64"><div className="animate-pulse text-muted-foreground">Chargement...</div></div>;
-  }
-
-  // Aucune donnée lisible : l'erreur remplace la page, pas un « 0 compte(s) ».
-  if (usersViewState(loading, users.length, loadError) === 'error') {
-    return (
-      <UsersLoadFailure
-        message={loadError!}
-        onRetry={() => void loadPage()}
-      />
-    );
-  }
+  const viewState = usersViewState(loading, users.length, loadError);
+  /** Frappe en cours (debounce) : on ne peut pas encore conclure « aucun compte ». */
+  const searchPending = filters.q.trim() !== debouncedQ;
 
   return (
     <div className="space-y-4">
-      {loadError && (
-        <ErrorState
-          variant="inline"
-          title="Mise à jour des comptes impossible — liste conservée"
-          description={loadError}
-          onRetry={() => void loadPage()}
-        />
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">
-          {users.length} compte(s)
-          {users.length - activeCount > 0 && (
-            <> — dont <span className="font-medium text-destructive">{users.length - activeCount} désactivé(s)</span>, toujours listés et réactivables</>
-          )}
-        </span>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={() => { setTeamsOpen(true); setTeamError(null); }}>
-            <UsersRound className="h-4 w-4 mr-1" /> Équipes
-          </Button>
-          <Button variant="outline" onClick={() => { setDepartmentsOpen(true); setDepartmentError(null); }}>
-            <UserCog className="h-4 w-4 mr-1" /> Départements
-          </Button>
-          <Button onClick={() => { setFormError(''); setShowForm(true); }}>
-            <Plus className="h-4 w-4 mr-1" /> Ajouter un utilisateur
-          </Button>
-        </div>
-      </div>
+      {/* Les tests candidats ne sont plus noyés sous la table : deep link
+          `?tab=comptes|candidats`, premier onglet par défaut. */}
+      <UsersTabs tab={tab} onChange={selectTab} />
 
-      <Card>
-        <CardContent className="p-0 overflow-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b">
-                <th className="h-10 px-4 text-left font-medium text-muted-foreground">Nom</th>
-                <th className="h-10 px-4 text-left font-medium text-muted-foreground">Email</th>
-                <th className="h-10 px-4 text-left font-medium text-muted-foreground">Rôle</th>
-                <th className="h-10 px-4 text-left font-medium text-muted-foreground">Équipe</th>
-                <th className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</th>
-                <th className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => {
-                const active = !u.disabledAt;
-                const isSelf = u.id === currentUserId;
-                const teamName = u.teamId ? teamNames.get(u.teamId) : null;
-                return (
-                  <tr key={u.id} className="border-b transition-colors hover:bg-muted/50">
-                    <td className="px-4 py-3 font-medium">{u.name}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
-                    <td className="px-4 py-3">
-                      <CanonicalRoleBadge role={u.role} />
-                      {u.canClose && (
-                        <Badge variant="outline" className="ml-1 text-[11px] font-normal">
-                          Droit de conclure
-                        </Badge>
+      {tab === 'candidats' ? (
+        <>
+          {supportError && (
+            <ErrorState
+              variant="inline"
+              title="Roster des candidats incomplète"
+              description={supportError}
+              onRetry={() => void loadSupport()}
+            />
+          )}
+          <CandidateTestsPanel
+            users={candidateUsers.length > 0 ? candidateUsers : users}
+            onChanged={refreshUsers}
+          />
+        </>
+      ) : (
+        <>
+          {loadError && users.length > 0 && (
+            <ErrorState
+              variant="inline"
+              title="Mise à jour des comptes impossible — liste conservée"
+              description={loadError}
+              onRetry={() => void reloadAll()}
+            />
+          )}
+          {supportError && viewState !== 'error' && (
+            <ErrorState
+              variant="inline"
+              title="Données annexes indisponibles"
+              description={supportError}
+              onRetry={() => void loadSupport()}
+            />
+          )}
+
+          {viewState === 'error' ? (
+            // Aucune donnée lisible : l'erreur remplace la page, pas un « 0 compte(s) ».
+            <UsersLoadFailure message={loadError!} onRetry={() => void reloadAll()} />
+          ) : viewState === 'loading' ? (
+            <div className="flex items-center justify-center h-64">
+              <div className="animate-pulse text-muted-foreground">Chargement...</div>
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm text-muted-foreground" aria-live="polite">
+                  {hasUsersFilters(filters) ? `${total} compte(s) correspondant(s)` : `${total} compte(s)`}
+                  {disabledTotal > 0 && (
+                    <> — dont <span className="font-medium text-destructive">{disabledTotal} désactivé(s)</span>, toujours listés et réactivables</>
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" onClick={() => { setTeamsOpen(true); setTeamError(null); }}>
+                    <UsersRound className="h-4 w-4 mr-1" /> Équipes
+                  </Button>
+                  <Button variant="outline" onClick={() => { setDepartmentsOpen(true); setDepartmentError(null); }}>
+                    <UserCog className="h-4 w-4 mr-1" /> Départements
+                  </Button>
+                  <Button onClick={() => { setFormError(''); setShowForm(true); }}>
+                    <Plus className="h-4 w-4 mr-1" /> Ajouter un utilisateur
+                  </Button>
+                </div>
+              </div>
+
+              <UsersFilters
+                values={filters}
+                departments={departments}
+                onChange={updateFilters}
+                onReset={resetFilters}
+                busy={refreshing || searchPending}
+              />
+
+              <Card aria-busy={refreshing}>
+                <CardContent className="p-0 overflow-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b">
+                        <UsersSortHeader label="Nom" field="name" sort={sort} dir={dir} onSort={toggleSort} />
+                        <th className="h-10 px-4 text-left font-medium text-muted-foreground">Email</th>
+                        <UsersSortHeader label="Rôle" field="role" sort={sort} dir={dir} onSort={toggleSort} />
+                        <th className="h-10 px-4 text-left font-medium text-muted-foreground">Équipe</th>
+                        <UsersSortHeader label="Dernier accès" field="lastAccess" sort={sort} dir={dir} onSort={toggleSort} />
+                        <th className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</th>
+                        <th className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {users.map((u) => {
+                        const active = !u.disabledAt;
+                        const isSelf = u.id === currentUserId;
+                        const teamName = u.teamId ? teamNames.get(u.teamId) : null;
+                        return (
+                          <tr key={u.id} className="border-b transition-colors hover:bg-muted/50">
+                            <td className="px-4 py-3 font-medium">{u.name}</td>
+                            <td className="px-4 py-3 text-muted-foreground">{u.email}</td>
+                            <td className="px-4 py-3">
+                              <CanonicalRoleBadge role={u.role} />
+                              {u.canClose && (
+                                <Badge variant="outline" className="ml-1 text-[11px] font-normal">
+                                  Droit de conclure
+                                </Badge>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-muted-foreground">
+                              {teamName ?? <span className="text-muted-foreground/60">Aucune</span>}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">
+                              {u.lastAccessAt
+                                ? formatDateTime(u.lastAccessAt)
+                                : <span className="text-muted-foreground/60">—</span>}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className={ETAT_COL}>
+                                <AccountStateBadge disabledAt={u.disabledAt} />
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                {normalizeRole(u.role) === 'agent' && (
+                                  <Button asChild variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                    title={`Voir ${u.name} en lecture seule`}>
+                                    <Link to={`/admin/agents/${u.id}`}>
+                                      <Eye className="h-3 w-3" />
+                                    </Link>
+                                  </Button>
+                                )}
+                                <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title={`Modifier ${u.name}`}
+                                  onClick={() => openEdit(u)}>
+                                  <Pencil className="h-3 w-3" />
+                                </Button>
+                                {/* Le serveur refuse l'auto-désactivation comme l'auto-réactivation :
+                                    on n'affiche donc pas de bouton sur sa propre ligne plutôt que d'en
+                                    afficher un qui échouerait. Réinitialiser son propre mot de passe ou
+                                    révoquer sa propre session est possible côté serveur, mais couperait
+                                    la session de l'admin en pleine opération : ces actions restent dans
+                                    « Paramètres » pour son propre compte. */}
+                                {!isSelf && (
+                                  <>
+                                    {active ? (
+                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                        title={`Désactiver le compte de ${u.name}`}
+                                        onClick={() => setDisableTarget(u)}>
+                                        <UserX className="h-3 w-3 text-destructive" />
+                                      </Button>
+                                    ) : (
+                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                        disabled={actingId === u.id}
+                                        title={`Réactiver le compte de ${u.name}`}
+                                        onClick={() => doEnableUser(u)}>
+                                        <RotateCcw className="h-3 w-3 text-success" />
+                                      </Button>
+                                    )}
+                                    <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                      title={`Réinitialiser le mot de passe de ${u.name}`}
+                                      onClick={() => openReset(u)}>
+                                      <KeyRound className="h-3 w-3" />
+                                    </Button>
+                                    <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                      title={`Révoquer toutes les sessions de ${u.name}`}
+                                      onClick={() => setRevokeTarget(u)}>
+                                      <ShieldOff className="h-3 w-3" />
+                                    </Button>
+                                    {/* Suppression DÉFINITIVE : réservée aux agents.
+                                        Le serveur refuse aussi les admins et les comptes
+                                        qui détiennent encore des prospects actifs — le
+                                        bouton n'annonce donc jamais un refus certain. */}
+                                    {normalizeRole(u.role) !== 'admin' && (
+                                      <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
+                                        title={`Supprimer définitivement le compte de ${u.name}`}
+                                        onClick={() => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); }}>
+                                        <Trash2 className="h-3 w-3 text-destructive" />
+                                      </Button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {users.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="text-center py-8 text-muted-foreground">
+                            {refreshing || loading || searchPending
+                              ? 'Recherche…'
+                              : usersEmptyMessage(hasUsersFilters(filters))}
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                    <td className="px-4 py-3 text-muted-foreground">
-                      {teamName ?? <span className="text-muted-foreground/60">Aucune</span>}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className={ETAT_COL}>
-                        <AccountStateBadge disabledAt={u.disabledAt} />
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {normalizeRole(u.role) === 'agent' && (
-                          <Button asChild variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                            title={`Voir ${u.name} en lecture seule`}>
-                            <Link to={`/admin/agents/${u.id}`}>
-                              <Eye className="h-3 w-3" />
-                            </Link>
-                          </Button>
-                        )}
-                        <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7" title={`Modifier ${u.name}`}
-                          onClick={() => openEdit(u)}>
-                          <Pencil className="h-3 w-3" />
-                        </Button>
-                        {/* Le serveur refuse l'auto-désactivation comme l'auto-réactivation :
-                            on n'affiche donc pas de bouton sur sa propre ligne plutôt que d'en
-                            afficher un qui échouerait. Réinitialiser son propre mot de passe ou
-                            révoquer sa propre session est possible côté serveur, mais couperait
-                            la session de l'admin en pleine opération : ces actions restent dans
-                            « Paramètres » pour son propre compte. */}
-                        {!isSelf && (
-                          <>
-                            {active ? (
-                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                                title={`Désactiver le compte de ${u.name}`}
-                                onClick={() => setDisableTarget(u)}>
-                                <UserX className="h-3 w-3 text-destructive" />
-                              </Button>
-                            ) : (
-                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                                disabled={actingId === u.id}
-                                title={`Réactiver le compte de ${u.name}`}
-                                onClick={() => doEnableUser(u)}>
-                                <RotateCcw className="h-3 w-3 text-success" />
-                              </Button>
-                            )}
-                            <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                              title={`Réinitialiser le mot de passe de ${u.name}`}
-                              onClick={() => openReset(u)}>
-                              <KeyRound className="h-3 w-3" />
-                            </Button>
-                            <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                              title={`Révoquer toutes les sessions de ${u.name}`}
-                              onClick={() => setRevokeTarget(u)}>
-                              <ShieldOff className="h-3 w-3" />
-                            </Button>
-                            {/* Suppression DÉFINITIVE : réservée aux agents.
-                                Le serveur refuse aussi les admins et les comptes
-                                qui détiennent encore des prospects actifs — le
-                                bouton n'annonce donc jamais un refus certain. */}
-                            {normalizeRole(u.role) !== 'admin' && (
-                              <Button variant="ghost" size="icon" className="min-h-[44px] min-w-[44px] h-7 w-7"
-                                title={`Supprimer définitivement le compte de ${u.name}`}
-                                onClick={() => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); }}>
-                                <Trash2 className="h-3 w-3 text-destructive" />
-                              </Button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-              {users.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="text-center py-8 text-muted-foreground">Aucun utilisateur</td>
-                </tr>
+                    </tbody>
+                  </table>
+                </CardContent>
+              </Card>
+
+              {total > 0 && (
+                <UsersPagination
+                  page={page}
+                  totalPages={Math.max(1, Math.ceil(total / limit))}
+                  total={total}
+                  limit={limit}
+                  onPageChange={setPage}
+                  onLimitChange={(nextLimit) => {
+                    setLimit(nextLimit === 50 || nextLimit === 100 ? nextLimit : 25);
+                    setPage(1);
+                  }}
+                  disabled={refreshing}
+                />
               )}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
+            </>
+          )}
+        </>
+      )}
 
       <Dialog open={departmentsOpen} onClose={() => { if (!departmentBusy) setDepartmentsOpen(false); }}>
         <DialogHeader>
@@ -917,9 +1382,6 @@ export function UsersPage() {
           : undefined}
         onClose={() => setDepartmentToDelete(null)}
       />
-
-      {/* --- Tests candidats (D16/D17) ------------------------------------- */}
-      <CandidateTestsPanel users={users} onChanged={refreshUsers} />
 
       {/* --- Création ------------------------------------------------------ */}
       <Dialog open={showForm} onClose={() => { setShowForm(false); setFormError(''); }}>

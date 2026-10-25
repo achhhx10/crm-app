@@ -35,7 +35,7 @@ import {
 import { CoachingPage, coachingAccessDecision, coachingRedirectTarget } from '../../src/pages/CoachingPage';
 import { routes as trainingRoutes } from '../../src/routes/features/training';
 import { routes as coachingRoutes } from '../../src/routes/features/coaching';
-import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole, TRAINING_RETURNS_PATH } from '../../src/lib/permissions';
+import { ADMIN_HOME_PATH, NAV_MATRIX, canEditCoaching, navigationForRole, TRAINING_RETURNS_PATH } from '../../src/lib/permissions';
 import type {
   CoachingReview,
   TrainingAttemptResult,
@@ -622,9 +622,12 @@ describe('Académie de formation — accès et navigation', () => {
     expect(agentNav.filter((entry) => entry.to !== '/chat')).toHaveLength(6);
     expect(NAV_MATRIX.some((entry) => entry.role === 'agent' && entry.to === '/coaching')).toBe(false);
 
-    // L'éditeur reste accessible à l'encadrement : admin et manager.
-    expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/coaching')).toBe(true);
-    expect(navigationForRole({ role: 'manager' }).some((entry) => entry.to === '/coaching')).toBe(true);
+    // L'éditeur reste accessible à l'encadrement par deep link, sans entrée
+    // de menu : la navigation en sections ne le liste plus.
+    expect(canEditCoaching({ role: 'admin' })).toBe(true);
+    expect(canEditCoaching({ role: 'manager' })).toBe(true);
+    expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/coaching')).toBe(false);
+    expect(navigationForRole({ role: 'manager' }).some((entry) => entry.to === '/coaching')).toBe(false);
     expect(navigationForRole({ role: 'admin' }).some((entry) => entry.to === '/training')).toBe(false);
   });
 

@@ -15,6 +15,7 @@ import {
   homePathForRole,
   isAdmin,
   navigationForRole,
+  navigationSectionsForRole,
   normalizeRole,
   pageTitleForPath,
   roleLabel,
@@ -118,9 +119,9 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(labelsOf('agent')).toEqual([
       'Ma journée',
       'Mon poste',
+      'Relances & suivi',
       'Mes prospects',
       'Affaires',
-      'Relances & suivi',
       'Formation',
       'Messagerie',
     ]);
@@ -138,11 +139,13 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(agentEntries.some((entry) => entry.to === '/coaching')).toBe(false);
   });
 
-  it('l’éditeur de revues est réservé à l’encadrement (admin + manager)', () => {
+  it('l’éditeur de revues reste réservé à l’encadrement, hors menu', () => {
     const adminEntries = navigationForRole({ role: 'admin' });
     const managerEntries = navigationForRole({ role: 'manager' });
-    expect(adminEntries.some((entry) => entry.to === '/coaching')).toBe(true);
-    expect(managerEntries.some((entry) => entry.to === '/coaching')).toBe(true);
+    // L'écran n'est plus une entrée de menu : il reste accessible par deep
+    // link (et par l'onglet Coaching du manager), avec la même garde.
+    expect(adminEntries.some((entry) => entry.to === '/coaching')).toBe(false);
+    expect(managerEntries.some((entry) => entry.to === '/coaching')).toBe(false);
 
     expect(canEditCoaching({ role: 'admin' })).toBe(true);
     expect(canEditCoaching({ role: 'manager' })).toBe(true);
@@ -152,23 +155,25 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   });
 
   it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
+    // 14 entrées, réparties en trois sections (voir le describe dédié).
+    // `/coaching` n'est plus dans le menu : c'est un éditeur hors navigation.
     expect(labelsOf('admin')).toEqual([
       'Ma journée',
       'Pilotage',
       'Supervision',
-      'Revues d’appels',
+      'Conformité',
       'Prospects',
       'Import',
       'Affaires',
-      'Catalogue',
       'Campagnes & scripts',
       'Argumentaires',
+      'Catalogue',
+      'Production & commissions',
       'Équipe',
       'Formation',
-      'Production & commissions',
       'Messagerie',
-      'Conformité',
     ]);
+    expect(labelsOf('admin')).toHaveLength(14);
   });
 
   it('« Tableau de bord » a disparu : / n’est plus une entrée de menu', () => {
@@ -219,7 +224,6 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   it('le manager voit uniquement son espace scopé', () => {
     expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
       'Mon équipe',
-      'Revues d’appels',
       'Messagerie',
     ]);
   });
@@ -230,6 +234,86 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(navigationForRole({ role: 'superadmin' }).map((entry) => entry.role)).toEqual(
       Array(navigationForRole({ role: 'agent' }).length).fill('agent'),
     );
+  });
+});
+
+describe('VAGUE 3 — sections de la barre latérale', () => {
+  const shapeOf = (role: 'agent' | 'admin' | 'manager') =>
+    navigationSectionsForRole({ role }).map(({ section, entries }) => ({
+      section,
+      labels: entries.map((entry) => entry.label),
+    }));
+
+  it('admin — trois sections, ordre du brief, 14 entrées', () => {
+    expect(shapeOf('admin')).toEqual([
+      {
+        section: 'Pilotage',
+        labels: ['Ma journée', 'Pilotage', 'Supervision', 'Conformité'],
+      },
+      {
+        section: 'Opérations',
+        labels: [
+          'Prospects',
+          'Import',
+          'Affaires',
+          'Campagnes & scripts',
+          'Argumentaires',
+          'Catalogue',
+          'Production & commissions',
+        ],
+      },
+      {
+        section: 'Organisation',
+        labels: ['Équipe', 'Formation', 'Messagerie'],
+      },
+    ]);
+    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(14);
+  });
+
+  it('agent — quatre sections, ordre du brief', () => {
+    expect(shapeOf('agent')).toEqual([
+      { section: 'Agir', labels: ['Ma journée', 'Mon poste', 'Relances & suivi'] },
+      { section: 'Vendre', labels: ['Mes prospects', 'Affaires'] },
+      { section: 'Apprendre', labels: ['Formation'] },
+      { section: 'Équipe', labels: ['Messagerie'] },
+    ]);
+  });
+
+  it('manager — deux sections, ordre du brief', () => {
+    expect(shapeOf('manager')).toEqual([
+      { section: 'Mon périmètre', labels: ['Mon équipe'] },
+      { section: 'Équipe', labels: ['Messagerie'] },
+    ]);
+  });
+
+  it('le regroupement ne perd ni ne duplique aucune entrée', () => {
+    for (const role of ['agent', 'admin', 'manager'] as const) {
+      const flat = navigationForRole({ role });
+      const grouped = navigationSectionsForRole({ role }).flatMap((group) => group.entries);
+      expect(grouped.map((entry) => entry.key)).toEqual(flat.map((entry) => entry.key));
+      expect(new Set(grouped.map((entry) => entry.key)).size).toBe(flat.length);
+      // Aucune entrée sans section, et une seule section par entrée.
+      for (const entry of flat) {
+        expect(entry.section, entry.label).toBeTruthy();
+      }
+    }
+  });
+
+  it('l’ordre des sections suit leur première entrée dans la matrice', () => {
+    for (const role of ['agent', 'admin', 'manager'] as const) {
+      const firstSeen: string[] = [];
+      for (const entry of navigationForRole({ role })) {
+        if (!firstSeen.includes(entry.section)) firstSeen.push(entry.section);
+      }
+      expect(navigationSectionsForRole({ role }).map((group) => group.section)).toEqual(firstSeen);
+    }
+  });
+
+  it('le badge N1 ne peut viser que l’entrée Formation de l’agent', () => {
+    const trainingEntries = NAV_MATRIX.filter((entry) => entry.key === 'agent-training');
+    expect(trainingEntries).toHaveLength(1);
+    expect(trainingEntries[0]).toMatchObject({ role: 'agent', to: '/training' });
+    expect(NAV_MATRIX.some((entry) => entry.key === 'admin-training' && entry.to === '/training')).toBe(false);
   });
 });
 

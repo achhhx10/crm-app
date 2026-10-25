@@ -137,25 +137,30 @@ export function canAccessAffaires(user: RoleBearer | null | undefined): boolean 
 }
 
 /**
- * MATRICE DE NAVIGATION — SOURCE UNIQUE.
+ * Sections repliables de la barre latérale.
  *
- * Une seule liste décrit ce que chaque rôle voit dans la barre latérale. Les
- * routes elles-mêmes gardent leurs propres protections serveur (`requireAdmin`,
- * `requireRole('agent')`) : cette matrice est un contrat d'AFFICHAGE, pas une
- * autorisation. La faire vivre ici évite le scénario historique où l'admin
- * voyait « Mon poste » alors que la page et l'API le refusaient.
- *
- * Règles :
- *   - un agent ne voit AUCUNE entrée `/admin/*` ni `/users` ;
- *   - un admin ne voit AUCUNE action agent (phoning, suivi, formation
- *     opérationnelle) ; il voit en revanche la supervision en lecture seule,
- *     qui pointe vers `/admin/live` puis `/admin/agents/:id`.
+ * Le libellé EST la section : la Sidebar n'a pas de seconde table de titres à
+ * maintenir. L'ordre des valeurs n'est pas l'ordre d'affichage — celui-ci est
+ * donné par l'ordre des entrées dans `NAV_MATRIX` (voir
+ * `navigationSectionsForRole`).
  */
+export type NavSection =
+  | 'Pilotage'
+  | 'Opérations'
+  | 'Organisation'
+  | 'Agir'
+  | 'Vendre'
+  | 'Apprendre'
+  | 'Équipe'
+  | 'Mon périmètre';
+
 export interface NavEntry {
   /** Identifiant stable, utilisé par la Sidebar pour choisir l'icône. */
   key: string;
   /** Rôle qui voit cette entrée. */
   role: CanonicalRole;
+  /** Section de la barre latérale (regroupement repliable). */
+  section: NavSection;
   to: string;
   label: string;
   /**
@@ -248,13 +253,30 @@ export const ADMIN_PRODUCTION_PATH = '/admin/production';
 /** Catalogue d'offres (P06). */
 export const ADMIN_CATALOGUE_PATH = '/admin/catalogue';
 
+/**
+ * MATRICE DE NAVIGATION — SOURCE UNIQUE.
+ *
+ * Une seule liste décrit ce que chaque rôle voit dans la barre latérale. Les
+ * routes elles-mêmes gardent leurs propres protections serveur (`requireAdmin`,
+ * `requireRole('agent')`) : cette matrice est un contrat d'AFFICHAGE, pas une
+ * autorisation. La faire vivre ici évite le scénario historique où l'admin
+ * voyait « Mon poste » alors que la page et l'API le refusaient.
+ *
+ * Règles :
+ *   - un agent ne voit AUCUNE entrée `/admin/*` ni `/users` ;
+ *   - un admin ne voit AUCUNE action agent (phoning, suivi, formation
+ *     opérationnelle) ; il voit en revanche la supervision en lecture seule,
+ *     qui pointe vers `/admin/live` puis `/admin/agents/:id`.
+ */
 export const NAV_MATRIX: readonly NavEntry[] = [
   // --- Agent : son espace de travail quotidien, rien d'administratif. -------
-  // L'ordre suit la journée de travail : ce que je fais maintenant, où je
-  // travaille, qui j'appelle, ce que je relance, ce que j'apprends.
-  { key: 'agent-today', role: 'agent', to: '/today', label: 'Ma journée' },
-  { key: 'agent-phoning', role: 'agent', to: '/phoning', label: 'Mon poste' },
-  { key: 'agent-contacts', role: 'agent', to: '/contacts', label: 'Mes prospects' },
+  // L'ordre suit la journée de travail et le découpage en sections : ce que
+  // je fais maintenant (Agir), ce que je vends (Vendre), ce que j'apprends
+  // (Apprendre), puis l'équipe (Messagerie).
+  { key: 'agent-today', role: 'agent', section: 'Agir', to: '/today', label: 'Ma journée' },
+  { key: 'agent-phoning', role: 'agent', section: 'Agir', to: '/phoning', label: 'Mon poste' },
+  { key: 'agent-followups', role: 'agent', section: 'Agir', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
+  { key: 'agent-contacts', role: 'agent', section: 'Vendre', to: '/contacts', label: 'Mes prospects' },
   // « Affaires » remplace le pipeline d'ÉTAPES : c'est le même objet que les
   // deals (montants, signatures), pas un second suivi parallèle. L'étape de
   // prospection se change sur la fiche prospect.
@@ -263,59 +285,57 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // uniquement à choisir l'icône dans la Sidebar (GitBranch), et l'ajouter
   // dupliquerait la table d'icônes pour le même écran. Les deux entrées ne
   // sont jamais rendues ensemble (une par rôle).
-  { key: 'admin-prospection', role: 'agent', to: AFFAIRES_PATH, label: 'Affaires' },
-  { key: 'agent-followups', role: 'agent', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
+  { key: 'admin-prospection', role: 'agent', section: 'Vendre', to: AFFAIRES_PATH, label: 'Affaires' },
   // V2 lot 2 : l'entrée « Formation » est le SEUL accès à la formation. La
   // revue d'appel est un acte de formation : les retours publiés sont
   // désormais l'onglet `?tab=retours` de `/training`, pas un écran séparé.
   // L'agent passe ainsi de 7 à 6 entrées d'espace de travail (la messagerie
   // reste une commodité partagée, hors décompte).
-  { key: 'agent-training', role: 'agent', to: AGENT_ACADEMY_PATH, label: 'Formation' },
-  { key: 'agent-messages', role: 'agent', to: '/chat', label: 'Messagerie' },
+  { key: 'agent-training', role: 'agent', section: 'Apprendre', to: AGENT_ACADEMY_PATH, label: 'Formation' },
+  { key: 'agent-messages', role: 'agent', section: 'Équipe', to: '/chat', label: 'Messagerie' },
 
   // --- Manager : espace scopé, pas les réglages globaux. --------------------
-  // La clé `agent-coaching` est PARTAGÉE avec l'entrée admin : `key` ne sert
-  // qu'à choisir l'icône (Headphones), les entrées ne sont jamais rendues
-  // ensemble (une par rôle).
-  { key: 'manager-home', role: 'manager', to: MANAGER_HOME_PATH, label: 'Mon équipe', end: true },
-  { key: 'agent-coaching', role: 'manager', to: COACHING_PATH, label: 'Revues d’appels' },
-  { key: 'manager-messages', role: 'manager', to: '/chat', label: 'Messagerie' },
+  // `/coaching` n'est plus une entrée de menu : l'éditeur de revues reste
+  // accessible par deep link et par l'onglet Coaching de `/manager`. Son
+  // titre d'écran vit dans `NON_NAV_TITLES`.
+  { key: 'manager-home', role: 'manager', section: 'Mon périmètre', to: MANAGER_HOME_PATH, label: 'Mon équipe', end: true },
+  { key: 'manager-messages', role: 'manager', section: 'Équipe', to: '/chat', label: 'Messagerie' },
 
   // --- Admin : pilotage et supervision, jamais les actions agent. ----------
   // Un seul accueil admin : le Pilotage (onglet Synthèse par défaut). `/
   // n'est plus une entrée de menu : il ne reste qu'une redirection pour les
   // signets. « Ma journée » est la liste personnelle de l'admin.
-  { key: 'admin-today', role: 'admin', to: '/today', label: 'Ma journée', end: true },
-  { key: 'admin-pilotage', role: 'admin', to: ADMIN_HOME_PATH, label: 'Pilotage' },
-  { key: 'admin-supervision', role: 'admin', to: '/admin/live', label: 'Supervision' },
-  // L'éditeur de revues n'est plus dans la navigation agent : c'est un outil
-  // d'encadrement. L'admin le garde ici ; le manager le voit dans son espace,
-  // avec les mêmes fonctions d'écriture (scopées à son périmètre).
-  { key: 'agent-coaching', role: 'admin', to: COACHING_PATH, label: 'Revues d’appels' },
-  { key: 'admin-prospects', role: 'admin', to: '/contacts', label: 'Prospects' },
-  { key: 'admin-import', role: 'admin', to: '/import', label: 'Import' },
+  //
+  // Trois sections : ce que l'admin pilote, ce qu'il opère au quotidien, puis
+  // l'organisation (comptes, formation, messagerie). `/coaching` est un outil
+  // d'encadrement hors menu, conservé par deep link.
+  { key: 'admin-today', role: 'admin', section: 'Pilotage', to: '/today', label: 'Ma journée', end: true },
+  { key: 'admin-pilotage', role: 'admin', section: 'Pilotage', to: ADMIN_HOME_PATH, label: 'Pilotage' },
+  { key: 'admin-supervision', role: 'admin', section: 'Pilotage', to: '/admin/live', label: 'Supervision' },
+  { key: 'admin-compliance', role: 'admin', section: 'Pilotage', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
+
+  { key: 'admin-prospects', role: 'admin', section: 'Opérations', to: '/contacts', label: 'Prospects' },
+  { key: 'admin-import', role: 'admin', section: 'Opérations', to: '/import', label: 'Import' },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
   // l'écran unique des affaires.
-  { key: 'admin-prospection', role: 'admin', to: AFFAIRES_PATH, label: 'Affaires' },
-  { key: 'admin-catalogue', role: 'admin', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
+  { key: 'admin-prospection', role: 'admin', section: 'Opérations', to: AFFAIRES_PATH, label: 'Affaires' },
+  { key: 'admin-campaigns', role: 'admin', section: 'Opérations', to: '/admin/campaigns', label: 'Campagnes & scripts' },
+  // P3.2 : la bibliothèque d'argumentaires est un écran admin à part entière,
+  // relié à la matrice plutôt qu'atteint par une URL devinée.
+  { key: 'admin-scripts', role: 'admin', section: 'Opérations', to: '/admin/scripts', label: 'Argumentaires' },
+  { key: 'admin-catalogue', role: 'admin', section: 'Opérations', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
+  // D20/D21 : le socle production/commissions est visible, mais inactif tant
+  // que les décisions PENDING ne sont pas tranchées.
+  { key: 'admin-production', role: 'admin', section: 'Opérations', to: ADMIN_PRODUCTION_PATH, label: 'Production & commissions' },
+
   // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont
   // DEUX entrées distinctes. « Équipe & Formation » promettait une seule
   // page pour deux sujets sans rapport : l'admin ne trouvait ni la gestion
   // des comptes ni la console de certification.
-  { key: 'admin-campaigns', role: 'admin', to: '/admin/campaigns', label: 'Campagnes & scripts' },
-  // P3.2 : la bibliothèque d'argumentaires est un écran admin à part entière,
-  // relié à la matrice plutôt qu'atteint par une URL devinée.
-  { key: 'admin-scripts', role: 'admin', to: '/admin/scripts', label: 'Argumentaires' },
-  { key: 'admin-team', role: 'admin', to: '/users', label: 'Équipe' },
-  { key: 'admin-training', role: 'admin', to: ADMIN_TRAINING_PATH, label: 'Formation' },
-  // D20/D21 : le socle production/commissions est visible, mais inactif tant
-  // que les décisions PENDING ne sont pas tranchées.
-  { key: 'admin-production', role: 'admin', to: ADMIN_PRODUCTION_PATH, label: 'Production & commissions' },
-  { key: 'admin-messages', role: 'admin', to: '/chat', label: 'Messagerie' },
-  // Une seule porte, une seule URL : plus de `?tab=conformite` qui active
-  // aussi « Pilotage ».
-  { key: 'admin-compliance', role: 'admin', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
+  { key: 'admin-team', role: 'admin', section: 'Organisation', to: '/users', label: 'Équipe' },
+  { key: 'admin-training', role: 'admin', section: 'Organisation', to: ADMIN_TRAINING_PATH, label: 'Formation' },
+  { key: 'admin-messages', role: 'admin', section: 'Organisation', to: '/chat', label: 'Messagerie' },
 ] as const;
 
 /** Entrées de navigation du rôle canonique de l'utilisateur (jamais null). */
@@ -323,6 +343,32 @@ export function navigationForRole(user: RoleBearer | null | undefined): NavEntry
   const role = roleOf(user);
   if (role === null) return [];
   return NAV_MATRIX.filter((entry) => entry.role === role);
+}
+
+/** Une section de la barre latérale et ses entrées, dans l'ordre d'affichage. */
+export interface NavSectionGroup {
+  section: NavSection;
+  entries: NavEntry[];
+}
+
+/**
+ * Regroupe les entrées d'un rôle par section.
+ *
+ * L'ordre des sections est celui de leur PREMIÈRE entrée dans `NAV_MATRIX` :
+ * une section n'a pas de table d'ordre séparée à maintenir. Le regroupement
+ * est exhaustif et sans doublon (chaque entrée appartient à une seule
+ * section), donc l'interface ne peut pas perdre une entrée en la repliant.
+ */
+export function navigationSectionsForRole(
+  user: RoleBearer | null | undefined,
+): NavSectionGroup[] {
+  const groups = new Map<NavSection, NavEntry[]>();
+  for (const entry of navigationForRole(user)) {
+    const entries = groups.get(entry.section);
+    if (entries) entries.push(entry);
+    else groups.set(entry.section, [entry]);
+  }
+  return Array.from(groups, ([section, entries]) => ({ section, entries }));
 }
 
 /**
@@ -335,6 +381,9 @@ export function navigationForRole(user: RoleBearer | null | undefined): NavEntry
  */
 export const NON_NAV_TITLES: Readonly<Record<string, string>> = {
   '/contacts/:id': 'Fiche prospect',
+  // L'éditeur de revues d'appels n'est plus une entrée de menu : c'est un
+  // outil d'encadrement conservé par deep link, avec son propre h1.
+  '/coaching': 'Revues d’appels',
   '/calls': 'Appels',
   '/referrals': 'Recommandations',
   '/terrain': 'Terrain',

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { SessionWarning } from '../SessionWarning';
 import { BriefBanner } from '../collab/BriefBanner';
+import { CommandPalette, useCommandPaletteShortcut } from '../search/CommandPalette';
 import { RATE_LIMITED_EVENT, rateLimitState, type RateLimitState } from '../../lib/api';
 
 /**
@@ -76,6 +77,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
     localStorage.setItem('crm_sidebar_collapsed', collapsed ? '1' : '0');
   }, [collapsed]);
 
+  // Recherche globale : l'état vit ici pour que l'en-tête (bouton) et le
+  // raccourci clavier (⌘K / Ctrl+K / « / ») ouvrent la MÊME palette.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
+  useCommandPaletteShortcut(openSearch);
+
   const location = useLocation();
   const reduce = useReducedMotion();
 
@@ -92,6 +100,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
           collapsed={collapsed}
           sidebarOpen={sidebarOpen}
+          onSearch={openSearch}
         />
         {/* Quota serveur (429) — au-dessus de tout le reste, y compris les briefs. */}
         <RateLimitBanner />
@@ -111,6 +120,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </AnimatePresence>
         </main>
       </div>
+      <CommandPalette open={searchOpen} onClose={closeSearch} />
       <SessionWarning />
     </div>
   );

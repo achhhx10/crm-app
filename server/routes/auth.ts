@@ -1,8 +1,8 @@
 import { Router, Response } from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
-import { users, contacts, auditLog, contactNotes, teams, teamMembers, departments } from '../db/schema.js';
-import { eq, and, ne, isNull, isNotNull, count, sql } from 'drizzle-orm';
+import { users, contacts, auditLog, contactNotes, teams, teamMembers, departments, repPresence } from '../db/schema.js';
+import { eq, and, ne, isNull, isNotNull, count, sql, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
 import { authMiddleware, requireRole, requireAdmin, AuthRequest } from '../middleware/auth.js';
@@ -297,43 +297,209 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
   }
 });
 
-router.get('/users', authMiddleware, requireRole('admin'), async (_req, res) => {
-  try {
-    // Les comptes désactivés RESTENT listés : c'est la seule façon pour l'admin
-    // de les voir, de comprendre pourquoi un rep a disparu des écrans et de les
-    // réactiver. `disabledAt` est donc exposé (le front affiche déjà le reste de
-    // la ligne telle quelle — champ ignoré s'il n'est pas lu).
-    // Portefeuille ACTIF, compté en une requête séparée plutôt qu'en
-    // sous-requête corrélée dans la projection.
-    //
-    // PIÈGE RENCONTRÉ : `sql`(... ${users.id} ...)`` dans une projection plate
-    // n'est PAS qualifié par drizzle — il rend `"id"`. Placé dans une
-    // sous-requête `FROM contacts c`, ce `"id"` se lie à la table la plus
-    // proche, donc à `c.id` : la condition devenait `c.assigned_to = c.id` et
-    // renvoyait 1 pour TOUS les comptes, SuperAdmin compris. Un champ qui ment
-    // est pire que pas de champ, et le SQL paraissait juste à la lecture.
-    // Un GROUP BY ne peut pas se tromper de portée.
-    const [allUsers, portefeuilles] = await Promise.all([
-      db.select({
-        id: users.id, name: users.name, email: users.email, role: users.role,
-        teamId: users.teamId, departmentId: users.departmentId, country: users.country,
-        disabledAt: users.disabledAt, canClose: users.canClose,
-      }).from(users),
-      db.select({ userId: contacts.assignedTo, n: count() })
-        .from(contacts)
-        .where(and(isNull(contacts.archivedAt), isNotNull(contacts.assignedTo)))
-        .groupBy(contacts.assignedTo),
-    ]);
+/** Un paramètre d'URL unique et non vide (Express expose parfois un tableau). */
+function queryString(value: unknown): string | undefined {
+  if (Array.isArray(value)) return queryString(value[0]);
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
 
-    const parUtilisateur = new Map(
-      portefeuilles.map((r) => [Number(r.userId), Number(r.n)]),
-    );
-    res.json(allUsers.map((u) => ({
-      ...u,
-      role: normalizeRole(u.role),
-      prospectsActifs: parUtilisateur.get(u.id) ?? 0,
-    })));
+/** Entier de requête, avec repli sûr si la valeur est absente ou non numérique. */
+function queryInteger(value: unknown, fallback: number): number {
+  const parsed = Number(queryString(value));
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
+
+/** Échappe les jokers LIKE saisis par l'utilisateur (recherche littérale). */
+function escapeLikeTerm(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Colonnes exposées d'un compte — jamais le hash du mot de passe. */
+const USER_LIST_COLUMNS = {
+  id: users.id, name: users.name, email: users.email, role: users.role,
+  teamId: users.teamId, departmentId: users.departmentId, country: users.country,
+  disabledAt: users.disabledAt, canClose: users.canClose,
+  /**
+   * « Dernier accès » : la table users n'a pas d'horodatage de connexion. La
+   * dernière présence connue (`rep_presence.updated_at`) est le seul signal
+   * disponible sans modifier le schéma. `null` = jamais vu.
+   */
+  lastAccessAt: repPresence.updatedAt,
+};
+
+/**
+ * Comptes actifs détenus, GROUP BY par utilisateur.
+ *
+ * PIÈGE RENCONTRÉ : `sql`(... ${users.id} ...)`` dans une projection plate
+ * n'est PAS qualifié par drizzle — il rend `"id"`. Placé dans une
+ * sous-requête `FROM contacts c`, ce `"id"` se lie à la table la plus
+ * proche, donc à `c.id` : la condition devenait `c.assigned_to = c.id` et
+ * renvoyait 1 pour TOUS les comptes, SuperAdmin compris. Un GROUP BY ne peut
+ * pas se tromper de portée.
+ */
+async function activePortfolioByUser(userIds?: number[]): Promise<Map<number, number>> {
+  if (userIds && userIds.length === 0) return new Map();
+  const conditions = [isNull(contacts.archivedAt), isNotNull(contacts.assignedTo)];
+  if (userIds) conditions.push(inArray(contacts.assignedTo, userIds));
+  const rows = await db.select({ userId: contacts.assignedTo, n: count() })
+    .from(contacts)
+    .where(and(...conditions))
+    .groupBy(contacts.assignedTo);
+  return new Map(rows.map((row) => [Number(row.userId), Number(row.n)]));
+}
+
+function withProspects<T extends { id: number; role: string }>(
+  rows: T[],
+  parUtilisateur: Map<number, number>,
+): Array<T & { role: ReturnType<typeof normalizeRole>; prospectsActifs: number }> {
+  return rows.map((user) => ({
+    ...user,
+    role: normalizeRole(user.role),
+    prospectsActifs: parUtilisateur.get(user.id) ?? 0,
+  }));
+}
+
+/**
+ * GET /auth/users — roster admin.
+ *
+ * DEUX CONTRATS, pour ne casser aucun appelant :
+ *   - SANS paramètre de requête : tableau complet, forme historique consommée
+ *     par le mobile et par les sélecteurs des autres pages (`api.auth.users()`);
+ *   - AVEC `q`, `role`, `status`, `departmentId`, `country`, `page`, `limit`,
+ *     `sort` ou `dir` : enveloppe paginée `{ users, total, ... }`.
+ *
+ * Les comptes désactivés RESTENT listés dans les deux cas : c'est la seule
+ * façon pour l'admin de les voir et de les réactiver. `disabledAt` est exposé.
+ */
+router.get('/users', authMiddleware, requireRole('admin'), async (req, res) => {
+  try {
+    const hasQueryContract = [
+      'q', 'search', 'role', 'status', 'departmentId', 'country', 'page', 'limit',
+      'sort', 'sortBy', 'dir', 'sortDir',
+    ].some((key) => req.query[key] !== undefined);
+
+    const conditions: SQL[] = [];
+
+    // `search` est l'alias utilisé par les autres listes (contacts) ; `q` est
+    // le paramètre documenté de cette route. Les deux sont acceptés.
+    const q = queryString(req.query.q) ?? queryString(req.query.search);
+    if (q) {
+      const term = `%${escapeLikeTerm(q.slice(0, 100))}%`;
+      conditions.push(sql`(${users.name} ILIKE ${term} OR ${users.email} ILIKE ${term})`);
+    }
+
+    const role = queryString(req.query.role)?.toLowerCase();
+    if (role === 'admin' || role === 'manager') {
+      conditions.push(eq(users.role, role));
+    } else if (role === 'agent') {
+      // Les comptes historiques `demarcheur` sont canoniquement des agents :
+      // un filtre « agent » ne doit pas les faire disparaître.
+      conditions.push(and(ne(users.role, 'admin'), ne(users.role, 'manager'))!);
+    }
+
+    const status = queryString(req.query.status)?.toLowerCase();
+    if (status === 'active' || status === 'actif') {
+      conditions.push(isNull(users.disabledAt));
+    } else if (status === 'disabled' || status === 'desactive' || status === 'inactive') {
+      conditions.push(isNotNull(users.disabledAt));
+    }
+
+    const department = queryString(req.query.departmentId);
+    if (department === 'none' || department === '__none__') {
+      conditions.push(isNull(users.departmentId));
+    } else if (department && department !== 'all') {
+      const departmentId = Number(department);
+      if (Number.isInteger(departmentId) && departmentId > 0) {
+        conditions.push(eq(users.departmentId, departmentId));
+      }
+    }
+
+    const country = queryString(req.query.country)?.toUpperCase();
+    if (country && country !== 'ALL') conditions.push(eq(users.country, country));
+
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    // Contrat historique : tableau complet, sans pagination.
+    if (!hasQueryContract) {
+      const allUsers = await db.select(USER_LIST_COLUMNS)
+        .from(users)
+        .leftJoin(repPresence, eq(repPresence.userId, users.id))
+        .orderBy(asc(users.name), asc(users.id));
+      const parUtilisateur = await activePortfolioByUser();
+      res.json(withProspects(allUsers, parUtilisateur));
+      return;
+    }
+
+    const requestedPage = Math.max(1, queryInteger(req.query.page, 1));
+    const requestedLimit = queryInteger(req.query.limit, 25);
+    // Une taille négative/0 est une valeur invalide : on retombe sur 25, on ne
+    // la « borne » pas à 1 (ce qui produirait une page d'un seul compte).
+    const limit = Math.min(100, requestedLimit > 0 ? requestedLimit : 25);
+
+    let statsQuery = db.select({
+      total: count(),
+      activeTotal: sql<number>`count(*) FILTER (WHERE ${users.disabledAt} IS NULL)::int`,
+      disabledTotal: sql<number>`count(*) FILTER (WHERE ${users.disabledAt} IS NOT NULL)::int`,
+    }).from(users);
+    if (whereClause) statsQuery = statsQuery.where(whereClause) as typeof statsQuery;
+    const [stats] = await statsQuery;
+
+    const total = Number(stats?.total ?? 0);
+    const activeTotal = Number(stats?.activeTotal ?? 0);
+    const disabledTotal = Number(stats?.disabledTotal ?? 0);
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    // Une suppression/restriction peut vider la dernière page : on la ramène
+    // sur la dernière page réelle plutôt que de renvoyer un tableau vide.
+    const page = Math.min(requestedPage, totalPages);
+    const offset = (page - 1) * limit;
+
+    const sortRaw = queryString(req.query.sort) ?? queryString(req.query.sortBy) ?? 'name';
+    const sortKey = sortRaw.toLowerCase();
+    const sort = sortKey === 'role'
+      ? 'role'
+      : ['lastaccess', 'last_access', 'lastaccessat'].includes(sortKey)
+        ? 'lastAccess'
+        : 'name';
+    const dirRaw = (queryString(req.query.dir) ?? queryString(req.query.sortDir) ?? 'asc').toLowerCase();
+    const direction = dirRaw === 'desc' || dirRaw === 'descending' ? 'desc' : 'asc';
+
+    let rowsQuery = db.select(USER_LIST_COLUMNS)
+      .from(users)
+      .leftJoin(repPresence, eq(repPresence.userId, users.id));
+    if (whereClause) rowsQuery = rowsQuery.where(whereClause) as typeof rowsQuery;
+
+    const sortDirection = direction === 'desc' ? desc : asc;
+    let orderBy: any[];
+    if (sort === 'role') {
+      orderBy = [sortDirection(users.role), asc(users.name), asc(users.id)];
+    } else if (sort === 'lastAccess') {
+      orderBy = [
+        direction === 'desc'
+          ? sql`${repPresence.updatedAt} DESC NULLS LAST`
+          : sql`${repPresence.updatedAt} ASC NULLS LAST`,
+        asc(users.name),
+        asc(users.id),
+      ];
+    } else {
+      orderBy = [sortDirection(users.name), asc(users.id)];
+    }
+
+    const rows = await rowsQuery.orderBy(...orderBy).limit(limit).offset(offset);
+    const parUtilisateur = await activePortfolioByUser(rows.map((row) => row.id));
+
+    res.json({
+      users: withProspects(rows, parUtilisateur),
+      total,
+      activeTotal,
+      disabledTotal,
+      page,
+      limit,
+      totalPages,
+    });
   } catch (error) {
+    console.error('List users error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
