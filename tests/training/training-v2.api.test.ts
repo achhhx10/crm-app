@@ -90,6 +90,7 @@ let examAgentToken = '';
 let agentId = 0;
 let peerId = 0;
 let frAgentId = 0;
+let deAgentId = 0;
 let outOfScopeId = 0;
 let startAgentId = 0;
 let examAgentId = 0;
@@ -507,6 +508,70 @@ describe('Formation V2 — avant publication', () => {
     expect(codes).toContain('market_not_approved');
   });
 
+  it('expose l’impact AVANT confirmation : N1 de la locale publiée uniquement', async () => {
+    // Deux agents hors fr-CH, avec une N1 active : ils ne doivent PAS être
+    // comptés dans l'impact d'une publication fr-CH.
+    deAgentId = await insertUser({
+      name: 'Agent DE',
+      email: 'agent-de-v2@test.ch',
+      role: 'agent',
+      country: 'DE',
+    });
+    // Repli CH→de-DE : un agent suisse germanophone (qualifié de-DE, non
+    // qualifié fr-CH) relève de de-DE, pas de fr-CH.
+    const chDeAgentId = await insertUser({
+      name: 'Agent CH allemand',
+      email: 'agent-ch-de-v2@test.ch',
+      role: 'agent',
+      country: 'CH',
+    });
+    await db.execute(sql`
+      INSERT INTO training_language_qualifications
+        (user_id, locale, status, qualified_at)
+      VALUES (${chDeAgentId}, 'de-DE', 'qualified', NOW())
+    `);
+    await db.execute(sql`
+      INSERT INTO training_certifications
+        (user_id, level, source, status, score, issued_at, content_version)
+      VALUES (${frAgentId}, 'N1', 'legacy', 'active', NULL, NOW(), 'v0'),
+             (${deAgentId}, 'N1', 'legacy', 'active', NULL, NOW(), 'v0'),
+             (${chDeAgentId}, 'N1', 'legacy', 'active', NULL, NOW(), 'v0')
+    `);
+
+    const res = await auth(
+      request(app).get(
+        `/api/admin/training/v2/publications/impact?programId=${draftProgramId}`,
+      ),
+      adminToken,
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // Les deux N1 fr-CH connues (agent + pair) sont comptées ; FR, DE et le
+    // Suisse germanophone (de-DE) non.
+    expect(res.body).toEqual({ locale: 'fr-CH', agentsAffected: 2 });
+
+    // Un programme de-DE (draft) : l'impact couvre DE + le repli CH→de-DE.
+    const [deProgram] = await rows<{ id: number }>(sql`
+      INSERT INTO training_programs (key, title, version, locale, market, status)
+      VALUES ('impact-de', 'Impact DE', 'de-v1', 'de-DE', 'DE', 'draft')
+      RETURNING id
+    `);
+    const deImpact = await auth(
+      request(app).get(
+        `/api/admin/training/v2/publications/impact?programId=${deProgram.id}`,
+      ),
+      adminToken,
+    );
+    expect(deImpact.status, JSON.stringify(deImpact.body)).toBe(200);
+    expect(deImpact.body).toEqual({ locale: 'de-DE', agentsAffected: 2 });
+
+    const missingParam = await auth(
+      request(app).get('/api/admin/training/v2/publications/impact'),
+      adminToken,
+    );
+    expect(missingParam.status).toBe(400);
+    expect(missingParam.body.code).toBe('invalid_program_id');
+  });
+
   it('la console rend le refus de publication et l’avertissement de révocation', async () => {
     const res = await auth(request(app).get('/api/admin/training/v2/programs'), adminToken);
     const draft = res.body.programs.find((program: any) => program.id === draftProgramId);
@@ -570,8 +635,10 @@ describe('Formation V2 — publication', () => {
     expect(published.status, JSON.stringify(published.body)).toBe(201);
     expect(published.body.publication.locale).toBe('fr-CH');
     expect(published.body.archivedProgramId).toBe(oldProgramId);
-    // 2 N1 actives (agent + pair) révoquées.
+    // 2 N1 actives fr-CH (agent + pair) révoquées ; les locales FR et DE
+    // conservent leur N1.
     expect(published.body.revokedCertifications).toBe(2);
+    expect(published.body.impact).toEqual({ locale: 'fr-CH', agentsAffected: 2 });
     expect(published.body.publishedContent.quizzes).toBe(1);
 
     const programs = await rows<{ id: number; status: string }>(sql`
@@ -590,6 +657,23 @@ describe('Formation V2 — publication', () => {
       expect(cert.status).toBe('revoked');
       expect(cert.revoke_reason).toBe('program_replaced');
     }
+
+    // Les N1 des AUTRES locales restent actives : publier fr-CH ne révoque
+    // pas les agents fr-FR / de-DE.
+    const untouched = await rows<{ user_id: number; status: string }>(sql`
+      SELECT user_id, status FROM training_certifications
+       WHERE user_id IN (${frAgentId}, ${deAgentId}) ORDER BY user_id
+    `);
+    expect(untouched).toHaveLength(2);
+    for (const cert of untouched) expect(cert.status).toBe('active');
+
+    // Repli de locale : fr-FR n'a AUCUN programme V2 publié ⇒ le gate évalue
+    // le programme legacy `crm-n1` et conserve l'accès N1.
+    const frStatus = await auth(request(app).get('/api/training/status'), frAgentToken);
+    expect(frStatus.status, JSON.stringify(frStatus.body)).toBe(200);
+    expect(frStatus.body.allowed).toBe(true);
+    expect(frStatus.body.locale).toBe('fr-FR');
+    expect(frStatus.body.programKey).toBe('crm-n1');
 
     const audits = await rows<{ action: string }>(sql`
       SELECT action FROM audit_log WHERE action IN

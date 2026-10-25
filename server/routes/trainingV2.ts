@@ -43,6 +43,7 @@ import {
   getAgentMe,
   getAgentModule,
   getManagerTrainingAgents,
+  getPublicationImpact,
   gradeAttempt,
   listAdminPrograms,
   listAdminPublications,
@@ -469,6 +470,29 @@ adminTrainingV2Routes.get('/programs/:id', async (req: AuthRequest, res: Respons
       return;
     }
     res.json(await getAdminProgramDetail(programId));
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+/**
+ * GET /publications/impact?programId= — APERÇU AVANT CONFIRMATION.
+ *
+ * Répond `{ locale, agentsAffected }` : nombre d'agents distincts dont la N1
+ * active sera révoquée par la publication. Lecture seule, aucun effet de bord.
+ * La règle de révocation est ciblée par locale (voir `publishProgram`).
+ */
+adminTrainingV2Routes.get('/publications/impact', async (req: AuthRequest, res: Response) => {
+  try {
+    const programId = parseId(req.query.programId);
+    if (programId === null) {
+      res.status(400).json({
+        error: 'programId est obligatoire',
+        code: 'invalid_program_id',
+      });
+      return;
+    }
+    res.json(await getPublicationImpact(programId));
   } catch (error) {
     sendError(res, error);
   }

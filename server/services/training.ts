@@ -1249,6 +1249,52 @@ function gateLocaleForCountry(country: string | null | undefined): string {
   }
 }
 
+/**
+ * Locale EFFECTIVE de l'agent pour la formation.
+ *
+ * Règle de repli suisse : un compte `CH` est `fr-CH` par défaut, mais un agent
+ * germanophone qualifié `de-DE` (et non qualifié `fr-CH`) est rattaché à
+ * `de-DE`. C'est le même mapping que celui utilisé pour l'impact et la
+ * révocation à la publication : publier `fr-CH` ne doit pas toucher un agent
+ * dont la locale effective est `de-DE`, et inversement.
+ *
+ * FR → fr-FR, DE → de-DE, tout autre pays → fr-CH (défaut historique).
+ */
+async function resolveGateLocale(userId: number): Promise<string> {
+  const [row] = await query<{
+    country: string | null;
+    fr_ch_qualified: boolean | number;
+    de_de_qualified: boolean | number;
+  }>(sql`
+    SELECT u.country,
+           EXISTS (
+             SELECT 1 FROM training_language_qualifications f
+              WHERE f.user_id = u.id AND f.locale = 'fr-CH' AND f.status = 'qualified'
+           ) AS fr_ch_qualified,
+           EXISTS (
+             SELECT 1 FROM training_language_qualifications d
+              WHERE d.user_id = u.id AND d.locale = 'de-DE' AND d.status = 'qualified'
+           ) AS de_de_qualified
+      FROM users u
+     WHERE u.id = ${userId}
+     LIMIT 1
+  `);
+  if (!row) return 'fr-CH';
+
+  const country = (row.country ?? '').toUpperCase();
+  if (country === 'FR') return 'fr-FR';
+  if (country === 'DE') return 'de-DE';
+  // Le repli germanophone est un cas SUISSE : il ne doit pas rattacher un
+  // compte d'un autre pays (ou sans pays) à `de-DE`. Cette condition est le
+  // miroir exact de `agentEffectiveLocaleSql` (trainingV2.ts), qui restreint
+  // le repli à `country = 'CH'` ; sans elle, le gate évaluerait un programme
+  // que la publication ne révoque pas.
+  if (country === 'CH' && !toBool(row.fr_ch_qualified) && toBool(row.de_de_qualified)) {
+    return 'de-DE';
+  }
+  return 'fr-CH';
+}
+
 /** Marché commercial d'une locale (la locale fr-CH porte le marché CH). */
 function gateMarketForLocale(locale: string): string {
   if (locale === 'fr-FR') return 'FR';
@@ -1276,6 +1322,125 @@ async function loadGateProgram(locale: string): Promise<GateProgramRow | null> {
      LIMIT 1
   `);
   return rows[0] ?? null;
+}
+
+/** Une locale a-t-elle déjà un programme (même draft/archivé) ? */
+async function hasGateProgramForLocale(locale: string): Promise<boolean> {
+  const rows = await query<{ id: number }>(sql`
+    SELECT id FROM training_programs WHERE locale = ${locale} LIMIT 1
+  `);
+  return rows.length > 0;
+}
+
+/**
+ * Programme historique publié (`crm-n1`).
+ *
+ * Il est créé par la migration 0029 avec la locale générique `fr`. C'est le
+ * seul programme que le gate peut évaluer quand une locale V2 n'a encore
+ * aucun programme : les agents de cette locale conservent alors leur accès
+ * N1 au lieu d'être bloqués par `no_published_program`.
+ */
+async function loadPublishedLegacyProgram(): Promise<GateProgramRow | null> {
+  const rows = await query<GateProgramRow>(sql`
+    SELECT id, key, title, version, locale, market, status, updated_at
+      FROM training_programs
+     WHERE key = 'crm-n1' AND status = 'published'
+     ORDER BY (locale = 'fr') DESC, updated_at DESC, id DESC
+     LIMIT 1
+  `);
+  return rows[0] ?? null;
+}
+
+/**
+ * REPLI LEGACY DU GATE — locale sans aucun programme V2.
+ *
+ * On ne refuse PAS `no_published_program` : on évalue le programme historique
+ * publié (`crm-n1`) avec les règles N1 (`getTrainingStatus`, source unique).
+ * Les barrières V2 non applicables (compétences critiques, examens finaux,
+ * simulations, approbation manager, langue, marché) sont marquées `ok` avec
+ * `reason = legacy_mode` pour conserver un contrat de 10 barrières stable.
+ *
+ * Ce repli ne s'applique QUE si la locale n'a aucune ligne de programme : un
+ * programme V2 existant mais `draft` continue de produire le refus explicite
+ * `no_published_program` (comportement verrouillé par les tests de gate).
+ */
+async function loadLegacyGateFallback(
+  userId: number,
+  locale: string,
+): Promise<TrainingGateV2Result | null> {
+  const program = await loadPublishedLegacyProgram();
+  if (!program) return null;
+
+  const status = await getTrainingStatus(userId);
+  const missingModules = status.missing
+    .filter((item) => item.code === 'module_not_completed')
+    .map((item) => item.moduleKey)
+    .filter((key): key is string => Boolean(key));
+  const missingQuizzes = status.missing
+    .filter((item) => item.code === 'quiz_not_passed')
+    .map((item) => item.moduleKey)
+    .filter((key): key is string => Boolean(key));
+  const roleplays = status.missing.find((item) => item.code === 'roleplays_missing');
+  const canCall = status.canCall;
+
+  // En mode legacy, la décision est `canCall` (source unique N1). Une
+  // certification partielle peut ouvrir `call` sans que le parcours soit
+  // complet : les barrières de progression ne doivent donc pas contredire
+  // `canCall` quand l'accès est déjà accordé. Elles restent renseignées pour
+  // le payload d'un agent réellement bloqué.
+  const barriers: TrainingGateBarrier[] = [
+    {
+      key: 'program_published',
+      ok: true,
+      reason: 'legacy_program',
+      label: `Programme historique « ${program.title} » publié (${program.version})`,
+    },
+    { key: 'critical_competencies', ok: true, reason: 'legacy_mode', label: 'Non exigé en mode legacy' },
+    {
+      key: 'modules_completed',
+      ok: canCall || missingModules.length === 0,
+      reason: canCall || missingModules.length === 0 ? null : 'module_not_completed',
+      label: canCall || missingModules.length === 0
+        ? 'Modules requis terminés'
+        : 'Modules requis non terminés',
+      missing: !canCall && missingModules.length > 0 ? missingModules : undefined,
+    },
+    {
+      key: 'quizzes_passed',
+      ok: canCall || missingQuizzes.length === 0,
+      reason: canCall || missingQuizzes.length === 0 ? null : 'quiz_not_passed',
+      label: canCall || missingQuizzes.length === 0
+        ? 'Quiz de module réussis'
+        : 'Quiz de module non réussis',
+      missing: !canCall && missingQuizzes.length > 0 ? missingQuizzes : undefined,
+    },
+    { key: 'final_exams', ok: true, reason: 'legacy_mode', label: 'Non exigé en mode legacy' },
+    {
+      key: 'simulations',
+      ok: canCall || !roleplays,
+      reason: canCall || !roleplays ? null : 'roleplays_missing',
+      label: canCall || !roleplays ? 'Jeux de rôle validés' : roleplays.label,
+      missing: !canCall && roleplays?.count ? [String(roleplays.count)] : undefined,
+    },
+    { key: 'agent_approval', ok: true, reason: 'legacy_mode', label: 'Non exigé en mode legacy' },
+    { key: 'language_qualified', ok: true, reason: 'legacy_mode', label: 'Non exigé en mode legacy' },
+    { key: 'market_approved', ok: true, reason: 'legacy_mode', label: 'Non exigé en mode legacy' },
+    {
+      key: 'certification_valid',
+      ok: canCall,
+      reason: canCall ? null : 'certification_missing',
+      label: canCall ? 'Certification N1 valide' : 'Certification N1 absente, révoquée ou expirée',
+    },
+  ];
+
+  return finalizeGate(userId, locale, program, barriers, {
+    modules: canCall ? [] : missingModules,
+    quizzes: canCall ? [] : missingQuizzes,
+    roleplays: canCall ? 0 : roleplays?.count ?? 0,
+    exams: [],
+    barriers: [],
+    details: canCall ? [] : status.missing,
+  });
 }
 
 interface GateModuleRow {
@@ -1667,13 +1832,14 @@ async function readV2GateFingerprint(userId: number, locale: string): Promise<st
         WHERE lp.user_id = ${userId}) AS lesson_progress_count,
       (SELECT COALESCE(MAX(lp.last_seen_at)::text, '') FROM training_lesson_progress lp
         WHERE lp.user_id = ${userId}) AS lesson_progress_seen_at
-    FROM (
+    FROM (SELECT 1 AS anchor) anchor
+    LEFT JOIN (
       SELECT id, status, updated_at, version, market
         FROM training_programs
        WHERE locale = ${locale} AND status = 'published'
        ORDER BY updated_at DESC, id DESC
        LIMIT 1
-    ) p
+    ) p ON TRUE
   `);
 
   if (!row) return 'empty';
@@ -1720,10 +1886,7 @@ export async function evaluateTrainingGateV2(
   userId: number,
   context: TrainingGateV2Context = {},
 ): Promise<TrainingGateV2Result> {
-  const [user] = await query<{ country: string | null }>(sql`
-    SELECT country FROM users WHERE id = ${userId} LIMIT 1
-  `);
-  const locale = gateLocaleForCountry(user?.country);
+  const locale = await resolveGateLocale(userId);
   const now = Date.now();
   const cached = v2GateCache.get(userId);
   let base: TrainingGateV2Result | null = null;
@@ -1760,6 +1923,13 @@ export async function evaluateTrainingGateV2(
   const contactId = context.contactId ?? null;
   if (contactId === null || !Number.isFinite(contactId)) return base;
 
+  // En mode legacy (programme `crm-n1`), la barrière prospect n'est PAS
+  // ajoutée : c'est le contrat historique du middleware, et la file filtre
+  // déjà les fiches hors périmètre. L'ajouter ici transformerait un accès
+  // legacy valide en 403 sur une fiche d'un pair.
+  const legacyFallback = base.barriers.some((barrier) => barrier.reason === 'legacy_program');
+  if (legacyFallback) return base;
+
   const prospect = await evaluateProspectEligibility(userId, locale, contactId);
   return withProspectBarrier(base, prospect.barrier, prospect.detail);
 }
@@ -1778,6 +1948,13 @@ async function loadTrainingGateV2(
 
   const program = await loadGateProgram(locale);
   if (!program) {
+    // Aucun programme publié : si la locale n'a AUCUN programme (ni draft ni
+    // archivé), le programme historique `crm-n1` prend le relais. Un programme
+    // V2 existant mais non publié conserve le refus explicite historique.
+    if (!(await hasGateProgramForLocale(locale))) {
+      const legacy = await loadLegacyGateFallback(userId, locale);
+      if (legacy) return legacy;
+    }
     barriers.push({
       key: 'program_published',
       ok: false,
@@ -2186,10 +2363,7 @@ export async function evaluateCloseDeal(userId: number): Promise<CloseDealDecisi
     });
   }
 
-  const [user] = await query<{ country: string | null }>(sql`
-    SELECT country FROM users WHERE id = ${userId} LIMIT 1
-  `);
-  const locale = gateLocaleForCountry(user?.country);
+  const locale = await resolveGateLocale(userId);
   const program = await loadGateProgram(locale);
   if (program) {
     const exams = await loadGateExams(toInt(program.id));

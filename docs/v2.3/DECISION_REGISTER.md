@@ -42,9 +42,10 @@ décision explicite. Les sujets non tranchés restent `PENDING` et ne doivent pa
 | D33 | Locales du pack | Trois locales sont livrées et importées : `fr-FR`, `fr-CH`, `de-DE`. `de-CH` et `it-CH` ne sont **pas** fournis ; la couverture suisse reste partielle (écart documenté dans `docs/training-v2.md` §9). | CONFIRMED |
 | D34 | Périmètre du pack | 10 modules de cours M00 → M09 **+ FINAL** (2 variantes d'examen), 32 leçons officielles, 100 QCM, 30 réponses ouvertes, 24 cas décisionnels, 12 simulations et 2 examens par locale. L'atelier KPI M08 est un bloc hors décompte ; `FINAL` n'est pas un module de cours. | CONFIRMED |
 | D35 | Import et revue | L'import est **idempotent**, strictement en `draft` (`is_published = FALSE`), et crée 27 entrées de revue par locale (17 pack + 10 modules) ainsi que les 3 couples d'approbation marché `CH/fr-CH`, `FR/fr-FR`, `DE/de-DE`, tous `needs_review`. Aucune approbation n'est automatique. | CONFIRMED |
-| D36 | Publication et réinitialisation | Publier exige `confirm=true`, un motif, la revue complète et le marché approuvé. La publication archive l'ancien programme de la locale, publie le contenu et **révoque toutes les N1 actives** (`program_replaced`) : les agents repassent le parcours. Action **manuelle** de l'admin, jamais déclenchée par l'import. | CONFIRMED |
+| D36 | Publication et réinitialisation | Publier exige `confirm=true`, un motif, la revue complète et le marché approuvé. La publication archive l'ancien programme de la locale, publie le contenu et **révoque les N1 actives de cette locale uniquement** (`program_replaced`) : ses agents repassent le parcours, les autres locales gardent leur N1. L'impact est exposé avant confirmation par `GET /publications/impact`. Action **manuelle** de l'admin, jamais déclenchée par l'import. | CONFIRMED |
 | D37 | Barrières d'activation | Les **10 barrières cumulatives** du pack (programme publié, compétences critiques, modules, quiz, FINAL-A/B, 2 simulations, approbation agent, langue, marché, certification) sont la règle en mode V2. La barrière prospect s'y ajoute pour le phoning. `close_deal` exige en plus FINAL-A/B si un programme V2 est publié. | CONFIRMED |
 | D38 | Console de revue | La console admin `/admin/formation` porte la revue V2 : programmes et volumes, file de revue, matrice des 9 couples marché × locale, blocages de publication, approbations de marché et notation des productions. L'onglet N1 historique est conservé. | CONFIRMED |
+| D39 | Publication ciblée par locale | Une publication ne révoque que les N1 actives des agents dont la **locale effective** est celle du programme : `FR` → `fr-FR`, `DE` → `de-DE`, `CH` → `fr-CH` avec repli `de-DE` si l'agent est qualifié `de-DE` et non qualifié `fr-CH`, autre pays → `fr-CH`. Les autres locales conservent leur N1 et, si elles n'ont aucun programme V2, leur accès legacy `crm-n1`. L'impact est exposé avant confirmation (`GET /publications/impact` → `{ locale, agentsAffected }`) et renvoyé par `POST /publications`. **Écart connu** : la console `/admin/formation` affiche encore un avertissement global « toutes les N1 actives sont révoquées » et ne consomme pas encore `impact` ; le serveur reste la source de vérité. | CONFIRMED |
 
 ## Sujets PENDING
 
@@ -99,18 +100,33 @@ décision explicite. Les sujets non tranchés restent `PENDING` et ne doivent pa
   ou `rejected`, si le marché n'est pas `approved`, ou si le contenu est
   incomplet. Quand elle aboutit, elle archive l'ancien programme de la locale,
   publie tout le contenu, écrit un instantané dans `training_publications` et
-  **révoque toutes les N1 actives** (`revoke_reason = 'program_replaced'`).
-  Aucune révocation n'est faite à l'import ; la publication reste un geste
-  manuel de l'admin.
+  **révoque les N1 actives de cette locale uniquement**
+  (`revoke_reason = 'program_replaced'`). Mapping pays → locale : `FR` →
+  `fr-FR`, `DE` → `de-DE`, `CH` → `fr-CH` avec repli `de-DE` pour un agent
+  qualifié `de-DE` et non qualifié `fr-CH`. Aucune révocation n'est faite à
+  l'import ; la publication reste un geste manuel de l'admin.
 - **D37** : `evaluateTrainingGateV2` est la source unique. Les 10 barrières
-  sont cumulatives ; `allowed = barriers.every(ok)`. En mode legacy (aucun
-  programme publié pour la locale), le middleware retombe sur la certification
-  N1 historique et `canCall`. La révocation reste un veto immédiat dans les
-  deux modes (empreinte de certification, TTL 5 s pour le reste).
+  sont cumulatives ; `allowed = barriers.every(ok)`. Quand une locale n'a
+  **aucun programme V2**, le gate évalue le programme legacy publié `crm-n1`
+  (barrières V2 non applicables en `legacy_mode`) ; le middleware conserve le
+  mode `legacy` et `canCall`. Si un programme existe mais reste `draft`, le
+  gate renvoie `no_published_program` et le middleware assure le repli N1. La
+  révocation reste un veto immédiat dans les deux modes (empreinte de
+  certification, TTL 5 s pour le reste).
 - **D38** : `/admin/formation` expose la console V2 (revue, marchés, blocages,
   publication) tout en conservant l'onglet N1. La matrice des marchés montre
   les **9 couples** (3 marchés × 3 locales) ; seuls les couples portés par un
   programme ont une ligne d'approbation, et aucun n'est approuvé par défaut.
+- **D39** : le mapping pays → locale effective est dupliqué volontairement à
+  l'identique dans `resolveGateLocale` (`server/services/training.ts`) et dans
+  `agentEffectiveLocaleSql` (`server/services/trainingV2.ts`) : le gate et la
+  révocation doivent compter les mêmes agents. `publishProgram` calcule la
+  liste des agents avant la transaction puis restreint l'`UPDATE` à ces
+  `user_id` ; `revokedCertifications` et `impact.agentsAffected` portent sur
+  des agents distincts. Le repli legacy du gate n'ajoute **pas** la barrière
+  `prospect_eligible` : une fiche d'un pair doit rester un `204` silencieux
+  (non-divulgation), pas un `403 prospect_out_of_scope`. L'avertissement de la
+  modale UI reste global (écart connu, sans effet sur les données).
 
 ## Règles d'application
 

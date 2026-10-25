@@ -1,6 +1,6 @@
 # Formation V2 — architecture, exploitation et limites
 
-**État au 2026-10-24** : académie V2 livrée de bout en bout (schéma, import,
+**État au 2026-10-25** : académie V2 livrée de bout en bout (schéma, import,
 service, API, UI agent, console admin, gate à 10 barrières). Les trois locales
 du pack sont importées en **`draft`** ; le programme historique `crm-n1` reste
 **`published`** et les **3 certifications N1 actives sont intactes**. Aucune
@@ -23,8 +23,8 @@ publication n'a été faite en local.
 Le gate choisit le mode **à chaque tentative** (`legacy` ou `v2`). Tant
 qu'aucun programme V2 n'est publié pour la locale, le **mode legacy** s'applique :
 le simple import ne coupe donc pas les agents en activité. La **publication**,
-elle, est un acte explicite qui révoque les N1 actives et bascule la locale sur
-les 10 barrières (voir §5.2 et D36).
+elle, est un acte explicite qui révoque les N1 actives **de la locale publiée**
+et bascule cette locale sur les 10 barrières (voir §5.2, D36 et D39).
 
 ## 2. Architecture
 
@@ -163,13 +163,48 @@ Si tout est réuni, la publication est **une transaction** :
 - le programme passe `published` ;
 - un instantané immuable est écrit dans `training_publications` (locale,
   version, statut des marchés, auteur, date, motif) ;
-- **toutes les certifications N1 actives sont révoquées** avec
-  `revoke_reason = 'program_replaced'`.
+- **seules les certifications N1 actives de la locale publiée sont révoquées**
+  avec `revoke_reason = 'program_replaced'`.
 
-Cette dernière étape est la **réinitialisation à la publication** : aucun agent
-n'hérite de la N1 historique ; chacun doit repasser le parcours et les 10
-barrières du pack. Elle n'a lieu **que** lors d'une publication explicitement
+Cette dernière étape est la **réinitialisation à la publication** pour la
+locale concernée : aucun agent de cette locale n'hérite de la N1 historique ;
+chacun doit repasser le parcours et les 10 barrières du pack. **Les autres
+locales restent intactes** : publier `fr-CH` ne révoque ni `fr-FR` ni `de-DE`.
+
+Mapping pays → locale effective utilisé pour compter et révoquer :
+
+| Pays | Locale effective |
+|---|---|
+| `FR` | `fr-FR` |
+| `DE` | `de-DE` |
+| `CH` | `fr-CH`, avec repli `de-DE` si l'agent est qualifié `de-DE` et non qualifié `fr-CH` |
+| autre | `fr-CH` (défaut historique) |
+
+`GET /api/admin/training/v2/publications/impact?programId=` renvoie
+`{ locale, agentsAffected }` **avant confirmation** ; la réponse de
+`POST /publications` porte le même `impact`. `agentsAffected` compte les agents
+distincts dont une N1 active sera révoquée.
+
+Cette réinitialisation n'a lieu **que** lors d'une publication explicitement
 confirmée par un admin — jamais à l'import, jamais automatiquement.
+
+**Portée exacte de la révocation (D39).** Le périmètre est celui de la
+**locale effective de l'agent**, pas de la locale du cookie ni du pays brut :
+`FR` → `fr-FR`, `DE` → `de-DE`, `CH` → `fr-CH` avec repli `de-DE` pour un
+agent qualifié `de-DE` et non qualifié `fr-CH`, tout autre pays → `fr-CH`
+(défaut historique). Publier `fr-CH` ne révoque donc aucune N1 `fr-FR` ou
+`de-DE` ; une locale sans programme V2 publié continue d'utiliser l'accès
+legacy `crm-n1` (voir §6.2). C'est le même mapping que le gate et que le
+calcul d'impact (dupliqué volontairement, sans dépendance croisée) : une
+divergence révoquerait une N1 que le gate considère comme relevant d'une autre
+locale.
+
+> **Écart connu (UI).** La console `/admin/formation` affiche encore
+> l'avertissement global « toutes les certifications N1 actives sont
+> révoquées » et ne consomme pas encore `impact`. Le serveur applique bien la
+> révocation ciblée par locale ; l'avertissement est plus large que l'effet
+> réel et doit être aligné dans un lot UI ultérieur. Ne pas se fier au texte
+> de la modale pour déduire le périmètre.
 
 `POST /api/admin/training/v2/publications/:id/unpublish` archive le programme
 et repasse ses contenus à `is_published = FALSE`. **La dépublication ne
@@ -203,13 +238,15 @@ archivé, fusionné, déjà signé/perdu, hors périmètre, cooldown). Elle n'es
 
 ### 6.2 Repli legacy et nuance de lecture
 
-- Tant qu'aucun programme V2 n'est publié pour la locale, le middleware
-  applique la certification N1 historique (`status.canCall`) : les 3 agents
-  certifiés continuent de phoner (vérifié : `/queue/next` → 204, aucun 403).
-- `GET /api/training/status` expose la **vue des barrières V2** : sans pack
-  publié, elle renvoie `allowed: false` et `program_published` en échec. Ce
-  n'est pas l'état d'accès courant — l'état legacy opérant est
-  `GET /api/training/me → status.canCall`. Les écrans agent utilisent `canCall`.
+- Tant qu'aucun programme V2 n'est publié pour la locale, le gate applique la
+  certification N1 historique. Si la locale n'a **aucun programme**, la
+  décision est calculée sur le programme legacy publié `crm-n1`
+  (`programKey: 'crm-n1'`, barrières V2 inapplicables en `legacy_mode`) :
+  les agents `fr-FR`/`de-DE` conservent leur accès. Si un programme existe
+  mais reste `draft`, `evaluateTrainingGateV2` renvoie
+  `no_published_program` et le middleware assure le repli N1.
+- L'état legacy opérant reste `GET /api/training/me → status.canCall`. Les
+  écrans agent utilisent `canCall`.
 - Cache : TTL 5 s, invalidé par une empreinte qui couvre certifications,
   tentatives/relectures, progression, approbations, langue, marchés,
   programme et publications.
@@ -239,8 +276,8 @@ et `rationale` sont absents des projections. Le débriefing post-soumission
 ### Admin — `/api/admin/training/v2`
 
 `GET /programs`, `GET /programs/:id`, `GET /publications`,
-`GET /attempts/pending`, `GET /markets`, `GET /review`,
-`POST /review/:id/decision`, `POST /attempts/:id/grade`,
+`GET /publications/impact?programId=`, `GET /attempts/pending`, `GET /markets`,
+`GET /review`, `POST /review/:id/decision`, `POST /attempts/:id/grade`,
 `POST /publications`, `POST /publications/:id/unpublish`,
 `POST /markets/:market/approval`, `GET /stats`.
 
@@ -324,6 +361,11 @@ Contrôles post-restore : `0027_module_statuses`, 7 modules / 48 leçons / 7 qui
 8. **Attribution des simulations.** Le pack ne porte pas de `module_id` pour
    les 12 simulations : elles sont rattachées à M09 (module d'intégration).
    Décision d'intégration documentée, à valider par le métier.
+9. **Avertissement de publication encore global (UI).** La modale de
+   publication de `/admin/formation` annonce la révocation de **toutes** les N1
+   actives, alors que le serveur ne révoque que la locale effective du
+   programme (D39). L'écart est cosmétique côté données — le serveur reste la
+   source de vérité — mais trompeur pour l'admin ; il est suivi comme dette UI.
 
 ## 10. Tests et recette
 

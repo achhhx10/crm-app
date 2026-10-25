@@ -16,6 +16,7 @@ import {
   type QueueItem,
 } from '../db/schema.js';
 import { emitEvent, notify, type EventKind } from '../utils/events.js';
+import { zurichDayStartSql } from '../utils/zurichTime.js';
 import { assignContactOwner, reserveQueueItemForAgent } from './ownership.js';
 
 /**
@@ -750,7 +751,7 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
            AND (
                  SELECT COUNT(*) FROM calls cl
                   WHERE cl.user_id = ${userId}
-                    AND cl.date >= date_trunc('day', NOW())
+                    AND cl.date >= ${zurichDayStartSql}
                ) < COALESCE(
                  (SELECT aq.daily_calls FROM agent_quotas aq
                    WHERE aq.user_id = ${userId} AND aq.campaign_id = c.id),
@@ -762,7 +763,7 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
                  SELECT COUNT(*) FROM calls cl
                   WHERE cl.user_id = ${userId}
                     AND cl.result = 'rdv_obtenu'
-                    AND cl.date >= date_trunc('day', NOW())
+                    AND cl.date >= ${zurichDayStartSql}
                ) < COALESCE(
                  (SELECT aq.daily_rdv FROM agent_quotas aq
                    WHERE aq.user_id = ${userId} AND aq.campaign_id = c.id),
@@ -1032,9 +1033,9 @@ async function diagnoseQuotaFailure(
         (SELECT COUNT(*)::int FROM queue_claims qc
           WHERE qc.user_id = ${userId} AND qc.released_at IS NULL AND qc.expires_at > NOW()) AS active_claims,
         (SELECT COUNT(*)::int FROM calls cl
-          WHERE cl.user_id = ${userId} AND cl.date >= date_trunc('day', NOW())) AS calls_today,
+          WHERE cl.user_id = ${userId} AND cl.date >= ${zurichDayStartSql}) AS calls_today,
         (SELECT COUNT(*)::int FROM calls cl
-          WHERE cl.user_id = ${userId} AND cl.result = 'rdv_obtenu' AND cl.date >= date_trunc('day', NOW())) AS rdv_today
+          WHERE cl.user_id = ${userId} AND cl.result = 'rdv_obtenu' AND cl.date >= ${zurichDayStartSql}) AS rdv_today
     `,
   );
 
@@ -1150,7 +1151,7 @@ async function claimPortfolioLead(
             FROM calls cl
            WHERE cl.contact_id = ${contacts.id}
              AND cl.user_id = ${userId}
-             AND cl.date >= date_trunc('day', NOW())
+             AND cl.date >= ${zurichDayStartSql}
         )`,
       ),
     )
@@ -1718,7 +1719,7 @@ export async function distributeCampaign(
     db,
     sql`SELECT user_id, COUNT(*)::int AS count
           FROM calls
-         WHERE date >= date_trunc('day', NOW()) AND user_id IN (${sql.join(agentIds.map((id) => sql`${id}`), sql`, `)})
+         WHERE date >= ${zurichDayStartSql} AND user_id IN (${sql.join(agentIds.map((id) => sql`${id}`), sql`, `)})
          GROUP BY user_id`,
   );
 
@@ -2093,7 +2094,7 @@ export async function queueStats(campaignId: number | null = null): Promise<Queu
         COUNT(*) FILTER (WHERE qi.status = 'in_progress')::int AS in_progress,
         COUNT(*) FILTER (WHERE qi.status = 'done')::int AS done,
         COUNT(*) FILTER (WHERE qi.status = 'skipped')::int AS skipped,
-        COUNT(*) FILTER (WHERE qi.status = 'done' AND qi.updated_at >= date_trunc('day', NOW()))::int AS completed_today
+        COUNT(*) FILTER (WHERE qi.status = 'done' AND qi.updated_at >= ${zurichDayStartSql})::int AS completed_today
        FROM queue_items qi
       WHERE ${filter}
     `,
@@ -2107,7 +2108,7 @@ export async function queueStats(campaignId: number | null = null): Promise<Queu
         COUNT(*) FILTER (WHERE qc.released_at IS NULL)::int AS active_claims,
         COUNT(*) FILTER (
           WHERE qc.release_reason = 'expired'
-            AND qc.released_at >= date_trunc('day', NOW())
+            AND qc.released_at >= ${zurichDayStartSql}
         )::int AS expired_today
        FROM queue_claims qc
        ${campaignId === null ? sql`` : sql`JOIN queue_items qi ON qi.id = qc.queue_item_id`}

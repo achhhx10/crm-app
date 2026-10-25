@@ -564,13 +564,22 @@ Effets, dans une seule transaction :
 2. tous les contenus du programme passent `is_published = TRUE` ;
 3. le programme passe `published` ;
 4. un instantané est écrit dans `training_publications` ;
-5. **toutes les certifications N1 actives sont révoquées**
+5. **seules les certifications N1 actives de la locale publiée sont révoquées**
    (`revoke_reason = 'program_replaced'`).
 
-Le point 5 est la **réinitialisation à la publication** : les agents perdent
-immédiatement le phoning et doivent repasser les 10 barrières. Prévenir les
-équipes avant toute publication. La révocation est globale (toutes locales),
-pas seulement celle du programme publié.
+Le point 5 est la **réinitialisation à la publication pour cette locale** : ses
+agents perdent immédiatement le phoning et doivent repasser les 10 barrières.
+Prévenir les équipes concernées avant toute publication. Les autres locales
+conservent leur N1 : publier `fr-CH` ne touche pas `fr-FR`/`de-DE`.
+
+Mapping pays → locale effective : `FR` → `fr-FR`, `DE` → `de-DE`, `CH` →
+`fr-CH` avec repli `de-DE` pour un agent qualifié `de-DE` et non qualifié
+`fr-CH`, autre pays → `fr-CH`.
+
+Avant de confirmer, lire
+`GET /api/admin/training/v2/publications/impact?programId=` :
+`{ locale, agentsAffected }`. Le `POST /publications` renvoie le même `impact`
+et `revokedCertifications`.
 
 ### 19.4 Dépublication
 

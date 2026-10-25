@@ -16,6 +16,25 @@ en activité avant que leurs preuves V2 soient complètes. Le contrat legacy
 (`missing.{modules,quizzes,roleplays}`, `resumeUrl`, `blockReason`, `details`)
 reste présent dans les deux modes.
 
+**Repli de locale.** Quand une locale n'a **aucun programme V2** (ni publié,
+ni draft, ni archivé), `evaluateTrainingGateV2` n'échoue plus avec
+`no_published_program` : il évalue le programme historique publié `crm-n1`
+avec `getTrainingStatus` (source unique N1). Les barrières V2 non applicables
+sont marquées `ok` avec `reason = 'legacy_mode'`, et `programKey` vaut
+`crm-n1`. Un agent `fr-FR` ou `de-DE` conserve donc son accès tant que sa
+locale n'est pas publiée.
+
+Locale effective de l'agent : `FR` → `fr-FR`, `DE` → `de-DE`, `CH` → `fr-CH`
+avec repli `de-DE` si l'agent est qualifié `de-DE` et non qualifié `fr-CH`,
+autre pays → `fr-CH`.
+
+Un programme V2 existant mais `draft` conserve le refus explicite
+`no_published_program` (comportement verrouillé par les tests de gate) ; le
+middleware assure alors le repli legacy pour l'accès réel.
+
+La publication est elle aussi ciblée par locale : seules les N1 de la locale
+publiée sont révoquées. Voir `docs/training-v2.md` §5.2.
+
 ## 2. Les barrières (ordre de la décision)
 
 | # | Clé | Preuve exigée |
@@ -123,12 +142,13 @@ Le refus HTTP (`PUT /api/deals/:id`, etc.) porte `code: "close_deal_required"`,
   aperçu / 403).
 
 > **Nuance en mode legacy.** `GET /api/training/status` expose la vue des
-> barrières **V2**. Tant qu'aucun programme du pack n'est publié pour la
-> locale, il renvoie `allowed: false` avec `program_published` en échec —
-> c'est attendu. L'accès réel est décidé par le middleware avec le **repli
-> legacy** ; l'état opérant se lit dans `GET /api/training/me →
-> status.canCall`. Ne pas conclure « agent bloqué » à partir de `allowed`
-> seul.
+> barrières **V2**. Si la locale n'a aucun programme du tout, la réponse est
+> désormais la décision legacy (`programKey: 'crm-n1'`, `allowed` selon
+> `canCall`). Si un programme existe mais reste `draft`, elle renvoie
+> `allowed: false` avec `program_published` en échec — c'est attendu, et le
+> middleware assure le repli legacy pour l'accès réel. Dans ce dernier cas,
+> l'état opérant se lit dans `GET /api/training/me → status.canCall`. Ne pas
+> conclure « agent bloqué » à partir de `allowed` seul.
 
 ## 8. Tests
 
@@ -137,3 +157,6 @@ Le refus HTTP (`PUT /api/deals/:id`, etc.) porte `code: "close_deal_required"`,
 - `tests/training/training-v2.gate.test.ts` — 10 barrières, chaque barrière
   bloque seule, prospect, revérification au claim, aucune mutation, admin /
   manager, expiration / révocation, `canCloseDeal`, audit.
+- `tests/training/training-v2.api.test.ts` — impact de publication
+  (`fr-CH` vs `de-DE`, repli CH→de-DE), révocation limitée à la locale
+  publiée, N1 `fr-FR`/`de-DE` intacte et accès legacy `crm-n1` conservé.

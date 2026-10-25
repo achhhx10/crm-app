@@ -176,12 +176,14 @@ de contenu.
    l'absence de `de-CH` / `it-CH`. Relecture métier du mapping
    compétences → capacités (23 lignes, 16 compétences).
 5. **Publication** (admin, manuelle) : `confirm=true` + motif. Elle révoque
-   **toutes les N1 actives** (`program_replaced`) et bascule les agents sur les
-   10 barrières. Prévenir les équipes et planifier la reprise du parcours.
+   **uniquement les N1 de la locale publiée** (`program_replaced`) et bascule
+   ses agents sur les 10 barrières. Les autres locales gardent leur N1 et leur
+   accès legacy. Lire `GET /publications/impact?programId=` avant de confirmer.
 6. **Après publication** : vérifier `training_programs.status = 'published'`,
-   la ligne `training_publications`, la révocation des N1 et le mode `v2` du
-   gate (`GET /api/training/status → allowed` selon les preuves de chaque
-   agent).
+   la ligne `training_publications`, la révocation des N1 de la locale et le
+   mode `v2` du gate (`GET /api/training/status → allowed` selon les preuves
+   de chaque agent). Les agents `fr-FR`/`de-DE` non publiés doivent rester
+   autorisés via le repli `crm-n1`.
 7. **Décisions métier ouvertes** : P05 (RDV qualifié), P08 (édition/rétention
    des messages), P09 (capacités certifiables), P11 (Analyse) restent
    `PENDING` — ne pas les trancher par le code.

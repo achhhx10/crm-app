@@ -35,6 +35,7 @@ import { authMiddleware, requireAdmin, requireRole, type AuthRequest } from '../
 import { trainingGateMiddleware, checkTrainingGate } from '../middleware/trainingGate.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
+import { zurichDayStartSql } from '../utils/zurichTime.js';
 import { db } from '../db/index.js';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { campaigns, contacts, queueClaims, queueItems } from '../db/schema.js';
@@ -338,7 +339,7 @@ router.get(
                  FROM calls cl
                 WHERE cl.contact_id = ct.id
                   AND cl.user_id = ${userId}
-                  AND cl.date >= date_trunc('day', NOW())
+                  AND cl.date >= ${zurichDayStartSql}
              )
          AND NOT EXISTS (
                SELECT 1

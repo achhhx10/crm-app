@@ -440,6 +440,10 @@ describe('P1.1 API — visibilité assignée et deep link', () => {
     const foreign = await auth(request(app).get('/api/queue/next').query({ contactId: otherContact }), token);
     expect(foreign.status).toBe(204);
     expect(foreign.headers['x-queue-reason']).toBe('no_items');
+    // CONTRAT DE NON-DIVULGATION : une fiche hors périmètre répond 204 sans
+    // item, jamais 403 `prospect_out_of_scope` (qui confirmerait l'existence
+    // du prospect). En mode legacy, le gate n'ajoute donc PAS la barrière
+    // prospect (D39) ; c'est la route qui filtre silencieusement.
 
     const invalid = await auth(request(app).get('/api/queue/next').query({ contactId: 'abc' }), token);
     expect(invalid.status).toBe(400);

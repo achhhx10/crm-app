@@ -11,6 +11,11 @@ export default defineConfig({
       includeAssets: ['icon-192.png', 'icon-512.png'],
       manifest: false,
       workbox: {
+        // Les agents doivent basculer sur le build fraîchement déployé au
+        // prochain chargement, sans rester bloqués sur l'ancien precache.
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         runtimeCaching: [
           {

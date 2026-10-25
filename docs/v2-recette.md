@@ -287,5 +287,7 @@ Détail, correctifs et risques résiduels : `docs/v1-rendre-vrai.md`.
 6. **Formation V2 — avant toute publication** : faire relire les 81 entrées de
    revue, approuver explicitement le marché de chaque locale, faire valider le
    mapping compétences → capacités et les 12 règles juridiques, puis prévenir
-   les équipes que la publication révoque **toutes** les N1 actives
-   (`program_replaced`). La publication reste un geste manuel de l'admin.
+   les équipes de la locale que sa publication révoque **ses** N1 actives
+   (`program_replaced`) — les autres locales restent intactes. Vérifier
+   `GET /publications/impact?programId=`. La publication reste un geste manuel
+   de l'admin.

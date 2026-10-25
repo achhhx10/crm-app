@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { zurichDayStartSql, zurichMonthStartSql } from '../utils/zurichTime.js';
 
 /**
  * SUPERVISION LIVE DE L'ÉQUIPE (P2).
@@ -154,8 +155,13 @@ interface LiveRow {
  */
 export async function getTeamLive(now: Date = new Date()): Promise<TeamLiveSnapshot> {
   const nowMs = now.getTime();
-  const dayStart = sql`date_trunc('day', now())`;
-  const monthStart = sql`date_trunc('month', now())`;
+  // « Aujourd'hui » et « ce mois » sont les jours/mois civils Europe/Zurich,
+  // convertis en UTC naïf pour les colonnes `timestamp` (convention unique
+  // documentée dans `utils/zurichTime.ts`). Un simple `date_trunc('day',
+  // now())` dépendrait du fuseau de session PostgreSQL et ferait glisser le
+  // compteur autour de minuit.
+  const dayStart = zurichDayStartSql;
+  const monthStart = zurichMonthStartSql;
   // La borne de péremption est un PARAMÈTRE JS, pas `now()` :
   // `rep_presence.updated_at` est écrit par l'application (`new Date()`), donc
   // dans le fuseau du process, alors que `now()` est l'horloge de la base.

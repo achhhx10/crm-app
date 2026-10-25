@@ -83,11 +83,9 @@ async function login(email: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  // HORLOGE FIGÉE : `getTeamLive` compare `calls.date` (UTC naïf) à
-  // `date_trunc('day', now())` évalué dans le fuseau de session PGlite
-  // (Etc/GMT-1). Entre 00:00 et 02:00 CEST, les appels créés à `new Date()`
-  // sortent du « jour » de la session (callsToday/rdvToday à 0). Figer Date
-  // (PGlite lit Date.now() pour now()) supprime cette dépendance horaire.
+  // HORLOGE FIGÉE : `getTeamLive` compare `calls.date` (UTC naïf) à la borne
+  // explicite Europe/Zurich (voir `utils/zurichTime.ts`). Figer Date garde les
+  // fixtures `new Date()` déterministes et PGlite lit Date.now() pour `now()`.
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-25T11:00:00.000Z')); // midi à Zurich
 

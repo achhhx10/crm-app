@@ -555,8 +555,12 @@ export async function checkTrainingGate(
 
   const v2 = await evaluateTrainingGateV2(userId, { contactId: context.contactId ?? null });
   const programMissing = v2.barriers[0]?.key === 'program_published' && !v2.barriers[0].ok;
+  // Le gate a évalué le programme legacy `crm-n1` (locale sans programme V2) :
+  // on conserve le contrat de décision historique (mode `legacy`, `status`
+  // rempli) au lieu de le présenter comme une décision V2.
+  const legacyFallback = v2.barriers.some((barrier) => barrier.reason === 'legacy_program');
 
-  if (programMissing) {
+  if (programMissing || legacyFallback) {
     // Aucun pack publié : repli sur la certification historique. La barrière
     // prospect, elle, n'est pas inventée en mode legacy (la file la filtre
     // déjà et la route de claim la revalide).

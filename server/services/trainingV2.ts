@@ -3353,6 +3353,89 @@ export async function collectPublicationBlockers(programId: number): Promise<Tra
   return blockers;
 }
 
+export interface TrainingV2PublicationImpact {
+  /** Locale du programme publié. */
+  locale: string;
+  /** Nombre d'AGENTS distincts dont une N1 active sera révoquée. */
+  agentsAffected: number;
+}
+
+/**
+ * MAPPING PAYS → LOCALE EFFECTIVE POUR LA PUBLICATION.
+ *
+ * Une publication ne révoque QUE les N1 de sa propre locale. Pour compter (et
+ * révoquer) exactement les bons agents, on applique la même règle que le gate :
+ *
+ *   - `FR` → `fr-FR` ;
+ *   - `DE` → `de-DE` ;
+ *   - `CH` → `fr-CH` par défaut, avec REPLI `de-DE` pour un agent germanophone
+ *     qualifié `de-DE` et non qualifié `fr-CH` ;
+ *   - tout autre pays → `fr-CH` (défaut historique).
+ *
+ * Ce mapping est volontairement identique à `resolveGateLocale` dans
+ * `training.ts` : sans cela, on révoquerait une N1 que le gate ne considère
+ * pas comme relevant de la locale publiée.
+ */
+function agentEffectiveLocaleSql(locale: string): SQLWrapper {
+  return sql`(
+    CASE
+      WHEN UPPER(COALESCE(u.country, '')) = 'FR' THEN 'fr-FR'
+      WHEN UPPER(COALESCE(u.country, '')) = 'DE' THEN 'de-DE'
+      WHEN UPPER(COALESCE(u.country, '')) = 'CH'
+        AND NOT EXISTS (
+          SELECT 1 FROM training_language_qualifications f
+           WHERE f.user_id = u.id AND f.locale = 'fr-CH' AND f.status = 'qualified'
+        )
+        AND EXISTS (
+          SELECT 1 FROM training_language_qualifications d
+           WHERE d.user_id = u.id AND d.locale = 'de-DE' AND d.status = 'qualified'
+        )
+        THEN 'de-DE'
+      ELSE 'fr-CH'
+    END
+  ) = ${locale}`;
+}
+
+/**
+ * Agents (distincts) dont une N1 est ACTIVE et dont la locale effective est
+ * celle du programme. `run` permet d'exécuter la lecture dans la transaction
+ * de publication.
+ */
+async function findAgentsAffectedByLocale(
+  locale: string,
+  loadRows?: (statement: SQLWrapper) => Promise<Row[]>,
+): Promise<number[]> {
+  if (!isSupportedLocale(locale)) return [];
+  const statement = sql`
+    SELECT DISTINCT u.id
+      FROM users u
+      JOIN training_certifications c
+        ON c.user_id = u.id AND c.level = 'N1' AND c.status = 'active'
+     WHERE ${agentEffectiveLocaleSql(locale)}
+     ORDER BY u.id
+  `;
+  const rows = loadRows ? await loadRows(statement) : await query<Row>(statement);
+  return rows.map((row) => toInt(row.id));
+}
+
+/**
+ * IMPACT D'UNE PUBLICATION — lecture seule, avant confirmation.
+ *
+ * Renvoie le nombre d'agents dont la N1 active sera révoquée par la publication
+ * du programme. Aucune écriture, aucun verrou : la route est un aperçu.
+ */
+export async function getPublicationImpact(programId: number): Promise<TrainingV2PublicationImpact> {
+  const [program] = await query<Row>(sql`
+    SELECT id, locale FROM training_programs WHERE id = ${programId} LIMIT 1
+  `);
+  if (!program) {
+    throw new TrainingV2Error(404, 'Programme introuvable', 'program_not_found');
+  }
+  const locale = String(program.locale);
+  const affected = await findAgentsAffectedByLocale(locale);
+  return { locale, agentsAffected: affected.length };
+}
+
 export interface TrainingV2PublicationResult {
   publication: {
     id: number;
@@ -3365,6 +3448,8 @@ export interface TrainingV2PublicationResult {
   };
   archivedProgramId: number | null;
   revokedCertifications: number;
+  /** Aperçu identique à `GET /publications/impact` (agents distincts). */
+  impact: TrainingV2PublicationImpact;
   publishedContent: {
     quizzes: number;
     openAnswers: number;
@@ -3478,12 +3563,19 @@ export async function publishProgram(input: {
       RETURNING id, program_id, locale, version, market_status, published_by, published_at
     `);
 
-    const revoked = await run<Row>(sql`
-      UPDATE training_certifications
-         SET status = 'revoked', revoked_at = NOW(), revoke_reason = 'program_replaced'
-       WHERE level = 'N1' AND status = 'active'
-       RETURNING id
-    `);
+    // RÉVOCATION CIBLÉE : uniquement les N1 des agents de la locale publiée.
+    // Les autres locales conservent leur programme N1 (et, si leur locale V2
+    // n'est pas publiée, leur accès legacy via le repli du gate).
+    const affectedAgentIds = await findAgentsAffectedByLocale(locale, run);
+    const revoked = affectedAgentIds.length === 0
+      ? []
+      : await run<Row>(sql`
+          UPDATE training_certifications
+             SET status = 'revoked', revoked_at = NOW(), revoke_reason = 'program_replaced'
+           WHERE level = 'N1' AND status = 'active'
+             AND user_id IN (${sql.join(affectedAgentIds.map((id) => sql`${id}`), sql`, `)})
+           RETURNING id
+        `);
 
     return {
       publication: {
@@ -3497,6 +3589,7 @@ export async function publishProgram(input: {
       },
       archivedProgramId,
       revokedCertifications: revoked.length,
+      impact: { locale, agentsAffected: affectedAgentIds.length },
       publishedContent: {
         quizzes: content.length,
         openAnswers: openAnswers.length,
