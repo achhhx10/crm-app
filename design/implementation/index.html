@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implémentation B — Graphite</title>
+<style>
+:root { --bg:#0b0c0e; --surface:#131518; --surface-2:#181b1f; --border:#23262b; --ink:#f2f4f7; --muted:#9aa3af; --accent:#8ab4ff; --success:#4ade80; --mono:"JetBrains Mono",ui-monospace,monospace; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
+a { color:var(--accent); text-decoration:none; }
+header { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; padding:30px 40px; border-bottom:1px solid var(--border); }
+h1 { margin:0; font-size:30px; letter-spacing:-.04em; }
+header p { margin:8px 0 0; color:var(--muted); font-size:13px; }
+nav { display:flex; gap:8px; flex-wrap:wrap; }
+nav a { display:inline-flex; align-items:center; min-height:40px; padding:0 14px; border:1px solid var(--border); border-radius:6px; color:var(--ink); font-size:12px; font-weight:600; }
+nav a:hover { border-color:var(--accent); color:var(--accent); }
+main { padding:34px 40px 72px; }
+section { margin-bottom:52px; }
+h2 { margin:0 0 4px; font-size:19px; letter-spacing:-.02em; }
+.sub { margin:0 0 16px; color:var(--muted); font-size:12px; }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.grid.mobile { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.ba { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:18px; }
+.tag { display:inline-flex; margin-bottom:8px; padding:3px 8px; border:1px solid var(--border); border-radius:4px; color:var(--muted); font-family:var(--mono); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
+.tag--accent { border-color:var(--accent); color:var(--accent); }
+.card { margin:0; overflow:hidden; border:1px solid var(--border); border-radius:10px; background:var(--surface); }
+.card img { display:block; width:100%; height:auto; }
+.card.crop img { height:520px; object-fit:cover; object-position:top; }
+figcaption { display:flex; justify-content:space-between; gap:12px; padding:10px 12px; border-top:1px solid var(--border); font-size:11px; color:var(--muted); }
+figcaption strong { color:var(--ink); font-weight:600; }
+.note { margin-top:30px; padding:14px 16px; border:1px solid var(--border); border-radius:8px; color:var(--muted); font-size:12px; }
+@media (max-width:1000px) { .grid, .grid.mobile, .ba { grid-template-columns:1fr; } header { flex-direction:column; align-items:flex-start; padding:22px 20px; } main { padding:24px 20px 56px; } .card.crop img { height:420px; } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Implémentation B — Graphite</h1><p>Captures locales de la copie <code>crm-app-refonte-design</code>, données de recette. Comparaison avant / après et thèmes dark / light.</p></div>
+  <nav>
+    <a href="../index.html">Galerie maquettes</a>
+    <a href="../AUDIT.md">Audit</a>
+    <a href="../IMPLEMENTATION.md">Rapport</a>
+  </nav>
+</header>
+<main>
+  <section>
+    <h2>Avant / après</h2>
+    <p class="sub">Même application, mêmes données, même base de recette. Seul le système visuel a changé.</p>
+    <div class="ba">
+  <div><span class="tag">Avant</span><figure class="card">
+  <a href="before/pilotage.png"><img src="before/pilotage.png" alt="Pilotage" loading="lazy"></a>
+  <figcaption><strong>Pilotage</strong><span>Ancien dashboard vs décision du jour</span></figcaption>
+</figure></div>
+  <div><span class="tag tag--accent">Après</span><figure class="card">
+  <a href="after/dark/pilotage-1440.png"><img src="after/dark/pilotage-1440.png" alt="Pilotage" loading="lazy"></a>
+  <figcaption><strong>Pilotage</strong><span>Ancien dashboard vs décision du jour</span></figcaption>
+</figure></div>
+</div>
+<div class="ba">
+  <div><span class="tag">Avant</span><figure class="card">
+  <a href="before/today.png"><img src="before/today.png" alt="Ma journée" loading="lazy"></a>
+  <figcaption><strong>Ma journée</strong><span>Ancien empilement vs session + priorités</span></figcaption>
+</figure></div>
+  <div><span class="tag tag--accent">Après</span><figure class="card">
+  <a href="after/dark/today-1440.png"><img src="after/dark/today-1440.png" alt="Ma journée" loading="lazy"></a>
+  <figcaption><strong>Ma journée</strong><span>Ancien empilement vs session + priorités</span></figcaption>
+</figure></div>
+</div>
+<div class="ba">
+  <div><span class="tag">Avant</span><figure class="card">
+  <a href="before/contacts.png"><img src="before/contacts.png" alt="Prospects" loading="lazy"></a>
+  <figcaption><strong>Prospects</strong><span>Ancien filtre en carte vs barre compacte</span></figcaption>
+</figure></div>
+  <div><span class="tag tag--accent">Après</span><figure class="card">
+  <a href="after/dark/contacts-1440.png"><img src="after/dark/contacts-1440.png" alt="Prospects" loading="lazy"></a>
+  <figcaption><strong>Prospects</strong><span>Ancien filtre en carte vs barre compacte</span></figcaption>
+</figure></div>
+</div>
+  </section>
+  <section>
+    <h2>Après — Graphite dark</h2>
+    <p class="sub">Thème par défaut · 1440 px</p>
+    <div class="grid">
+      <figure class="card">
+  <a href="after/dark/login-1440.png"><img src="after/dark/login-1440.png" alt="Connexion" loading="lazy"></a>
+  <figcaption><strong>Connexion</strong><span>Carte centrée, grille, preuves</span></figcaption>
+</figure><figure class="card">
+  <a href="after/dark/today-1440.png"><img src="after/dark/today-1440.png" alt="Ma journée" loading="lazy"></a>
+  <figcaption><strong>Ma journée</strong><span>Session, priorités, N1</span></figcaption>
+</figure><figure class="card">
+  <a href="after/dark/phoning-1440.png"><img src="after/dark/phoning-1440.png" alt="Mon poste" loading="lazy"></a>
+  <figcaption><strong>Mon poste</strong><span>État sans lead</span></figcaption>
+</figure><figure class="card">
+  <a href="after/dark/contacts-1440.png"><img src="after/dark/contacts-1440.png" alt="Prospects" loading="lazy"></a>
+  <figcaption><strong>Prospects</strong><span>Table sticky, filtres compacts</span></figcaption>
+</figure><figure class="card">
+  <a href="after/dark/pilotage-1440.png"><img src="after/dark/pilotage-1440.png" alt="Pilotage" loading="lazy"></a>
+  <figcaption><strong>Pilotage</strong><span>Décision du jour + entonnoir</span></figcaption>
+</figure><figure class="card">
+  <a href="after/dark/affaires-1440.png"><img src="after/dark/affaires-1440.png" alt="Affaires" loading="lazy"></a>
+  <figcaption><strong>Affaires</strong><span>Liste, statuts, confirmation perdue</span></figcaption>
+</figure>
+    </div>
+  </section>
+  <section>
+    <h2>Après — Graphite light</h2>
+    <p class="sub">Accent #2563EB pour le contraste AA · 1440 px</p>
+    <div class="grid">
+      <figure class="card">
+  <a href="after/light/login-1440.png"><img src="after/light/login-1440.png" alt="Connexion" loading="lazy"></a>
+  <figcaption><strong>Connexion</strong><span>Graphite Light</span></figcaption>
+</figure><figure class="card">
+  <a href="after/light/today-1440.png"><img src="after/light/today-1440.png" alt="Ma journée" loading="lazy"></a>
+  <figcaption><strong>Ma journée</strong><span>Graphite Light</span></figcaption>
+</figure><figure class="card">
+  <a href="after/light/contacts-1440.png"><img src="after/light/contacts-1440.png" alt="Prospects" loading="lazy"></a>
+  <figcaption><strong>Prospects</strong><span>Graphite Light</span></figcaption>
+</figure><figure class="card">
+  <a href="after/light/pilotage-1440.png"><img src="after/light/pilotage-1440.png" alt="Pilotage" loading="lazy"></a>
+  <figcaption><strong>Pilotage</strong><span>Graphite Light</span></figcaption>
+</figure>
+    </div>
+  </section>
+  <section>
+    <h2>Mobile — 390 px</h2>
+    <p class="sub">Coque, tableaux et actions empilés</p>
+    <div class="grid mobile">
+      <figure class="card crop">
+  <a href="after/dark/login-390.png"><img src="after/dark/login-390.png" alt="Connexion" loading="lazy"></a>
+  <figcaption><strong>Connexion</strong><span>390 px</span></figcaption>
+</figure><figure class="card crop">
+  <a href="after/dark/today-390.png"><img src="after/dark/today-390.png" alt="Ma journée" loading="lazy"></a>
+  <figcaption><strong>Ma journée</strong><span>390 px</span></figcaption>
+</figure><figure class="card crop">
+  <a href="after/dark/contacts-390.png"><img src="after/dark/contacts-390.png" alt="Prospects" loading="lazy"></a>
+  <figcaption><strong>Prospects</strong><span>390 px</span></figcaption>
+</figure><figure class="card crop">
+  <a href="after/dark/pilotage-390.png"><img src="after/dark/pilotage-390.png" alt="Pilotage" loading="lazy"></a>
+  <figcaption><strong>Pilotage</strong><span>390 px</span></figcaption>
+</figure>
+    </div>
+  </section>
+  <p class="note">Les captures « avant » proviennent du même environnement avant la refonte. Les captures « après » sont prises sur la copie avec les tokens Graphite, les polices auto-hébergées et la nouvelle coque. Le thème light utilise l'accent #2563EB pour rester AA sur blanc.</p>
+</main>
+</body>
+</html>

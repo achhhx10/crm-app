@@ -51,7 +51,7 @@ const defaultColWidths: Record<string, number> = {
   businessName: 260,
   phone: 140,
   city: 120,
-  stage: 120,
+  stage: 150,
   // Admin uniquement : le propriétaire du prospect. Un agent n'a pas besoin
   // de cette colonne — il ne voit que SON portefeuille.
   assignedTo: 150,
