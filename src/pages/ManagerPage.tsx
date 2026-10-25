@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   BookOpenCheck,
   CheckCircle2,
   GraduationCap,
   Loader2,
+  Minus,
   RefreshCw,
   Search,
   UserCog,
@@ -16,6 +18,7 @@ import {
   CERTIFICATION_CAPABILITIES,
   CERTIFICATION_CAPABILITY_LABELS,
   type CertificationCapability,
+  type ManagerAgentView,
   type ManagerCallView,
   type ManagerContactView,
   type ManagerOverview,
@@ -46,6 +49,95 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 /**
+ * Le serveur expose déjà `scopeMode`/`scopeWarning` et les capacités ; le
+ * contrat client de `src/lib/api.ts` (hors périmètre de ce lot) ne les déclare
+ * pas encore. On prolonge localement sans modifier le type partagé.
+ */
+type ManagerScopeView = ManagerOverview['scope'] & {
+  scopeMode: 'department' | 'country';
+  scopeWarning: string | null;
+};
+
+export type ManagerAgentRow = ManagerAgentView & {
+  capabilities: CertificationCapability[];
+};
+
+export type ManagerCallRow = ManagerCallView & {
+  reviewScore: number | null;
+  reviewStrengths: string | null;
+  reviewImprovements: string | null;
+  reviewTags: string[];
+};
+
+interface ManagerOverviewView extends Omit<ManagerOverview, 'scope' | 'agents'> {
+  scope: ManagerScopeView;
+  agents: ManagerAgentRow[];
+}
+
+export type CertificationState = 'complete' | 'partial' | 'blocked';
+
+/**
+ * Une certification limitée à `call` est PARTIELLE, jamais « Bloquée ».
+ * `certified` signifie « certification complète » : il ne peut donc pas servir
+ * à distinguer partiel de bloqué.
+ */
+export function certificationBadgeState(
+  agent: Pick<ManagerAgentRow, 'fullyCertified' | 'capabilities'>,
+): CertificationState {
+  if (agent.fullyCertified) return 'complete';
+  if (agent.capabilities.length > 0) return 'partial';
+  return 'blocked';
+}
+
+/** Libellé du périmètre réel, sans masquer le cas « pays entier ». */
+export function scopeLabel(scope: Pick<ManagerScopeView, 'scopeMode' | 'departmentName' | 'country'>): string {
+  return scope.scopeMode === 'country'
+    ? `Pays entier — ${scope.country} (tous départements)`
+    : `${scope.departmentName ?? 'Département non renseigné'} · ${scope.country}`;
+}
+
+export function formatCallDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return minutes > 0 ? `${minutes} min ${String(rest).padStart(2, '0')} s` : `${rest} s`;
+}
+
+export interface ReviewDraft {
+  score: string;
+  strengths: string;
+  improvements: string;
+  tags: string;
+  publish: boolean;
+}
+
+/**
+ * Pré-remplit l'éditeur depuis la revue existante : une édition ne doit pas
+ * repartir de valeurs par défaut qui écraseraient la note et les notes.
+ */
+export function reviewDraftFromCall(
+  call: Pick<
+    ManagerCallRow,
+    'reviewId' | 'reviewStatus' | 'reviewScore' | 'reviewStrengths' | 'reviewImprovements' | 'reviewTags'
+  >,
+): ReviewDraft {
+  const exists = call.reviewId !== null;
+  return {
+    score: String(call.reviewScore ?? 3),
+    strengths: call.reviewStrengths ?? '',
+    improvements: call.reviewImprovements ?? '',
+    tags: (call.reviewTags ?? []).join(', '),
+    publish: exists ? call.reviewStatus === 'published' : true,
+  };
+}
+
+/** Un appel déjà revu se modifie (PUT) ; sinon on crée (POST). */
+export function reviewSaveMode(call: Pick<ManagerCallRow, 'reviewId'>): 'update' | 'create' {
+  return call.reviewId === null ? 'create' : 'update';
+}
+
+/**
  * ESPACE MANAGER (D15/P10).
  *
  * Trois capacités, strictement scopées département + pays :
@@ -63,9 +155,9 @@ export function ManagerPage() {
   const tab = readTab('manager', searchParams);
   const selectTab = (next: Tab) =>
     setSearchParams((prev) => withTab('manager', prev, next));
-  const [overview, setOverview] = useState<ManagerOverview | null>(null);
+  const [overview, setOverview] = useState<ManagerOverviewView | null>(null);
   const [contacts, setContacts] = useState<ManagerContactView[]>([]);
-  const [calls, setCalls] = useState<ManagerCallView[]>([]);
+  const [calls, setCalls] = useState<ManagerCallRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,7 +171,7 @@ export function ManagerPage() {
   const [certError, setCertError] = useState<string | null>(null);
   const [certBusy, setCertBusy] = useState(false);
 
-  const [reviewCall, setReviewCall] = useState<ManagerCallView | null>(null);
+  const [reviewCall, setReviewCall] = useState<ManagerCallRow | null>(null);
   const [score, setScore] = useState('3');
   const [strengths, setStrengths] = useState('');
   const [improvements, setImprovements] = useState('');
@@ -97,9 +189,9 @@ export function ManagerPage() {
         api.manager.contacts({ limit: 100 }),
         api.manager.calls({ limit: 50 }),
       ]);
-      setOverview(overviewResult);
+      setOverview(overviewResult as ManagerOverviewView);
       setContacts(contactResult.contacts ?? []);
-      setCalls(callResult.calls ?? []);
+      setCalls((callResult.calls ?? []) as ManagerCallRow[]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Chargement de l’espace manager impossible');
     } finally {
@@ -186,13 +278,14 @@ export function ManagerPage() {
     }
   };
 
-  const openReview = (call: ManagerCallView) => {
+  const openReview = (call: ManagerCallRow) => {
+    const draft = reviewDraftFromCall(call);
     setReviewCall(call);
-    setScore('3');
-    setStrengths('');
-    setImprovements('');
-    setTags('');
-    setPublish(true);
+    setScore(draft.score);
+    setStrengths(draft.strengths);
+    setImprovements(draft.improvements);
+    setTags(draft.tags);
+    setPublish(draft.publish);
     setReviewError(null);
   };
 
@@ -206,18 +299,30 @@ export function ManagerPage() {
     }
     setReviewBusy(true);
     setReviewError(null);
+    const mode = reviewSaveMode(reviewCall);
     try {
-      await api.manager.review({
-        callId: reviewCall.id,
+      const payload = {
         score: parsedScore,
         strengths: strengths.trim() || null,
         improvements: improvements.trim() || null,
         tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean).slice(0, 10),
         publish,
-      });
+      };
+      if (mode === 'update' && reviewCall.reviewId !== null) {
+        await api.manager.updateReview(reviewCall.reviewId, payload);
+      } else {
+        await api.manager.review({ callId: reviewCall.id, ...payload });
+      }
       await load();
       setReviewCall(null);
-      toast(publish ? 'Revue publiée.' : 'Revue enregistrée en brouillon.', 'success');
+      toast(
+        mode === 'update'
+          ? 'Revue mise à jour.'
+          : publish
+            ? 'Revue publiée.'
+            : 'Revue enregistrée en brouillon.',
+        'success',
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Revue impossible';
       setReviewError(message);
@@ -244,13 +349,10 @@ export function ManagerPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Mon équipe</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Périmètre :{' '}
-            <strong>{overview?.scope.departmentName ?? 'tous départements'}</strong>
-            {' · '}
-            <strong>{overview?.scope.country}</strong>
-            {' · '}
-            {overview?.scope.agentCount ?? 0} agent(s).
+          <p className="mt-1 text-sm text-muted-foreground" data-testid="manager-scope-header">
+            Périmètre réel :{' '}
+            <strong>{overview ? scopeLabel(overview.scope) : 'chargement…'}</strong>
+            {overview && <> · {overview.scope.agentCount} agent(s).</>}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => void load()} disabled={loading}>
@@ -263,6 +365,8 @@ export function ManagerPage() {
           {error}
         </p>
       )}
+
+      {overview && <ManagerScopeBanner scope={overview.scope} />}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <Metric label="Agents" value={overview?.counts ? overview.agents.length : 0} />
@@ -299,51 +403,11 @@ export function ManagerPage() {
             {scopedAgents.length === 0 ? (
               <p className="p-6 text-sm text-muted-foreground">Aucun agent dans votre périmètre.</p>
             ) : (
-              <table className="w-full min-w-[760px] text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-2.5 font-medium">Agent</th>
-                    <th className="px-4 py-2.5 font-medium">Pays</th>
-                    <th className="px-4 py-2.5 font-medium">Certification</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {scopedAgents.map((agent) => (
-                    <tr key={agent.id} className="hover:bg-muted/40">
-                      <td className="px-4 py-3">
-                        <p className="font-medium">{agent.name}</p>
-                        <p className="text-xs text-muted-foreground">{agent.email}</p>
-                      </td>
-                      <td className="px-4 py-3">{agent.country}</td>
-                      <td className="px-4 py-3">
-                        {agent.fullyCertified ? (
-                          <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" /> Complète</Badge>
-                        ) : agent.certified ? (
-                          <Badge variant="warning">Partielle</Badge>
-                        ) : (
-                          <Badge variant="destructive"><XCircle className="mr-1 h-3 w-3" /> Bloquée</Badge>
-                        )}
-                        {agent.missing.length > 0 && (
-                          <p className="mt-1 text-[11px] text-muted-foreground">
-                            {agent.missing.length} point(s) manquant(s)
-                          </p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex justify-end gap-1.5">
-                          <Button size="sm" onClick={() => openCertification(agent.id, agent.name, 'grant')}>
-                            <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Certifier
-                          </Button>
-                          <Button size="sm" variant="outline" onClick={() => openCertification(agent.id, agent.name, 'revoke')}>
-                            <XCircle className="mr-1 h-3.5 w-3.5" /> Révoquer
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <ManagerAgentTable
+                agents={scopedAgents}
+                onCertify={(agent) => openCertification(agent.id, agent.name, 'grant')}
+                onRevoke={(agent) => openCertification(agent.id, agent.name, 'revoke')}
+              />
             )}
           </CardContent>
         </Card>
@@ -380,45 +444,11 @@ export function ManagerPage() {
             {contactList.length === 0 ? (
               <p className="text-sm text-muted-foreground">Aucun prospect dans ce périmètre.</p>
             ) : (
-              <div className="overflow-x-auto rounded-lg border">
-                <table className="w-full min-w-[760px] text-sm">
-                  <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Prospect</th>
-                      <th className="px-3 py-2 font-medium">Ville</th>
-                      <th className="px-3 py-2 font-medium">Étape</th>
-                      <th className="px-3 py-2 font-medium">Agent</th>
-                      <th className="px-3 py-2 font-medium">Réassigner</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {contactList.map((contact) => (
-                      <tr key={contact.id}>
-                        <td className="px-3 py-2">
-                          <p className="font-medium">{contact.businessName}</p>
-                          <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
-                        </td>
-                        <td className="px-3 py-2">{contact.city ?? '—'} · {contact.country}</td>
-                        <td className="px-3 py-2">{STAGE_LABELS[contact.stage ?? ''] ?? contact.stage ?? '—'}</td>
-                        <td className="px-3 py-2">{contact.agentName ?? '—'}</td>
-                        <td className="px-3 py-2">
-                          <Select
-                            className="w-auto"
-                            value={contact.assignedTo === null ? '' : String(contact.assignedTo)}
-                            onChange={(event) => void reassign(contact, event.target.value)}
-                            aria-label={`Réassigner ${contact.businessName}`}
-                          >
-                            <option value="">File partagée</option>
-                            {scopedAgents.map((agent) => (
-                              <option key={agent.id} value={agent.id}>{agent.name}</option>
-                            ))}
-                          </Select>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <ManagerContactTable
+                contacts={contactList}
+                agents={scopedAgents}
+                onReassign={(contact, raw) => void reassign(contact, raw)}
+              />
             )}
           </CardContent>
         </Card>
@@ -552,14 +582,18 @@ export function ManagerPage() {
 
       <Dialog open={reviewCall !== null} onClose={() => setReviewCall(null)}>
         <DialogHeader>
-          <DialogTitle>Revue de coaching</DialogTitle>
+          <DialogTitle>
+            {reviewCall?.reviewId != null ? 'Modifier la revue de coaching' : 'Créer la revue de coaching'}
+          </DialogTitle>
         </DialogHeader>
         {reviewCall && (
           <form onSubmit={(event) => void submitReview(event)} className="space-y-4">
-            <p className="text-sm">
-              <strong>{reviewCall.agentName ?? 'Agent'}</strong> · {reviewCall.contactName ?? 'Prospect'} ·{' '}
-              {formatDateTime(reviewCall.date)}
-            </p>
+            <ManagerReviewCallSummary call={reviewCall} />
+            {reviewCall.reviewId !== null && (
+              <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+                Cette revue existe déjà : l’enregistrement la met à jour, sans créer de doublon.
+              </p>
+            )}
             <div>
               <label htmlFor="manager-score" className="text-sm font-medium">Note (1 à 5)</label>
               <Input
@@ -622,6 +656,197 @@ export function ManagerPage() {
           </form>
         )}
       </Dialog>
+    </div>
+  );
+}
+
+export function ManagerScopeBanner({
+  scope,
+}: {
+  scope: Pick<ManagerScopeView, 'scopeMode' | 'scopeWarning' | 'country'>;
+}) {
+  if (scope.scopeMode !== 'country') return null;
+  return (
+    <div
+      role="status"
+      data-testid="manager-scope-warning"
+      className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <div>
+        <p className="font-medium">Périmètre : pays entier</p>
+        <p>
+          {scope.scopeWarning
+            ?? `Aucun département : le périmètre couvre TOUS les départements de ${scope.country}.`}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function ManagerAgentTable({
+  agents,
+  onCertify,
+  onRevoke,
+}: {
+  agents: ManagerAgentRow[];
+  onCertify: (agent: ManagerAgentRow) => void;
+  onRevoke: (agent: ManagerAgentRow) => void;
+}) {
+  return (
+    <table className="w-full min-w-[760px] text-sm">
+      <thead>
+        <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <th className="px-4 py-2.5 font-medium">Agent</th>
+          <th className="px-4 py-2.5 font-medium">Pays</th>
+          <th className="px-4 py-2.5 font-medium">Droits détenus</th>
+          <th className="px-4 py-2.5 text-right font-medium">Actions</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y">
+        {agents.map((agent) => {
+          const state = certificationBadgeState(agent);
+          return (
+            <tr key={agent.id} className="hover:bg-muted/40">
+              <td className="px-4 py-3">
+                <Link
+                  to={`/admin/agents/${agent.id}`}
+                  className="font-medium text-primary hover:underline"
+                  title="Vue agent en lecture seule"
+                >
+                  {agent.name}
+                </Link>
+                <p className="text-xs text-muted-foreground">{agent.email}</p>
+              </td>
+              <td className="px-4 py-3">{agent.country}</td>
+              <td className="px-4 py-3">
+                <div className="flex flex-wrap gap-1" aria-label={`Droits de ${agent.name}`}>
+                  {CERTIFICATION_CAPABILITIES.map((capability) => {
+                    const held = agent.capabilities.includes(capability);
+                    return (
+                      <span
+                        key={capability}
+                        data-capability={capability}
+                        data-held={held ? 'true' : 'false'}
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${
+                          held
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-muted text-muted-foreground line-through'
+                        }`}
+                      >
+                        {held
+                          ? <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          : <Minus className="h-3 w-3" aria-hidden="true" />}
+                        {CERTIFICATION_CAPABILITY_LABELS[capability]}
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="mt-1.5" data-certification-state={state}>
+                  {state === 'complete' ? (
+                    <Badge variant="success"><CheckCircle2 className="mr-1 h-3 w-3" /> Complète</Badge>
+                  ) : state === 'partial' ? (
+                    <Badge variant="warning">Partielle</Badge>
+                  ) : (
+                    <Badge variant="destructive"><XCircle className="mr-1 h-3 w-3" /> Bloquée</Badge>
+                  )}
+                </div>
+                {agent.missing.length > 0 && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {agent.missing.length} point(s) manquant(s)
+                  </p>
+                )}
+              </td>
+              <td className="px-4 py-3">
+                <div className="flex justify-end gap-1.5">
+                  <Button size="sm" onClick={() => onCertify(agent)}>
+                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Certifier
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => onRevoke(agent)}>
+                    <XCircle className="mr-1 h-3.5 w-3.5" /> Révoquer
+                  </Button>
+                </div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+export function ManagerContactTable({
+  contacts,
+  agents,
+  onReassign,
+}: {
+  contacts: ManagerContactView[];
+  agents: ManagerAgentRow[];
+  onReassign: (contact: ManagerContactView, raw: string) => void;
+}) {
+  return (
+    <div className="overflow-x-auto rounded-lg border">
+      <table className="w-full min-w-[760px] text-sm">
+        <thead className="bg-muted/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 font-medium">Prospect</th>
+            <th className="px-3 py-2 font-medium">Ville</th>
+            <th className="px-3 py-2 font-medium">Étape</th>
+            <th className="px-3 py-2 font-medium">Agent</th>
+            <th className="px-3 py-2 font-medium">Réassigner</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {contacts.map((contact) => (
+            <tr key={contact.id}>
+              <td className="px-3 py-2">
+                <Link
+                  to={`/contacts/${contact.id}`}
+                  className="font-medium text-primary hover:underline"
+                >
+                  {contact.businessName}
+                </Link>
+                <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
+              </td>
+              <td className="px-3 py-2">{contact.city ?? '—'} · {contact.country}</td>
+              <td className="px-3 py-2">{STAGE_LABELS[contact.stage ?? ''] ?? contact.stage ?? '—'}</td>
+              <td className="px-3 py-2">{contact.agentName ?? '—'}</td>
+              <td className="px-3 py-2">
+                <Select
+                  className="w-auto"
+                  value={contact.assignedTo === null ? '' : String(contact.assignedTo)}
+                  onChange={(event) => onReassign(contact, event.target.value)}
+                  aria-label={`Réassigner ${contact.businessName}`}
+                >
+                  <option value="">File partagée</option>
+                  {agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>{agent.name}</option>
+                  ))}
+                </Select>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function ManagerReviewCallSummary({
+  call,
+}: {
+  call: Pick<ManagerCallRow, 'agentName' | 'contactName' | 'date' | 'duration' | 'notes'>;
+}) {
+  return (
+    <div className="space-y-1 text-sm" data-testid="manager-review-call-summary">
+      <p>
+        <strong>{call.agentName ?? 'Agent'}</strong> · {call.contactName ?? 'Prospect'} ·{' '}
+        {formatDateTime(call.date)}
+      </p>
+      <p data-testid="manager-review-duration">Durée : {formatCallDuration(call.duration)}</p>
+      <p data-testid="manager-review-notes" className="whitespace-pre-wrap">
+        Notes d’appel : {call.notes?.trim() ? call.notes : '—'}
+      </p>
     </div>
   );
 }

@@ -16,6 +16,7 @@ import {
   getTrainingStatuses,
   grantCertification,
   revokeCertification,
+  type CertificationCapability,
   type TrainingMissingItem,
 } from './training.js';
 import {
@@ -180,6 +181,8 @@ export interface ManagerAgentView {
   certified: boolean;
   fullyCertified: boolean;
   canCall: boolean;
+  /** Les quatre droits détenus : call, book_meeting, close_deal, view_amounts. */
+  capabilities: CertificationCapability[];
   missing: TrainingMissingItem[];
 }
 
@@ -213,6 +216,7 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
       certified: status?.certified === true,
       fullyCertified: status?.fullyCertified === true,
       canCall: status?.canCall === true,
+      capabilities: status?.capabilities ?? [],
       missing: status?.missing ?? [],
     };
   });
@@ -256,7 +260,11 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
     );
 
   const certified = agents.filter((agent) => agent.fullyCertified).length;
-  const partial = agents.filter((agent) => agent.certified && !agent.fullyCertified).length;
+  // « Partielle » se juge sur les droits détenus, pas sur `certified` : une
+  // certification limitée à `call` n'est pas complète mais n'est pas bloquée.
+  const partial = agents.filter(
+    (agent) => agent.capabilities.length > 0 && !agent.fullyCertified,
+  ).length;
   const blocked = agents.filter((agent) => !agent.canCall).length;
 
   return {
@@ -392,6 +400,11 @@ export interface ManagerCallView {
   date: string;
   reviewId: number | null;
   reviewStatus: string | null;
+  /** Contenu de la revue existante, pour éditer sans écraser. */
+  reviewScore: number | null;
+  reviewStrengths: string | null;
+  reviewImprovements: string | null;
+  reviewTags: string[];
 }
 
 export async function listManagerCalls(
@@ -420,6 +433,10 @@ export async function listManagerCalls(
       date: calls.date,
       reviewId: callReviews.id,
       reviewStatus: callReviews.status,
+      reviewScore: callReviews.score,
+      reviewStrengths: callReviews.strengths,
+      reviewImprovements: callReviews.improvements,
+      reviewTags: callReviews.tags,
     })
     .from(calls)
     .leftJoin(contacts, eq(contacts.id, calls.contactId))
@@ -443,6 +460,10 @@ export async function listManagerCalls(
       : new Date().toISOString(),
     reviewId: row.reviewId ?? null,
     reviewStatus: row.reviewStatus ?? null,
+    reviewScore: row.reviewScore ?? null,
+    reviewStrengths: row.reviewStrengths ?? null,
+    reviewImprovements: row.reviewImprovements ?? null,
+    reviewTags: row.reviewTags ?? [],
   }));
 }
 
@@ -458,6 +479,20 @@ export async function upsertManagerReview(
     .limit(1);
   if (!call || call.userId === null || !context.agentIds.includes(call.userId)) {
     throw new ManagerScopeError(404, 'call_not_found', 'Appel introuvable');
+  }
+  // One review per call: the manager editor must update the existing one
+  // rather than silently replace its score/notes with a fresh POST.
+  const [existing] = await db
+    .select({ id: callReviews.id })
+    .from(callReviews)
+    .where(eq(callReviews.callId, input.callId))
+    .limit(1);
+  if (existing) {
+    throw new ManagerScopeError(
+      409,
+      'review_exists',
+      'Une revue existe déjà pour cet appel : modifiez-la au lieu de la recréer.',
+    );
   }
   return upsertReview({ userId: managerId, role: 'manager' }, input);
 }

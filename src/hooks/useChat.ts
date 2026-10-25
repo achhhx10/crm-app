@@ -8,8 +8,9 @@ import { useLiveEvents } from './useLiveEvents';
  * UN SEUL flux SSE : `useLiveEvents` est réutilisé (pas de second EventSource
  * dédié) ; les événements `chat.message` servent de signal de rafraîchissement,
  * le contenu étant relu depuis l'API. En cas de coupure du flux, un polling
- * discret (30 s) recharge canaux et total non-lu ; le fil actif, lui, est
- * rafraîchi à chaque événement et après chaque envoi.
+ * discret (30 s) recharge les canaux (badges compris) ET le fil actif : le
+ * libellé « Actualisation périodique » ne promet donc pas un rafraîchissement
+ * qui n'existe pas.
  *
  * Le non-lu n'est JAMAIS calculé localement : `channels[].unread` vient du
  * serveur. Le seul état local est l'optimisme d'affichage (curseur remis à 0
@@ -19,8 +20,8 @@ import { useLiveEvents } from './useLiveEvents';
 /** Émis sur `window` quand le badge de navigation doit se rafraîchir. */
 export const CHAT_UNREAD_EVENT = 'crm:chat-unread';
 
-/** Message local reçu par SSE (utile aux composants montés hors du hook). */
-export const CHAT_MESSAGE_EVENT = 'crm:chat-message';
+/** Cadence du repli quand le flux SSE n'est pas connecté. */
+export const CHAT_POLL_INTERVAL_MS = 30_000;
 
 /** Fusionne deux pages par id, ordre chronologique, sans doublon. */
 export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
@@ -33,6 +34,15 @@ export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]):
 
 const PAGE_SIZE = 50;
 
+/** Id le plus récent d'une page (0 si elle est vide). */
+function newestMessageId(messages: ChatMessage[]): number {
+  let newest = 0;
+  for (const message of messages) {
+    if (message.id > newest) newest = message.id;
+  }
+  return newest;
+}
+
 export interface UseChatResult {
   channels: ChatChannel[];
   activeChannel: ChatChannel | null;
@@ -44,7 +54,6 @@ export interface UseChatResult {
   sending: boolean;
   error: string | null;
   connected: boolean;
-  unreadTotal: number;
   sendMessage: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
   loadOlder: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -62,6 +71,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Dernier id affiché : permet au polling de ne marquer lu que s'il y a
+  // réellement du nouveau, sans POST /read inutile toutes les 30 s.
+  const lastMessageIdRef = useRef(0);
+  // Canal réellement affiché : une réponse partie avant un changement de canal
+  // ne doit pas fusionner ses messages dans le nouveau fil.
+  const activeChannelRef = useRef<number | null>(null);
 
   const loadChannels = useCallback(async (silent = false) => {
     // Quota serveur (429) : le repli de polling s'abstient pendant la fenêtre.
@@ -86,6 +101,9 @@ export function useChat(activeChannelId: number | null): UseChatResult {
 
   const loadTail = useCallback(async (channelId: number) => {
     const page = await api.chat.messages(channelId, { limit: PAGE_SIZE });
+    if (activeChannelRef.current !== channelId) return page;
+    const newest = newestMessageId(page.messages);
+    if (newest > lastMessageIdRef.current) lastMessageIdRef.current = newest;
     setMessages((prev) => mergeMessages(prev, page.messages));
     setHasMore((prev) => prev || page.hasMore);
     return page;
@@ -107,6 +125,8 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   useEffect(() => {
     setMessages([]);
     setHasMore(false);
+    lastMessageIdRef.current = 0;
+    activeChannelRef.current = activeChannelId;
     if (!activeChannelId) {
       setLoadingMessages(false);
       return;
@@ -118,6 +138,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       try {
         const page = await api.chat.messages(activeChannelId, { limit: PAGE_SIZE });
         if (cancelled) return;
+        lastMessageIdRef.current = newestMessageId(page.messages);
         setMessages(page.messages);
         setHasMore(page.hasMore);
         setError(null);
@@ -145,6 +166,41 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       cancelled = true;
     };
   }, [activeChannelId]);
+
+  // Repli sans SSE : le fil actif est rafraîchi toutes les 30 s, comme la liste
+  // des canaux. Le libellé « Actualisation périodique » dit donc la vérité,
+  // y compris pour les nouveaux messages du canal ouvert. On ne marque lu que
+  // si la page contient réellement un message plus récent que l'affichage.
+  useEffect(() => {
+    if (!activeChannelId || connected) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden' || api.isRateLimited()) return;
+      const before = lastMessageIdRef.current;
+      void loadTail(activeChannelId)
+        .then(async (page) => {
+          // Le canal a pu changer pendant la requête : ne pas marquer lu un fil
+          // que l'utilisateur a déjà quitté (le badge doit rester honnête).
+          if (activeChannelRef.current !== activeChannelId) return;
+          if (newestMessageId(page.messages) <= before) return;
+          await api.chat.markRead(activeChannelId);
+          if (activeChannelRef.current !== activeChannelId) return;
+          setChannels((prev) =>
+            prev.map((channel) =>
+              channel.id === activeChannelId ? { ...channel, unread: 0 } : channel,
+            ),
+          );
+          window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        })
+        .catch(() => {
+          // Le curseur est remis à sa valeur d'avant le tick : si le POST
+          // /read a échoué, le tick suivant redétectera le message et
+          // réessaiera, au lieu de laisser le badge mentir. Ne pas écraser le
+          // curseur du nouveau canal si l'utilisateur a changé de fil.
+          if (activeChannelRef.current === activeChannelId) lastMessageIdRef.current = before;
+        });
+    }, CHAT_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [activeChannelId, connected, loadTail]);
 
   // SSE : le premier lot reçu à la connexion est l'historique initial, pas du
   // nouveau. On l'enregistre comme déjà vu pour éviter un double chargement.
@@ -185,9 +241,15 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     });
     if (!hasNewMessage) return;
 
+    // Même précaution que le polling : un événement reçu juste avant un
+    // changement de canal ne doit pas marquer lu le fil que l'on vient de
+    // quitter.
+    if (activeChannelRef.current !== activeChannelId) return;
+
     void api.chat
       .markRead(activeChannelId)
       .then(() => {
+        if (activeChannelRef.current !== activeChannelId) return;
         setChannels((prev) =>
           prev.map((channel) => (channel.id === activeChannelId ? { ...channel, unread: 0 } : channel)),
         );
@@ -218,7 +280,6 @@ export function useChat(activeChannelId: number | null): UseChatResult {
           ),
         );
         setError(null);
-        window.dispatchEvent(new CustomEvent(CHAT_MESSAGE_EVENT, { detail: res.message }));
         window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
         return res.message;
       } catch (err) {
@@ -256,11 +317,6 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     [channels, activeChannelId],
   );
 
-  const unreadTotal = useMemo(
-    () => channels.reduce((sum, channel) => sum + (Number(channel.unread) || 0), 0),
-    [channels],
-  );
-
   return {
     channels,
     activeChannel,
@@ -272,7 +328,6 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     sending,
     error,
     connected,
-    unreadTotal,
     sendMessage,
     loadOlder,
     refresh,

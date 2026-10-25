@@ -4131,6 +4131,8 @@ export interface ProductionCaseSummary {
   statusChangedByName: string | null;
   contactName: string | null;
   dealStatus: string | null;
+  /** Responsable de l'affaire ; null si non affecté. */
+  assignedToName: string | null;
 }
 
 export interface ProductionTransition {
@@ -4206,6 +4208,8 @@ export interface PaymentView {
   reference: string | null;
   receivedAt: string;
   status: PaymentStatus;
+  /** Motif obligatoire d'un rejet ; null pour les rejets historiques. */
+  rejectionReason: string | null;
   verifiedAt: string | null;
   verifiedBy: number | null;
   verifiedByName: string | null;
@@ -4214,6 +4218,50 @@ export interface PaymentView {
   createdByName: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PaymentTotals {
+  verifiedAmount: number;
+  pendingAmount: number;
+  rejectedAmount: number;
+  verifiedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+}
+
+export interface PaymentPeriod {
+  from: string | null;
+  to: string | null;
+}
+
+export interface PaymentBalanceLine {
+  dealId: number;
+  contactId: number | null;
+  contactName: string | null;
+  dealStatus: string | null;
+  signedAt: string | null;
+  signedAmount: number | null;
+  verifiedAmount: number;
+  balance: number | null;
+  overpaid: number;
+  paymentCount: number;
+}
+
+export interface PaymentBalances {
+  asOf: string;
+  deals: PaymentBalanceLine[];
+  totals: {
+    signedAmount: number;
+    /** Total vérifié, y compris les encaissements orphelins. */
+    verifiedAmount: number;
+    /** Vérifié rattaché à une affaire (hors encaissements orphelins). */
+    attributedVerifiedAmount: number;
+    balance: number;
+    remaining: number;
+    overpaid: number;
+    dealCount: number;
+  };
+  unattributed: { verifiedAmount: number; paymentCount: number };
 }
 
 /* ---- D15/P10 : espace manager scopé ---- */
@@ -4522,8 +4570,17 @@ export const api = {
    * Aucune commission n'est calculée.
    */
   payments: {
-    list: () => request<{ payments: PaymentView[] }>('/admin/payments'),
+    list: (params: { from?: string; to?: string } = {}) => {
+      const q = new URLSearchParams();
+      if (params.from) q.set('from', params.from);
+      if (params.to) q.set('to', params.to);
+      const suffix = q.toString() ? `?${q.toString()}` : '';
+      return request<{ payments: PaymentView[]; totals: PaymentTotals; period: PaymentPeriod }>(
+        `/admin/payments${suffix}`,
+      );
+    },
     deals: () => request<{ deals: PayableDeal[] }>('/admin/payments/deals'),
+    balances: () => request<{ balances: PaymentBalances }>('/admin/payments/balances'),
     create: (data: {
       dealId: number;
       amount: number;
@@ -4538,8 +4595,11 @@ export const api = {
       }),
     verify: (id: number) =>
       request<{ payment: PaymentView }>(`/admin/payments/${id}/verify`, { method: 'POST' }),
-    reject: (id: number) =>
-      request<{ payment: PaymentView }>(`/admin/payments/${id}/reject`, { method: 'POST' }),
+    reject: (id: number, reason: string) =>
+      request<{ payment: PaymentView }>(`/admin/payments/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
   },
 
   /** D15/P10 — espace manager strictement scopé. */

@@ -14,6 +14,10 @@ import { hashPassword } from '../../server/utils/password.js';
  *   - saisie et décision admin uniquement ;
  *   - un encaissement naît `pending` ;
  *   - vérification/rejet sont exclusifs et tracés ;
+ *   - un rejet exige un motif, conservé dans la ligne ET l'audit ;
+ *   - la période comptable filtre la liste et les totaux ;
+ *   - le reste à encaisser ne déduit que les encaissements vérifiés ;
+ *   - les trop-perçus sont visibles, jamais fondus dans le solde ;
  *   - aucune commission n'est calculée ;
  *   - la devise est EUR et le montant strictement positif.
  */
@@ -46,7 +50,10 @@ let db: any;
 let adminToken = '';
 let agentToken = '';
 let dealId = 0;
+let periodDealId = 0;
+let overpayDealId = 0;
 let firstPaymentId = 0;
+let contactId = 0;
 
 const auth = (req: request.Test, token = adminToken) =>
   req.set('Authorization', `Bearer ${token}`);
@@ -63,6 +70,23 @@ async function login(email: string): Promise<string> {
   const res = await request(app).post('/api/auth/login').send({ email, password: PASSWORD });
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return res.body.token;
+}
+
+async function createPayment(payload: Record<string, unknown>): Promise<any> {
+  const res = await auth(request(app).post('/api/admin/payments')).send(payload);
+  expect(res.status, JSON.stringify(res.body)).toBe(201);
+  return res.body.payment;
+}
+
+async function verify(id: number): Promise<any> {
+  const res = await auth(request(app).post(`/api/admin/payments/${id}/verify`));
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.payment;
+}
+
+async function reject(id: number, reason?: string): Promise<request.Response> {
+  const req = auth(request(app).post(`/api/admin/payments/${id}/reject`));
+  return reason === undefined ? req.send({}) : req.send({ reason });
 }
 
 beforeAll(async () => {
@@ -85,11 +109,24 @@ beforeAll(async () => {
     .insert(schema.contacts)
     .values({ businessName: 'Client Paiement', city: 'Lausanne' })
     .returning();
+  contactId = contact.id;
   const [deal] = await db
     .insert(schema.deals)
     .values({ contactId: contact.id, amount: 3000, status: 'signe', signedAt: new Date() })
     .returning();
   dealId = deal.id;
+
+  const [periodDeal] = await db
+    .insert(schema.deals)
+    .values({ contactId: contact.id, amount: 1000, status: 'signe', signedAt: new Date() })
+    .returning();
+  periodDealId = periodDeal.id;
+
+  const [overpayDeal] = await db
+    .insert(schema.deals)
+    .values({ contactId: contact.id, amount: 100, status: 'signe', signedAt: new Date() })
+    .returning();
+  overpayDealId = overpayDeal.id;
 
   const mod: any = await import('../../server/index.js');
   app = mod.default ?? mod.app;
@@ -109,24 +146,24 @@ describe('P03 — encaissements', () => {
     });
     expect(agent.status).toBe(403);
 
-    const created = await auth(request(app).post('/api/admin/payments')).send({
+    const created = await createPayment({
       dealId,
       amount: 1500,
       method: 'virement',
       reference: 'VIR-2026-001',
       notes: 'Acompte',
     });
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
-    expect(created.body.payment).toMatchObject({
+    expect(created).toMatchObject({
       dealId,
       amount: 1500,
       currency: 'EUR',
       method: 'virement',
       reference: 'VIR-2026-001',
       status: 'pending',
+      rejectionReason: null,
       verifiedAt: null,
     });
-    firstPaymentId = created.body.payment.id;
+    firstPaymentId = created.id;
 
     const invalid = await auth(request(app).post('/api/admin/payments')).send({
       dealId,
@@ -158,42 +195,202 @@ describe('P03 — encaissements', () => {
 
     const rejectAfter = await auth(
       request(app).post(`/api/admin/payments/${firstPaymentId}/reject`),
-    );
+    ).send({ reason: 'Trop tard' });
     expect(rejectAfter.status).toBe(409);
     expect(rejectAfter.body.code).toBe('payment_already_decided');
   });
 
-  it('rejette un paiement sans le supprimer et expose les affaires payables', async () => {
-    const created = await auth(request(app).post('/api/admin/payments')).send({
+  it('rejette un paiement avec un motif obligatoire, sans le supprimer, et l’audite', async () => {
+    const created = await createPayment({
       dealId,
       amount: 500,
       method: 'carte',
     });
-    expect(created.status).toBe(201);
-    const id = created.body.payment.id;
 
-    const rejected = await auth(
-      request(app).post(`/api/admin/payments/${id}/reject`),
-    );
+    const missingReason = await reject(created.id);
+    expect(missingReason.status).toBe(400);
+    expect(missingReason.body.code).toBe('rejection_reason_required');
+
+    const blankReason = await reject(created.id, '   ');
+    expect(blankReason.status).toBe(400);
+    expect(blankReason.body.code).toBe('rejection_reason_required');
+
+    const unknown = await reject(999_999);
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('payment_not_found');
+
+    const rejected = await reject(created.id, '  Référence introuvable  ');
     expect(rejected.status, JSON.stringify(rejected.body)).toBe(200);
     expect(rejected.body.payment.status).toBe('rejected');
+    expect(rejected.body.payment.rejectionReason).toBe('Référence introuvable');
 
     const [row] = await db
-      .select({ status: schema.payments.status })
+      .select({ status: schema.payments.status, rejectionReason: schema.payments.rejectionReason })
       .from(schema.payments)
-      .where(eq(schema.payments.id, id));
-    expect(row.status).toBe('rejected');
+      .where(eq(schema.payments.id, created.id));
+    expect(row).toEqual({ status: 'rejected', rejectionReason: 'Référence introuvable' });
+
+    const list = await auth(request(app).get('/api/admin/payments'));
+    expect(list.status).toBe(200);
+    const listed = list.body.payments.find((payment: any) => payment.id === created.id);
+    expect(listed.rejectionReason).toBe('Référence introuvable');
 
     const deals = await auth(request(app).get('/api/admin/payments/deals'));
     expect(deals.status).toBe(200);
     expect(deals.body.deals.map((deal: any) => deal.id)).toContain(dealId);
 
     const audits = await db
-      .select({ action: schema.auditLog.action })
+      .select({ action: schema.auditLog.action, after: schema.auditLog.after })
       .from(schema.auditLog)
       .where(eq(schema.auditLog.entity, 'payment'));
-    expect(audits.map((row: any) => row.action)).toEqual(
+    expect(audits.map((audit: any) => audit.action)).toEqual(
       expect.arrayContaining(['create', 'verify', 'reject']),
     );
+    const rejectionAudit = audits.find((audit: any) => audit.action === 'reject');
+    expect(rejectionAudit?.after).toMatchObject({
+      status: 'rejected',
+      rejectionReason: 'Référence introuvable',
+    });
+  });
+
+  it('filtre la liste et les totaux sur la période de réception', async () => {
+    const january = await createPayment({
+      dealId: periodDealId,
+      amount: 100,
+      receivedAt: new Date('2025-01-15T12:00:00.000Z').toISOString(),
+    });
+    await verify(january.id);
+    await createPayment({
+      dealId: periodDealId,
+      amount: 200,
+      receivedAt: new Date('2025-02-15T12:00:00.000Z').toISOString(),
+    });
+    const april = await createPayment({
+      dealId: periodDealId,
+      amount: 300,
+      receivedAt: new Date('2025-04-15T12:00:00.000Z').toISOString(),
+    });
+    await reject(april.id, 'Hors période de test');
+
+    const q1 = await auth(request(app).get('/api/admin/payments')).query({
+      from: '2025-01-01T00:00:00.000Z',
+      to: '2025-03-31T23:59:59.999Z',
+    });
+    expect(q1.status, JSON.stringify(q1.body)).toBe(200);
+    expect(q1.body.period).toEqual({
+      from: '2025-01-01T00:00:00.000Z',
+      to: '2025-03-31T23:59:59.999Z',
+    });
+    expect(q1.body.payments).toHaveLength(2);
+    expect(q1.body.payments.map((payment: any) => payment.amount).sort()).toEqual([100, 200]);
+    expect(q1.body.totals).toMatchObject({
+      verifiedAmount: 100,
+      pendingAmount: 200,
+      rejectedAmount: 0,
+      verifiedCount: 1,
+      pendingCount: 1,
+      rejectedCount: 0,
+    });
+
+    const february = await auth(request(app).get('/api/admin/payments')).query({
+      from: '2025-02-01',
+      to: '2025-02-28',
+    });
+    expect(february.status).toBe(200);
+    expect(february.body.payments).toHaveLength(1);
+    expect(february.body.totals).toMatchObject({
+      verifiedAmount: 0,
+      pendingAmount: 200,
+      rejectedAmount: 0,
+    });
+
+    const reversed = await auth(request(app).get('/api/admin/payments')).query({
+      from: '2025-04-01T00:00:00.000Z',
+      to: '2025-01-01T00:00:00.000Z',
+    });
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.code).toBe('invalid_payment_period');
+
+    const invalid = await auth(request(app).get('/api/admin/payments')).query({ from: 'nope' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('invalid_payment_period');
+  });
+
+  it('calcule le reste à encaisser et isole le trop-perçu, vérifiés uniquement', async () => {
+    const overpayment = await createPayment({ dealId: overpayDealId, amount: 150 });
+    await verify(overpayment.id);
+
+    const res = await auth(request(app).get('/api/admin/payments/balances'));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.balances.deals).toBeInstanceOf(Array);
+
+    const main = res.body.balances.deals.find((line: any) => line.dealId === dealId);
+    expect(main).toMatchObject({
+      signedAmount: 3000,
+      verifiedAmount: 1500,
+      balance: 1500,
+      overpaid: 0,
+      paymentCount: 1,
+    });
+
+    const over = res.body.balances.deals.find((line: any) => line.dealId === overpayDealId);
+    expect(over).toMatchObject({
+      signedAmount: 100,
+      verifiedAmount: 150,
+      balance: -50,
+      overpaid: 50,
+      paymentCount: 1,
+    });
+
+    expect(res.body.balances.totals.overpaid).toBe(50);
+    expect(res.body.balances.totals).toMatchObject({
+      signedAmount: 4100,
+      verifiedAmount: 1750,
+      attributedVerifiedAmount: 1750,
+      balance: 2350,
+      remaining: 2400,
+      overpaid: 50,
+      dealCount: 3,
+    });
+    expect(res.body.balances.unattributed).toEqual({ verifiedAmount: 0, paymentCount: 0 });
+    expect(res.body.balances.totals.balance).toBeCloseTo(
+      res.body.balances.totals.signedAmount
+        - res.body.balances.totals.attributedVerifiedAmount,
+      2,
+    );
+    expect(res.body.balances.totals.remaining - res.body.balances.totals.overpaid).toBeCloseTo(
+      res.body.balances.totals.balance,
+      2,
+    );
+
+    // Les 500 rejetés et les 200 en attente de l'affaire principale ne comptent pas.
+    expect(main.verifiedAmount).toBe(1500);
+
+    const agent = await auth(request(app).get('/api/admin/payments/balances'), agentToken);
+    expect(agent.status).toBe(403);
+  });
+
+  it('isole les encaissements vérifiés dont l’affaire a été supprimée', async () => {
+    const [doomedDeal] = await db
+      .insert(schema.deals)
+      .values({
+        contactId,
+        amount: 500,
+        status: 'signe',
+        signedAt: new Date(),
+      })
+      .returning();
+    const doomedPayment = await createPayment({ dealId: doomedDeal.id, amount: 500 });
+    await verify(doomedPayment.id);
+
+    await db.delete(schema.deals).where(eq(schema.deals.id, doomedDeal.id));
+
+    const res = await auth(request(app).get('/api/admin/payments/balances'));
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.balances.unattributed).toEqual({ verifiedAmount: 500, paymentCount: 1 });
+    // Le total vérifié reste réconciliable ; il n'est affecté à aucune affaire.
+    expect(res.body.balances.totals.verifiedAmount).toBe(2250);
+    expect(res.body.balances.totals.attributedVerifiedAmount).toBe(1750);
+    expect(res.body.balances.totals.balance).toBe(2350);
   });
 });

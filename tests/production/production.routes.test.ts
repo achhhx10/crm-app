@@ -47,6 +47,7 @@ let pg: PGlite;
 let db: any;
 let adminToken = '';
 let agentToken = '';
+let adminId = 0;
 let contactId = 0;
 let signedDealId = 0;
 let draftDealId = 0;
@@ -83,7 +84,7 @@ beforeAll(async () => {
   db = drizzle(pg, { schema });
   state.db = db;
 
-  await insertUser('Admin Production', 'admin-production@test.ch', 'admin');
+  adminId = await insertUser('Admin Production', 'admin-production@test.ch', 'admin');
   await insertUser('Agent Production', 'agent-production@test.ch', 'agent');
 
   const [contact] = await db
@@ -100,6 +101,7 @@ beforeAll(async () => {
       siteType: 'vitrine',
       status: 'signe',
       signedAt: new Date(),
+      assignedTo: adminId,
     })
     .returning();
   signedDealId = signed.id;
@@ -144,7 +146,10 @@ describe('D20/P07 — dossiers de production', () => {
       dealAmount: 2500,
       status: 'a_faire',
       notes: 'Client prioritaire',
+      assignedToName: 'Admin Production',
     });
+    // Aucune colonne d'échéance n'existe : l'API n'invente pas de date.
+    expect(created.body.case).not.toHaveProperty('dueAt');
     expect(created.body.case.transitions).toHaveLength(1);
     productionCaseId = created.body.case.id;
 
@@ -207,6 +212,8 @@ describe('D20/P07 — dossiers de production', () => {
       'maintenance',
     ]);
     expect(detail.body.case.transitions[1].note).toBe('Production démarrée');
+    expect(detail.body.case.assignedToName).toBe('Admin Production');
+    expect(detail.body.case).not.toHaveProperty('dueAt');
 
     const audits = await db
       .select({ action: schema.auditLog.action })

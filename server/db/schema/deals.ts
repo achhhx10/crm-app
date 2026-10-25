@@ -126,6 +126,11 @@ export const payments = pgTable(
     receivedAt: timestamp('received_at').defaultNow().notNull(),
     /** pending | verified | rejected */
     status: text('status').notNull().default('pending'),
+    /**
+     * Motif obligatoire d'un rejet (0030). NULLABLE : les rejets antérieurs à
+     * la migration n'ont pas de motif et ne doivent pas être réécrits.
+     */
+    rejectionReason: text('rejection_reason'),
     verifiedAt: timestamp('verified_at'),
     verifiedBy: integer('verified_by').references(() => users.id, { onDelete: 'set null' }),
     notes: text('notes'),

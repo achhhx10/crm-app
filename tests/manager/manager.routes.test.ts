@@ -146,6 +146,7 @@ beforeAll(async () => {
       userName: 'Agent Sales CH',
       result: 'interesse',
       notes: 'Appel du périmètre',
+      duration: 125,
       date: new Date(),
     })
     .returning();
@@ -214,6 +215,19 @@ describe('D15/P10 — périmètre manager', () => {
     expect(grant.status, JSON.stringify(grant.body)).toBe(201);
     expect(grant.body.certification).toMatchObject({ capabilities: ['call'], isComplete: false });
 
+    // Une certification `call` seule est PARTIELLE : elle ouvre le phoning
+    // sans être complète. L'écran ne doit donc pas la qualifier de « bloquée ».
+    const overview = await auth(request(app).get('/api/manager/overview'));
+    expect(overview.status, JSON.stringify(overview.body)).toBe(200);
+    const certifiedAgent = overview.body.agents.find((agent: any) => agent.id === agentSalesChId);
+    expect(certifiedAgent).toMatchObject({
+      certified: false,
+      fullyCertified: false,
+      canCall: true,
+      capabilities: ['call'],
+    });
+    expect(overview.body.counts.partial).toBe(1);
+
     const out = await auth(
       request(app).post(`/api/manager/agents/${agentSupportChId}/certification`),
     ).send({ action: 'grant', capabilities: ['call'] });
@@ -230,7 +244,13 @@ describe('D15/P10 — périmètre manager', () => {
   it('coache uniquement les appels de son périmètre', async () => {
     const calls = await auth(request(app).get('/api/manager/calls'));
     expect(calls.status).toBe(200);
-    expect(calls.body.calls.map((call: any) => call.id)).toContain(callSalesChId);
+    const scopedCall = calls.body.calls.find((call: any) => call.id === callSalesChId);
+    expect(scopedCall).toMatchObject({
+      duration: 125,
+      notes: 'Appel du périmètre',
+      reviewId: null,
+      reviewStatus: null,
+    });
 
     const review = await auth(request(app).post('/api/manager/reviews')).send({
       callId: callSalesChId,
@@ -242,6 +262,42 @@ describe('D15/P10 — périmètre manager', () => {
     });
     expect(review.status, JSON.stringify(review.body)).toBe(201);
     expect(review.body.review).toMatchObject({ callId: callSalesChId, status: 'published' });
+    const reviewId = review.body.review.id;
+
+    // Créer une seconde revue sur le même appel est refusé : l'écran doit
+    // passer par l'édition, jamais écraser une revue existante.
+    const duplicate = await auth(request(app).post('/api/manager/reviews')).send({
+      callId: callSalesChId,
+      score: 1,
+    });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.code).toBe('review_exists');
+
+    // L'édition partielle conserve les champs non fournis et le même id.
+    const updated = await auth(request(app).put(`/api/manager/reviews/${reviewId}`)).send({
+      score: 5,
+    });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+    expect(updated.body.review).toMatchObject({
+      id: reviewId,
+      callId: callSalesChId,
+      score: 5,
+      strengths: 'Bonne écoute',
+      improvements: 'Conclure plus tôt',
+      tags: ['écoute'],
+      status: 'published',
+    });
+
+    const after = await auth(request(app).get('/api/manager/calls'));
+    const editedCall = after.body.calls.find((call: any) => call.id === callSalesChId);
+    expect(editedCall).toMatchObject({
+      reviewId,
+      reviewStatus: 'published',
+      reviewScore: 5,
+      reviewStrengths: 'Bonne écoute',
+      reviewImprovements: 'Conclure plus tôt',
+      reviewTags: ['écoute'],
+    });
 
     // Un manager FR ne peut pas revoir un appel CH.
     const forbidden = await auth(request(app).post('/api/manager/reviews'), managerFrToken).send({

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -18,10 +18,12 @@ import {
 import { MessageComposer } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
 import { chatBadgeLabel } from '../components/chat/mentions';
+import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { useChat } from '../hooks/useChat';
 import { useAuth } from '../lib/auth';
 import {
   api,
+  userFacingErrorMessage,
   type ChatAdminDirectMetadata,
   type ChatChannel,
   type ChatChannelRef,
@@ -115,44 +117,85 @@ function formatDateTime(value: string | null): string {
   return Number.isNaN(date.getTime()) ? 'Aucune activité' : dateTimeFormatter.format(date);
 }
 
-interface DialogProps {
+/**
+ * Nom unique de l'écran, partagé par le header (matrice de navigation), la
+ * page et les tests. « Chat » n'est plus un libellé visible.
+ */
+export const CHAT_PAGE_TITLE = 'Messagerie';
+
+/** Modale concernée par une erreur d'action — jamais la bannière de page. */
+export type ChatDialogScope =
+  | 'new-direct'
+  | 'new-channel'
+  | 'rename'
+  | 'archive'
+  | 'edit'
+  | 'delete'
+  | 'members'
+  | 'archived'
+  | 'admin-directs';
+
+export interface ChatDialogProps {
   title: string;
   description?: string;
+  /** Message serveur de l'action en cours, affiché DANS la modale et persistant. */
+  error?: string | null;
   onClose: () => void;
   children: React.ReactNode;
 }
 
-function Dialog({ title, description, onClose, children }: DialogProps) {
+/**
+ * Enveloppe des modales de la messagerie.
+ *
+ * Elle réutilise la primitive partagée `components/ui/dialog` : Escape, piège
+ * de focus, focus initial, retour du focus à l'ouvreur et `aria-labelledby`
+ * (relié au `DialogTitle`) viennent de là, sans dupliquer cette logique. Seul
+ * l'habillage (en-tête compact, corps scrollable) reste propre au chat.
+ *
+ * L'erreur d'action est rendue ici, dans le panneau, donc au-dessus du voile
+ * `z-50` : elle ne peut plus être masquée par la modale elle-même.
+ */
+export function ChatDialog({ title, description, error, onClose, children }: ChatDialogProps) {
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  // Une erreur arrive après une action, parfois alors que la liste est
+  // défilée : on la ramène dans la zone visible plutôt que de la laisser
+  // hors écran dans un panneau pourtant ouvert.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [error]);
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border bg-card shadow-xl"
-      >
-        <div className="flex items-start gap-3 border-b px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-sm font-semibold">{title}</h2>
-            {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          >
-            <X className="h-4 w-4" />
-          </button>
+    <Dialog open onClose={onClose} className="max-w-md">
+      <div className="-mx-6 -mt-6 mb-4 flex items-start gap-3 border-b bg-card px-4 py-3 pr-12">
+        <div className="min-w-0 flex-1">
+          <DialogTitle className="text-sm font-semibold">{title}</DialogTitle>
+          {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
       </div>
-    </div>
+      {error && (
+        <div
+          ref={errorRef}
+          role="alert"
+          className="mb-4 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <p className="min-w-0 flex-1 whitespace-pre-wrap break-words">{error}</p>
+        </div>
+      )}
+      <div className="-mx-6 -mb-6 px-4 pb-4">{children}</div>
+      {/* Placé après le corps dans le DOM pour que le premier élément focusable
+          de la modale soit le champ/contrôle principal, pas la croix. La
+          position absolue le garde visuellement dans l'en-tête. */}
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Fermer"
+        className="absolute right-3 top-3 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </Dialog>
   );
 }
 
@@ -185,7 +228,11 @@ export function ChatPage() {
     clearError,
   } = useChat(activeChannelId);
 
-  const [actionError, setActionError] = useState<string | null>(null);
+  // Erreur d'action rattachée à UNE modale : elle s'affiche dans le panneau
+  // concerné (au-dessus du voile z-50), pas dans la bannière de page cachée.
+  const [modalError, setModalError] = useState<{ scope: ChatDialogScope; message: string } | null>(
+    null,
+  );
   const [busyAction, setBusyAction] = useState(false);
 
   const [people, setPeople] = useState<ChatPerson[]>([]);
@@ -243,46 +290,74 @@ export function ChatPage() {
     setSearchParams(next);
   };
 
-  const loadPeople = useCallback(async () => {
+  const setDialogError = (scope: ChatDialogScope, err: unknown, fallback: string) => {
+    // `userFacingErrorMessage` conserve le message métier renvoyé par le
+    // serveur (ApiError) tout en traduisant les pannes réseau / 429 : aucune
+    // chaîne anglaise de navigateur ne doit apparaître dans la modale.
+    setModalError({ scope, message: userFacingErrorMessage(err, fallback) });
+  };
+
+  const loadPeople = useCallback(async (scope: ChatDialogScope) => {
     setPeopleLoading(true);
     try {
       const result = await api.chat.people();
       setPeople(result.people || []);
-      setActionError(null);
+      // Ne PAS effacer `modalError` ici : une action (création, ajout de
+      // membres) peut échouer pendant que cette requête est encore en vol.
+      // Effacer au succès du chargement masquerait l'erreur serveur de
+      // l'action, qui doit rester visible dans la modale. Les ouvertures de
+      // modale remettent déjà l'erreur à zéro avant de charger.
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Chargement des destinataires impossible');
+      setModalError({
+        scope,
+        message: userFacingErrorMessage(err, 'Chargement des destinataires impossible'),
+      });
     } finally {
       setPeopleLoading(false);
     }
   }, []);
 
   const openNewDirect = () => {
+    setModalError(null);
     setNewDirectOpen(true);
-    void loadPeople();
+    void loadPeople('new-direct');
   };
 
   const openNewChannel = () => {
+    setModalError(null);
     setNewChannelName('');
     setNewChannelMembers(new Set());
     setNewChannelOpen(true);
-    void loadPeople();
+    void loadPeople('new-channel');
   };
 
   const openRename = (channel: ChatChannel) => {
+    setModalError(null);
     setRenameTarget(channel);
     setRenameName(channel.name);
   };
 
   const openEdit = (message: ChatMessage) => {
+    setModalError(null);
     setEditTarget(message);
     setEditBody(message.body);
   };
 
+  const openDelete = (message: ChatMessage) => {
+    setModalError(null);
+    setDeleteTarget(message);
+  };
+
+  const openArchive = (channel: ChatChannel) => {
+    setModalError(null);
+    setArchiveTarget(channel);
+  };
+
   const openMembers = (channel: ChatChannel) => {
+    setModalError(null);
     setMembersTarget(channel);
     setMembersSelection(new Set(channel.members.map((member) => member.id)));
-    setActionError(null);
-    if (people.length === 0) void loadPeople();
+    if (people.length === 0) void loadPeople('members');
   };
 
   const toggleMember = (personId: number) => {
@@ -303,13 +378,13 @@ export function ChatPage() {
       return;
     }
     setBusyMessageId(editTarget.id);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.editMessage(editTarget.id, body);
       setEditTarget(null);
       await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Modification impossible');
+      setDialogError('edit', err, 'Modification impossible');
     } finally {
       setBusyMessageId(null);
     }
@@ -318,13 +393,13 @@ export function ChatPage() {
   const deleteMessage = async () => {
     if (!deleteTarget || busyMessageId !== null) return;
     setBusyMessageId(deleteTarget.id);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.deleteMessage(deleteTarget.id);
       setDeleteTarget(null);
       await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Suppression impossible');
+      setDialogError('delete', err, 'Suppression impossible');
     } finally {
       setBusyMessageId(null);
     }
@@ -334,57 +409,59 @@ export function ChatPage() {
     event.preventDefault();
     if (!membersTarget || busyAction) return;
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.admin.setChannelMembers(membersTarget.id, [...membersSelection]);
       await refresh();
       setMembersTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Mise à jour des membres impossible');
+      setDialogError('members', err, 'Mise à jour des membres impossible');
     } finally {
       setBusyAction(false);
     }
   };
 
   const openAdminDirects = () => {
+    setModalError(null);
     setAdminDirectsOpen(true);
     setAdminDirectsLoading(true);
     void api.chat.admin
       .directs()
       .then((result) => {
         setAdminDirects(result.directs || []);
-        setActionError(null);
+        setModalError((current) => (current?.scope === 'admin-directs' ? null : current));
       })
       .catch((err) => {
-        setActionError(err instanceof Error ? err.message : 'Chargement des métadonnées impossible');
+        setDialogError('admin-directs', err, 'Chargement des métadonnées impossible');
       })
       .finally(() => setAdminDirectsLoading(false));
   };
 
   const openArchived = () => {
+    setModalError(null);
     setArchivedOpen(true);
     setArchivedLoading(true);
     void api.chat.admin
       .archivedChannels()
       .then((result) => {
         setArchivedChannels(result.channels || []);
-        setActionError(null);
+        setModalError((current) => (current?.scope === 'archived' ? null : current));
       })
       .catch((err) => {
-        setActionError(err instanceof Error ? err.message : 'Chargement des canaux archivés impossible');
+        setDialogError('archived', err, 'Chargement des canaux archivés impossible');
       })
       .finally(() => setArchivedLoading(false));
   };
 
   const restoreChannel = async (channel: ChatChannelRef) => {
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.admin.updateChannel(channel.id, { archived: false });
       setArchivedChannels((current) => current.filter((item) => item.id !== channel.id));
       await refresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Restauration impossible');
+      setDialogError('archived', err, 'Restauration impossible');
     } finally {
       setBusyAction(false);
     }
@@ -392,14 +469,14 @@ export function ChatPage() {
 
   const startDirect = async (person: ChatPerson) => {
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       const result = await api.chat.direct(person.id);
       await refresh();
       setNewDirectOpen(false);
       selectChannel(result.channel.id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Ouverture de la conversation impossible');
+      setDialogError('new-direct', err, 'Ouverture de la conversation impossible');
     } finally {
       setBusyAction(false);
     }
@@ -410,7 +487,7 @@ export function ChatPage() {
     const name = newChannelName.trim();
     if (!name || busyAction) return;
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       const result = await api.chat.admin.createChannel({
         name,
@@ -420,7 +497,7 @@ export function ChatPage() {
       setNewChannelOpen(false);
       selectChannel(result.channel.id);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Création du canal impossible');
+      setDialogError('new-channel', err, 'Création du canal impossible');
     } finally {
       setBusyAction(false);
     }
@@ -435,13 +512,13 @@ export function ChatPage() {
       return;
     }
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.admin.updateChannel(renameTarget.id, { name });
       await refresh();
       setRenameTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Renommage impossible');
+      setDialogError('rename', err, 'Renommage impossible');
     } finally {
       setBusyAction(false);
     }
@@ -450,13 +527,13 @@ export function ChatPage() {
   const archiveChannel = async () => {
     if (!archiveTarget || busyAction) return;
     setBusyAction(true);
-    setActionError(null);
+    setModalError(null);
     try {
       await api.chat.admin.updateChannel(archiveTarget.id, { archived: true });
       await refresh();
       setArchiveTarget(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Archivage impossible');
+      setDialogError('archive', err, 'Archivage impossible');
     } finally {
       setBusyAction(false);
     }
@@ -505,10 +582,10 @@ export function ChatPage() {
   const kindMeta = activeChannel ? KIND_META[activeChannel.kind] ?? KIND_META.general : null;
   const ChannelIcon = kindMeta?.icon ?? Hash;
   const members = useMemo(() => activeChannel?.members ?? [], [activeChannel]);
-  const visibleError = actionError ?? error;
+  const visibleError = error;
 
   const clearErrors = () => {
-    setActionError(null);
+    setModalError(null);
     clearError();
   };
 
@@ -589,7 +666,7 @@ export function ChatPage() {
         <div className="border-b px-4 py-3">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold tracking-tight">Messagerie</h2>
+              <h2 className="text-sm font-semibold tracking-tight">{CHAT_PAGE_TITLE}</h2>
               <p className="mt-0.5 text-[11px] text-muted-foreground">
                 Coordination interne — aucune donnée client
               </p>
@@ -773,7 +850,7 @@ export function ChatPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setArchiveTarget(activeChannel)}
+                    onClick={() => openArchive(activeChannel)}
                     aria-label="Archiver le canal"
                     title="Archiver — l’historique reste lisible"
                     className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
@@ -841,7 +918,7 @@ export function ChatPage() {
               canModerate={isAdmin}
               busyMessageId={busyMessageId}
               onEdit={openEdit}
-              onDelete={setDeleteTarget}
+              onDelete={openDelete}
             />
 
             <MessageComposer
@@ -869,9 +946,10 @@ export function ChatPage() {
 
       {/* Dialogues — Nouveau message direct */}
       {newDirectOpen && (
-        <Dialog
+        <ChatDialog
           title="Nouveau message"
           description="Choisissez une personne. La conversation restera privée entre vous deux."
+          error={modalError?.scope === 'new-direct' ? modalError.message : null}
           onClose={() => setNewDirectOpen(false)}
         >
           {peopleLoading ? (
@@ -880,7 +958,7 @@ export function ChatPage() {
                 <div key={index} className="h-12 animate-pulse rounded-lg bg-muted" />
               ))}
             </div>
-          ) : people.length === 0 ? (
+          ) : people.length === 0 && modalError?.scope !== 'new-direct' ? (
             <p className="text-sm text-muted-foreground">Aucun destinataire actif disponible.</p>
           ) : (
             <ul className="space-y-1">
@@ -904,14 +982,15 @@ export function ChatPage() {
               ))}
             </ul>
           )}
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Nouveau canal custom (admin) */}
       {newChannelOpen && (
-        <Dialog
+        <ChatDialog
           title="Nouveau canal"
           description="Les administrateurs y accèdent toujours ; les agents ne voient que les membres choisis."
+          error={modalError?.scope === 'new-channel' ? modalError.message : null}
           onClose={() => setNewChannelOpen(false)}
         >
           <form onSubmit={(event) => void createChannel(event)} className="space-y-4">
@@ -924,7 +1003,6 @@ export function ChatPage() {
                 value={newChannelName}
                 onChange={(event) => setNewChannelName(event.target.value)}
                 maxLength={80}
-                autoFocus
                 placeholder="Ex. Partenariats Suisse"
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -938,7 +1016,7 @@ export function ChatPage() {
                     <div key={index} className="h-10 animate-pulse rounded-lg bg-muted" />
                   ))}
                 </div>
-              ) : people.length === 0 ? (
+              ) : people.length === 0 && modalError?.scope !== 'new-channel' ? (
                 <p className="text-sm text-muted-foreground">Aucun membre actif disponible.</p>
               ) : (
                 <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border p-1">
@@ -982,12 +1060,16 @@ export function ChatPage() {
               </button>
             </div>
           </form>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Renommer un canal custom */}
       {renameTarget && (
-        <Dialog title="Renommer le canal" onClose={() => setRenameTarget(null)}>
+        <ChatDialog
+          title="Renommer le canal"
+          error={modalError?.scope === 'rename' ? modalError.message : null}
+          onClose={() => setRenameTarget(null)}
+        >
           <form onSubmit={(event) => void renameChannel(event)} className="space-y-4">
             <div>
               <label htmlFor="rename-channel" className="mb-1 block text-xs font-medium">
@@ -998,7 +1080,6 @@ export function ChatPage() {
                 value={renameName}
                 onChange={(event) => setRenameName(event.target.value)}
                 maxLength={80}
-                autoFocus
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
@@ -1019,14 +1100,15 @@ export function ChatPage() {
               </button>
             </div>
           </form>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Archiver un canal custom */}
       {archiveTarget && (
-        <Dialog
+        <ChatDialog
           title="Archiver ce canal ?"
           description="Il disparaîtra de la liste, mais son historique restera lisible par ses membres. Aucun message n'est supprimé."
+          error={modalError?.scope === 'archive' ? modalError.message : null}
           onClose={() => setArchiveTarget(null)}
         >
           <p className="mb-4 text-sm">
@@ -1049,14 +1131,15 @@ export function ChatPage() {
               Archiver
             </button>
           </div>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Modifier un message (auteur uniquement) */}
       {editTarget && (
-        <Dialog
+        <ChatDialog
           title="Modifier le message"
           description="Le message portera la mention « modifié ». Seul son auteur peut le réécrire."
+          error={modalError?.scope === 'edit' ? modalError.message : null}
           onClose={() => setEditTarget(null)}
         >
           <form onSubmit={(event) => void saveEdit(event)} className="space-y-4">
@@ -1065,7 +1148,6 @@ export function ChatPage() {
               onChange={(event) => setEditBody(event.target.value)}
               maxLength={2000}
               rows={5}
-              autoFocus
               aria-label="Nouveau texte du message"
               className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
@@ -1087,14 +1169,15 @@ export function ChatPage() {
               </button>
             </div>
           </form>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Supprimer un message (tombstone) */}
       {deleteTarget && (
-        <Dialog
+        <ChatDialog
           title="Supprimer ce message ?"
           description="Le message restera visible sous la forme « Message supprimé ». Son contenu ne sera plus affiché, mais l'action est auditée."
+          error={modalError?.scope === 'delete' ? modalError.message : null}
           onClose={() => setDeleteTarget(null)}
         >
           <p className="mb-4 whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-sm">
@@ -1117,14 +1200,15 @@ export function ChatPage() {
               Supprimer
             </button>
           </div>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Membres d'un canal custom */}
       {membersTarget && (
-        <Dialog
+        <ChatDialog
           title="Membres du canal"
           description="Les administrateurs accèdent toujours au canal. Les agents ne voient que les personnes cochées."
+          error={modalError?.scope === 'members' ? modalError.message : null}
           onClose={() => setMembersTarget(null)}
         >
           <form onSubmit={(event) => void saveMembers(event)} className="space-y-4">
@@ -1137,7 +1221,7 @@ export function ChatPage() {
                   <div key={index} className="h-10 animate-pulse rounded-lg bg-muted" />
                 ))}
               </div>
-            ) : people.length === 0 ? (
+            ) : people.length === 0 && modalError?.scope !== 'members' ? (
               <p className="text-sm text-muted-foreground">Aucun membre actif disponible.</p>
             ) : (
               <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border p-1">
@@ -1179,14 +1263,15 @@ export function ChatPage() {
               </button>
             </div>
           </form>
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Restaurer un canal custom archivé */}
       {archivedOpen && (
-        <Dialog
+        <ChatDialog
           title="Canaux archivés"
           description="Un canal restauré réapparaît dans la navigation de ses membres. Son historique est intact."
+          error={modalError?.scope === 'archived' ? modalError.message : null}
           onClose={() => setArchivedOpen(false)}
         >
           {archivedLoading ? (
@@ -1195,7 +1280,7 @@ export function ChatPage() {
                 <div key={index} className="h-12 animate-pulse rounded-lg bg-muted" />
               ))}
             </div>
-          ) : archivedChannels.length === 0 ? (
+          ) : archivedChannels.length === 0 && modalError?.scope !== 'archived' ? (
             <p className="text-sm text-muted-foreground">Aucun canal archivé.</p>
           ) : (
             <ul className="space-y-1">
@@ -1218,14 +1303,15 @@ export function ChatPage() {
               ))}
             </ul>
           )}
-        </Dialog>
+        </ChatDialog>
       )}
 
       {/* Dialogues — Métadonnées admin des fils directs (jamais de contenu) */}
       {adminDirectsOpen && (
-        <Dialog
+        <ChatDialog
           title="Messages directs — métadonnées"
           description="Participants, volume et dernière activité. Le contenu des conversations n'est jamais exposé ici."
+          error={modalError?.scope === 'admin-directs' ? modalError.message : null}
           onClose={() => setAdminDirectsOpen(false)}
         >
           {adminDirectsLoading ? (
@@ -1234,7 +1320,7 @@ export function ChatPage() {
                 <div key={index} className="h-12 animate-pulse rounded-lg bg-muted" />
               ))}
             </div>
-          ) : adminDirects.length === 0 ? (
+          ) : adminDirects.length === 0 && modalError?.scope !== 'admin-directs' ? (
             <p className="text-sm text-muted-foreground">Aucun message direct pour le moment.</p>
           ) : (
             <ul className="divide-y rounded-lg border">
@@ -1252,7 +1338,7 @@ export function ChatPage() {
               ))}
             </ul>
           )}
-        </Dialog>
+        </ChatDialog>
       )}
     </div>
   );

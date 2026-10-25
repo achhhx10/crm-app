@@ -6,7 +6,6 @@ import {
   productionCases,
   productionTransitions,
   users,
-  type ProductionCase,
 } from '../db/schema.js';
 
 /**
@@ -68,6 +67,8 @@ export interface ProductionCaseSummary {
   statusChangedByName: string | null;
   contactName: string | null;
   dealStatus: string | null;
+  /** Responsable de l'affaire (`deals.assigned_to`) ; null si non affecté. */
+  assignedToName: string | null;
 }
 
 export interface ProductionTransitionView {
@@ -102,6 +103,9 @@ const SUMMARY_SELECT = {
   )`,
   contactName: contacts.businessName,
   dealStatus: deals.status,
+  assignedToName: sql<string | null>`(
+    SELECT u3.name FROM users u3 WHERE u3.id = ${deals.assignedTo}
+  )`,
 };
 
 function summary(row: any): ProductionCaseSummary {
@@ -121,6 +125,7 @@ function summary(row: any): ProductionCaseSummary {
     statusChangedByName: row.statusChangedByName ?? null,
     contactName: row.contactName ?? null,
     dealStatus: row.dealStatus ?? null,
+    assignedToName: row.assignedToName ?? null,
   };
 }
 

@@ -96,9 +96,12 @@ describe('formation V2 — 0028 schéma + 0029 backfill legacy (PGlite)', () => 
     const versions = result.applied;
     expect(versions).toContain('0028_training_v2_schema');
     expect(versions).toContain('0029_training_v2_seed_legacy');
-    // Aucune migration antérieure n'a été sautée ou réordonnée.
-    expect(versions[versions.length - 2]).toBe('0028_training_v2_schema');
-    expect(versions[versions.length - 1]).toBe('0029_training_v2_seed_legacy');
+    // Aucune migration antérieure n'a été sautée ou réordonnée : le backfill
+    // legacy suit immédiatement le schéma V2, même si des migrations
+    // additives postérieures existent (0030).
+    expect(versions.indexOf('0029_training_v2_seed_legacy')).toBe(
+      versions.indexOf('0028_training_v2_schema') + 1,
+    );
 
     const tables = await tableNames(db);
     for (const table of V2_TABLES) {

@@ -2,8 +2,10 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 import {
   PaymentError,
+  computePaymentTotals,
   createPayment,
   getPayment,
+  getPaymentBalances,
   listPayableDeals,
   listPayments,
   rejectPayment,
@@ -40,6 +42,45 @@ const createSchema = z.object({
   notes: z.string().max(2_000).optional().nullable(),
 });
 
+const rejectSchema = z.object({
+  /** Obligatoire, y compris espaces : le trim est fait dans le service. */
+  reason: z.string().min(1).max(500),
+});
+
+/**
+ * Période comptable : `from`/`to` acceptent un datetime ISO complet ou une
+ * date `YYYY-MM-DD` (bornes de journée incluses). Aucun paramètre = toutes
+ * les lignes, mais l'UI affiche toujours la période explicitement.
+ */
+function parsePeriod(req: AuthRequest): { from: Date | null; to: Date | null } {
+  const rawFrom = req.query.from;
+  const rawTo = req.query.to;
+  if (rawFrom !== undefined && typeof rawFrom !== 'string') {
+    throw new PaymentError(400, 'invalid_payment_period', 'Paramètre de période invalide');
+  }
+  if (rawTo !== undefined && typeof rawTo !== 'string') {
+    throw new PaymentError(400, 'invalid_payment_period', 'Paramètre de période invalide');
+  }
+  const parse = (raw: string | undefined, boundary: 'start' | 'end'): Date | null => {
+    if (!raw) return null;
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+    const value = dateOnly
+      ? `${raw}T${boundary === 'start' ? '00:00:00.000' : '23:59:59.999'}Z`
+      : raw;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+      throw new PaymentError(400, 'invalid_payment_period', 'Paramètre de période invalide');
+    }
+    return date;
+  };
+  const from = parse(rawFrom, 'start');
+  const to = parse(rawTo, 'end');
+  if (from && to && from.getTime() > to.getTime()) {
+    throw new PaymentError(400, 'invalid_payment_period', 'La date de début dépasse la date de fin');
+  }
+  return { from, to };
+}
+
 router.get('/deals', async (_req: AuthRequest, res: Response) => {
   try {
     res.json({ deals: await listPayableDeals() });
@@ -48,9 +89,26 @@ router.get('/deals', async (_req: AuthRequest, res: Response) => {
   }
 });
 
-router.get('/', async (_req: AuthRequest, res: Response) => {
+router.get('/balances', async (_req: AuthRequest, res: Response) => {
   try {
-    res.json({ payments: await listPayments() });
+    res.json({ balances: await getPaymentBalances() });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.get('/', async (req: AuthRequest, res: Response) => {
+  try {
+    const period = parsePeriod(req);
+    const rows = await listPayments(period);
+    res.json({
+      payments: rows,
+      totals: computePaymentTotals(rows),
+      period: {
+        from: period.from?.toISOString() ?? null,
+        to: period.to?.toISOString() ?? null,
+      },
+    });
   } catch (error) {
     sendError(res, error);
   }
@@ -128,14 +186,22 @@ router.post('/:id/reject', async (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'Encaissement introuvable', code: 'payment_not_found' });
       return;
     }
-    const updated = await rejectPayment(id, req.user!.userId);
+    const parsed = rejectSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Le motif de rejet est obligatoire',
+        code: 'rejection_reason_required',
+      });
+      return;
+    }
+    const updated = await rejectPayment(id, req.user!.userId, parsed.data.reason);
     await audit({
       entity: 'payment',
       entityId: id,
       action: 'reject',
       actorUserId: req.user!.userId,
-      before: { status: before.status },
-      after: { status: updated.status },
+      before: { status: before.status, rejectionReason: before.rejectionReason },
+      after: { status: updated.status, rejectionReason: updated.rejectionReason },
     });
     res.json({ payment: updated });
   } catch (error) {

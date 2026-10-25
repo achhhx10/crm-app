@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(30);
+    expect(migrations).toHaveLength(31);
 
     const statements = last!.sql
       .split('\n')
@@ -510,7 +510,14 @@ describe('V2.3 — migrations 0017 et 0018', () => {
 
   it('0023-0027 livrent production, catalogue, paiements, scopes manager et statuts finaux', async () => {
     const migrations = await loadMigrations();
-    expect(migrations[migrations.length - 1].version).toBe('0029_training_v2_seed_legacy');
+    const versions = migrations.map((item) => item.version);
+    expect(versions).toEqual(expect.arrayContaining([
+      '0023_production_cases',
+      '0024_catalog_offers',
+      '0025_payments',
+      '0026_manager_scopes',
+      '0027_module_statuses',
+    ]));
 
     const statementsOf = (version: string) =>
       migrations.find((item) => item.version === version)!.sql

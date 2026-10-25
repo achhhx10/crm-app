@@ -1,6 +1,6 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { contacts, deals, payments, users, type Payment } from '../db/schema.js';
+import { contacts, deals, payments, users } from '../db/schema.js';
 
 /**
  * ENCAISSEMENTS — SERVICE (P03/D21).
@@ -8,6 +8,9 @@ import { contacts, deals, payments, users, type Payment } from '../db/schema.js'
  * Saisie admin, vérification manuelle, aucun calcul de commission. Un
  * encaissement vérifié est une preuve ; un rejet conserve la ligne et son
  * motif dans l'audit.
+ *
+ * Le « reste à encaisser » est calculé UNIQUEMENT à partir des encaissements
+ * vérifiés : un montant saisi en attente ou rejeté ne réduit jamais le solde.
  */
 export class PaymentError extends Error {
   readonly status: number;
@@ -35,6 +38,7 @@ export interface PaymentView {
   reference: string | null;
   receivedAt: string;
   status: PaymentStatus;
+  rejectionReason: string | null;
   verifiedAt: string | null;
   verifiedBy: number | null;
   verifiedByName: string | null;
@@ -50,6 +54,10 @@ function iso(value: string | Date | null | undefined): string | null {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function view(row: any): PaymentView {
   return {
     id: Number(row.id),
@@ -62,6 +70,7 @@ function view(row: any): PaymentView {
     reference: row.reference ?? null,
     receivedAt: iso(row.receivedAt) ?? new Date().toISOString(),
     status: row.status as PaymentStatus,
+    rejectionReason: row.rejectionReason ?? null,
     verifiedAt: iso(row.verifiedAt),
     verifiedBy: row.verifiedBy ?? null,
     verifiedByName: row.verifiedByName ?? null,
@@ -84,6 +93,7 @@ const PAYMENT_SELECT = {
   reference: payments.reference,
   receivedAt: payments.receivedAt,
   status: payments.status,
+  rejectionReason: payments.rejectionReason,
   verifiedAt: payments.verifiedAt,
   verifiedBy: payments.verifiedBy,
   verifiedByName: users.name,
@@ -96,12 +106,25 @@ const PAYMENT_SELECT = {
   updatedAt: payments.updatedAt,
 };
 
-export async function listPayments(): Promise<PaymentView[]> {
+export interface PaymentPeriodFilter {
+  from?: Date | null;
+  to?: Date | null;
+}
+
+function periodWhere(filter: PaymentPeriodFilter) {
+  const conditions = [];
+  if (filter.from) conditions.push(gte(payments.receivedAt, filter.from));
+  if (filter.to) conditions.push(lte(payments.receivedAt, filter.to));
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
+export async function listPayments(filter: PaymentPeriodFilter = {}): Promise<PaymentView[]> {
   const rows = await db
     .select(PAYMENT_SELECT)
     .from(payments)
     .leftJoin(contacts, eq(contacts.id, payments.contactId))
     .leftJoin(users, eq(users.id, payments.verifiedBy))
+    .where(periodWhere(filter))
     .orderBy(desc(payments.receivedAt), desc(payments.id));
   // `pending` en tête, puis les plus récents. Le tri final reste applicatif
   // (petit volume) et le SQL garde l'index sur received_at.
@@ -111,6 +134,45 @@ export async function listPayments(): Promise<PaymentView[]> {
       const rank = (status: PaymentStatus) => (status === 'pending' ? 0 : status === 'verified' ? 1 : 2);
       return rank(a.status) - rank(b.status) || b.receivedAt.localeCompare(a.receivedAt);
     });
+}
+
+export interface PaymentTotals {
+  verifiedAmount: number;
+  pendingAmount: number;
+  rejectedAmount: number;
+  verifiedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+}
+
+/** Totaux de la période filtrée — jamais un cumul historique implicite. */
+export function computePaymentTotals(rows: PaymentView[]): PaymentTotals {
+  const totals: PaymentTotals = {
+    verifiedAmount: 0,
+    pendingAmount: 0,
+    rejectedAmount: 0,
+    verifiedCount: 0,
+    pendingCount: 0,
+    rejectedCount: 0,
+  };
+  for (const payment of rows) {
+    if (payment.status === 'verified') {
+      totals.verifiedAmount += payment.amount;
+      totals.verifiedCount += 1;
+    } else if (payment.status === 'pending') {
+      totals.pendingAmount += payment.amount;
+      totals.pendingCount += 1;
+    } else {
+      totals.rejectedAmount += payment.amount;
+      totals.rejectedCount += 1;
+    }
+  }
+  return {
+    ...totals,
+    verifiedAmount: round2(totals.verifiedAmount),
+    pendingAmount: round2(totals.pendingAmount),
+    rejectedAmount: round2(totals.rejectedAmount),
+  };
 }
 
 export async function getPayment(id: number): Promise<PaymentView | null> {
@@ -163,7 +225,12 @@ async function decidePayment(
   id: number,
   status: 'verified' | 'rejected',
   actorId: number,
+  rejectionReason: string | null,
 ): Promise<PaymentView> {
+  const reason = rejectionReason?.trim() ? rejectionReason.trim().slice(0, 500) : null;
+  if (status === 'rejected' && !reason) {
+    throw new PaymentError(400, 'rejection_reason_required', 'Le motif de rejet est obligatoire');
+  }
   await db.transaction(async (tx) => {
     const [current] = await tx.select().from(payments).where(eq(payments.id, id)).for('update');
     if (!current) throw new PaymentError(404, 'payment_not_found', 'Encaissement introuvable');
@@ -175,6 +242,7 @@ async function decidePayment(
       .update(payments)
       .set({
         status,
+        rejectionReason: reason,
         verifiedAt: new Date(),
         verifiedBy: actorId,
         updatedAt: new Date(),
@@ -186,9 +254,10 @@ async function decidePayment(
   return updated;
 }
 
-export const verifyPayment = (id: number, actorId: number) => decidePayment(id, 'verified', actorId);
-export const rejectPayment = (id: number, actorId: number) => decidePayment(id, 'rejected', actorId);
-
+export const verifyPayment = (id: number, actorId: number) =>
+  decidePayment(id, 'verified', actorId, null);
+export const rejectPayment = (id: number, actorId: number, reason: string) =>
+  decidePayment(id, 'rejected', actorId, reason);
 
 export interface PayableDeal {
   id: number;
@@ -219,4 +288,194 @@ export async function listPayableDeals(): Promise<PayableDeal[]> {
     amount: row.amount === null || row.amount === undefined ? null : Number(row.amount),
     signedAt: iso(row.signedAt),
   }));
+}
+
+/* ------------------------------------------------------------------ *
+ * RESTE À ENCAISSER — tous les encaissements VÉRIFIÉS, toutes périodes
+ * ------------------------------------------------------------------ */
+
+export interface PaymentBalanceLine {
+  dealId: number;
+  contactId: number | null;
+  contactName: string | null;
+  dealStatus: string | null;
+  signedAt: string | null;
+  /** Montant signé de l'affaire ; null si l'affaire n'a pas de montant. */
+  signedAmount: number | null;
+  /** Somme des encaissements vérifiés pour cette affaire. */
+  verifiedAmount: number;
+  /** signedAmount − verifiedAmount ; négatif = trop-perçu. */
+  balance: number | null;
+  /** Part du vérifié qui dépasse le montant signé (jamais négative). */
+  overpaid: number;
+  paymentCount: number;
+}
+
+export interface PaymentBalances {
+  asOf: string;
+  deals: PaymentBalanceLine[];
+  totals: {
+    signedAmount: number;
+    /** Total vérifié, y compris les encaissements orphelins (deal_id NULL). */
+    verifiedAmount: number;
+    /** Vérifié rattaché à une affaire (hors encaissements orphelins). */
+    attributedVerifiedAmount: number;
+    /** Somme algébrique des soldes (peut être négative). */
+    balance: number;
+    /** Somme des soldes positifs uniquement. */
+    remaining: number;
+    /** Somme des dépassements. */
+    overpaid: number;
+    dealCount: number;
+  };
+  /** Encaissements vérifiés dont l'affaire a été supprimée (deal_id NULL). */
+  unattributed: { verifiedAmount: number; paymentCount: number };
+}
+
+/**
+ * Solde par affaire signée, à partir des seuls encaissements vérifiés.
+ *
+ * Les encaissements en attente/rejetés ne réduisent pas le solde. Les
+ * encaissements orphelins (affaire supprimée) sont exposés à part pour que le
+ * total vérifié reste réconciliable — ils ne sont jamais affectés d'office à
+ * une autre affaire.
+ */
+export async function getPaymentBalances(): Promise<PaymentBalances> {
+  const [signedDeals, verifiedRows] = await Promise.all([
+    db
+      .select({
+        id: deals.id,
+        contactId: deals.contactId,
+        contactName: contacts.businessName,
+        amount: deals.amount,
+        signedAt: deals.signedAt,
+      })
+      .from(deals)
+      .leftJoin(contacts, eq(contacts.id, deals.contactId))
+      .where(eq(deals.status, 'signe')),
+    db
+      .select({
+        dealId: payments.dealId,
+        contactId: payments.contactId,
+        contactName: contacts.businessName,
+        dealStatus: deals.status,
+        signedAt: deals.signedAt,
+        verifiedAmount: sql<number>`COALESCE(SUM(${payments.amount}), 0)`,
+        paymentCount: sql<number>`COUNT(*)::int`,
+      })
+      .from(payments)
+      .leftJoin(deals, eq(deals.id, payments.dealId))
+      .leftJoin(contacts, eq(contacts.id, payments.contactId))
+      .where(eq(payments.status, 'verified'))
+      .groupBy(payments.dealId, payments.contactId, contacts.businessName, deals.id, deals.status, deals.signedAt),
+  ]);
+
+  const verifiedByDeal = new Map<
+    number,
+    {
+      contactId: number | null;
+      contactName: string | null;
+      dealStatus: string | null;
+      signedAt: string | null;
+      verifiedAmount: number;
+      paymentCount: number;
+    }
+  >();
+  let unattributedAmount = 0;
+  let unattributedCount = 0;
+
+  for (const row of verifiedRows) {
+    if (row.dealId === null || row.dealId === undefined) {
+      unattributedAmount += Number(row.verifiedAmount);
+      unattributedCount += Number(row.paymentCount);
+      continue;
+    }
+    verifiedByDeal.set(Number(row.dealId), {
+      contactId: row.contactId === null ? null : Number(row.contactId),
+      contactName: row.contactName ?? null,
+      dealStatus: row.dealStatus ?? null,
+      signedAt: iso(row.signedAt),
+      verifiedAmount: round2(Number(row.verifiedAmount)),
+      paymentCount: Number(row.paymentCount),
+    });
+  }
+
+  const lines: PaymentBalanceLine[] = [];
+  const seen = new Set<number>();
+
+  for (const deal of signedDeals) {
+    const verified = verifiedByDeal.get(Number(deal.id));
+    const signedAmount = deal.amount === null || deal.amount === undefined ? null : round2(Number(deal.amount));
+    const verifiedAmount = verified?.verifiedAmount ?? 0;
+    lines.push({
+      dealId: Number(deal.id),
+      contactId: deal.contactId === null ? null : Number(deal.contactId),
+      contactName: deal.contactName ?? null,
+      dealStatus: 'signe',
+      signedAt: iso(deal.signedAt),
+      signedAmount,
+      verifiedAmount,
+      balance: signedAmount === null ? null : round2(signedAmount - verifiedAmount),
+      overpaid: signedAmount === null ? 0 : round2(Math.max(0, verifiedAmount - signedAmount)),
+      paymentCount: verified?.paymentCount ?? 0,
+    });
+    seen.add(Number(deal.id));
+  }
+
+  // Affaires non signées (ou supprimées puis recréées) portant des
+  // encaissements vérifiés : visibles, mais sans solde inventé.
+  for (const [dealId, verified] of verifiedByDeal) {
+    if (seen.has(dealId)) continue;
+    lines.push({
+      dealId,
+      contactId: verified.contactId,
+      contactName: verified.contactName,
+      dealStatus: verified.dealStatus,
+      signedAt: verified.signedAt,
+      signedAmount: null,
+      verifiedAmount: verified.verifiedAmount,
+      balance: null,
+      overpaid: 0,
+      paymentCount: verified.paymentCount,
+    });
+  }
+
+  lines.sort((a, b) => {
+    const aRemaining = a.balance !== null && a.balance > 0 ? a.balance : 0;
+    const bRemaining = b.balance !== null && b.balance > 0 ? b.balance : 0;
+    return bRemaining - aRemaining || (a.contactName ?? '').localeCompare(b.contactName ?? '', 'fr');
+  });
+
+  let signedTotal = 0;
+  let balanceTotal = 0;
+  let remaining = 0;
+  let overpaid = 0;
+  let attributedVerified = 0;
+  for (const line of lines) {
+    if (line.signedAmount !== null) signedTotal += line.signedAmount;
+    if (line.balance !== null) {
+      balanceTotal += line.balance;
+      if (line.balance > 0) remaining += line.balance;
+      if (line.balance < 0) overpaid += Math.abs(line.balance);
+    }
+    attributedVerified += line.verifiedAmount;
+  }
+
+  return {
+    asOf: new Date().toISOString(),
+    deals: lines,
+    totals: {
+      signedAmount: round2(signedTotal),
+      verifiedAmount: round2(attributedVerified + unattributedAmount),
+      attributedVerifiedAmount: round2(attributedVerified),
+      balance: round2(balanceTotal),
+      remaining: round2(remaining),
+      overpaid: round2(overpaid),
+      dealCount: lines.length,
+    },
+    unattributed: {
+      verifiedAmount: round2(unattributedAmount),
+      paymentCount: unattributedCount,
+    },
+  };
 }
