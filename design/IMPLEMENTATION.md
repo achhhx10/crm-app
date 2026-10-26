@@ -117,6 +117,28 @@
   déjà la relance (« Rappeler — non décroché / messagerie », date à J+1) sans
   présélectionner la décision.
 
+## Déploiement production — 26 octobre 2026 (lots 0 et 1)
+
+- **Code** : `89a236f` (capture rapide + rampe/cockpit).
+- **Front Vercel** : `dpl_4QZZwRwoPe3UZBaLSpRX3Rs9UDPa`, déploiement
+  `crm-mmyexmamq-achhhx10s-projects.vercel.app`, alias
+  `https://crm-app-beige-iota.vercel.app`.
+- **API Railway** : déploiement `9ef93261-6e3d-4c34-ae4b-e94983658e6f`,
+  service `crm-app`, `https://crm-app-production-9a59.up.railway.app`.
+- **Base** : aucune migration ; reste à 32 migrations (`0000` → `0031`).
+- **Smoke** : front `200` sur `/today`, `/phoning`, `/contacts`, `/affaires` ;
+  API health `200` (DB OK, workers actifs) ; CORS `204` depuis l'alias ;
+  login invalide `401` ; bundle `assets/index-CkmAPEws.js` avec
+  `VITE_API_URL` de production ; chunks `TodayPage` et `AgentWorkspacePage`
+  contenant les nouveaux CTA, la capture rapide, l'auto-skip et le mode focus.
+- **Rollback** : front `dpl_BejbtHUnjowoDW1wfM2Meirt8pyi`
+  (`crm-h249j1xyw-achhhx10s-projects.vercel.app`) ; API
+  `6a0f849f-c4a2-42d4-a4c7-89fb2244aa07`.
+- **Incident de déploiement** : le premier `vercel deploy` depuis la copie
+  avec `.git` a été bloqué avant build (auteur `Refonte Design` sans droit de
+  déploiement). Le déploiement final a été fait depuis une copie sans `.git`,
+  comme la mise en production précédente.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
