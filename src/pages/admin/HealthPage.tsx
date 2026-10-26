@@ -7,6 +7,7 @@ import {
   Database,
   HeartPulse,
   ListChecks,
+  Mail,
   Radio,
   RefreshCw,
   Upload,
@@ -408,6 +409,93 @@ export function HealthPage() {
           </CardContent>
         </Card>
       )}
+
+      <OutboxCard />
     </div>
+  );
+}
+
+/**
+ * Derniers e-mails transactionnels et leur statut de livraison.
+ *
+ * La file `outbox` est la seule source : un e-mail « envoyé » n'est pas
+ * réinventé ici. Un échec affiche son dernier message d'erreur pour que
+ * l'admin sache s'il doit intervenir (SMTP, domaine, destinataire).
+ */
+function OutboxCard() {
+  const [rows, setRows] = useState<Array<{
+    id: number;
+    toEmail: string;
+    subject: string;
+    status: string;
+    attempts: number;
+    lastError: string | null;
+    createdAt: string;
+  }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await api.outbox();
+      setRows(result.outbox ?? []);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'File d’envoi indisponible');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => { void load(); }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  return (
+    <Card data-testid="health-outbox">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          <Mail className="h-4 w-4" aria-hidden="true" /> File d’envoi e-mail
+        </CardTitle>
+        <CardDescription>
+          Derniers messages transactionnels, tentatives et dernière erreur. Rafraîchissement 30 s.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {loading && rows.length === 0 ? (
+          <div className="space-y-2" aria-busy="true">
+            <Skeleton className="h-10" />
+            <Skeleton className="h-10" />
+          </div>
+        ) : error ? (
+          <p role="alert" className="text-sm text-destructive">{error}</p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Aucun e-mail en file.</p>
+        ) : (
+          <div className="space-y-2">
+            {rows.slice(0, 10).map((row) => (
+              <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{row.subject}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {row.toEmail} · {formatDateTime(row.createdAt)}
+                  </p>
+                  {row.lastError && <p className="truncate text-xs text-destructive">{row.lastError}</p>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs tabular-nums text-muted-foreground">{row.attempts} essai(s)</span>
+                  <Badge variant={row.status === 'sent' ? 'success' : row.status === 'failed' ? 'destructive' : 'warning'}>
+                    {row.status === 'sent' ? 'Envoyé' : row.status === 'failed' ? 'Échec' : row.status}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

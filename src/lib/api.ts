@@ -6182,7 +6182,21 @@ export const api = {
       const q = params ? '?' + new URLSearchParams(params).toString() : '';
       return request<any>(`/calls/stats${q}`);
     },
-    create: (data: any) => request<any>('/calls', { method: 'POST', body: JSON.stringify(data) }),
+    create: (data: any) => {
+      // Compatibilité des appels historiques (Terrain hors-ligne, ancien
+      // poste) : le dialogue partagé envoie déjà un mode explicite. Ici, on
+      // n'invente une suite que si l'appel est connecté et qu'aucune décision
+      // n'a été transmise.
+      const connected = ['interesse', 'pas_interesse', 'refus', 'a_rappeler', 'rdv_obtenu', 'decroche'];
+      const payload = { ...data };
+      if (connected.includes(payload.result) && !payload.nextStepMode) {
+        payload.nextStepMode = payload.nextStepAt ? 'date' : payload.nextStep ? 'later' : 'none';
+        if (payload.nextStepMode === 'none' && !payload.nextStepReason) {
+          payload.nextStepReason = 'Saisie historique sans relance';
+        }
+      }
+      return request<any>('/calls', { method: 'POST', body: JSON.stringify(payload) });
+    },
   },
 
   deals: {

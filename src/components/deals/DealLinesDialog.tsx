@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Loader2, Plus, Trash2, Pencil, ListChecks } from 'lucide-react';
+import { Copy, Loader2, Plus, Trash2, Pencil, ListChecks } from 'lucide-react';
 import { api, type DealLineItem, type Offer } from '../../lib/api';
 import { Button } from '../ui/button';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -189,6 +189,27 @@ export function DealLinesDialog({
     }
   };
 
+  const copyQuote = async () => {
+    const total = amount == null ? 'montant manuel' : `${amount.toLocaleString('fr-CH')} EUR HT`;
+    const text = [
+      `Devis — ${dealLabel}`,
+      '',
+      ...lines.map(
+        (line) =>
+          `- ${line.label} × ${line.quantity} : ${(line.quantity * line.unitPrice).toLocaleString('fr-CH')} EUR`,
+      ),
+      '',
+      `Total : ${total}`,
+      'Prix en EUR HT. Devis généré depuis Prospection.',
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Devis copié dans le presse-papiers.', 'success');
+    } catch {
+      toast('Copie impossible. Sélectionnez le texte manuellement.', 'error');
+    }
+  };
+
   return (
     <>
       <Dialog open={open} onClose={onClose} className="max-w-3xl">
@@ -204,9 +225,19 @@ export function DealLinesDialog({
               {lines.length} ligne(s) · total serveur :{' '}
               <strong>{amount == null ? 'montant manuel' : `${amount.toLocaleString('fr-CH')} EUR HT`}</strong>
             </p>
-            <Button size="sm" onClick={() => { resetAdd(); setAddOpen(true); setError(null); }} disabled={loading}>
-              <Plus className="mr-1 h-3.5 w-3.5" /> Ajouter une ligne
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void copyQuote()}
+                disabled={loading || (lines.length === 0 && amount == null)}
+              >
+                <Copy className="mr-1 h-3.5 w-3.5" /> Copier le devis
+              </Button>
+              <Button size="sm" onClick={() => { resetAdd(); setAddOpen(true); setError(null); }} disabled={loading}>
+                <Plus className="mr-1 h-3.5 w-3.5" /> Ajouter une ligne
+              </Button>
+            </div>
           </div>
 
           {error && (

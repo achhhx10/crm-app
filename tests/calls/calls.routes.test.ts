@@ -283,6 +283,10 @@ describe('P1.2 API — sessions d’appel', () => {
       contactId,
       result: 'decroche',
       duration: 30,
+      // Le POST historique reste accepté, mais il doit désormais porter une
+      // décision de suite comme la fin de session.
+      nextStepMode: 'none',
+      nextStepReason: 'Compte rendu historique sans relance',
     });
     expect(legacy.status, JSON.stringify(legacy.body)).toBe(200);
     expect(legacy.body.result).toBe('decroche');

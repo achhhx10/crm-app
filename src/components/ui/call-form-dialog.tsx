@@ -3,6 +3,7 @@ import { api } from '../../lib/api';
 import { Button } from './button';
 import { Input } from './input';
 import { Select } from './select';
+import { Textarea } from './textarea';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from './dialog';
 import { ContactPicker, PickedContact } from './contact-picker';
 import { useToast } from './toast';
@@ -34,8 +35,10 @@ const EMPTY_FORM = {
   result: 'interesse',
   objection: '',
   notes: '',
+  nextStepMode: '' as '' | 'date' | 'later' | 'none',
   nextStep: '',
   nextStepAt: '',
+  nextStepReason: '',
 };
 
 /**
@@ -57,11 +60,13 @@ export function CallFormDialog({
   const [picked, setPicked] = useState<PickedContact | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setPicked(null);
       setForm({ ...EMPTY_FORM, result: defaultResult, duration: defaultDuration });
+      setFormError(null);
     }
   }, [open, contact?.id, defaultResult, defaultDuration]);
 
@@ -69,6 +74,25 @@ export function CallFormDialog({
     e.preventDefault();
     const contactId = contact && !allowContactChoice ? contact.id : picked ? picked.id : undefined;
     const duration = form.duration && Number(form.duration) > 0 ? Math.floor(Number(form.duration)) : undefined;
+
+    if (!form.nextStepMode) {
+      setFormError('Choisissez une prochaine action : date, plus tard, ou pas de relance justifiée.');
+      return;
+    }
+    if (form.nextStepMode === 'date' && !form.nextStepAt) {
+      setFormError('Choisissez la date de la relance.');
+      return;
+    }
+    if (form.nextStepMode === 'later' && !form.nextStep.trim()) {
+      setFormError('Décrivez la relance à faire.');
+      return;
+    }
+    if (form.nextStepMode === 'none' && !form.nextStepReason.trim()) {
+      setFormError('Justifiez l’absence de relance.');
+      return;
+    }
+
+    setFormError(null);
     setSaving(true);
     try {
       await api.calls.create({
@@ -77,8 +101,10 @@ export function CallFormDialog({
         result: form.result,
         objection: form.objection || undefined,
         notes: form.notes || undefined,
-        nextStep: form.nextStep || undefined,
-        nextStepAt: form.nextStepAt || undefined,
+        nextStep: form.nextStepMode === 'none' ? undefined : form.nextStep || undefined,
+        nextStepAt: form.nextStepMode === 'date' ? form.nextStepAt || undefined : undefined,
+        nextStepMode: form.nextStepMode,
+        nextStepReason: form.nextStepMode === 'none' ? form.nextStepReason.trim() : undefined,
       });
       toast('Appel enregistré', 'success');
       onSaved();
@@ -174,32 +200,97 @@ export function CallFormDialog({
             className="mt-1 flex min-h-[70px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="space-y-3 rounded-md border border-border p-3">
           <div>
-            <label htmlFor="shared-call-next-step" className="text-sm font-medium">Prochaine étape</label>
-            <Input
-              id="shared-call-next-step"
-              value={form.nextStep}
-              onChange={e => setForm({ ...form, nextStep: e.target.value })}
+            <label htmlFor="shared-call-next-step-mode" className="text-sm font-medium">
+              Prochaine action *
+            </label>
+            <Select
+              id="shared-call-next-step-mode"
               className="mt-1"
-              placeholder="Rappeler pour le devis"
-            />
+              value={form.nextStepMode}
+              onChange={(e) => {
+                setForm({ ...form, nextStepMode: e.target.value as typeof form.nextStepMode });
+                if (formError) setFormError(null);
+              }}
+              required
+            >
+              <option value="">Choisir…</option>
+              <option value="date">Rappeler à une date</option>
+              <option value="later">Rappeler plus tard</option>
+              <option value="none">Pas de relance</option>
+            </Select>
           </div>
-          <div>
-            <label htmlFor="shared-call-next-step-at" className="text-sm font-medium">Date de relance</label>
-            <Input
-              id="shared-call-next-step-at"
-              type="date"
-              min={new Date().toISOString().slice(0, 10)}
-              value={form.nextStepAt}
-              onChange={e => setForm({ ...form, nextStepAt: e.target.value })}
-              className="mt-1"
-            />
-          </div>
+
+          {form.nextStepMode === 'date' && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="shared-call-next-step" className="text-sm font-medium">Relance</label>
+                <Input
+                  id="shared-call-next-step"
+                  value={form.nextStep}
+                  onChange={e => setForm({ ...form, nextStep: e.target.value })}
+                  className="mt-1"
+                  placeholder="Rappeler pour le devis"
+                  required
+                />
+              </div>
+              <div>
+                <label htmlFor="shared-call-next-step-at" className="text-sm font-medium">Date de relance</label>
+                <Input
+                  id="shared-call-next-step-at"
+                  type="date"
+                  min={new Date().toISOString().slice(0, 10)}
+                  value={form.nextStepAt}
+                  onChange={e => setForm({ ...form, nextStepAt: e.target.value })}
+                  className="mt-1"
+                  required
+                />
+              </div>
+            </div>
+          )}
+
+          {form.nextStepMode === 'later' && (
+            <div>
+              <label htmlFor="shared-call-next-step" className="text-sm font-medium">Relance</label>
+              <Input
+                id="shared-call-next-step"
+                value={form.nextStep}
+                onChange={e => setForm({ ...form, nextStep: e.target.value })}
+                className="mt-1"
+                placeholder="Rappeler pour le devis"
+                required
+              />
+            </div>
+          )}
+
+          {form.nextStepMode === 'none' && (
+            <div>
+              <label htmlFor="shared-call-next-step-reason" className="text-sm font-medium">
+                Pourquoi ne pas relancer ?
+              </label>
+              <Textarea
+                id="shared-call-next-step-reason"
+                value={form.nextStepReason}
+                onChange={e => setForm({ ...form, nextStepReason: e.target.value })}
+                className="mt-1"
+                rows={2}
+                maxLength={500}
+                placeholder="Ex. : le prospect a demandé à ne plus être contacté."
+                required
+              />
+            </div>
+          )}
+
+          {formError && (
+            <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {formError}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Annuler</Button>
-          <Button type="submit" disabled={saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</Button>
+          <Button type="submit" disabled={saving} loading={saving}>Enregistrer</Button>
         </DialogFooter>
       </form>
     </Dialog>

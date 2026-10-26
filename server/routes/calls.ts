@@ -43,7 +43,9 @@ const callSchema = z.object({
   notes: z.string().optional().nullable(),
   nextStep: z.string().optional().nullable(),
   nextStepAt: z.string().datetime({ offset: true }).optional().nullable()
-    .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional().nullable()
+    .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).optional().nullable(),
+  nextStepMode: z.enum(['date', 'later', 'none']).optional().nullable(),
+  nextStepReason: z.string().max(500).optional().nullable(),
 });
 
 const router = Router();
@@ -616,6 +618,42 @@ router.post('/', authMiddleware, trainingGateMiddleware(), validate(callSchema),
     if (!contactId || !result) {
       res.status(400).json({ error: 'contactId et result requis' });
       return;
+    }
+
+    // Même règle que la fin de session : un appel CONNECTÉ ne s'enregistre pas
+    // sans décision de suite. Les résultats non connectés (pas décroché,
+    // messagerie, numéro invalide) n'ont pas à inventer une relance.
+    const connectedResults = new Set([
+      'interesse',
+      'pas_interesse',
+      'refus',
+      'a_rappeler',
+      'rdv_obtenu',
+      'decroche',
+    ]);
+    if (connectedResults.has(result)) {
+      const nextStepMode =
+        req.body.nextStepMode ??
+        (req.body.nextStepAt ? 'date' : req.body.nextStep ? 'later' : null);
+      if (!nextStepMode) {
+        res.status(400).json({
+          error: 'Choisissez une prochaine action : date, plus tard, ou pas de relance justifiée.',
+          code: 'next_step_mode_required',
+        });
+        return;
+      }
+      if (nextStepMode === 'date' && !req.body.nextStepAt) {
+        res.status(400).json({ error: 'La date de relance est requise.', code: 'next_step_date_required' });
+        return;
+      }
+      if (nextStepMode === 'later' && !String(req.body.nextStep ?? '').trim()) {
+        res.status(400).json({ error: 'La relance à faire est requise.', code: 'next_step_label_required' });
+        return;
+      }
+      if (nextStepMode === 'none' && !String(req.body.nextStepReason ?? '').trim()) {
+        res.status(400).json({ error: 'Le motif d’absence de relance est requis.', code: 'next_step_reason_required' });
+        return;
+      }
     }
 
     // --- Contrôle d'accès, à l'entrée --------------------------------------

@@ -105,9 +105,13 @@ export const STAGES: Record<string, { label: string; color: string }> = {
 export const CALL_RESULTS: Record<string, string> = {
   pas_decroche: 'Pas décroché',
   messagerie: 'Messagerie',
+  numero_invalide: 'Numéro invalide',
+  refus: 'Refus',
+  a_rappeler: 'À rappeler',
   pas_interesse: 'Pas intéressé',
   interesse: 'Intéressé',
   rdv_obtenu: 'RDV obtenu',
+  decroche: 'Décroché',
 };
 
 export const SITE_STATUSES: Record<string, string> = {
