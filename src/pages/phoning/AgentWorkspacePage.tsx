@@ -734,6 +734,18 @@ export function AgentWorkspacePage() {
   const handleCall = useCallback(async () => {
     if (!lead) return;
     if (quickEditBlocked()) return;
+    // Le clavier peut déclencher « Appeler » là où le bouton est désactivé :
+    // on applique la même règle (numéro composable, pas d'opposition).
+    const skipReason = autoSkipReason(lead.contact);
+    if (skipReason) {
+      toast(
+        skipReason === 'dnc'
+          ? 'Ce prospect a demandé à ne plus être appelé.'
+          : 'Aucun numéro composable sur cette fiche.',
+        'error',
+      );
+      return;
+    }
     // Composer sort de la page : le panneau ne doit pas rester ouvert au retour.
     setQuickEditOpen(false);
     setQuickEditFocus(null);
@@ -742,7 +754,7 @@ export function AgentWorkspacePage() {
     const started = await handleStart();
     if (!started || !href) return;
     window.location.href = href;
-  }, [lead, quickEditBlocked, handleStart]);
+  }, [lead, quickEditBlocked, handleStart, toast]);
 
   const openQuickEdit = useCallback((focus?: 'email' | 'note') => {
     if (!lead) return;
@@ -865,9 +877,10 @@ export function AgentWorkspacePage() {
       toast('Hors ligne : action désactivée.', 'error');
       return;
     }
-    // Une fiche de portefeuille n'a pas d'item de file : on recharge simplement
-    // la suivante au lieu d'envoyer /queue/0/skip.
+    // Une fiche de portefeuille n'a pas d'item de file : on la marque comme
+    // écartée pour que `/next` ne renvoie pas la même fiche en boucle.
     if (lead.item.id <= 0) {
+      autoSkippedIds.current.add(lead.contact.id);
       setLead(null);
       setLeadStatus('loading');
       await loadNext();
