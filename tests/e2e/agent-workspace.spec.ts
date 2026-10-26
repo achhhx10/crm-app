@@ -417,6 +417,41 @@ describe('P1.3 poste agent — KPI et confidentialité', () => {
     expect(res.body).not.toHaveProperty('createdBy');
   });
 
+  it('capture rapide : l’agent enrichit sa fiche et la réponse reste projetée', async () => {
+    const contactId = claimedA.contact.id;
+    const res = await auth(request(app).put(`/api/contacts/${contactId}`)).send({
+      contactName: 'Claire Morel',
+      email: 'claire.morel@menuiserie-poste.test',
+      phone: '+41210000001',
+      city: 'Lausanne',
+      activity: 'menuiserie',
+      hasSite: 'site_vetuste',
+      siteUrl: 'https://menuiserie-poste.example',
+      notes: 'Préfère être appelée le matin.',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      contactName: 'Claire Morel',
+      email: 'claire.morel@menuiserie-poste.test',
+      hasSite: 'site_vetuste',
+      siteUrl: 'https://menuiserie-poste.example',
+      notes: 'Préfère être appelée le matin.',
+    });
+    // Le cockpit reçoit exactement la projection agent, pas la ligne brute.
+    expect(res.body).not.toHaveProperty('source');
+    expect(res.body).not.toHaveProperty('dealValue');
+    expect(res.body).not.toHaveProperty('createdBy');
+  });
+
+  it('capture rapide : la note durable accepte des tags, séparés de la note d’appel', async () => {
+    const res = await auth(
+      request(app).post(`/api/contacts/${claimedA.contact.id}/notes`),
+    ).send({ body: 'Mise à jour de la fiche', tags: ['#Décideur', 'matin'] });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body.tags).toEqual(['décideur', 'matin']);
+    expect(res.body.body).toBe('Mise à jour de la fiche');
+  });
+
   it('renvoie 404 (pas 403) pour la fiche d’un pair', async () => {
     const res = await auth(
       request(app).get(`/api/contacts/${claimedA.contact.id}`),

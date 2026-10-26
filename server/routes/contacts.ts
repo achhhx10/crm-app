@@ -2987,7 +2987,10 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
         payload: { fields: Object.keys(allowed) },
       });
     }
-    res.json(contact);
+    // Un agent vient d'écrire via le cockpit : la réponse suit la même politique
+    // de champs que la lecture. Renvoyer la ligne brute exposerait les données
+    // financières que la projection agent retire.
+    res.json(isAdmin(req) ? contact : projectContact(contact as unknown as Record<string, unknown>, req.user));
   } catch (error) {
     console.error('Update contact error:', error);
     const duplicate = uniqueViolationMessage(error);

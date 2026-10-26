@@ -7,6 +7,7 @@ import {
   ExternalLink,
   History,
   MapPin,
+  Pencil,
   Phone,
   Search,
   SkipForward,
@@ -62,6 +63,8 @@ interface LeadCardProps {
   onStart: () => void;
   onSkip: () => void;
   onRelease: () => void;
+  /** Ouvre la capture rapide sans quitter le cockpit. */
+  onQuickEdit?: (focus?: 'email' | 'note') => void;
 }
 
 /**
@@ -71,7 +74,7 @@ interface LeadCardProps {
  * pas de source, pas de valeur d'affaire : l'agent n'en a pas besoin pour
  * appeler, et le serveur ne les envoie pas.
  */
-export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease }: LeadCardProps) {
+export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onQuickEdit }: LeadCardProps) {
   const { contact, item, campaign } = lead;
   const dnc = isDnc(contact);
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
@@ -156,14 +159,49 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           <InfoTile
             icon={UserRound}
             label="Contact"
-            value={contact.email || 'Aucun email'}
+            value={
+              <span className="block min-w-0">
+                <span className="block truncate">{contact.contactName || 'Nom non renseigné'}</span>
+                <span className="block truncate text-xs font-normal text-muted-foreground">
+                  {contact.email || 'Aucun email'}
+                </span>
+              </span>
+            }
+            action={
+              onQuickEdit ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 px-2 text-xs"
+                  onClick={() => onQuickEdit(contact.email ? undefined : 'email')}
+                >
+                  <Pencil className="mr-1 h-3 w-3" />
+                  {contact.email ? 'Modifier' : 'Ajouter'}
+                </Button>
+              ) : undefined
+            }
           />
         </div>
 
         <div className="rounded-lg border bg-muted/25 p-3">
-          <p className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            <StickyNote className="h-3.5 w-3.5" /> Notes
-          </p>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <StickyNote className="h-3.5 w-3.5" /> Note de fiche
+            </p>
+            {onQuickEdit && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                onClick={() => onQuickEdit('note')}
+              >
+                <Pencil className="mr-1 h-3 w-3" />
+                {contact.notes?.trim() ? 'Modifier' : 'Ajouter'}
+              </Button>
+            )}
+          </div>
           <p className="max-h-28 overflow-y-auto whitespace-pre-line text-sm text-foreground/90">
             {contact.notes?.trim() || 'Aucune note sur cette fiche.'}
           </p>
@@ -214,6 +252,15 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
             <Search className="h-4 w-4" /> Rechercher sur Google
             <ExternalLink className="h-3 w-3" />
           </a>
+          {onQuickEdit && (
+            <button
+              type="button"
+              onClick={() => onQuickEdit()}
+              className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <Pencil className="h-3.5 w-3.5" /> Compléter la fiche
+            </button>
+          )}
           <Link
             to={`/contacts/${contact.id}`}
             className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
@@ -260,20 +307,25 @@ function InfoTile({
   label,
   value,
   mono = false,
+  action,
+  title,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   label: string;
-  value: string;
+  value: React.ReactNode;
   mono?: boolean;
+  action?: React.ReactNode;
+  title?: string;
 }) {
   return (
     <div className="min-w-0 rounded-lg border p-3">
       <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
         <Icon className="h-3.5 w-3.5" /> {label}
       </p>
-      <p className={`mt-1 truncate text-sm font-medium ${mono ? 'tabular-nums' : ''}`} title={value}>
+      <p className={`mt-1 min-w-0 text-sm font-medium ${mono ? 'tabular-nums' : ''}`} title={title}>
         {value}
       </p>
+      {action && <div className="mt-1.5">{action}</div>}
     </div>
   );
 }

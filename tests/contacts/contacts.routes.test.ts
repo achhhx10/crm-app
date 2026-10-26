@@ -572,8 +572,9 @@ describe('Dossier du prospect — un appel, le bon périmètre', () => {
     const dossier = res.body as ContactDossier;
     expect(dossier.contact.id).toBe(aliceContactId);
     expect(dossier.contact.businessName).toBe('Boulangerie Alice');
-    // Politique de champs : la projection agent ne contient pas contactName.
-    expect((dossier.contact as any).contactName).toBeUndefined();
+    // Politique de champs : le nom du contact est utile au décroché et à la
+    // capture rapide, il fait donc partie de la projection agent.
+    expect((dossier.contact as any).contactName).toBe('Alice Dupont');
     expect(dossier.hidden).toBe(false);
 
     // Ses deux appels, jamais celui du pair.

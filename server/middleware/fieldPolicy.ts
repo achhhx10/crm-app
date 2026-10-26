@@ -8,9 +8,12 @@ import { isAdminUser, type PolicyUser } from './policy.js';
  *
  * Un agent n'a pas besoin de tout le modèle `contacts` pour téléphoner : il a
  * besoin de savoir QUI appeler, COMMENT le joindre, OÙ il en est et QUAND le
- * rappeler. Le reste (site web, source d'import, objet de la dernière
- * objection, historique complet, agrégats, données financières) n'est pas
- * nécessaire à l'appel et ne doit pas sortir de l'API agent.
+ * rappeler. Le site est devenu une information de PITCH (proposer une refonte,
+ * qualifier un prospect sans site) et le nom du contact ce qu'on demande dès
+ * le décroché : ces champs sont donc ouverts au cockpit, en lecture comme en
+ * correction. Le reste (source d'import, objet de la dernière objection,
+ * historique complet, agrégats, données financières) n'est pas nécessaire à
+ * l'appel et ne doit pas sortir de l'API agent.
  *
  * La règle est une LISTE BLANCHE, jamais une liste noire. Une colonne ajoutée
  * demain à `contacts` (un `deal_value`, un `created_by`, un cache de revenu…)
@@ -40,6 +43,7 @@ import { isAdminUser, type PolicyUser } from './policy.js';
 export const AGENT_CONTACT_FIELDS = [
   'id',
   'businessName',
+  'contactName',
   'phone',
   'email',
   'city',
@@ -47,6 +51,9 @@ export const AGENT_CONTACT_FIELDS = [
   'activity',
   'googleRating',
   'googleReviews',
+  'hasSite',
+  'siteUrl',
+  'siteStatus',
   'stage',
   'language',
   'notes',

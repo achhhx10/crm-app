@@ -62,6 +62,31 @@
 - **Devis** : bouton **Copier le devis** dans les lignes d'affaire, avec total serveur et prix EUR HT.
 - **Santé** : carte **File d'envoi e-mail** (`outbox`) avec statut, tentatives et dernière erreur.
 
+## Lot 0 — Capture rapide dans le cockpit (livré)
+
+- **Panneau « Compléter la fiche »** dans `/phoning`, ouvert depuis la tuile
+  Contact, le bloc Notes ou le lien de pied de fiche. Le timer et le script
+  restent visibles : aucune navigation ne fait perdre l'appel en cours.
+- **Champs existants uniquement** : nom du contact, email, téléphone, ville,
+  activité, statut de site, URL du site, note durable. Aucune migration, aucun
+  champ nouveau, et le nom de l'entreprise n'est pas modifiable (risque de
+  doublons / fusion).
+- **Note de fiche distincte de la note d'appel** : la note durable vit dans
+  `contacts.notes` ; la note de disposition reste dans l'appel. Les tags sont
+  ajoutés à la timeline (`contact_notes`), pas à la note d'appel.
+- **Invitations inline** : email manquant → « Ajouter », note absente →
+  « Ajouter » ; la fiche se met à jour sans recharger la file ni perdre le
+  claim en cours (`onSaved` fusionne le contact affiché).
+- **Garde-fou** : fermeture par Échap / croix avec confirmation si des
+  modifications ne sont pas enregistrées ; le panneau se ferme au changement
+  de fiche et au démarrage d'un appel.
+- **Projection agent ajustée** : `contactName`, `hasSite`, `siteUrl`,
+  `siteStatus` sont désormais lisibles par l'agent ; `source`, `objection`,
+  l'audit et les données financières restent hors périmètre. La réponse d'un
+  `PUT /contacts/:id` agent suit la même projection que la lecture.
+- **Tests** : projection agent, mise à jour agent, tags de note, migrations
+  `0031`, cockpit et parcours E2E.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
@@ -105,7 +130,7 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/auth` + `tests/settings` : **41 tests** OK.
 - `tests/payments` : **7 tests** OK, dont la contre-passation.
 - `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
-- `npm run test:e2e` : **18 fichiers / 178 tests** OK, y compris les parcours agent, conversion, affaires, formation et administration.
+- `npm run test:e2e` : **18 fichiers / 180 tests** OK, y compris les parcours agent, capture rapide, conversion, affaires, formation et administration.
 - Base locale : **32 migrations** (`0000` → `0031`).
 - Suite unitaire complète : **non relancée en entier** dans cet environnement (très longue). Les sous-ensembles ciblés ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
 

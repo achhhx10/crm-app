@@ -2300,12 +2300,16 @@ export interface QueueClaim {
 export interface AgentCallContact {
   id: number;
   businessName: string;
+  contactName: string | null;
   phone: string | null;
   email: string | null;
   city: string | null;
   activity: string | null;
   googleRating: number | null;
   googleReviews: number | null;
+  hasSite: string | null;
+  siteUrl: string | null;
+  siteStatus: string | null;
   stage: string | null;
   language: string | null;
   notes: string | null;

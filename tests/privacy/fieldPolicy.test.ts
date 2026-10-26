@@ -63,9 +63,13 @@ describe('fieldPolicy — projection agent', () => {
     for (const field of AGENT_FORBIDDEN_CONTACT_FIELDS) {
       expect(projected, `champ interdit : ${field}`).not.toHaveProperty(field);
     }
-    for (const field of ['hasSite', 'siteUrl', 'source', 'objection', 'contactName', 'createdAt']) {
+    for (const field of ['source', 'objection', 'createdAt']) {
       expect(projected, `champ hors périmètre : ${field}`).not.toHaveProperty(field);
     }
+    // Ouverts pour le pitch et la capture rapide du cockpit.
+    expect(projected).toHaveProperty('contactName');
+    expect(projected).toHaveProperty('hasSite');
+    expect(projected).toHaveProperty('siteUrl');
   });
 
   it('normalise en null les champs d’enrichissement absents', () => {

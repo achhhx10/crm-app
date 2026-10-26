@@ -220,9 +220,10 @@ describe('P1.5 — projection des prospects', () => {
       for (const forbidden of AGENT_FORBIDDEN_CONTACT_FIELDS) {
         expect(contact, `champ interdit présent : ${forbidden}`).not.toHaveProperty(forbidden);
       }
-      // Champs hors liste blanche (site, source, audit, agrégats).
-      expect(contact).not.toHaveProperty('hasSite');
-      expect(contact).not.toHaveProperty('siteUrl');
+      // Champs hors liste blanche (source, audit, agrégats).
+      expect(contact.hasSite).toBe('pas_de_site');
+      expect(contact).toHaveProperty('siteUrl');
+      expect(contact.contactName).toBe(`Contact ${contact.businessName}`);
       expect(contact).not.toHaveProperty('source');
       expect(contact).not.toHaveProperty('objection');
       expect(contact).not.toHaveProperty('createdAt');
@@ -235,7 +236,8 @@ describe('P1.5 — projection des prospects', () => {
     const own = await auth(request(app).get(`/api/contacts/${contactA1}`), agentAToken);
     expect(own.status).toBe(200);
     expect(own.body.businessName).toBe('Alpha A1');
-    expect(own.body).not.toHaveProperty('siteUrl');
+    expect(own.body.siteUrl).toBeNull();
+    expect(own.body.contactName).toBe('Contact Alpha A1');
     expect(own.body.lastCallAt).toBeTruthy();
 
     const foreign = await auth(request(app).get(`/api/contacts/${contactB1}`), agentAToken);
@@ -251,6 +253,27 @@ describe('P1.5 — projection des prospects', () => {
 
     const notClaimedByB = await auth(request(app).get(`/api/contacts/${contactShared}`), agentBToken);
     expect(notClaimedByB.status).toBe(404);
+  });
+
+  it('projette aussi la réponse d’une mise à jour faite par un agent', async () => {
+    const res = await auth(request(app).put(`/api/contacts/${contactA1}`), agentAToken).send({
+      contactName: 'Claire Morel',
+      email: 'claire.morel@privacy.test',
+      hasSite: 'site_vetuste',
+      siteUrl: 'https://alpha-a1.example',
+      notes: 'Préfère être appelée le matin.',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      contactName: 'Claire Morel',
+      email: 'claire.morel@privacy.test',
+      hasSite: 'site_vetuste',
+      siteUrl: 'https://alpha-a1.example',
+    });
+    // Même politique que la lecture : la ligne brute ne revient pas à l'agent.
+    expect(Object.keys(res.body).sort()).toEqual([...AGENT_CONTACT_FIELDS].sort());
+    expect(res.body).not.toHaveProperty('source');
+    expect(res.body).not.toHaveProperty('dealValue');
   });
 
   it('laisse le payload admin complet et global', async () => {
@@ -303,9 +326,11 @@ describe('P1.5 — appels et file scopés', () => {
     expect(mine.body.claims).toHaveLength(1);
     expect(mine.body.claims[0].claim.userId).toBe(agentAId);
     expect(mine.body.claims[0].contact.id).toBe(contactShared);
-    // Projection agent aussi dans la file de travail.
-    expect(mine.body.claims[0].contact).not.toHaveProperty('siteUrl');
-    expect(mine.body.claims[0].contact).not.toHaveProperty('hasSite');
+    // Projection agent aussi dans la file de travail : les champs de pitch
+    // sont là, la source et l'objection restent hors périmètre.
+    expect(mine.body.claims[0].contact.siteUrl).toBeNull();
+    expect(mine.body.claims[0].contact.hasSite).toBe('pas_de_site');
+    expect(mine.body.claims[0].contact).not.toHaveProperty('source');
 
     const foreign = await auth(request(app).get(`/api/queue/mine?userId=${agentBId}`), agentAToken);
     expect(foreign.status).toBe(403);

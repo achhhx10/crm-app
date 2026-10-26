@@ -36,9 +36,11 @@ import {
   type QueueNextResult,
   type QueueReason,
 } from '../../lib/api';
+import type { Contact } from '../../types';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
+import { ContactQuickEditDrawer } from './ContactQuickEditDrawer';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
@@ -161,12 +163,16 @@ function toAgentContact(raw: any): AgentCallContact {
   return {
     id: Number(raw.id),
     businessName: String(raw.businessName ?? `Prospect #${raw.id}`),
+    contactName: raw.contactName ?? null,
     phone: raw.phone ?? null,
     email: raw.email ?? null,
     city: raw.city ?? null,
     activity: raw.activity ?? null,
     googleRating: raw.googleRating ?? null,
     googleReviews: raw.googleReviews ?? null,
+    hasSite: raw.hasSite ?? null,
+    siteUrl: raw.siteUrl ?? null,
+    siteStatus: raw.siteStatus ?? null,
     stage: raw.stage ?? null,
     language: raw.language ?? null,
     notes: raw.notes ?? null,
@@ -251,6 +257,12 @@ export function AgentWorkspacePage() {
   const [submitting, setSubmitting] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
+  // Capture rapide : panneau non modal, pour enrichir la fiche sans perdre le
+  // chrono ni le script. `quickEditFocus` place le curseur sur le champ que
+  // l'agent vient de constater manquant (email, note).
+  const [quickEditOpen, setQuickEditOpen] = useState(false);
+  const [quickEditFocus, setQuickEditFocus] = useState<'email' | 'note' | null>(null);
+  const [quickEditDirty, setQuickEditDirty] = useState(false);
 
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
@@ -529,7 +541,23 @@ export function AgentWorkspacePage() {
     setDraft(EMPTY_DRAFT);
     setDraftErrors({});
     setScriptOpen(false);
-  }, [lead?.item.id]);
+    // Changer de fiche ferme la capture rapide : le panneau est lié au prospect
+    // affiché, jamais à celui qui vient d'être remplacé.
+    setQuickEditOpen(false);
+    setQuickEditFocus(null);
+    setQuickEditDirty(false);
+  }, [lead?.item.id, lead?.contact.id]);
+
+  /**
+   * Protège la capture en cours : sans voile modal, l'agent peut cliquer sur
+   * « Appeler » ou « Passer » ; une saisie non enregistrée ne doit pas
+   * disparaître silencieusement.
+   */
+  const quickEditBlocked = useCallback((): boolean => {
+    if (!quickEditOpen || !quickEditDirty) return false;
+    toast('Enregistrez ou fermez la fiche avant de continuer.', 'info');
+    return true;
+  }, [quickEditOpen, quickEditDirty, toast]);
 
   /* ------------------------------------------------------------------ *
    * Actions appel
@@ -582,11 +610,55 @@ export function AgentWorkspacePage() {
    */
   const handleCall = useCallback(async () => {
     if (!lead) return;
+    if (quickEditBlocked()) return;
+    // Composer sort de la page : le panneau ne doit pas rester ouvert au retour.
+    setQuickEditOpen(false);
+    setQuickEditFocus(null);
+    setQuickEditDirty(false);
     const href = telHref(lead.contact.phone);
     const started = await handleStart();
     if (!started || !href) return;
     window.location.href = href;
-  }, [lead, handleStart]);
+  }, [lead, quickEditBlocked, handleStart]);
+
+  const openQuickEdit = useCallback((focus?: 'email' | 'note') => {
+    if (!lead) return;
+    setQuickEditDirty(false);
+    setQuickEditFocus(focus ?? null);
+    setQuickEditOpen(true);
+  }, [lead]);
+
+  const closeQuickEdit = useCallback(() => {
+    setQuickEditOpen(false);
+    setQuickEditFocus(null);
+    setQuickEditDirty(false);
+  }, []);
+
+  /**
+   * Fusionne la fiche enregistrée dans le lead affiché SANS recharger la file.
+   * Recharger créerait un nouveau claim et ferait perdre la position d'appel ;
+   * seuls les champs capturés sont donc remplacés.
+   */
+  const handleQuickSaved = useCallback((saved: Contact) => {
+    setLead((previous) => {
+      if (!previous || previous.contact.id !== saved.id) return previous;
+      return {
+        ...previous,
+        contact: {
+          ...previous.contact,
+          contactName: saved.contactName ?? null,
+          email: saved.email ?? null,
+          phone: saved.phone ?? null,
+          city: saved.city ?? null,
+          activity: saved.activity ?? null,
+          hasSite: saved.hasSite ?? null,
+          siteUrl: saved.siteUrl ?? null,
+          siteStatus: saved.siteStatus ?? null,
+          notes: saved.notes ?? null,
+        },
+      };
+    });
+  }, []);
 
   const handleConnect = useCallback(async () => {
     if (!online) {
@@ -621,6 +693,7 @@ export function AgentWorkspacePage() {
   }, [loadNext, loadKpis]);
 
   const handleSaveDisposition = useCallback(async () => {
+    if (quickEditBlocked()) return;
     if (!online) {
       toast('Hors ligne : le compte rendu ne peut pas être enregistré.', 'error');
       return;
@@ -650,7 +723,7 @@ export function AgentWorkspacePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [online, draft, endCall, resetCall, refreshAfterCall, toast]);
+  }, [online, draft, endCall, resetCall, refreshAfterCall, toast, quickEditBlocked]);
 
   /* ------------------------------------------------------------------ *
    * File
@@ -660,6 +733,7 @@ export function AgentWorkspacePage() {
 
   const skipLead = useCallback(async () => {
     if (!lead || interactionBusy || callPhase !== 'idle') return;
+    if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -686,11 +760,12 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadNext]);
+  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadNext, quickEditBlocked]);
 
   const releaseLead = useCallback(async () => {
     // Idem : le portefeuille n'est pas une réservation de file.
     if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -715,7 +790,7 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadMine]);
+  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadMine, quickEditBlocked]);
 
   const loadClaim = useCallback((claim: AgentClaim) => {
     setLead(toLead(claim));
@@ -794,6 +869,9 @@ export function AgentWorkspacePage() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (cancelConfirmOpen) return;
+      // Le panneau de capture a ses propres raccourcis (Échap, Entrée) : les
+      // commandes du cockpit ne doivent pas changer de fiche derrière lui.
+      if (quickEditOpen) return;
       const action = resolveShortcut({
         key: event.key,
         target: event.target as KeyTargetLike | null,
@@ -826,7 +904,7 @@ export function AgentWorkspacePage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cancelConfirmOpen, cockpitPhase, selectDisposition, skipLead, releaseLead, closeOverlays]);
+  }, [cancelConfirmOpen, quickEditOpen, cockpitPhase, selectDisposition, skipLead, releaseLead, closeOverlays]);
 
   /* ------------------------------------------------------------------ *
    * Rendu
@@ -1030,6 +1108,7 @@ export function AgentWorkspacePage() {
                 onStart={() => void handleCall()}
                 onSkip={() => void skipLead()}
                 onRelease={() => void releaseLead()}
+                onQuickEdit={openQuickEdit}
               />
               <SessionGoalCard
                 calls={sessionStart && kpis ? Math.max(0, kpis.today.calls - sessionStart.calls) : 0}
@@ -1108,6 +1187,17 @@ export function AgentWorkspacePage() {
             <ScriptPanel lead={lead} draft={draft} onClose={() => setScriptOpen(false)} />
           </div>
         </div>
+      )}
+
+      {lead && (
+        <ContactQuickEditDrawer
+          open={quickEditOpen}
+          contactId={lead.contact.id}
+          initialFocus={quickEditFocus}
+          onClose={closeQuickEdit}
+          onSaved={handleQuickSaved}
+          onDirtyChange={setQuickEditDirty}
+        />
       )}
 
       <ConfirmDialog

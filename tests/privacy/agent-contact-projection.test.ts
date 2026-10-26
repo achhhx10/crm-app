@@ -20,13 +20,13 @@ import {
  *   POST /api/queue/:id/claim
  *   POST /api/calls/sessions/start
  *
- * Le défaut n'était pas théorique : la ligne brute porte `siteUrl`, `source`,
- * `objection`, `contactName`, `archivedBy`, `dncReason` et les horodatages
- * d'audit, tous hors du périmètre de l'appel. Et la règle est une liste
- * BLANCHE : si une colonne financière (`dealValue`, `revenue`, `createdBy`…)
- * apparaît demain dans `contacts`, elle doit être exclue sans qu'on ait à
- * retoucher ces routes. C'est ce que ces tests verrouillent, en plus du fait
- * que les champs utiles (`phone`, `businessName`) restent bien présents.
+ * Le défaut n'était pas théorique : la ligne brute porte `source`, `objection`,
+ * `archivedBy`, `dncReason` et les horodatages d'audit, tous hors du périmètre
+ * de l'appel. Et la règle est une liste BLANCHE : si une colonne financière
+ * (`dealValue`, `revenue`, `createdBy`…) apparaît demain dans `contacts`, elle
+ * doit être exclue sans qu'on ait à retoucher ces routes. C'est ce que ces tests
+ * verrouillent, en plus du fait que les champs utiles (`phone`, `businessName`,
+ * `contactName`, `hasSite`, `siteUrl`) restent bien présents.
  *
  * La base de test est PGlite et l'application Express est la vraie : chaque
  * contact est seedé avec des données sensibles réelles, puis on vérifie la
@@ -141,10 +141,6 @@ function expectAgentContact(
     expect(contact, `champ interdit présent : ${forbidden}`).not.toHaveProperty(forbidden);
   }
   for (const outOfScope of [
-    'contactName',
-    'hasSite',
-    'siteUrl',
-    'siteStatus',
     'source',
     'objection',
     'dncReason',
@@ -157,6 +153,11 @@ function expectAgentContact(
   ]) {
     expect(contact, `champ hors périmètre présent : ${outOfScope}`).not.toHaveProperty(outOfScope);
   }
+
+  // Champs de pitch et d'identité ouverts au cockpit de prospection.
+  expect(contact.contactName).toBe(`Contact ${expected.businessName}`);
+  expect(contact.hasSite).toBe('pas_de_site');
+  expect(contact.siteUrl).toBeNull();
 
   expect(contact.id).toBe(expected.id);
   expect(contact.businessName).toBe(expected.businessName);

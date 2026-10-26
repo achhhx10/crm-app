@@ -366,12 +366,16 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
     contact: {
       id: 11,
       businessName: 'Boulangerie Marten',
+      contactName: null,
       phone: '+41 21 555 44 33',
       email: null,
       city: 'Lausanne',
       activity: 'boulangerie',
       googleRating: 4.6,
       googleReviews: 42,
+      hasSite: null,
+      siteUrl: null,
+      siteStatus: null,
       stage: 'interesse',
       language: 'fr',
       notes: null,
@@ -417,10 +421,13 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
       'utf8',
     );
     const leadBlock = source.indexOf("{lead && leadStatus === 'ready'");
+    const targetBlock = source.indexOf('<TargetProgressCard');
     const kpiBlock = source.indexOf('data-testid="phoning-kpis"');
     expect(leadBlock).toBeGreaterThan(-1);
     expect(kpiBlock).toBeGreaterThan(leadBlock);
-    expect(source).not.toContain('TargetProgressCard');
+    // L'objectif du mois reste sous la fiche, jamais en péage avant l'appel.
+    expect(targetBlock).toBeGreaterThan(leadBlock);
+    expect(targetBlock).toBeLessThan(kpiBlock);
   });
 });
 
