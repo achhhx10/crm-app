@@ -58,6 +58,9 @@
 - **Encaissements** : contre-passation d'un paiement vérifié par une ligne négative auditée (migration `0031`), motif obligatoire, double contre-passation refusée.
 - **Objectif mensuel** : `TargetProgressCard` monté dans le poste d'appel, rafraîchi après chaque compte rendu.
 - **Désactivation** : bloquée tant que le compte a des prospects actifs ; la réaffectation est exigée avant la coupure.
+- **Saisie d'appel** : `nextStepMode` obligatoire (date / plus tard / pas de relance justifiée), dispositions complètes (`refus`, `a_rappeler`, `numero_invalide`, `decroche`), validation serveur sur les appels connectés.
+- **Devis** : bouton **Copier le devis** dans les lignes d'affaire, avec total serveur et prix EUR HT.
+- **Santé** : carte **File d'envoi e-mail** (`outbox`) avec statut, tentatives et dernière erreur.
 
 ## Ce qui reste
 
@@ -73,10 +76,9 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 
 Les points fonctionnels restants :
 
-- Saisie d'appel : imposer `nextStepMode` côté serveur (le dialogue direct contourne encore la règle de session).
-- Fiche prospect : partage de devis.
 - Chat : références prospect / affaire.
-- P2 : `createQuote`, rétention persistée, `outbox`, onboarding, hors-ligne terrain.
+- P2 : `createQuote`, rétention persistée, onboarding, hors-ligne terrain.
+- Compositions fines : fiche prospect en 3 onglets, cockpit phoning en 3 zones.
 
 ## Lancer l'app
 
@@ -102,6 +104,7 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/manager` : **19 tests** OK.
 - `tests/auth` + `tests/settings` : **41 tests** OK.
 - `tests/payments` : **7 tests** OK, dont la contre-passation.
+- `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
 - `npm run test:e2e` : **18 fichiers / 178 tests** OK, y compris les parcours agent, conversion, affaires, formation et administration.
 - Base locale : **32 migrations** (`0000` → `0031`).
 - Suite unitaire complète : **non relancée en entier** dans cet environnement (très longue). Les sous-ensembles ciblés ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
