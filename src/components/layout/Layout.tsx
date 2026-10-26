@@ -94,7 +94,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         onClose={() => setSidebarOpen(false)}
         collapsed={collapsed}
       />
-      <div className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-[13.75rem]'}>
+      <div data-app-content className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-[13.75rem]'}>
         <Header
           onMenuClick={() => setSidebarOpen((prev) => !prev)}
           onToggleCollapse={() => setCollapsed((prev) => !prev)}

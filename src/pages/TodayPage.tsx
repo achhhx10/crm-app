@@ -29,10 +29,11 @@ import { AdminTodayPage } from './AdminTodayPage';
  * briefs, `GET /api/metrics/contacts` pour le portefeuille). Le navigateur ne
  * recalcule aucun total : il affiche ce que le serveur a compté.
  *
- * Ordre de lecture (V3) : MA SESSION (formation puis prospection) → mes 3
- * actions prioritaires → mes chiffres (repliés) → briefs, file complète et
- * raccourcis. Les KPI ne précèdent plus l'action : le premier CTA est visible
- * sans scroll sur un écran 1280 × 900.
+ * Ordre de lecture (V3) : MA SESSION (prochaine action — formation ou
+ * prospection selon la certification) → mes 3 actions prioritaires → mes
+ * chiffres (repliés) → briefs, file complète et raccourcis. Les KPI ne
+ * précèdent plus l'action : le premier CTA est visible sans scroll sur un
+ * écran 1280 × 900.
  */
 
 type Item = Awaited<ReturnType<typeof api.today>>['items'][number];
@@ -411,9 +412,10 @@ export interface SessionBlockProps {
 /**
  * Le bloc « Ma session » : deux portes, un contexte d'une ligne, une barre N1.
  *
- * - CTA primaire : reprendre la formation À L'ENDROIT exact où elle s'est
- *   arrêtée (prochaine leçon, sinon quiz, sinon jeux de rôle).
- * - CTA secondaire : démarrer la prospection.
+ * - CTA primaire : la PROCHAINE ACTION. Agent non certifié → reprendre la
+ *   formation à l'endroit exact où elle s'est arrêtée ; agent certifié →
+ *   démarrer la prospection. La formation reste toujours accessible.
+ * - CTA secondaire : l'autre porte, en retrait.
  *
  * Les deux boutons font 44 px de haut minimum et gardent un anneau de focus
  * visible. Aucun chiffre « décoratif » ne les précède : la ligne de contexte
@@ -428,6 +430,7 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
   const modulesDone = training?.status.modules.completed ?? null;
   const modulesTotal = training?.status.modules.total ?? null;
   const canCall = v2Certified ?? training?.status.canCall ?? null;
+  const certified = canCall === true;
 
   const callsLabel = calls === null ? '— appels' : `${calls} appel${calls > 1 ? 's' : ''} aujourd’hui`;
   const rdvLabel = rdv === null ? '— RDV' : `${rdv} RDV`;
@@ -443,7 +446,7 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
                 Ma session
               </p>
               <h2 id="today-session-title" className="text-xl font-semibold tracking-tight">
-                Formation puis prospection
+                {certified ? 'Ma prochaine action' : 'Formation puis prospection'}
               </h2>
               <p className="mt-1 text-sm text-muted-foreground" data-testid="today-session-context">
                 {callsLabel} · {rdvLabel} · {dueLabel} ·{' '}
@@ -489,19 +492,39 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
           </div>
 
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-            <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
-              <Link to={step.href} data-testid="session-training-cta">
-                <GraduationCap className="h-5 w-5" aria-hidden="true" />
-                Reprendre ma formation
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-            </Button>
-            <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
-              <Link to={AGENT_PHONING_PATH} data-testid="session-prospecting-cta">
-                <PhoneCall className="h-5 w-5" aria-hidden="true" />
-                Démarrer la prospection
-              </Link>
-            </Button>
+            {certified ? (
+              <>
+                <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
+                  <Link to={AGENT_PHONING_PATH} data-testid="session-prospecting-cta">
+                    <PhoneCall className="h-5 w-5" aria-hidden="true" />
+                    Démarrer ma prospection
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                </Button>
+                <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
+                  <Link to={step.href} data-testid="session-training-cta">
+                    <GraduationCap className="h-5 w-5" aria-hidden="true" />
+                    Voir mon parcours
+                  </Link>
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
+                  <Link to={step.href} data-testid="session-training-cta">
+                    <GraduationCap className="h-5 w-5" aria-hidden="true" />
+                    Reprendre ma formation
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                </Button>
+                <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
+                  <Link to={AGENT_PHONING_PATH} data-testid="session-prospecting-cta">
+                    <PhoneCall className="h-5 w-5" aria-hidden="true" />
+                    Démarrer ma prospection
+                  </Link>
+                </Button>
+              </>
+            )}
           </div>
         </CardContent>
       </Card>

@@ -3,6 +3,9 @@
  *
  * L'agent garde les mains sur le clavier pendant l'appel. Les règles sont donc
  * volontairement étroites :
+ *   - `A` appelle la fiche affichée, quand aucune ligne n'est ouverte ;
+ *   - `D` marque le décroché, `T` termine la conversation ;
+ *   - `Entrée` enregistre le compte rendu ;
  *   - `1`–`8` ne choisissent une disposition QUE pendant le compte rendu ;
  *   - `S` / `R` ne touchent à la file QUE lorsqu'aucun appel n'est en cours ;
  *   - `Échap` ferme le panneau ouvert, jamais un appel.
@@ -24,6 +27,10 @@ export type CockpitPhase =
 
 export type CockpitAction =
   | { type: 'disposition'; index: number; disposition: DispositionMeta }
+  | { type: 'call' }
+  | { type: 'connect' }
+  | { type: 'wrap_up' }
+  | { type: 'save' }
   | { type: 'skip' }
   | { type: 'release' }
   | { type: 'close' };
@@ -79,8 +86,22 @@ export function resolveShortcut(input: ShortcutInput): CockpitAction | null {
   }
 
   if (phase === 'lead') {
+    if (key === 'a' || key === 'A') return { type: 'call' };
     if (key === 's' || key === 'S') return { type: 'skip' };
     if (key === 'r' || key === 'R') return { type: 'release' };
+  }
+
+  if (phase === 'dialing') {
+    if (key === 'd' || key === 'D') return { type: 'connect' };
+    if (key === 't' || key === 'T') return { type: 'wrap_up' };
+  }
+
+  if (phase === 'in_call' && (key === 't' || key === 'T')) {
+    return { type: 'wrap_up' };
+  }
+
+  if (phase === 'wrap_up' && key === 'Enter') {
+    return { type: 'save' };
   }
 
   return null;

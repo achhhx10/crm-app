@@ -2343,6 +2343,7 @@ export interface QueueNextResult {
 export type QueueReason =
   | 'no_items'
   | 'manual'
+  | 'paused'
   | 'quota_concurrent'
   | 'quota_daily_calls'
   | 'quota_daily_rdv'
@@ -5323,13 +5324,20 @@ export const api = {
      * manuelle » au lieu d'un « file vide » trompeur.
      */
     nextDetailed: async (
-      params: { campaignId?: number; ttlSeconds?: number; contactId?: number } = {},
+      params: {
+        campaignId?: number;
+        ttlSeconds?: number;
+        contactId?: number;
+        /** Fiches déjà écartées dans la session (auto-skip). */
+        excludeContactIds?: number[];
+      } = {},
     ): Promise<QueueNextOutcome> => {
       const meta: { reason: QueueReason | null } = { reason: null };
       const q = new URLSearchParams();
       if (typeof params.campaignId === 'number') q.set('campaignId', String(params.campaignId));
       if (typeof params.ttlSeconds === 'number') q.set('ttlSeconds', String(params.ttlSeconds));
       if (typeof params.contactId === 'number') q.set('contactId', String(params.contactId));
+      if (params.excludeContactIds?.length) q.set('exclude', params.excludeContactIds.join(','));
       const s = q.toString();
       const result = await request<QueueNextResult>(`/queue/next${s ? '?' + s : ''}`, {}, {
         allowEmpty: true,

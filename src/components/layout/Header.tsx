@@ -83,6 +83,7 @@ export function Header({
 
   return (
     <header
+      data-app-header
       className={cn(
         'sticky top-0 z-30 flex h-14 items-center border-b px-4 transition-colors duration-150 md:px-6',
         scrolled ? 'border-border bg-background' : 'border-transparent bg-background',

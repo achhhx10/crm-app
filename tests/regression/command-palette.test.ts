@@ -159,7 +159,7 @@ describe('⌘K — permissions visibles par rôle', () => {
     const markup = renderPalette('agent');
 
     expect(markup).toContain('Ma journée');
-    expect(markup).toContain('Mon poste');
+    expect(markup).toContain('Prospection');
     expect(markup).toContain('Mes prospects');
     expect(markup).toContain('Affaires');
     expect(markup).not.toContain('Pilotage');
@@ -175,7 +175,7 @@ describe('⌘K — permissions visibles par rôle', () => {
     expect(markup).toContain('Pilotage');
     expect(markup).toContain('Supervision');
     expect(markup).toContain('Conformité');
-    expect(markup).not.toContain('Mon poste');
+    expect(markup).not.toContain('Prospection');
     expect(markup).not.toContain('Formation</span>'); // la console admin s'appelle Formation aussi : cf. matrice
     expect(markup).not.toContain('Mes prospects');
   });

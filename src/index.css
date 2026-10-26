@@ -262,6 +262,21 @@
   animation-fill-mode: forwards;
 }
 
+/* MODE FOCUS DU COCKPIT — pendant un appel, la navigation disparaît.
+   Le prospect, le chrono et la disposition occupent toute la largeur. */
+html.cockpit-focus #app-sidebar {
+  display: none;
+}
+html.cockpit-focus [data-app-header] {
+  display: none;
+}
+html.cockpit-focus [data-app-content] {
+  padding-left: 0 !important;
+}
+html.cockpit-focus main {
+  padding-top: 1rem;
+}
+
 /* Motion : Graphite est rapide et discret. */
 @media (prefers-reduced-motion: reduce) {
   *,

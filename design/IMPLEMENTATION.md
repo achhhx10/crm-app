@@ -87,6 +87,36 @@
 - **Tests** : projection agent, mise à jour agent, tags de note, migrations
   `0031`, cockpit et parcours E2E.
 
+## Lot 1 — Quick wins du cockpit (livré)
+
+- **`/today` : le CTA suit la certification.** Agent certifié → « Démarrer ma
+  prospection » en primaire, « Voir mon parcours » en secondaire. Agent non
+  certifié → la formation reste primaire, la prospection secondaire. Le titre
+  devient « Ma prochaine action » quand le poste est ouvert.
+- **« Mon poste » devient « Prospection »** dans la navigation, la palette de
+  commandes et les tests de contrat.
+- **Raccourcis complets** : `A` appeler, `D` décroché, `T` terminer la
+  conversation, `Entrée` enregistrer, `1`–`8` disposition, `S` passer, `R`
+  libérer, `Échap` fermer. Les raccourcis sont ignorés pendant une saisie ou
+  quand le panneau de capture est ouvert.
+- **Présence dans le cockpit** : sélecteur en ligne / pause / hors ligne,
+  verrouillé pendant l'appel ; démarrer un appel repasse automatiquement en
+  ligne. `En pause` est appliqué côté serveur : `GET /queue/next` répond 204
+  avec le motif `paused`, sans consommer ni réserver de fiche.
+- **Mode focus** : du décrochage à la fin du compte rendu, la sidebar et
+  l'en-tête global sont masqués (`html.cockpit-focus`) ; le retour est
+  automatique à la fin de l'appel.
+- **Auto-skip** : une fiche sans numéro composable ou en opposition est
+  écartée avec un motif, l'item de campagne est skippé et le portefeuille est
+  exclu du `/queue/next` suivant (`exclude`), avec un plafond de 8 pour éviter
+  les boucles. Un badge indique le nombre de fiches écartées et leur motif.
+- **Objectif de session visible** : 15 appels / 2 RDV par défaut, compteurs en
+  delta depuis l'ouverture. L'ajustement et la persistance arrivent avec la
+  table de session.
+- **Suite d'appel préremplie** : les dispositions non connectées proposent
+  déjà la relance (« Rappeler — non décroché / messagerie », date à J+1) sans
+  présélectionner la décision.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
@@ -121,7 +151,7 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 ## Vérifications
 
 - `npm run typecheck` : OK.
-- `npm run build` : OK (PWA 169 entrées).
+- `npm run build` : OK (PWA 171 entrées).
 - `tests/ui` + `tests/regression/navigation-contract` : **123 tests** OK.
 - `tests/deals` + `tests/acceptance` : **42 tests** OK.
 - `tests/ui` + `tests/agent-workspace` : **223 tests** OK.
@@ -130,9 +160,12 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/auth` + `tests/settings` : **41 tests** OK.
 - `tests/payments` : **7 tests** OK, dont la contre-passation.
 - `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
-- `npm run test:e2e` : **18 fichiers / 180 tests** OK, y compris les parcours agent, capture rapide, conversion, affaires, formation et administration.
+- `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
+- `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
+- `tests/contacts` + `tests/db` + `tests/unit/migrations` : **55 tests** OK.
+- `npm run test:e2e` : **18 fichiers / 182 tests** OK, y compris les parcours agent, capture rapide, auto-skip, pause de distribution, conversion, affaires, formation et administration.
 - Base locale : **32 migrations** (`0000` → `0031`).
-- Suite unitaire complète : **non relancée en entier** dans cet environnement (très longue). Les sous-ensembles ciblés ci-dessus couvrent les composants, les tokens, les tables, la navigation, les affaires, la formation, le manager, l'authentification et les paramètres.
+- Suite unitaire complète : non relancée en entier après le Lot 1 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent les composants, la navigation, la file, les migrations, la confidentialité et les parcours E2E.
 
 ## Captures
 

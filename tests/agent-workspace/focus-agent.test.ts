@@ -265,12 +265,34 @@ describe('V3 — Ma session avant les KPI', () => {
     expect(html).toContain('href="/training?view=legacy&amp;module=m1-preparation"');
     expect(html).toContain('href="/phoning"');
     expect(html).toContain('Reprendre ma formation');
-    expect(html).toContain('Démarrer la prospection');
+    expect(html).toContain('Démarrer ma prospection');
+    // Non certifié : la formation reste le CTA primaire, la prospection secondaire.
+    expect(html.indexOf('session-training-cta')).toBeLessThan(html.indexOf('session-prospecting-cta'));
     // La ligne de contexte demandée : appels, RDV, relances, progression N1.
     expect(html).toContain('12 appels aujourd’hui');
     expect(html).toContain('3 RDV');
     expect(html).toContain('4 relances dues');
     expect(html).toContain('Modules N1 : 0/2');
+  });
+
+  it('inverse les CTA quand l’agent est certifié : prospection d’abord', () => {
+    const html = render(
+      React.createElement(SessionBlock, {
+        summary,
+        data: todayData,
+        training: catalog,
+        v2Certified: true,
+      }),
+    );
+
+    expect(html).toContain('Ma prochaine action');
+    expect(html).toContain('Démarrer ma prospection');
+    expect(html).toContain('Voir mon parcours');
+    expect(html.indexOf('session-prospecting-cta')).toBeLessThan(
+      html.indexOf('session-training-cta'),
+    );
+    // La formation reste accessible, sans redevenir le chemin principal.
+    expect(html).toContain('href="/training?view=legacy&amp;module=m1-preparation"');
   });
 
   it('limite la liste à TROIS actions, dans l’ordre du serveur', () => {

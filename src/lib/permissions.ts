@@ -260,7 +260,7 @@ export const ADMIN_CATALOGUE_PATH = '/admin/catalogue';
  * routes elles-mêmes gardent leurs propres protections serveur (`requireAdmin`,
  * `requireRole('agent')`) : cette matrice est un contrat d'AFFICHAGE, pas une
  * autorisation. La faire vivre ici évite le scénario historique où l'admin
- * voyait « Mon poste » alors que la page et l'API le refusaient.
+ * voyait « Prospection » alors que la page et l'API le refusaient.
  *
  * Règles :
  *   - un agent ne voit AUCUNE entrée `/admin/*` ni `/users` ;
@@ -274,7 +274,7 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // je fais maintenant (Agir), ce que je vends (Vendre), ce que j'apprends
   // (Apprendre), puis l'équipe (Messagerie).
   { key: 'agent-today', role: 'agent', section: 'Agir', to: '/today', label: 'Ma journée' },
-  { key: 'agent-phoning', role: 'agent', section: 'Agir', to: '/phoning', label: 'Mon poste' },
+  { key: 'agent-phoning', role: 'agent', section: 'Agir', to: '/phoning', label: 'Prospection' },
   { key: 'agent-followups', role: 'agent', section: 'Agir', to: AGENT_FOLLOWUPS_PATH, label: 'Relances & suivi' },
   { key: 'agent-contacts', role: 'agent', section: 'Vendre', to: '/contacts', label: 'Mes prospects' },
   // « Affaires » remplace le pipeline d'ÉTAPES : c'est le même objet que les

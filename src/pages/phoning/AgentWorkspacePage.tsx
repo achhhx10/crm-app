@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Coffee,
   GraduationCap,
   Loader2,
   Lock,
@@ -21,6 +22,7 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useToast } from '../../components/ui/toast';
 import { useAuth } from '../../lib/auth';
@@ -42,6 +44,7 @@ import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
 import { ContactQuickEditDrawer } from './ContactQuickEditDrawer';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
+import { autoSkipReason } from './autoSkip';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -101,6 +104,14 @@ function queueReasonCopy(reason: QueueReason | null): {
   action: string;
 } {
   switch (reason) {
+    case 'paused':
+      return {
+        title: 'Prospection en pause',
+        description:
+          'Votre présence est réglée sur « En pause » : le serveur ne vous distribue aucune nouvelle fiche.',
+        action:
+          'Repassez en ligne dans le sélecteur de présence, puis rechargez la file.',
+      };
     case 'manual':
       return {
         title: 'Distribution manuelle en attente',
@@ -228,6 +239,13 @@ export function AgentWorkspacePage() {
   const [leadStatus, setLeadStatus] = useState<LeadStatus>('loading');
   const [leadError, setLeadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * Auto-skip : une fiche sans numéro composable ou en opposition ne doit pas
+   * immobiliser la session. On la sort de la distribution et on garde la trace
+   * du motif, sans masquer ce qui s'est passé.
+   */
+  const autoSkippedIds = useRef<Set<number>>(new Set());
+  const [autoSkipped, setAutoSkipped] = useState({ missingPhone: 0, dnc: 0 });
   // Gate de formation : payload 403 `training_required` (ce qui manque) et
   // aperçu en lecture seule de la file. Tant qu'ils sont là, le poste est
   // fermé : aucune prise de fiche, aucun appel.
@@ -245,6 +263,11 @@ export function AgentWorkspacePage() {
   const [kpis, setKpis] = useState<Record<KpiPeriod, PersonalKpis> | null>(null);
   const [kpiLoading, setKpiLoading] = useState(true);
   const [kpiError, setKpiError] = useState<string | null>(null);
+  /**
+   * Présence du cockpit — même contrat que `/today`. Elle est affichée ici
+   * pour que l'agent n'ait pas à revenir sur la rampe pour se remettre en ligne.
+   */
+  const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
   /**
    * Point de départ de la SESSION, pas du mois : les compteurs du jour au
    * moment où le poste s'ouvre. L'objectif affiché porte sur ce que l'agent
@@ -283,6 +306,10 @@ export function AgentWorkspacePage() {
       // deux instants différents entre deux cartes.
       const summary = await api.me.summary();
       setKpis(summary.kpis);
+      const status = summary.presence?.status;
+      if (status === 'online' || status === 'pause' || status === 'off') {
+        setPresence(status);
+      }
       setSessionStart((previous) => previous ?? {
         calls: summary.kpis.today.calls,
         rdv: summary.kpis.today.rdv,
@@ -293,6 +320,22 @@ export function AgentWorkspacePage() {
       setKpiLoading(false);
     }
   }, []);
+
+  const changePresence = useCallback(async (value: string) => {
+    const next = value as 'online' | 'pause' | 'off';
+    if (next === presence) return;
+    const previous = presence;
+    setPresence(next); // optimiste : geste fréquent, rollback si le serveur refuse
+    try {
+      await api.setPresence(next);
+      if (next === 'pause') {
+        toast('En pause : la distribution est suspendue.', 'info');
+      }
+    } catch (error) {
+      setPresence(previous);
+      toast(errorMessage(error), 'error');
+    }
+  }, [presence, toast]);
 
   const loadMine = useCallback(async () => {
     try {
@@ -362,6 +405,7 @@ export function AgentWorkspacePage() {
       try {
         const { result, reason } = await api.queue.nextDetailed({
           contactId: options.contactId,
+          excludeContactIds: Array.from(autoSkippedIds.current),
         });
         if (!result) {
           if (options.contactId) {
@@ -537,6 +581,79 @@ export function AgentWorkspacePage() {
     };
   }, []);
 
+  /**
+   * Mode focus : du décrochage à la fin du compte rendu, la sidebar et
+   * l'en-tête global disparaissent. Le retour est automatique dès que l'appel
+   * quitte le cycle actif (ou que la page est démontée).
+   */
+  const focusMode =
+    callPhase === 'dialing' ||
+    callPhase === 'in_call' ||
+    callPhase === 'wrap_up' ||
+    callPhase === 'ending';
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('cockpit-focus', focusMode);
+    return () => root.classList.remove('cockpit-focus');
+  }, [focusMode]);
+
+  /**
+   * AUTO-SKIP — pas de cul-de-sac dans la file.
+   *
+   * Une fiche sans numéro composable ou marquée DNC est écartée AVANT que
+   * l'agent ne perde son temps. Pour un item de campagne, on la sort de la
+   * distribution (`/queue/:id/skip`) ; pour le portefeuille, on l'ajoute à la
+   * liste d'exclusion du prochain `/next`. La liste est bornée : si toute la
+   * file est injoignable, on s'arrête et on le dit, au lieu de boucler.
+   */
+  useEffect(() => {
+    if (!lead || leadStatus !== 'ready' || callPhase !== 'idle' || quickEditOpen) return;
+    if (autoSkippedIds.current.has(lead.contact.id)) return;
+
+    const reason = autoSkipReason(lead.contact);
+    if (!reason) return;
+
+    if (autoSkippedIds.current.size >= 8) {
+      setLead(null);
+      setLeadStatus('empty');
+      setNotice(
+        'Trop de fiches sans numéro ou en opposition dans cette file. Vérifiez la campagne ou complétez les fiches avant de relancer.',
+      );
+      return;
+    }
+
+    autoSkippedIds.current.add(lead.contact.id);
+    setAutoSkipped((previous) =>
+      reason === 'dnc'
+        ? { ...previous, dnc: previous.dnc + 1 }
+        : { ...previous, missingPhone: previous.missingPhone + 1 },
+    );
+    toast(
+      reason === 'dnc'
+        ? 'Fiche en opposition écartée automatiquement.'
+        : 'Fiche sans numéro écartée automatiquement.',
+      'info',
+    );
+
+    const itemId = lead.item.id;
+    setLead(null);
+    setLeadStatus('loading');
+
+    if (itemId > 0) {
+      setPendingAction('skip');
+      void api.queue
+        .skip(itemId)
+        .catch((error) => toast(errorMessage(error), 'error'))
+        .finally(() => {
+          setPendingAction(null);
+          void loadNext();
+        });
+      return;
+    }
+    void loadNext();
+  }, [lead, leadStatus, callPhase, quickEditOpen, loadNext, toast]);
+
   useEffect(() => {
     setDraft(EMPTY_DRAFT);
     setDraftErrors({});
@@ -599,8 +716,14 @@ export function AgentWorkspacePage() {
       }
       return false;
     }
+    // Démarrer un appel remet l'agent en ligne : une présence « pause » ou
+    // « hors ligne » qui resterait affichée pendant l'appel serait un mensonge.
+    if (presence !== 'online') {
+      setPresence('online');
+      void api.setPresence('online').catch(() => undefined);
+    }
     return true;
-  }, [lead, trainingBlock, online, clearCallError, startCall, toast, loadPreview]);
+  }, [lead, trainingBlock, online, presence, clearCallError, startCall, toast, loadPreview]);
 
   /**
    * CTA UNIQUE « Appeler » : il démarre la session côté serveur, PUIS compose
@@ -888,6 +1011,26 @@ export function AgentWorkspacePage() {
         selectDisposition(action.disposition.key);
         return;
       }
+      if (action.type === 'call') {
+        event.preventDefault();
+        void handleCall();
+        return;
+      }
+      if (action.type === 'connect') {
+        event.preventDefault();
+        void handleConnect();
+        return;
+      }
+      if (action.type === 'wrap_up') {
+        event.preventDefault();
+        handleWrapUp();
+        return;
+      }
+      if (action.type === 'save') {
+        event.preventDefault();
+        void handleSaveDisposition();
+        return;
+      }
       if (action.type === 'skip') {
         event.preventDefault();
         void skipLead();
@@ -904,7 +1047,19 @@ export function AgentWorkspacePage() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cancelConfirmOpen, quickEditOpen, cockpitPhase, selectDisposition, skipLead, releaseLead, closeOverlays]);
+  }, [
+    cancelConfirmOpen,
+    quickEditOpen,
+    cockpitPhase,
+    selectDisposition,
+    handleCall,
+    handleConnect,
+    handleWrapUp,
+    handleSaveDisposition,
+    skipLead,
+    releaseLead,
+    closeOverlays,
+  ]);
 
   /* ------------------------------------------------------------------ *
    * Rendu
@@ -969,7 +1124,32 @@ export function AgentWorkspacePage() {
             <WifiOff className="h-3 w-3" /> Hors ligne — écritures désactivées
           </Badge>
         )}
+        {(autoSkipped.missingPhone > 0 || autoSkipped.dnc > 0) && (
+          <Badge
+            variant="outline"
+            title={`Sans numéro : ${autoSkipped.missingPhone} · Opposition : ${autoSkipped.dnc}`}
+          >
+            {autoSkipped.missingPhone + autoSkipped.dnc} fiche
+            {autoSkipped.missingPhone + autoSkipped.dnc > 1 ? 's' : ''} écartée
+            {autoSkipped.missingPhone + autoSkipped.dnc > 1 ? 's' : ''} (auto)
+          </Badge>
+        )}
         <div className="ml-auto flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            <Select
+              className="w-auto"
+              value={presence}
+              onChange={(event) => void changePresence(event.target.value)}
+              disabled={callActive}
+              aria-label="Statut de présence"
+              title={callActive ? 'Présence verrouillée pendant l’appel' : 'Votre disponibilité'}
+            >
+              <option value="online">En ligne</option>
+              <option value="pause">En pause</option>
+              <option value="off">Hors ligne</option>
+            </Select>
+          </div>
           {!callActive &&
             (leadStatus === 'empty' || leadStatus === 'error' || leadStatus === 'training') && (
               <Button
@@ -1610,10 +1790,26 @@ function ShortcutCard() {
       </CardHeader>
       <CardContent className="space-y-1.5 p-4 pt-0 text-xs text-muted-foreground">
         <p className="flex items-center justify-between gap-2">
+          <span>Appeler la fiche</span>
+          <Kbd>A</Kbd>
+        </p>
+        <p className="flex items-center justify-between gap-2">
+          <span>Décroché</span>
+          <Kbd>D</Kbd>
+        </p>
+        <p className="flex items-center justify-between gap-2">
+          <span>Terminer la conversation</span>
+          <Kbd>T</Kbd>
+        </p>
+        <p className="flex items-center justify-between gap-2">
           <span>Disposition (compte rendu)</span>
           <span>
             <Kbd>1</Kbd>–<Kbd>8</Kbd>
           </span>
+        </p>
+        <p className="flex items-center justify-between gap-2">
+          <span>Enregistrer et suivant</span>
+          <Kbd>Entrée</Kbd>
         </p>
         <p className="flex items-center justify-between gap-2">
           <span>Passer la fiche</span>

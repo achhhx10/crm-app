@@ -128,7 +128,7 @@ describe('⌘K — pages du rôle courant (NAV_MATRIX)', () => {
       expect.arrayContaining(['/today', '/phoning', '/contacts', '/affaires', '/training', '/chat']),
     );
     expect(agent.map((item) => item.title)).toEqual(
-      expect.arrayContaining(['Ma journée', 'Mon poste', 'Mes prospects', 'Affaires', 'Formation', 'Messagerie']),
+      expect.arrayContaining(['Ma journée', 'Prospection', 'Mes prospects', 'Affaires', 'Formation', 'Messagerie']),
     );
     expect(targets.some((to) => to.startsWith('/admin'))).toBe(false);
     expect(targets).not.toContain('/users');

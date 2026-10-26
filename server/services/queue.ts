@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, notInArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   agentQuotas,
@@ -645,6 +645,12 @@ export interface ClaimOptions {
   campaignId?: number | null;
   ttlSeconds?: number;
   /**
+   * Prospects à ne pas resservir (auto-skip du cockpit : fiche sans téléphone
+   * ou en opposition). Évite que « Prochain » renvoie indéfiniment la même
+   * fiche du portefeuille.
+   */
+  excludeContactIds?: number[];
+  /**
    * Ouvre un prospect précis (deep link `/phoning?contact=<id>`).
    *
    * Sans ce filtre, `/next` peut servir n'importe quel prospect du portefeuille
@@ -661,6 +667,7 @@ interface ClaimTarget {
   campaignId?: number | null;
   ttlSeconds?: number;
   contactId?: number | null;
+  excludeContactIds?: number[];
   /**
    * `false` : ne pas transformer un `no_items` en diagnostic.
    *
@@ -681,6 +688,14 @@ interface ClaimTarget {
  * COMMIT, donc le second agent saute la ligne même si son INSERT de claim
  * n'est pas encore visible.
  */
+/**
+ * Nettoie la liste d'exclusion d'un `/next` : entiers positifs, sans doublon,
+ * bornée pour qu'un client ne puisse pas fabriquer une requête démesurée.
+ */
+function normalizeExcludeIds(ids: number[] | null | undefined): number[] {
+  return [...new Set((ids ?? []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
+}
+
 async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResult> {
   const ttlSeconds = Math.min(Math.max(Number(target.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
 
@@ -696,6 +711,7 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
     const campaignFilter = target.campaignId ?? null;
     const itemFilter = target.itemId ?? null;
     const contactFilter = target.contactId ?? null;
+    const excludeContactIds = normalizeExcludeIds(target.excludeContactIds);
 
     // La sous-requête de quota est répétée trois fois : c'est le prix pour que
     // la limite soit évaluée au moment exact du verrou, sans aller-retour
@@ -712,6 +728,7 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
            AND ${itemFilter === null ? sql`TRUE` : sql`qi.id = ${itemFilter}`}
            AND ${campaignFilter === null ? sql`TRUE` : sql`qi.campaign_id = ${campaignFilter}`}
            AND ${contactFilter === null ? sql`TRUE` : sql`qi.contact_id = ${contactFilter}`}
+           AND ${excludeContactIds.length === 0 ? sql`TRUE` : sql`ct.id NOT IN (${sql.join(excludeContactIds.map((id) => sql`${id}`), sql`, `)})`}
            AND c.status = 'active'
            AND (c.start_at IS NULL OR c.start_at <= NOW())
            AND (c.end_at IS NULL OR c.end_at >= NOW())
@@ -1109,11 +1126,12 @@ async function findActiveClaimForContact(userId: number, contactId: number): Pro
  */
 async function claimPortfolioLead(
   userId: number,
-  options: { contactId?: number | null; ttlSeconds?: number } = {},
+  options: { contactId?: number | null; ttlSeconds?: number; excludeContactIds?: number[] } = {},
 ): Promise<ClaimSuccess | ClaimFailure> {
   const now = new Date();
   const ttlSeconds = Math.min(Math.max(Number(options.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
   const contactFilter = options.contactId ?? null;
+  const excludeContactIds = normalizeExcludeIds(options.excludeContactIds);
 
   const [contact] = await db
     .select()
@@ -1130,6 +1148,7 @@ async function claimPortfolioLead(
         )`,
         sql`COALESCE(${contacts.stage}, 'identifie') NOT IN ('signe', 'perdu')`,
         contactFilter === null ? undefined : eq(contacts.id, contactFilter),
+        excludeContactIds.length === 0 ? undefined : notInArray(contacts.id, excludeContactIds),
         sql`NOT EXISTS (
           SELECT 1
             FROM queue_items qi
@@ -1244,6 +1263,7 @@ export async function claimNext(userId: number, options: ClaimOptions = {}): Pro
     campaignId: options.campaignId ?? null,
     ttlSeconds: options.ttlSeconds,
     contactId: options.contactId ?? null,
+    excludeContactIds: options.excludeContactIds,
     // Diagnostic fait UNE fois, ici, après la tentative de portefeuille.
     diagnose: false,
   };
@@ -1275,6 +1295,7 @@ export async function claimNext(userId: number, options: ClaimOptions = {}): Pro
     const portfolio = await claimPortfolioLead(userId, {
       contactId: target.contactId,
       ttlSeconds: target.ttlSeconds,
+      excludeContactIds: target.excludeContactIds,
     });
     if (portfolio.ok) return portfolio;
   }

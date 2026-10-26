@@ -18,7 +18,7 @@ import {
  *      section est repliée) ;
  *   2. un badge est résolu à partir de la DESTINATION de son entrée, pas de
  *      son rang dans une section (sinon déplacer « Relances » déplacerait le
- *      badge sur « Mon poste »).
+ *      badge sur « Prospection »).
  */
 
 const projectRoot = fileURLToPath(new URL('../../', import.meta.url));

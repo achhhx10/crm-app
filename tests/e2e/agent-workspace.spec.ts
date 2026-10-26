@@ -180,6 +180,18 @@ describe('P1.3 poste agent — file et claim', () => {
     expect(enqueued.body.added).toBe(2);
   });
 
+  it('suspend réellement la distribution pendant une pause', async () => {
+    const paused = await auth(request(app).post('/api/me/presence')).send({ status: 'pause' });
+    expect(paused.status, JSON.stringify(paused.body)).toBe(200);
+
+    const suspended = await auth(request(app).get('/api/queue/next'));
+    expect(suspended.status).toBe(204);
+    expect(suspended.headers['x-queue-reason']).toBe('paused');
+
+    const online = await auth(request(app).post('/api/me/presence')).send({ status: 'online' });
+    expect(online.status, JSON.stringify(online.body)).toBe(200);
+  });
+
   it('tire et claim une fiche, avec la projection agent', async () => {
     const res = await auth(request(app).get('/api/queue/next'));
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -527,5 +539,21 @@ describe('V2 E2.4 poste agent — fiche de portefeuille', () => {
     // 2 appels de campagne + 1 appel de portefeuille.
     expect(today.body.calls).toBe(3);
     expect(today.body.conversations).toBe(3);
+  });
+
+  it('exclut du portefeuille une fiche déjà écartée par l’auto-skip', async () => {
+    const noPhone = await insertContact('Portefeuille sans numéro', {
+      assignedTo: agentId,
+      phone: null,
+    });
+
+    const first = await auth(request(app).get('/api/queue/next'));
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.source).toBe('portfolio');
+    expect(first.body.contact.id).toBe(noPhone);
+
+    // Le cockpit ajoute l'id à `exclude` : la même fiche ne revient pas en boucle.
+    const excluded = await auth(request(app).get(`/api/queue/next?exclude=${noPhone}`));
+    expect(excluded.status).toBe(204);
   });
 });

@@ -97,9 +97,33 @@ describe('raccourcis du poste d’appel', () => {
     ).toBeNull();
   });
 
+  it('mappe A, D, T et Entrée sur le cycle d’appel', () => {
+    expect(press('a', phase('lead'))).toEqual({ type: 'call' });
+    expect(press('A', phase('lead'))).toEqual({ type: 'call' });
+
+    expect(press('d', phase('dialing'))).toEqual({ type: 'connect' });
+    expect(press('D', phase('dialing'))).toEqual({ type: 'connect' });
+
+    expect(press('t', phase('dialing'))).toEqual({ type: 'wrap_up' });
+    expect(press('T', phase('in_call'))).toEqual({ type: 'wrap_up' });
+
+    expect(press('Enter', phase('wrap_up'))).toEqual({ type: 'save' });
+  });
+
+  it('ne déclenche une action que dans sa phase', () => {
+    expect(press('a', phase('dialing'))).toBeNull();
+    expect(press('a', phase('in_call'))).toBeNull();
+    expect(press('a', phase('wrap_up'))).toBeNull();
+    expect(press('d', phase('lead'))).toBeNull();
+    expect(press('d', phase('in_call'))).toBeNull();
+    expect(press('t', phase('lead'))).toBeNull();
+    expect(press('Enter', phase('lead'))).toBeNull();
+    expect(press('Enter', phase('in_call'))).toBeNull();
+  });
+
   it('ignore les touches sans signification', () => {
-    expect(press('a', phase('lead'))).toBeNull();
-    expect(press('Enter', phase('wrap_up'))).toBeNull();
+    expect(press('x', phase('lead'))).toBeNull();
     expect(press(' ', phase('lead'))).toBeNull();
+    expect(press('ArrowDown', phase('in_call'))).toBeNull();
   });
 });

@@ -38,7 +38,7 @@ import { parseId } from '../utils/paramId.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 import { db } from '../db/index.js';
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
-import { campaigns, contacts, queueClaims, queueItems } from '../db/schema.js';
+import { campaigns, contacts, queueClaims, queueItems, repPresence } from '../db/schema.js';
 import { projectContact } from '../middleware/fieldPolicy.js';
 
 /**
@@ -207,10 +207,30 @@ router.get(
       throw new QueueError(400, 'invalid_contact', 'contactId invalide');
     }
     const ttl = req.query.ttlSeconds === undefined ? undefined : Number(req.query.ttlSeconds);
+    const excludeContactIds = String(req.query.exclude ?? '')
+      .split(',')
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value > 0);
+    // PRÉSENCE — « En pause » suspend réellement la distribution. On ne bloque
+    // que la pause explicite : un agent sans ligne de présence (ou hors ligne)
+    // garde le comportement historique et peut reprendre la main.
+    const presence = (
+      await db
+        .select({ status: repPresence.status })
+        .from(repPresence)
+        .where(eq(repPresence.userId, req.user!.userId))
+        .limit(1)
+    )[0];
+    if (presence?.status === 'pause') {
+      res.setHeader('X-Queue-Reason', 'paused');
+      res.status(204).end();
+      return;
+    }
     const result = await claimNext(req.user!.userId, {
       campaignId,
       contactId,
       ttlSeconds: Number.isFinite(ttl) ? ttl : undefined,
+      excludeContactIds,
     });
     sendClaim(req, res, result);
   }),

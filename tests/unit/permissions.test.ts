@@ -118,7 +118,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     // messagerie restant une commodité partagée hors décompte).
     expect(labelsOf('agent')).toEqual([
       'Ma journée',
-      'Mon poste',
+      'Prospection',
       'Relances & suivi',
       'Mes prospects',
       'Affaires',
@@ -272,7 +272,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
 
   it('agent — quatre sections, ordre du brief', () => {
     expect(shapeOf('agent')).toEqual([
-      { section: 'Agir', labels: ['Ma journée', 'Mon poste', 'Relances & suivi'] },
+      { section: 'Agir', labels: ['Ma journée', 'Prospection', 'Relances & suivi'] },
       { section: 'Vendre', labels: ['Mes prospects', 'Affaires'] },
       { section: 'Apprendre', labels: ['Formation'] },
       { section: 'Équipe', labels: ['Messagerie'] },
