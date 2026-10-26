@@ -131,6 +131,10 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 
 Les points fonctionnels restants :
 
+- Prospection : table `prospecting_sessions`, reprise après F5, pause/reprise de
+  session, objectif ajustable et débrief automatique.
+- Cockpit : refonte en 3 zones (lead / script / disposition), « pourquoi ce
+  lead » et file adaptative.
 - Chat : références prospect / affaire.
 - P2 : `createQuote`, rétention persistée, onboarding, hors-ligne terrain.
 - Compositions fines : fiche prospect en 3 onglets, cockpit phoning en 3 zones.
