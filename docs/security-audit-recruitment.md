@@ -44,8 +44,9 @@ l’ordre de déploiement :
    - `src/pages/InvitationPage.tsx`, `src/pages/SetPasswordPage.tsx`
    - `src/components/recruitment/*`, `src/components/admin/RecruitmentPanel.tsx`
    - `vercel.json`, `index.html`, `public/theme-init.js`
-2. **Tests automatisés** : parcours complet sur PGlite (19 tests recrutement),
-   migrations/schéma, UI de marque, suite unitaire et E2E.
+2. **Tests automatisés** : parcours complet sur PGlite (19 tests recrutement,
+   3 E2E), migrations/schéma, UI de marque, suite complète
+   (**115 fichiers / 1 387 tests**) et suite E2E.
 3. **Vérifications production non destructives** :
    - `GET /api/health`, `/api/health/live`, `/api/health/ready` ;
    - en-têtes de sécurité API et front ;
@@ -166,7 +167,7 @@ CORS : allowlist explicite, `credentials: true`.
 |---|---|
 | Connexion applicative | `postgres.railway.internal:5432` (réseau privé) |
 | Proxy TCP public | **Présent** : `shortline.proxy.rlwy.net:39721` |
-| Suppression | Planifiée immédiatement après migration + smoke (voir §5) |
+| Suppression | **Effectuée** — `railway tcp-proxy delete` (voir §5) |
 | Rôle applicatif | `postgres` (superuser) — **risque résiduel** |
 
 Le proxy public était nécessaire aux migrations et aux sauvegardes depuis le
@@ -213,11 +214,19 @@ railway tcp-proxy list --service Postgres
 Résultats :
 
 - `/api/health` : **200**, `checks.db.ok = true` ;
+- `/api/health/ready` : **200**, DB + bus + workers verts ;
 - route admin sans jeton : **401** ;
-- lien public invalide : **401 avant déploiement**, **404 après déploiement**
-  (le correctif d’allowlist est inclus dans cette release) ;
+- lien public invalide : **404** après déploiement (allowlist corrigée) ;
+- `POST /api/public/recruitment/request-access` : **201** puis nettoyage de la
+  demande de smoke ;
+- `GET /api/admin/recruitment` avec jeton admin courte durée : **200** ;
+- en-têtes front : CSP, HSTS, nosniff, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, COOP/CORP, Permissions-Policy ;
 - en-têtes API : CSP, HSTS, nosniff, frame-ancestors, Referrer-Policy ;
-- proxy TCP : listé avant migration, supprimé après (voir §5).
+- smoke authentifié (`scripts/smoke.mjs`) : **tout est vert** ;
+- proxy TCP : supprimé ; une tentative PostgreSQL directe sur l’ancien
+  endpoint répond `ECONNREFUSED` (le `nc` du bord Railway accepte puis ferme,
+  ce qui ne prouve rien — le test `pg` est la preuve retenue).
 
 Aucune requête d’écriture, aucun test de force brute et aucun scan de ports
 n’a été lancé contre la production.
@@ -231,11 +240,11 @@ n’a été lancé contre la production.
 | Sauvegarde avant migration | `npm run backup` — 63 349 lignes, dump du 27/10/2026 à 16:54 UTC conservé hors dépôt |
 | Migration `0036_recruitment` | Appliquée via le proxy public, checksum enregistré |
 | Tables | 76 tables applicatives (+ `schema_migrations`), 37 migrations |
-| Déploiement API | Santé verte, migration au boot sans erreur |
-| Déploiement front | Login/sidebar/favicon Aigency servis |
-| Smoke authentifié | Admin + agent N1 + parcours invitation |
-| Proxy public PostgreSQL | Suppression après smoke |
-| Vérification réseau privé | À vérifier après suppression du proxy |
+| Déploiement API | `7979cd8`, santé verte, migration au boot sans erreur |
+| Déploiement front | `7979cd8`, titre et logo Aigency, CSP active sans erreur console |
+| Smoke authentifié | `scripts/smoke.mjs` : **tout est vert** (jeton admin courte durée, non journalisé) |
+| Proxy public PostgreSQL | **Supprimé** ; connexion `pg` directe → `ECONNREFUSED` |
+| Vérification réseau privé | `/api/health` et `/api/health/ready` verts après suppression |
 
 ---
 

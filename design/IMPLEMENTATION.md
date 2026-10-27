@@ -380,9 +380,10 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
-- `npm run test:e2e` : **19 fichiers / 195 tests** OK, dont sessions, skips persistants, clôture des sessions abandonnées, historique, canaux secondaires et demandes de retrait.
-- Base locale : **36 migrations** (`0000` → `0035`), **74 tables**. Production : **36 migrations** après le déploiement du 27 octobre 2026.
-- Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
+- `npm run test:e2e` : **20 fichiers / 198 tests** OK, dont sessions, skips persistants, clôture des sessions abandonnées, historique, canaux secondaires, demandes de retrait et parcours de recrutement.
+- Base locale : **37 migrations** (`0000` → `0036`), **76 tables** applicatives. Production : **37 migrations** après le déploiement du 27 octobre 2026.
+- Suite complète : **115 fichiers / 1 387 tests** OK, dont le parcours de recrutement.
+- Recrutement : **19 tests** routes/services, **3 tests** E2E, **10 tests** UI/marque.
 
 ## Captures
 
@@ -397,3 +398,45 @@ Les captures de l'implémentation sont dans **`design/implementation/`** :
 ```bash
 open design/implementation/index.html
 ```
+
+## Marque Aigency et recrutement (27 octobre 2026)
+
+### Marque
+
+- Logo animé `public/brand/aigency-logo-anime.svg` (wordmark blanc) et variante
+  `aigency-logo-anime-light.svg` (wordmark encre) pour le thème clair.
+- `aigency-mark.svg` (courbe + étoile) pour le rail replié, `aigency-star.svg`
+  pour le favicon et les icônes.
+- Login : logo seul, titre neutre **Accès sécurisé**, mention
+  « Accès sur invitation. Contactez votre administrateur. ».
+- Sidebar : wordmark à l’ouverture, mark dans le rail 72 px.
+- Favicon SVG + PNG 32, Apple Touch 180, icônes PWA 192/512.
+- `index.html`, `manifest.json` et `vite-plugin-pwa` alignés sur la marque.
+
+### Parcours de recrutement
+
+- **Agent N1 → email uniquement**. Quota **5 invitations par jour** (jour
+  Zurich), verrou de ligne pour éviter les courses. Carte « Mes invitations »
+  dans `/today`, réservée aux agents certifiés N1 (V2 ou legacy).
+- **Recrue** : lien public `/invitation/:token`, saisie du nom, du téléphone,
+  de la ville et du consentement. Email masqué, token à usage unique, 7 jours.
+- **Admin** : onglet `/users?tab=recrutement`, approbation / refus, note
+  interne, lien de mot de passe copiable. Approbation possible seulement après
+  confirmation de la recrue.
+- **Création du compte** : uniquement après `POST /set-password/:token`
+  (mot de passe ≥ 8 caractères, token 24 h). Aucun `users` créé avant.
+- Emails : `email_outbox` tant que le SMTP n’est pas configuré, avec liens
+  copiables dans l’admin.
+- Conservation : purge manuelle et worker 24 h à **365 jours**, auditée.
+
+### Sécurité
+
+- Allowlist publique limitée aux trois routes de recrutement + format du token.
+- Tokens SHA-256, à usage unique, expiration, invalidation à chaque décision.
+- RBAC : `requireRole('agent')` + gate N1 pour inviter ; `requireRole('admin')`
+  pour lister et décider.
+- Rate limits : formulaire public 20/15 min, invitation 10/15 min + quota 5/j.
+- CSP front (script externe `theme-init.js`, plus d’inline), anti-clickjacking,
+  `Referrer-Policy: no-referrer`, COOP/CORP, Permissions-Policy.
+- **Proxy TCP public PostgreSQL supprimé** après migration ; l’API utilise
+  `postgres.railway.internal` uniquement.

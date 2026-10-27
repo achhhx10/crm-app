@@ -124,7 +124,10 @@ const CHECKS = [
   ['prospects (file phoning)', '/contacts?excludeCalled=true&limit=5&sortBy=opportunity&sortDir=desc'],
   ['prospects (tri dernier appel)', '/contacts?limit=5&sortBy=lastCall&sortDir=desc'],
   ['prospects (recherche)', '/contacts?search=a&limit=5'],
-  ['prospects (export)', '/contacts/export?dnc=exclude'],
+  // Filtre volontairement vide : l'export complet est refusé au-delà de
+  // 10 000 lignes (422 métier). Le smoke vérifie la route et les en-têtes CSV
+  // sans dépendre du volume de la production.
+  ['prospects (export)', '/contacts/export?dnc=exclude&search=__smoke_aucun_resultat__'],
   ['prospects (hors archives)', '/contacts?archived=exclude&limit=5', {
     shape: [{ path: 'contacts', type: 'array' }],
   }],
