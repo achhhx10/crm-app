@@ -20,6 +20,7 @@ import importRoutes from './routes/import.js';
 import streamRoutes from './routes/stream.js';
 import adminRoutes from './routes/admin.js';
 import meRoutes from './routes/me.js';
+import { prospectingSessionsRoutes } from './routes/prospectingSessions.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
 import qualityRoutes from './routes/quality.js';
@@ -254,6 +255,7 @@ app.use('/api', adminRoutes);
 // `globalApiAuth` est une seconde barrière, pas la seule.
 app.use('/api', observabilityRoutes);
 // Espace du rep : « Ma journée », présence, rendez-vous, objectif.
+app.use('/api/me/prospecting-sessions', prospectingSessionsRoutes);
 app.use('/api/me', meRoutes);
 // Boucle de communication : demandes, briefs, notifications, digest.
 app.use('/api', loopRoutes);

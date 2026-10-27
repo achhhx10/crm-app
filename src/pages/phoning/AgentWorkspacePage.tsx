@@ -35,6 +35,9 @@ import {
   type CallSessionRow,
   type KpiPeriod,
   type PersonalKpis,
+  type ProspectingSessionDebrief,
+  type ProspectingSessionRow,
+  type ProspectingSessionStats,
   type QueueNextResult,
   type QueueReason,
 } from '../../lib/api';
@@ -45,6 +48,9 @@ import { TargetProgressCard } from './TargetProgressCard';
 import { ContactQuickEditDrawer } from './ContactQuickEditDrawer';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { autoSkipReason } from './autoSkip';
+import { SessionBar } from './SessionBar';
+import { SessionStartCard, type SessionStartValues } from './SessionStartCard';
+import { SessionDebriefDialog } from './SessionDebriefDialog';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -269,11 +275,20 @@ export function AgentWorkspacePage() {
    */
   const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
   /**
-   * Point de départ de la SESSION, pas du mois : les compteurs du jour au
-   * moment où le poste s'ouvre. L'objectif affiché porte sur ce que l'agent
-   * fait maintenant, pas sur un cumul mensuel qu'il ne peut plus influencer.
+   * SESSION DE PROSPECTION — persistance serveur (Lot 2).
+   *
+   * `prospectingSession` est la session ouverte ; `sessionStats` est recalculé
+   * par le serveur depuis les call_sessions terminées. Aucun compteur n'est
+   * incrémenté dans le navigateur.
    */
-  const [sessionStart, setSessionStart] = useState<{ calls: number; rdv: number } | null>(null);
+  const [prospectingSession, setProspectingSession] = useState<ProspectingSessionRow | null>(null);
+  const [sessionStats, setSessionStats] = useState<ProspectingSessionStats | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [debrief, setDebrief] = useState<ProspectingSessionDebrief | null>(null);
+  const [endSessionConfirmOpen, setEndSessionConfirmOpen] = useState(false);
+  const sessionActive = prospectingSession?.status === 'active';
 
   const [draft, setDraft] = useState<DispositionDraft>(EMPTY_DRAFT);
   const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
@@ -310,10 +325,6 @@ export function AgentWorkspacePage() {
       if (status === 'online' || status === 'pause' || status === 'off') {
         setPresence(status);
       }
-      setSessionStart((previous) => previous ?? {
-        calls: summary.kpis.today.calls,
-        rdv: summary.kpis.today.rdv,
-      });
     } catch (error) {
       setKpiError(errorMessage(error));
     } finally {
@@ -479,6 +490,164 @@ export function AgentWorkspacePage() {
   );
 
   /**
+   * Charge la session de prospection ouverte. Source unique : le serveur.
+   * Un échec n'empêche pas de voir la file, mais la carte de démarrage reste
+   * visible avec l'erreur — on ne fabrique jamais une session locale.
+   */
+  const loadProspectingSession = useCallback(async (): Promise<ProspectingSessionRow | null> => {
+    setSessionLoading(true);
+    setSessionError(null);
+    try {
+      const result = await api.prospectingSessions.current();
+      setProspectingSession(result.session);
+      setSessionStats(result.stats);
+      return result.session;
+    } catch (error) {
+      setProspectingSession(null);
+      setSessionStats(null);
+      setSessionError(errorMessage(error));
+      return null;
+    } finally {
+      setSessionLoading(false);
+    }
+  }, []);
+
+  /** Rafraîchit les compteurs sans vider la barre pendant un appel. */
+  const refreshProspectingSession = useCallback(async () => {
+    try {
+      const result = await api.prospectingSessions.current();
+      setProspectingSession(result.session);
+      setSessionStats(result.stats);
+    } catch {
+      // Un rafraîchissement raté ne doit pas effacer l'objectif affiché.
+    }
+  }, []);
+
+  /**
+   * Ouvre une session avec les objectifs choisis. Le serveur est idempotent :
+   * si une session existe déjà, il la renvoie au lieu d'en créer une seconde.
+   */
+  const startSession = useCallback(
+    async (values: SessionStartValues): Promise<ProspectingSessionRow | null> => {
+      setSessionBusy(true);
+      setSessionError(null);
+      try {
+        const result = await api.prospectingSessions.start({
+          objectiveCalls: values.objectiveCalls,
+          objectiveRdv: values.objectiveRdv,
+          queueSource: 'queue',
+        });
+        setProspectingSession(result.session);
+        setSessionStats(result.stats);
+        setPresence('online');
+        void api.setPresence('online').catch(() => undefined);
+        toast(
+          result.replayed ? 'Session existante reprise.' : 'Session de prospection démarrée.',
+          'success',
+        );
+        return result.session;
+      } catch (error) {
+        setSessionError(errorMessage(error));
+        toast(errorMessage(error), 'error');
+        return null;
+      } finally {
+        setSessionBusy(false);
+      }
+    },
+    [toast],
+  );
+
+  const handleStartSession = useCallback(
+    async (values: SessionStartValues) => {
+      if (trainingBlock) {
+        toast('Formation requise : terminez la N1 avant d’ouvrir une session.', 'error');
+        return;
+      }
+      if (!online) {
+        toast('Hors ligne : impossible de démarrer une session.', 'error');
+        return;
+      }
+      const started = await startSession(values);
+      if (!started) return;
+      // Nouvelle session = nouvelle distribution : les fiches écartées de la
+      // session précédente redeviennent éligibles.
+      autoSkippedIds.current.clear();
+      setAutoSkipped({ missingPhone: 0, dnc: 0 });
+      // Une fiche déjà affichée (deep link, portefeuille) est conservée : on ne
+      // remplace pas le prospect choisi par le prochain de la file.
+      await Promise.allSettled([
+        ...(lead ? [] : [loadNext()]),
+        loadMine(),
+        loadKpis(),
+      ]);
+    },
+    [trainingBlock, online, startSession, lead, loadNext, loadMine, loadKpis, toast],
+  );
+
+  const handlePauseSession = useCallback(async () => {
+    if (!prospectingSession || prospectingSession.status !== 'active' || sessionBusy) return;
+    setSessionBusy(true);
+    try {
+      const result = await api.prospectingSessions.pause(prospectingSession.id);
+      setProspectingSession(result.session);
+      setSessionStats(result.stats);
+      setPresence('pause');
+      try {
+        await api.setPresence('pause');
+      } catch {
+        toast('Session en pause, mais la présence n’a pas pu être mise à jour : vérifiez-la avant de reprendre.', 'error');
+      }
+      toast('Session en pause. Vous ne recevez plus de nouvelle fiche.', 'info');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }, [prospectingSession, sessionBusy, toast]);
+
+  const handleResumeSession = useCallback(async () => {
+    if (!prospectingSession || prospectingSession.status !== 'paused' || sessionBusy) return;
+    setSessionBusy(true);
+    try {
+      const result = await api.prospectingSessions.resume(prospectingSession.id);
+      setProspectingSession(result.session);
+      setSessionStats(result.stats);
+      setPresence('online');
+      try {
+        await api.setPresence('online');
+      } catch {
+        toast('Session reprise, mais la présence n’a pas pu être mise à jour.', 'error');
+      }
+      toast('Session reprise.', 'success');
+      if (!lead) await loadNext();
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }, [prospectingSession, sessionBusy, lead, loadNext, toast]);
+
+  const handleEndSession = useCallback(async () => {
+    if (!prospectingSession || sessionBusy) return;
+    setEndSessionConfirmOpen(false);
+    setSessionBusy(true);
+    try {
+      const result = await api.prospectingSessions.end(prospectingSession.id);
+      setProspectingSession(null);
+      setSessionStats(null);
+      setDebrief(result);
+      setLead(null);
+      setLeadStatus('empty');
+      setNotice('Session terminée. Consultez votre débrief ou démarrez une nouvelle session.');
+      toast('Session terminée.', 'success');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setSessionBusy(false);
+    }
+  }, [prospectingSession, sessionBusy, toast]);
+
+  /**
    * Reprend une session laissée ouverte par un rechargement.
    *
    * Sans cette reprise, un F5 en pleine conversation créerait une seconde
@@ -545,10 +714,12 @@ export function AgentWorkspacePage() {
       return;
     }
     void loadKpis();
+    await loadProspectingSession();
     const resumed = await resumeActiveSession();
-    if (resumed) return;
-    // Deep link d'abord : c'est une demande explicite d'ouvrir CE prospect.
-    await loadNext(requestedContactId ? { contactId: requestedContactId } : {});
+    if (!resumed) {
+      // Deep link d'abord : c'est une demande explicite d'ouvrir CE prospect.
+      await loadNext(requestedContactId ? { contactId: requestedContactId } : {});
+    }
     if (requestedContactId) {
       // L'URL redevient propre : un rechargement ne doit pas rejouer le lien.
       setSearchParams(
@@ -560,7 +731,15 @@ export function AgentWorkspacePage() {
         { replace: true },
       );
     }
-  }, [isAdmin, loadKpis, resumeActiveSession, loadNext, requestedContactId, setSearchParams]);
+  }, [
+    isAdmin,
+    loadKpis,
+    loadProspectingSession,
+    resumeActiveSession,
+    loadNext,
+    requestedContactId,
+    setSearchParams,
+  ]);
 
   useEffect(() => {
     // StrictMode rejoue les effets en développement. Sans ce verrou, deux
@@ -609,6 +788,7 @@ export function AgentWorkspacePage() {
    */
   useEffect(() => {
     if (!lead || leadStatus !== 'ready' || callPhase !== 'idle' || quickEditOpen) return;
+    if (!sessionActive) return;
     if (autoSkippedIds.current.has(lead.contact.id)) return;
 
     const reason = autoSkipReason(lead.contact);
@@ -652,7 +832,7 @@ export function AgentWorkspacePage() {
       return;
     }
     void loadNext();
-  }, [lead, leadStatus, callPhase, quickEditOpen, loadNext, toast]);
+  }, [lead, leadStatus, callPhase, quickEditOpen, sessionActive, loadNext, toast]);
 
   useEffect(() => {
     setDraft(EMPTY_DRAFT);
@@ -733,6 +913,14 @@ export function AgentWorkspacePage() {
    */
   const handleCall = useCallback(async () => {
     if (!lead) return;
+    if (!prospectingSession) {
+      toast('Démarrez votre session de prospection avant d’appeler.', 'error');
+      return;
+    }
+    if (prospectingSession.status === 'paused') {
+      toast('Session en pause : reprenez-la avant d’appeler.', 'info');
+      return;
+    }
     if (quickEditBlocked()) return;
     // Le clavier peut déclencher « Appeler » là où le bouton est désactivé :
     // on applique la même règle (numéro composable, pas d'opposition).
@@ -754,7 +942,7 @@ export function AgentWorkspacePage() {
     const started = await handleStart();
     if (!started || !href) return;
     window.location.href = href;
-  }, [lead, quickEditBlocked, handleStart, toast]);
+  }, [lead, prospectingSession, quickEditBlocked, handleStart, toast]);
 
   const openQuickEdit = useCallback((focus?: 'email' | 'note') => {
     if (!lead) return;
@@ -823,9 +1011,9 @@ export function AgentWorkspacePage() {
 
   const refreshAfterCall = useCallback(async () => {
     // Après le compte rendu : le prospect SUIVANT est chargé automatiquement,
-    // et l'objectif de session se met à jour avec les KPI du jour.
-    await Promise.allSettled([loadNext(), loadKpis()]);
-  }, [loadNext, loadKpis]);
+    // les KPI du jour et les compteurs de session sont recalculés par le serveur.
+    await Promise.allSettled([loadNext(), loadKpis(), refreshProspectingSession()]);
+  }, [loadNext, loadKpis, refreshProspectingSession]);
 
   const handleSaveDisposition = useCallback(async () => {
     if (quickEditBlocked()) return;
@@ -868,6 +1056,10 @@ export function AgentWorkspacePage() {
 
   const skipLead = useCallback(async () => {
     if (!lead || interactionBusy || callPhase !== 'idle') return;
+    if (!sessionActive) {
+      toast('Démarrez votre session de prospection avant de passer une fiche.', 'info');
+      return;
+    }
     if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
@@ -896,11 +1088,15 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadNext, quickEditBlocked]);
+  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadNext, quickEditBlocked]);
 
   const releaseLead = useCallback(async () => {
     // Idem : le portefeuille n'est pas une réservation de file.
     if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    if (!sessionActive) {
+      toast('Démarrez votre session de prospection avant de libérer une fiche.', 'info');
+      return;
+    }
     if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
@@ -926,7 +1122,7 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadMine, quickEditBlocked]);
+  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadMine, quickEditBlocked]);
 
   const loadClaim = useCallback((claim: AgentClaim) => {
     setLead(toLead(claim));
@@ -1004,7 +1200,7 @@ export function AgentWorkspacePage() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (cancelConfirmOpen) return;
+      if (cancelConfirmOpen || endSessionConfirmOpen) return;
       // Le panneau de capture a ses propres raccourcis (Échap, Entrée) : les
       // commandes du cockpit ne doivent pas changer de fiche derrière lui.
       if (quickEditOpen) return;
@@ -1062,6 +1258,7 @@ export function AgentWorkspacePage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     cancelConfirmOpen,
+    endSessionConfirmOpen,
     quickEditOpen,
     cockpitPhase,
     selectDisposition,
@@ -1148,6 +1345,11 @@ export function AgentWorkspacePage() {
           </Badge>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {prospectingSession && (
+            <Button asChild variant="ghost" size="sm">
+              <Link to="/today">Quitter le cockpit</Link>
+            </Button>
+          )}
           <div className="flex items-center gap-1.5">
             <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <Select
@@ -1209,6 +1411,29 @@ export function AgentWorkspacePage() {
         <p className="text-xs text-muted-foreground">
           Vérifiez que votre compte est bien un compte commercial actif.
         </p>
+      )}
+
+      {sessionLoading ? (
+        <Skeleton className="h-24 w-full" />
+      ) : prospectingSession ? (
+        <SessionBar
+          session={prospectingSession}
+          stats={sessionStats}
+          locked={callActive}
+          busy={sessionBusy || submitting}
+          onPause={() => void handlePauseSession()}
+          onResume={() => void handleResumeSession()}
+          onEnd={() => setEndSessionConfirmOpen(true)}
+        />
+      ) : (
+        <SessionStartCard
+          busy={sessionBusy}
+          error={sessionError}
+          onStart={(values) => void handleStartSession(values)}
+        />
+      )}
+      {sessionError && prospectingSession && (
+        <p role="alert" className="text-xs text-destructive">{sessionError}</p>
       )}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_23rem]">
@@ -1296,16 +1521,12 @@ export function AgentWorkspacePage() {
                 callPhase={callPhase}
                 // Bloqué par le gate : les boutons de prise en charge et d'appel
                 // sont désactivés, pas seulement inaccessibles.
-                busy={interactionBusy || Boolean(trainingBlock)}
+                busy={interactionBusy || Boolean(trainingBlock) || !sessionActive}
                 online={online}
                 onStart={() => void handleCall()}
                 onSkip={() => void skipLead()}
                 onRelease={() => void releaseLead()}
                 onQuickEdit={openQuickEdit}
-              />
-              <SessionGoalCard
-                calls={sessionStart && kpis ? Math.max(0, kpis.today.calls - sessionStart.calls) : 0}
-                rdv={sessionStart && kpis ? Math.max(0, kpis.today.rdv - sessionStart.rdv) : 0}
               />
               <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
             </>
@@ -1403,6 +1624,22 @@ export function AgentWorkspacePage() {
         onConfirm={handleCancelCall}
         onClose={() => setCancelConfirmOpen(false)}
       />
+
+      <ConfirmDialog
+        open={endSessionConfirmOpen}
+        title="Terminer la session ?"
+        description="Le débrief sera calculé côté serveur à partir des appels terminés. Vous pourrez démarrer une nouvelle session ensuite."
+        confirmLabel="Terminer la session"
+        cancelLabel="Continuer la session"
+        onConfirm={() => void handleEndSession()}
+        onClose={() => setEndSessionConfirmOpen(false)}
+      />
+
+      <SessionDebriefDialog
+        open={Boolean(debrief)}
+        debrief={debrief}
+        onClose={() => setDebrief(null)}
+      />
     </div>
   );
 }
@@ -1416,12 +1653,9 @@ export const SESSION_GOAL_CALLS = 15;
 export const SESSION_GOAL_RDV = 2;
 
 /**
- * OBJECTIF DE SESSION — remplace l'objectif mensuel dans le poste d'appel.
- *
- * Les compteurs sont des DELTAS depuis l'ouverture du poste (voir
- * `sessionStart`) : « 3 appels sur 15 » décrit la session en cours, pas un
- * cumul de mois que l'agent ne peut plus changer. Le serveur reste la source
- * des KPI ; le navigateur ne fait que soustraire le point de départ.
+ * OBJECTIF DE SESSION — composant autonome conservé pour les tests et les
+ * aperçus. Le cockpit utilise désormais `SessionBar` alimenté par la session
+ * serveur : les compteurs ne sont plus des deltas calculés dans le navigateur.
  */
 export function SessionGoalCard({
   calls,

@@ -17,6 +17,7 @@ import * as trainingModule from '../../server/db/schema/training.js';
 import * as candidatesModule from '../../server/db/schema/candidates.js';
 import * as modulesModule from '../../server/db/schema/modules.js';
 import * as productionModule from '../../server/db/schema/production.js';
+import * as prospectingModule from '../../server/db/schema/prospecting.js';
 
 const MODULES = {
   users: usersModule,
@@ -34,6 +35,7 @@ const MODULES = {
   candidates: candidatesModule,
   modules: modulesModule,
   production: productionModule,
+  prospecting: prospectingModule,
 } as const;
 
 function tablesOf(module: Record<string, unknown>): string[] {
@@ -43,7 +45,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 71 tables (historiques + V2.3 + Formation V2) via schema.ts', () => {
+  it('conserve les 72 tables (historiques + V2.3 + Formation V2 + sessions) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -89,6 +91,7 @@ describe('schéma modulaire', () => {
         'payments',
         'production_cases',
         'production_transitions',
+        'prospecting_sessions',
         'queue_claims',
         'queue_items',
         'quote_links',
@@ -285,7 +288,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(71);
+    expect(seen.size).toBe(72);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -298,6 +301,7 @@ describe('schéma modulaire', () => {
     expect(seen.get('module_configurations')).toBe('modules');
     expect(seen.get('production_cases')).toBe('production');
     expect(seen.get('production_transitions')).toBe('production');
+    expect(seen.get('prospecting_sessions')).toBe('prospecting');
     expect(seen.get('offers')).toBe('deals');
     expect(seen.get('deal_line_items')).toBe('deals');
     expect(seen.get('payments')).toBe('deals');

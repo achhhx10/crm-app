@@ -14,6 +14,7 @@ import {
   type AgentBriefCard,
   type PersonalKpiSummary,
   type PersonalKpis,
+  type ProspectingSessionCurrent,
   type TrainingCatalog,
   type TrainingCatalogModule,
 } from '../lib/api';
@@ -100,17 +101,19 @@ function AgentTodayPage() {
   const [training, setTraining] = useState<TrainingCatalog | null>(null);
   /** V2 fait foi quand un programme existe ; le legacy reste le repli. */
   const [v2Certified, setV2Certified] = useState<boolean | null>(null);
+  const [prospectingSession, setProspectingSession] = useState<ProspectingSessionCurrent | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     // Chaque appel est protégé : un écran qui ne doit rien cacher ne peut pas
     // non plus tout effacer parce qu'un compteur a échoué.
-    const [sum, todayItems, briefRows, catalog, v2] = await Promise.all([
+    const [sum, todayItems, briefRows, catalog, v2, prospecting] = await Promise.all([
       api.me.summary().catch(() => null),
       api.today().catch(() => null),
       api.me.briefs().catch(() => ({ briefs: [] as AgentBriefCard[], pending: 0 })),
       api.training.catalog().catch(() => null),
       api.trainingV2.me().catch(() => null),
+      api.prospectingSessions.current().catch(() => null),
     ]);
 
     // La présence fait partie du résumé : si le résumé a échoué, on la
@@ -124,6 +127,7 @@ function AgentTodayPage() {
     setPresence(((sum?.presence.status ?? presenceFallback?.status) as 'online' | 'pause' | 'off') || 'off');
     setTraining(catalog);
     setV2Certified(v2?.certified ?? null);
+    setProspectingSession(prospecting);
     setError(sum || todayItems ? null : 'Chargement impossible');
   }, []);
 
@@ -173,6 +177,7 @@ function AgentTodayPage() {
       pendingBriefs={pendingBriefs}
       training={training}
       v2Certified={v2Certified}
+      prospectingSession={prospectingSession}
       presence={presence}
       error={error}
       deepLinkId={deepLinkId}
@@ -193,6 +198,8 @@ export interface AgentTodayViewProps {
   pendingBriefs: number | null;
   training: TrainingCatalog | null;
   v2Certified: boolean | null;
+  /** Session de prospection ouverte, pour le bandeau « Reprendre ». */
+  prospectingSession?: ProspectingSessionCurrent | null;
   presence: 'online' | 'pause' | 'off';
   error: string | null;
   deepLinkId: string | null;
@@ -219,6 +226,7 @@ export function AgentTodayView({
   pendingBriefs,
   training,
   v2Certified,
+  prospectingSession = null,
   presence,
   error,
   deepLinkId,
@@ -252,8 +260,18 @@ export function AgentTodayView({
 
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
 
+      {prospectingSession?.session && (
+        <ActiveProspectingSessionBanner data={prospectingSession} />
+      )}
+
       {/* 1. Le point de départ : formation puis prospection. */}
-      <SessionBlock summary={summary} data={data} training={training} v2Certified={v2Certified} />
+      <SessionBlock
+        summary={summary}
+        data={data}
+        training={training}
+        v2Certified={v2Certified}
+        hasActiveSession={Boolean(prospectingSession?.session)}
+      />
 
       {/* 2. Trois actions maximum, déjà triées par le serveur. */}
       <PriorityActions items={data?.items ?? []} loading={!data && !error} />
@@ -401,12 +419,60 @@ export function trainingPercent(catalog: TrainingCatalog | null): number {
   return Math.min(100, Math.max(0, Math.round((completed / total) * 100)));
 }
 
+/**
+ * BANDEAU DE SESSION ACTIVE — la rampe n'est plus muette après un F5.
+ *
+ * Il vient de `GET /me/prospecting-sessions/current`, pas d'un état local :
+ * les compteurs affichés sont ceux du serveur.
+ */
+export function ActiveProspectingSessionBanner({ data }: { data: ProspectingSessionCurrent }) {
+  const session = data.session;
+  if (!session) return null;
+  const paused = session.status === 'paused';
+  const calls = data.stats?.calls ?? 0;
+  const rdv = data.stats?.rdv ?? 0;
+
+  return (
+    <Card data-testid="today-active-session" className={paused ? 'border-warning/40' : 'border-primary/30'}>
+      <CardContent className="flex flex-wrap items-center gap-3 p-4">
+        <span
+          className={
+            paused
+              ? 'inline-block h-2.5 w-2.5 rounded-full bg-warning'
+              : 'inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-success'
+          }
+          aria-hidden="true"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+            {paused ? 'Session de prospection en pause' : 'Session de prospection en cours'}
+            <span className="text-xs font-normal text-muted-foreground">
+              {calls} / {session.objectiveCalls} appels · {rdv} / {session.objectiveRdv} RDV
+            </span>
+          </p>
+          <p className="text-xs text-muted-foreground">
+            Votre session est enregistrée : reprenez-la sans perdre votre file.
+          </p>
+        </div>
+        <Button asChild className="min-h-[44px] gap-2">
+          <Link to={AGENT_PHONING_PATH}>
+            {paused ? 'Reprendre la session' : 'Retour au cockpit'}
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export interface SessionBlockProps {
   summary: PersonalKpiSummary | null;
   data: Awaited<ReturnType<typeof api.today>> | null;
   training: TrainingCatalog | null;
   /** État V2 : prioritaire sur le `canCall` legacy quand il est connu. */
   v2Certified: boolean | null;
+  /** Une session serveur est déjà ouverte : le CTA la reprend au lieu d'en créer une. */
+  hasActiveSession?: boolean;
 }
 
 /**
@@ -421,7 +487,13 @@ export interface SessionBlockProps {
  * visible. Aucun chiffre « décoratif » ne les précède : la ligne de contexte
  * est celle qui sert à décider, pas un tableau de bord.
  */
-export function SessionBlock({ summary, data, training, v2Certified }: SessionBlockProps) {
+export function SessionBlock({
+  summary,
+  data,
+  training,
+  v2Certified,
+  hasActiveSession = false,
+}: SessionBlockProps) {
   const calls = summary?.kpis?.today?.calls ?? null;
   const rdv = summary?.kpis?.today?.rdv ?? null;
   const due = data?.followUps?.total ?? summary?.kpis?.today?.dueFollowUps ?? null;
@@ -431,6 +503,10 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
   const modulesTotal = training?.status.modules.total ?? null;
   const canCall = v2Certified ?? training?.status.canCall ?? null;
   const certified = canCall === true;
+  const prospectingHref = AGENT_PHONING_PATH;
+  const prospectingLabel = hasActiveSession
+    ? 'Reprendre ma session'
+    : 'Démarrer ma prospection';
 
   const callsLabel = calls === null ? '— appels' : `${calls} appel${calls > 1 ? 's' : ''} aujourd’hui`;
   const rdvLabel = rdv === null ? '— RDV' : `${rdv} RDV`;
@@ -495,9 +571,9 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
             {certified ? (
               <>
                 <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
-                  <Link to={AGENT_PHONING_PATH} data-testid="session-prospecting-cta">
+                  <Link to={prospectingHref} data-testid="session-prospecting-cta">
                     <PhoneCall className="h-5 w-5" aria-hidden="true" />
-                    Démarrer ma prospection
+                    {prospectingLabel}
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Link>
                 </Button>
@@ -518,9 +594,9 @@ export function SessionBlock({ summary, data, training, v2Certified }: SessionBl
                   </Link>
                 </Button>
                 <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
-                  <Link to={AGENT_PHONING_PATH} data-testid="session-prospecting-cta">
+                  <Link to={prospectingHref} data-testid="session-prospecting-cta">
                     <PhoneCall className="h-5 w-5" aria-hidden="true" />
-                    Démarrer ma prospection
+                    {prospectingLabel}
                   </Link>
                 </Button>
               </>

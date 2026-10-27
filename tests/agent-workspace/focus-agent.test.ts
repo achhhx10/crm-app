@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
+  ActiveProspectingSessionBanner,
   AgentTodayView,
   nextTrainingStep,
   SessionBlock,
@@ -288,11 +289,67 @@ describe('V3 — Ma session avant les KPI', () => {
     expect(html).toContain('Ma prochaine action');
     expect(html).toContain('Démarrer ma prospection');
     expect(html).toContain('Voir mon parcours');
+    expect(html).toContain('href="/phoning"');
     expect(html.indexOf('session-prospecting-cta')).toBeLessThan(
       html.indexOf('session-training-cta'),
     );
     // La formation reste accessible, sans redevenir le chemin principal.
     expect(html).toContain('href="/training?view=legacy&amp;module=m1-preparation"');
+  });
+
+  it('propose de reprendre la session serveur quand elle existe', () => {
+    const html = render(
+      React.createElement(SessionBlock, {
+        summary,
+        data: todayData,
+        training: catalog,
+        v2Certified: true,
+        hasActiveSession: true,
+      }),
+    );
+
+    expect(html).toContain('Reprendre ma session');
+    expect(html).not.toContain('Démarrer ma prospection');
+    expect(html).toContain('href="/phoning"');
+  });
+
+  it('affiche le bandeau de session active avec les compteurs serveur', () => {
+    const html = render(
+      React.createElement(ActiveProspectingSessionBanner, {
+        data: {
+          session: {
+            id: 1,
+            userId: 2,
+            status: 'active',
+            objectiveCalls: 5,
+            objectiveRdv: 1,
+            queueSource: 'queue',
+            campaignId: null,
+            language: null,
+            startedAt: '2026-10-27T08:00:00.000Z',
+            pausedAt: null,
+            pausedSeconds: 0,
+            endedAt: null,
+            createdAt: '2026-10-27T08:00:00.000Z',
+            updatedAt: '2026-10-27T08:00:00.000Z',
+          },
+          stats: {
+            calls: 3,
+            connected: 2,
+            rdv: 1,
+            followUps: 1,
+            connectedRate: 2 / 3,
+            durationSeconds: 600,
+            remainingClaims: 1,
+          },
+        },
+      }),
+    );
+
+    expect(html).toContain('Session de prospection en cours');
+    expect(html).toContain('3 / 5 appels');
+    expect(html).toContain('1 / 1 RDV');
+    expect(html).toContain('Retour au cockpit');
   });
 
   it('limite la liste à TROIS actions, dans l’ordre du serveur', () => {

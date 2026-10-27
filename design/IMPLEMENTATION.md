@@ -117,6 +117,38 @@
   déjà la relance (« Rappeler — non décroché / messagerie », date à J+1) sans
   présélectionner la décision.
 
+## Lot 2 — Session serveur, reprise et débrief (livré, non déployé)
+
+> État : implémenté et testé en local. La migration `0032` n'est pas appliquée
+> en production ; le déploiement fera l'objet d'une demande explicite.
+
+- **Table `prospecting_sessions`** (migration `0032`) : objectif appels/RDV,
+  statut `active` / `paused` / `ended`, source de file, campagne, langue,
+  horodatages, `paused_seconds`. Un index partiel garantit **une seule session
+  ouverte par agent**.
+- **Routes personnelles** `/api/me/prospecting-sessions` : `current`,
+  `start` (idempotent), `pause`, `resume`, `end`, `debrief`. Aucune route
+  n'accepte un `userId` : un agent ne peut pas lire la session d'un pair.
+- **Compteurs calculés côté serveur** depuis les `call_sessions` terminées
+  dans la fenêtre de la session : appels, décrochés, RDV, suites créées, taux
+  de décroché, durée hors pauses, fiches encore réservées. Aucun compteur
+  incrémenté dans le navigateur.
+- **Carte de démarrage** : objectif 15 appels / 2 RDV par défaut, ajustable
+  avant l'ouverture. Le CTA « Démarrer ma prospection » de `/today` ouvre le
+  cockpit sur cette carte ; aucune session n'est créée sans confirmation.
+- **Barre de session** : chrono qui se fige en pause, progression appels/RDV,
+  pause/reprise, terminer avec confirmation. Pause = session en pause **et**
+  présence en pause (distribution réellement suspendue).
+- **Reprise après F5** : `GET /current` restaure la session et ses compteurs.
+  `/today` affiche un bandeau « Session en cours / en pause » avec les chiffres
+  serveur et un CTA « Reprendre ma session ».
+- **Débrief automatique** : appels, décrochés, taux, RDV, suites, fiches
+  encore réservées, 2–3 axes de coaching dérivés des dispositions, boutons
+  « Voir mon bilan » (`/followups`) et « Reprendre demain » (`/today`).
+- **Tests** : parcours API complet (start idempotent, pause/reprise, compteurs,
+  débrief stable, isolation entre agents), chrono de session, migration `0032`
+  et contrat de schéma.
+
 ## Déploiement production — 26 octobre 2026 (lots 0 et 1)
 
 - **Code** : `89a236f` (capture rapide + rampe/cockpit).
@@ -153,10 +185,10 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 
 Les points fonctionnels restants :
 
-- Prospection : table `prospecting_sessions`, reprise après F5, pause/reprise de
-  session, objectif ajustable et débrief automatique.
 - Cockpit : refonte en 3 zones (lead / script / disposition), « pourquoi ce
   lead » et file adaptative.
+- Prospection : visibilité manager des sessions ouvertes, historique de débrief
+  et objectif ajustable en cours de session.
 - Chat : références prospect / affaire.
 - P2 : `createQuote`, rétention persistée, onboarding, hors-ligne terrain.
 - Compositions fines : fiche prospect en 3 onglets, cockpit phoning en 3 zones.
@@ -187,11 +219,13 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/payments` : **7 tests** OK, dont la contre-passation.
 - `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
 - `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
+- `tests/agent-workspace` + `tests/regression` + `tests/unit` : **417 tests** OK après le Lot 2.
+- `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
-- `tests/contacts` + `tests/db` + `tests/unit/migrations` : **55 tests** OK.
-- `npm run test:e2e` : **18 fichiers / 182 tests** OK, y compris les parcours agent, capture rapide, auto-skip, pause de distribution, conversion, affaires, formation et administration.
-- Base locale : **32 migrations** (`0000` → `0031`).
-- Suite unitaire complète : non relancée en entier après le Lot 1 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent les composants, la navigation, la file, les migrations, la confidentialité et les parcours E2E.
+- `tests/contacts` : **15 tests** OK.
+- `npm run test:e2e` : **19 fichiers / 189 tests** OK, dont le parcours session de prospection.
+- Base locale : **33 migrations** (`0000` → `0032`), **72 tables**. La production reste à 32 migrations tant que `0032` n'y est pas appliquée.
+- Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
 
 ## Captures
 

@@ -24,3 +24,4 @@ export * from './training';
 export * from './candidates';
 export * from './modules';
 export * from './production';
+export * from './prospecting';

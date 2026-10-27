@@ -2501,6 +2501,60 @@ export interface StartCallSessionInput {
   clientRef?: string | null;
 }
 
+/* ------------------------------------------------------------------ *
+ * SESSION DE PROSPECTION (Lot 2)
+ * ------------------------------------------------------------------ */
+
+export type ProspectingSessionStatus = 'active' | 'paused' | 'ended';
+export type ProspectingQueueSource = 'queue' | 'portfolio' | 'mixed';
+
+export interface ProspectingSessionRow {
+  id: number;
+  userId: number;
+  status: ProspectingSessionStatus;
+  objectiveCalls: number;
+  objectiveRdv: number;
+  queueSource: ProspectingQueueSource;
+  campaignId: number | null;
+  language: string | null;
+  startedAt: string;
+  pausedAt: string | null;
+  pausedSeconds: number;
+  endedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProspectingSessionStats {
+  calls: number;
+  connected: number;
+  rdv: number;
+  followUps: number;
+  connectedRate: number;
+  durationSeconds: number;
+  remainingClaims: number;
+}
+
+export interface ProspectingSessionCurrent {
+  session: ProspectingSessionRow | null;
+  stats: ProspectingSessionStats | null;
+}
+
+export interface ProspectingSessionStartInput {
+  objectiveCalls?: number;
+  objectiveRdv?: number;
+  queueSource?: ProspectingQueueSource;
+  campaignId?: number | null;
+  language?: string | null;
+}
+
+export interface ProspectingSessionDebrief {
+  session: ProspectingSessionRow;
+  stats: ProspectingSessionStats;
+  coaching: string[];
+}
+
+
 export interface StartCallSessionResult {
   session: CallSessionRow;
   contact: { id: number; businessName: string | null };
@@ -5612,6 +5666,36 @@ export const api = {
      * nombre de colleagues qui ont lu — ce sont des chiffres d'équipe.
      */
     briefs: () => request<{ briefs: AgentBriefCard[]; pending: number; generatedAt: string }>('/me/briefs'),
+  },
+
+  /**
+   * SESSION DE PROSPECTION — persistance serveur, reprise F5 et débrief.
+   * Toutes les routes sont personnelles : aucun `userId` n'est accepté.
+   */
+  prospectingSessions: {
+    current: () => request<ProspectingSessionCurrent>('/me/prospecting-sessions/current'),
+    start: (data: ProspectingSessionStartInput = {}) =>
+      request<ProspectingSessionCurrent & { replayed: boolean }>('/me/prospecting-sessions/start', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    pause: (id: number) =>
+      request<ProspectingSessionCurrent & { replayed: boolean }>(
+        `/me/prospecting-sessions/${id}/pause`,
+        { method: 'POST' },
+      ),
+    resume: (id: number) =>
+      request<ProspectingSessionCurrent & { replayed: boolean }>(
+        `/me/prospecting-sessions/${id}/resume`,
+        { method: 'POST' },
+      ),
+    end: (id: number) =>
+      request<ProspectingSessionDebrief & { replayed: boolean }>(
+        `/me/prospecting-sessions/${id}/end`,
+        { method: 'POST' },
+      ),
+    debrief: (id: number) =>
+      request<ProspectingSessionDebrief>(`/me/prospecting-sessions/${id}/debrief`),
   },
 
   // ---- Pilotage & qualité (P4) ----
