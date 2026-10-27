@@ -299,7 +299,7 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
 - `tests/agent-workspace` + `tests/regression` + `tests/unit` : **418 tests** OK après les Lots 3/4.
 - `tests/manager` : **13 tests** OK, dont les sessions ouvertes du périmètre.
-- `tests/queue` : **56 tests** OK, dont le raisonnement de la file.
+- `tests/queue` : **58 tests** OK, dont le raisonnement de la file.
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
