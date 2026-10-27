@@ -8,9 +8,12 @@ import {
   coachingAxes,
   endProspectingSession,
   getOpenProspectingSession,
+  getLastProspectingObjectives,
   getProspectingSessionDebrief,
   getProspectingSessionStats,
+  listProspectingSessionHistory,
   pauseProspectingSession,
+  recordProspectingSkip,
   resumeProspectingSession,
   startProspectingSession,
   updateProspectingObjectives,
@@ -38,6 +41,11 @@ const startSchema = z.object({
 const objectivesSchema = z.object({
   objectiveCalls: z.number().int().min(0).max(500),
   objectiveRdv: z.number().int().min(0).max(100),
+});
+
+const skipSchema = z.object({
+  contactId: z.number().int().positive(),
+  reason: z.enum(['dnc', 'missing_phone']),
 });
 
 function sendError(res: Response, error: unknown): void {
@@ -68,11 +76,30 @@ router.get('/current', async (req: AuthRequest, res: Response) => {
   try {
     const session = await getOpenProspectingSession(req.user!.userId);
     if (!session) {
-      res.json({ session: null, stats: null, coaching: [] });
+      res.json({
+        session: null,
+        stats: null,
+        coaching: [],
+        lastObjectives: await getLastProspectingObjectives(req.user!.userId),
+      });
       return;
     }
     const stats = await getProspectingSessionStats(session);
     res.json({ session, stats, coaching: coachingAxes(stats) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.get('/history', async (req: AuthRequest, res: Response) => {
+  try {
+    const limit = Number(req.query.limit ?? 20);
+    res.json({
+      sessions: await listProspectingSessionHistory(
+        req.user!.userId,
+        Number.isFinite(limit) ? limit : 20,
+      ),
+    });
   } catch (error) {
     sendError(res, error);
   }
@@ -106,6 +133,24 @@ router.patch('/:id/objectives', validate(objectivesSchema), async (req: AuthRequ
   try {
     const body = req.body as z.infer<typeof objectivesSchema>;
     const session = await updateProspectingObjectives(req.user!.userId, id, body);
+    const stats = await getProspectingSessionStats(session);
+    res.json({ session, stats, coaching: coachingAxes(stats) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/:id/skip', validate(skipSchema), async (req: AuthRequest, res: Response) => {
+  const id = sessionIdOr404(req, res);
+  if (id === null) return;
+  try {
+    const body = req.body as z.infer<typeof skipSchema>;
+    const session = await recordProspectingSkip(
+      req.user!.userId,
+      id,
+      body.contactId,
+      body.reason,
+    );
     const stats = await getProspectingSessionStats(session);
     res.json({ session, stats, coaching: coachingAxes(stats) });
   } catch (error) {

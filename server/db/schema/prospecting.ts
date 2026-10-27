@@ -1,7 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { users } from './users';
 import { campaigns } from './queue';
+
+export interface ProspectingSkippedContact {
+  contactId: number;
+  reason: 'dnc' | 'missing_phone';
+  skippedAt: string;
+}
 
 /**
  * SESSION DE PROSPECTION (Lot 2).
@@ -35,6 +41,11 @@ export const prospectingSessions = pgTable(
     pausedAt: timestamp('paused_at'),
     /** Temps cumulé des pauses déjà terminées, en secondes. */
     pausedSeconds: integer('paused_seconds').notNull().default(0),
+    /** Fiches écartées automatiquement pendant CETTE session. */
+    skippedContacts: jsonb('skipped_contacts')
+      .$type<ProspectingSkippedContact[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     endedAt: timestamp('ended_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),

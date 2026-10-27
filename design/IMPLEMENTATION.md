@@ -142,6 +142,15 @@
 - **Objectif modifiable en cours de session** : la barre ouvre un dialogue
   « Objectifs » ; le serveur refuse la modification après la fin pour que le
   débrief reste stable.
+- **F5 et reprise** : session restaurée, compteurs serveur, objectifs par défaut
+  mémorisés depuis la dernière session terminée.
+- **Sessions abandonnées** : une session ouverte depuis plus de 12 h sans appel
+  en cours est clôturée automatiquement, avec `endedAt` calé sur la dernière
+  activité connue.
+- **Auto-skip persistant** : les fiches écartées (sans téléphone / opposition)
+  sont stockées dans la session ; un F5 ne les ressuscite pas.
+- **Historique** : les cinq dernières sessions terminées et leurs débriefs sont
+  consultables depuis `/today`.
 - **Visibilité manager** : `GET /api/manager/overview` renvoie les sessions
   ouvertes du périmètre (agent, statut, objectif, appels, RDV) ; la page
   Manager affiche la carte « Sessions de prospection en cours ».
@@ -264,7 +273,6 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 
 Les points fonctionnels restants :
 
-- Prospection : historique de débrief et objectif par défaut mémorisé.
 - Chat : références prospect / affaire.
 - P2 : `createQuote`, rétention persistée, onboarding.
 - Premium : softphone intégré et mode hors-ligne complet, si décision explicite.
@@ -303,8 +311,8 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
-- `npm run test:e2e` : **19 fichiers / 190 tests** OK, dont le parcours session, les objectifs et la visibilité manager.
-- Base locale : **33 migrations** (`0000` → `0032`), **72 tables**. Production : **33 migrations** après le déploiement du 27 octobre 2026.
+- `npm run test:e2e` : **19 fichiers / 193 tests** OK, dont sessions, skips persistants, clôture des sessions abandonnées, historique et débrief.
+- Base locale : **34 migrations** (`0000` → `0033`), **72 tables**. Production : **34 migrations** après le déploiement du 27 octobre 2026.
 - Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
 
 ## Captures

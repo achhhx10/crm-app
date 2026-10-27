@@ -2519,6 +2519,12 @@ export interface StartCallSessionInput {
 export type ProspectingSessionStatus = 'active' | 'paused' | 'ended';
 export type ProspectingQueueSource = 'queue' | 'portfolio' | 'mixed';
 
+export interface ProspectingSkippedContact {
+  contactId: number;
+  reason: 'dnc' | 'missing_phone';
+  skippedAt: string;
+}
+
 export interface ProspectingSessionRow {
   id: number;
   userId: number;
@@ -2531,6 +2537,7 @@ export interface ProspectingSessionRow {
   startedAt: string;
   pausedAt: string | null;
   pausedSeconds: number;
+  skippedContacts: ProspectingSkippedContact[];
   endedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -2551,6 +2558,8 @@ export interface ProspectingSessionCurrent {
   stats: ProspectingSessionStats | null;
   /** Axes de coaching live dérivés des dispositions (additif). */
   coaching?: string[];
+  /** Derniers objectifs terminés, pour préremplir la carte de démarrage. */
+  lastObjectives?: { objectiveCalls: number; objectiveRdv: number } | null;
 }
 
 export interface ProspectingSessionStartInput {
@@ -2565,6 +2574,10 @@ export interface ProspectingSessionDebrief {
   session: ProspectingSessionRow;
   stats: ProspectingSessionStats;
   coaching: string[];
+}
+
+export interface ProspectingSessionHistory {
+  sessions: ProspectingSessionDebrief[];
 }
 
 
@@ -5718,6 +5731,13 @@ export const api = {
         `/me/prospecting-sessions/${id}/objectives`,
         { method: 'PATCH', body: JSON.stringify(data) },
       ),
+    skip: (id: number, data: { contactId: number; reason: 'dnc' | 'missing_phone' }) =>
+      request<ProspectingSessionCurrent>(
+        `/me/prospecting-sessions/${id}/skip`,
+        { method: 'POST', body: JSON.stringify(data) },
+      ),
+    history: (limit = 20) =>
+      request<ProspectingSessionHistory>(`/me/prospecting-sessions/history?limit=${limit}`),
     end: (id: number) =>
       request<ProspectingSessionDebrief & { replayed: boolean }>(
         `/me/prospecting-sessions/${id}/end`,

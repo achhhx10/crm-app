@@ -288,6 +288,7 @@ export function AgentWorkspacePage() {
   const [prospectingSession, setProspectingSession] = useState<ProspectingSessionRow | null>(null);
   const [sessionStats, setSessionStats] = useState<ProspectingSessionStats | null>(null);
   const [sessionCoaching, setSessionCoaching] = useState<string[]>([]);
+  const [lastObjectives, setLastObjectives] = useState({ objectiveCalls: 15, objectiveRdv: 2 });
   const [sessionLoading, setSessionLoading] = useState(true);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -513,11 +514,20 @@ export function AgentWorkspacePage() {
       setProspectingSession(result.session);
       setSessionStats(result.stats);
       setSessionCoaching(result.coaching ?? []);
+      if (result.lastObjectives) setLastObjectives(result.lastObjectives);
+      const skips = result.session?.skippedContacts ?? [];
+      autoSkippedIds.current = new Set(skips.map((skip) => skip.contactId));
+      setAutoSkipped({
+        missingPhone: skips.filter((skip) => skip.reason === 'missing_phone').length,
+        dnc: skips.filter((skip) => skip.reason === 'dnc').length,
+      });
       return result.session;
     } catch (error) {
       setProspectingSession(null);
       setSessionStats(null);
       setSessionCoaching([]);
+      autoSkippedIds.current = new Set();
+      setAutoSkipped({ missingPhone: 0, dnc: 0 });
       setSessionError(errorMessage(error));
       return null;
     } finally {
@@ -584,6 +594,7 @@ export function AgentWorkspacePage() {
       }
       const started = await startSession(values);
       if (!started) return;
+      setLastObjectives(values);
       // Nouvelle session = nouvelle distribution : les fiches écartées de la
       // session précédente redeviennent éligibles.
       autoSkippedIds.current.clear();
@@ -670,6 +681,10 @@ export function AgentWorkspacePage() {
     setSessionBusy(true);
     try {
       const result = await api.prospectingSessions.end(prospectingSession.id);
+      setLastObjectives({
+        objectiveCalls: result.session.objectiveCalls,
+        objectiveRdv: result.session.objectiveRdv,
+      });
       setProspectingSession(null);
       setSessionStats(null);
       setSessionCoaching([]);
@@ -848,6 +863,23 @@ export function AgentWorkspacePage() {
         ? { ...previous, dnc: previous.dnc + 1 }
         : { ...previous, missingPhone: previous.missingPhone + 1 },
     );
+    // Persiste l'exclusion pour qu'un F5 ne ressuscite pas la fiche.
+    if (prospectingSession) {
+      void api.prospectingSessions
+        .skip(prospectingSession.id, { contactId: lead.contact.id, reason })
+        .then((result) => {
+          if (!result.session) return;
+          setProspectingSession(result.session);
+          setSessionStats(result.stats);
+          setSessionCoaching(result.coaching ?? []);
+          const skips = result.session.skippedContacts;
+          setAutoSkipped({
+            missingPhone: skips.filter((skip) => skip.reason === 'missing_phone').length,
+            dnc: skips.filter((skip) => skip.reason === 'dnc').length,
+          });
+        })
+        .catch(() => undefined);
+    }
     toast(
       reason === 'dnc'
         ? 'Fiche en opposition écartée automatiquement.'
@@ -871,7 +903,7 @@ export function AgentWorkspacePage() {
       return;
     }
     void loadNext();
-  }, [lead, leadStatus, callPhase, quickEditOpen, sessionActive, loadNext, toast]);
+  }, [lead, leadStatus, callPhase, quickEditOpen, sessionActive, prospectingSession?.id, loadNext, toast]);
 
   useEffect(() => {
     setDraft(EMPTY_DRAFT);
@@ -1469,6 +1501,8 @@ export function AgentWorkspacePage() {
         <SessionStartCard
           busy={sessionBusy}
           error={sessionError}
+          defaultCalls={lastObjectives.objectiveCalls}
+          defaultRdv={lastObjectives.objectiveRdv}
           onStart={(values) => void handleStartSession(values)}
         />
       )}

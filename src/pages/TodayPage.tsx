@@ -21,6 +21,7 @@ import {
 import { useAuth } from '../lib/auth';
 import { AGENT_ACADEMY_PATH, AGENT_COACHING_PATH, AGENT_PHONING_PATH, ADMIN_HOME_PATH as ADMIN_HOME_CANONICAL_PATH } from '../lib/permissions';
 import { AdminTodayPage } from './AdminTodayPage';
+import { ProspectingHistoryCard } from './phoning/ProspectingHistoryCard';
 
 /**
  * « Aujourd'hui » — LE SEUL accueil de l'agent (E1.1).
@@ -293,6 +294,8 @@ export function AgentTodayView({
           <PersonalKpiTiles kpis={today} />
         </div>
       </details>
+
+      <ProspectingHistoryCard />
 
       {/* Les briefs restent lisibles, sans prendre la place de l'action. */}
       <BriefsSection

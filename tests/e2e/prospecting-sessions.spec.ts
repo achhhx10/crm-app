@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
+import { eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -121,7 +122,7 @@ describe('Lot 2 — session de prospection', () => {
   it('renvoie null avant la première session', async () => {
     const res = await auth(request(app).get('/api/me/prospecting-sessions/current'));
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ session: null, stats: null, coaching: [] });
+    expect(res.body).toMatchObject({ session: null, stats: null, coaching: [], lastObjectives: null });
   });
 
   it('démarre une session avec objectif, de façon idempotente', async () => {
@@ -158,6 +159,22 @@ describe('Lot 2 — session de prospection', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body.session).toMatchObject({ objectiveCalls: 8, objectiveRdv: 3 });
     expect(res.body.stats.calls).toBe(0);
+  });
+
+  it('mémorise les fiches écartées pour survivre au F5', async () => {
+    const skipped = await auth(
+      request(app).post(`/api/me/prospecting-sessions/${sessionId}/skip`),
+    ).send({ contactId, reason: 'missing_phone' });
+    expect(skipped.status, JSON.stringify(skipped.body)).toBe(200);
+    expect(skipped.body.session.skippedContacts).toEqual([
+      expect.objectContaining({ contactId, reason: 'missing_phone' }),
+    ]);
+
+    const replay = await auth(
+      request(app).post(`/api/me/prospecting-sessions/${sessionId}/skip`),
+    ).send({ contactId, reason: 'missing_phone' });
+    expect(replay.status).toBe(200);
+    expect(replay.body.session.skippedContacts).toHaveLength(1);
   });
 
   it('met la session en pause puis la reprend, sans doublon', async () => {
@@ -224,7 +241,12 @@ describe('Lot 2 — session de prospection', () => {
     expect(ended.body.coaching.length).toBeLessThanOrEqual(3);
 
     const current = await auth(request(app).get('/api/me/prospecting-sessions/current'));
-    expect(current.body).toMatchObject({ session: null, stats: null, coaching: [] });
+    expect(current.body).toMatchObject({
+      session: null,
+      stats: null,
+      coaching: [],
+      lastObjectives: { objectiveCalls: 8, objectiveRdv: 3 },
+    });
 
     const replay = await auth(request(app).post(`/api/me/prospecting-sessions/${sessionId}/end`));
     expect(replay.status).toBe(200);
@@ -239,6 +261,15 @@ describe('Lot 2 — session de prospection', () => {
     expect(debrief.body.coaching).toEqual(ended.body.coaching);
   });
 
+  it('expose l’historique des débriefs', async () => {
+    const history = await auth(request(app).get('/api/me/prospecting-sessions/history?limit=5'));
+    expect(history.status, JSON.stringify(history.body)).toBe(200);
+    expect(history.body.sessions).toHaveLength(1);
+    expect(history.body.sessions[0].session.id).toBe(sessionId);
+    expect(history.body.sessions[0].stats).toMatchObject({ calls: 3, rdv: 1 });
+    expect(history.body.sessions[0].coaching.length).toBeGreaterThanOrEqual(2);
+  });
+
   it('ouvre une nouvelle session après la précédente', async () => {
     const next = await auth(request(app).post('/api/me/prospecting-sessions/start')).send({});
     expect(next.status, JSON.stringify(next.body)).toBe(201);
@@ -246,6 +277,24 @@ describe('Lot 2 — session de prospection', () => {
     expect(next.body.session.objectiveCalls).toBe(15);
     expect(next.body.session.objectiveRdv).toBe(2);
     sessionId = next.body.session.id;
+  });
+
+  it('clôture une session abandonnée depuis plus de 12 h', async () => {
+    await db
+      .update(schema.prospectingSessions)
+      .set({ startedAt: new Date(Date.now() - 13 * 3_600_000) })
+      .where(eq(schema.prospectingSessions.id, sessionId));
+
+    const current = await auth(request(app).get('/api/me/prospecting-sessions/current'));
+    expect(current.status, JSON.stringify(current.body)).toBe(200);
+    expect(current.body.session).toBeNull();
+
+    const [row] = await db
+      .select()
+      .from(schema.prospectingSessions)
+      .where(eq(schema.prospectingSessions.id, sessionId));
+    expect(row.status).toBe('ended');
+    expect(row.endedAt).toBeTruthy();
   });
 
   it('isole les sessions entre agents', async () => {

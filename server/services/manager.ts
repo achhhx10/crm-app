@@ -26,7 +26,7 @@ import {
   type ReviewInput,
   type ReviewUpdateInput,
 } from './coaching.js';
-import { getProspectingSessionStats } from './prospectingSessions.js';
+import { getProspectingSessionStats, STALE_SESSION_HOURS } from './prospectingSessions.js';
 
 /**
  * ESPACE MANAGER (D15/P10).
@@ -292,6 +292,10 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
       and(
         inArray(prospectingSessions.userId, agentIds),
         inArray(prospectingSessions.status, ['active', 'paused']),
+        gte(
+          prospectingSessions.startedAt,
+          new Date(Date.now() - STALE_SESSION_HOURS * 3_600_000),
+        ),
       ),
     )
     .orderBy(desc(prospectingSessions.startedAt));
