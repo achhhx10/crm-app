@@ -1623,6 +1623,79 @@ export async function skipItem(userId: number, itemId: number, options: { admin?
   return result;
 }
 
+/**
+ * ANNULE UN SKIP RÉCENT — protection contre le passage accidentel.
+ *
+ * Autorisé uniquement à l'agent qui vient de passer la fiche, via le claim
+ * libéré `skipped`, dans une fenêtre courte. L'item redevient `pending` et
+ * réservé à cet agent pour que le prochain `/next` le ressert en priorité.
+ * Une fiche reprise entre-temps par un pair n'est jamais volée.
+ */
+export async function undoSkippedItem(userId: number, itemId: number): Promise<ItemActionResult> {
+  const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
+    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
+    if (!item) return { ok: false, reason: 'not_found' };
+    if (item.status !== 'skipped') return { ok: false, reason: 'not_available' };
+
+    const since = new Date(Date.now() - 60_000);
+    const [claim] = await tx
+      .select()
+      .from(queueClaims)
+      .where(
+        and(
+          eq(queueClaims.queueItemId, itemId),
+          eq(queueClaims.userId, userId),
+          eq(queueClaims.releaseReason, 'skipped'),
+          gte(queueClaims.releasedAt, since),
+        ),
+      )
+      .orderBy(desc(queueClaims.releasedAt))
+      .limit(1);
+    if (!claim) return { ok: false, reason: 'not_available' };
+
+    const [active] = await tx
+      .select({ id: queueClaims.id })
+      .from(queueClaims)
+      .where(
+        and(
+          eq(queueClaims.queueItemId, itemId),
+          isNull(queueClaims.releasedAt),
+          sql`${queueClaims.expiresAt} > NOW()`,
+        ),
+      )
+      .limit(1);
+    if (active) return { ok: false, reason: 'not_available' };
+
+    const [updated] = await tx
+      .update(queueItems)
+      .set({
+        status: 'pending',
+        assignedTo: userId,
+        claimedAt: null,
+        claimExpiresAt: null,
+        lastOutcome: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(queueItems.id, itemId))
+      .returning();
+    return { ok: true, item: updated };
+  });
+
+  if (result.ok && result.item) {
+    await emitQueueEvent('queue.released', {
+      summary: `File : skip annulé sur la fiche ${result.item.id} par l'agent #${userId}`,
+      contactId: result.item.contactId,
+      payload: {
+        queueItemId: result.item.id,
+        campaignId: result.item.campaignId,
+        userId,
+        reason: 'undo_skip',
+      },
+    });
+  }
+  return result;
+}
+
 export interface CompleteOptions {
   outcome?: string | null;
   admin?: boolean;

@@ -166,3 +166,33 @@ export const chatReads = pgTable(
     pk: primaryKey({ columns: [table.channelId, table.userId] }),
   }),
 );
+
+/**
+ * DEMANDE DE RETRAIT d'un fil custom.
+ *
+ * L'agent reste membre tant que l'admin créateur du fil n'a pas approuvé. Une
+ * seule demande pending par (canal, agent) ; une décision est horodatée et
+ * nominative. Le fil et ses messages restent intacts.
+ */
+export const chatLeaveRequests = pgTable(
+  'chat_leave_requests',
+  {
+    id: serial('id').primaryKey(),
+    channelId: integer('channel_id')
+      .notNull()
+      .references(() => chatChannels.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    status: text('status').notNull().default('pending'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    decidedAt: timestamp('decided_at'),
+    decidedBy: integer('decided_by').references(() => users.id, { onDelete: 'set null' }),
+  },
+  (table) => ({
+    onePending: uniqueIndex('chat_leave_requests_one_pending_uq')
+      .on(table.channelId, table.userId)
+      .where(sql`status = 'pending'`),
+    channelStatus: index('idx_chat_leave_requests_channel').on(table.channelId, table.status),
+  }),
+);

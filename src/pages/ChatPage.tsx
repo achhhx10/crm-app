@@ -5,11 +5,13 @@ import {
   Archive,
   ArrowLeft,
   Hash,
+  LogOut,
   MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
   Shield,
+  UserMinus,
   Users,
   Wifi,
   WifiOff,
@@ -22,6 +24,7 @@ import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
 import { useChat } from '../hooks/useChat';
 import { useAuth } from '../lib/auth';
+import { useToast } from '../components/ui/toast';
 import {
   api,
   userFacingErrorMessage,
@@ -134,7 +137,9 @@ export type ChatDialogScope =
   | 'delete'
   | 'members'
   | 'archived'
-  | 'admin-directs';
+  | 'admin-directs'
+  | 'leave'
+  | 'leave-requests';
 
 export interface ChatDialogProps {
   title: string;
@@ -205,6 +210,7 @@ export function ChatDialog({ title, description, error, onClose, children }: Cha
 
 export function ChatPage() {
   const { user, role } = useAuth();
+  const { toast } = useToast();
   const isAdmin = role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedId = parseChannelId(searchParams.get('channel'));
@@ -269,6 +275,12 @@ export function ChatPage() {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [archivedChannels, setArchivedChannels] = useState<ChatChannelRef[]>([]);
   const [archivedLoading, setArchivedLoading] = useState(false);
+  const [leaveTarget, setLeaveTarget] = useState<ChatChannel | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
+  const [leaveRequestsOpen, setLeaveRequestsOpen] = useState(false);
+  const [leaveRequests, setLeaveRequests] = useState<Array<{ id: number; channelId: number; channelName: string; userId: number; userName: string; createdAt: string }>>([]);
+  const [leaveRequestsLoading, setLeaveRequestsLoading] = useState(false);
+  const [decidingLeave, setDecidingLeave] = useState<number | null>(null);
 
   // Paramètre absent, invalide, ou canal d'une autre équipe : on sélectionne le
   // premier canal autorisé et on réécrit l'URL pour qu'un rechargement tombe au
@@ -439,6 +451,46 @@ export function ChatPage() {
         setDialogError('admin-directs', err, 'Chargement des métadonnées impossible');
       })
       .finally(() => setAdminDirectsLoading(false));
+  };
+
+  const requestLeave = async () => {
+    if (!leaveTarget || leaveBusy) return;
+    setLeaveBusy(true);
+    setModalError(null);
+    try {
+      await api.chat.requestLeave(leaveTarget.id);
+      setLeaveTarget(null);
+      toast('Demande envoyée à l’admin créateur du fil.', 'success');
+    } catch (error) {
+      setModalError({ scope: 'leave', message: userFacingErrorMessage(error, 'Demande impossible') });
+    } finally {
+      setLeaveBusy(false);
+    }
+  };
+
+  const openLeaveRequests = () => {
+    setLeaveRequestsOpen(true);
+    setLeaveRequestsLoading(true);
+    setModalError(null);
+    api.chat.admin
+      .leaveRequests()
+      .then((result) => setLeaveRequests(result.requests ?? []))
+      .catch((error) => setModalError({ scope: 'leave-requests', message: userFacingErrorMessage(error, 'Chargement impossible') }))
+      .finally(() => setLeaveRequestsLoading(false));
+  };
+
+  const decideLeave = async (id: number, approve: boolean) => {
+    if (decidingLeave !== null) return;
+    setDecidingLeave(id);
+    try {
+      await api.chat.admin.decideLeaveRequest(id, approve);
+      setLeaveRequests((rows) => rows.filter((row) => row.id !== id));
+      toast(approve ? 'Agent retiré du fil.' : 'Demande refusée.', 'success');
+    } catch (error) {
+      setModalError({ scope: 'leave-requests', message: userFacingErrorMessage(error, 'Décision impossible') });
+    } finally {
+      setDecidingLeave(null);
+    }
   };
 
   const openArchived = () => {
@@ -876,9 +928,21 @@ export function ChatPage() {
                   </button>
                   <button
                     type="button"
+                    onClick={openLeaveRequests}
+                    aria-label="Demandes de retrait"
+                    title="Demandes de retrait des agents"
+                    className={cn(
+                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                      FOCUS_RING,
+                    )}
+                  >
+                    <UserMinus className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openArchive(activeChannel)}
-                    aria-label="Archiver le canal"
-                    title="Archiver — l’historique reste lisible"
+                    aria-label="Supprimer le fil"
+                    title="Supprimer — l’historique reste lisible"
                     className={cn(
                       'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
                       FOCUS_RING,
@@ -887,6 +951,20 @@ export function ChatPage() {
                     <Archive className="h-4 w-4" />
                   </button>
                 </div>
+              )}
+              {!isAdmin && activeChannel.kind === 'custom' && user && activeChannel.members.some((member) => member.id === user.id) && (
+                <button
+                  type="button"
+                  onClick={() => { setModalError(null); setLeaveTarget(activeChannel); }}
+                  aria-label="Demander à quitter ce fil"
+                  title="Demander à quitter ce fil"
+                  className={cn(
+                    'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                    FOCUS_RING,
+                  )}
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
               )}
               <button
                 type="button"
@@ -1145,10 +1223,84 @@ export function ChatPage() {
       )}
 
       {/* Dialogues — Archiver un canal custom */}
+      {leaveTarget && (
+        <ChatDialog
+          title="Demander à quitter ce fil ?"
+          description="Vous resterez membre tant que l’admin créateur du fil n’a pas approuvé. L’historique reste conservé."
+          error={modalError?.scope === 'leave' ? modalError.message : null}
+          onClose={() => setLeaveTarget(null)}
+        >
+          <p className="mb-4 text-sm">
+            Fil : <span className="font-medium">#{leaveTarget.name}</span>
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setLeaveTarget(null)}
+              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={leaveBusy}
+              onClick={() => void requestLeave()}
+              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+            >
+              Envoyer la demande
+            </button>
+          </div>
+        </ChatDialog>
+      )}
+
+      {leaveRequestsOpen && (
+        <ChatDialog
+          title="Demandes de retrait"
+          description="Seuls les fils que vous avez créés apparaissent ici. L’agent reste membre jusqu’à votre décision."
+          error={modalError?.scope === 'leave-requests' ? modalError.message : null}
+          onClose={() => setLeaveRequestsOpen(false)}
+        >
+          {leaveRequestsLoading ? (
+            <p className="text-sm text-muted-foreground">Chargement…</p>
+          ) : leaveRequests.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Aucune demande en attente.</p>
+          ) : (
+            <ul className="space-y-2">
+              {leaveRequests.map((request) => (
+                <li key={request.id} className="rounded-md border p-2 text-sm">
+                  <p className="font-medium">{request.userName} · #{request.channelName}</p>
+                  <p className="text-xs text-muted-foreground">
+                    Demande du {new Date(request.createdAt).toLocaleString('fr-CH')}
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={decidingLeave !== null}
+                      onClick={() => void decideLeave(request.id, true)}
+                      className="min-h-11 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                    >
+                      Retirer l’agent
+                    </button>
+                    <button
+                      type="button"
+                      disabled={decidingLeave !== null}
+                      onClick={() => void decideLeave(request.id, false)}
+                      className="min-h-11 rounded-md border px-3 text-xs font-medium disabled:opacity-50"
+                    >
+                      Refuser
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </ChatDialog>
+      )}
+
       {archiveTarget && (
         <ChatDialog
-          title="Archiver ce canal ?"
-          description="Il disparaîtra de la liste, mais son historique restera lisible par ses membres. Aucun message n'est supprimé."
+          title="Supprimer ce fil ?"
+          description="Le fil sera retiré de la liste. Son historique reste conservé et lisible par les membres. Aucun message n’est supprimé."
           error={modalError?.scope === 'archive' ? modalError.message : null}
           onClose={() => setArchiveTarget(null)}
         >
@@ -1169,7 +1321,7 @@ export function ChatPage() {
               onClick={() => void archiveChannel()}
               className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
-              Archiver
+              Supprimer le fil
             </button>
           </div>
         </ChatDialog>

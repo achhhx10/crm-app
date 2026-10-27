@@ -41,17 +41,16 @@ import {
   type QueueNextResult,
   type QueueReason,
 } from '../../lib/api';
-import type { Contact } from '../../types';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
-import { ContactQuickEditDrawer } from './ContactQuickEditDrawer';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { autoSkipReason } from './autoSkip';
 import { SessionBar, type SessionObjectives } from './SessionBar';
 import { SessionStartCard, type SessionStartValues } from './SessionStartCard';
 import { SessionDebriefDialog } from './SessionDebriefDialog';
 import { CoachingTipsCard } from './CoachingTipsCard';
+import { DaySummaryCard } from './DaySummaryCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -267,6 +266,11 @@ export function AgentWorkspacePage() {
   const [nextLoading, setNextLoading] = useState(false);
   const [mine, setMine] = useState<AgentClaim[]>([]);
   const [pendingAction, setPendingAction] = useState<'skip' | 'release' | null>(null);
+  const [skipConfirmOpen, setSkipConfirmOpen] = useState(false);
+  const [undoSkip, setUndoSkip] = useState<{ lead: CockpitLead; itemId: number } | null>(null);
+  const undoSkipTimer = useRef<number | null>(null);
+  const leadHistory = useRef<CockpitLead[]>([]);
+  const currentLeadRef = useRef<CockpitLead | null>(null);
   /** Compteur de fiches encore disponibles, pour la barre « file ». */
   const [queueRemaining, setQueueRemaining] = useState<number | null>(null);
 
@@ -301,12 +305,6 @@ export function AgentWorkspacePage() {
   const [submitting, setSubmitting] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [scriptOpen, setScriptOpen] = useState(false);
-  // Capture rapide : panneau non modal, pour enrichir la fiche sans perdre le
-  // chrono ni le script. `quickEditFocus` place le curseur sur le champ que
-  // l'agent vient de constater manquant (email, note).
-  const [quickEditOpen, setQuickEditOpen] = useState(false);
-  const [quickEditFocus, setQuickEditFocus] = useState<'email' | 'note' | null>(null);
-  const [quickEditDirty, setQuickEditDirty] = useState(false);
 
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
@@ -406,8 +404,17 @@ export function AgentWorkspacePage() {
    *
    * `background` conserve l'état vide affiché pendant un « Recharger la file ».
    */
+  const commitLead = useCallback((next: CockpitLead, skipHistory = false) => {
+    const previous = currentLeadRef.current;
+    if (!skipHistory && previous && previous.contact.id !== next.contact.id) {
+      leadHistory.current = [...leadHistory.current.slice(-9), previous];
+    }
+    currentLeadRef.current = next;
+    setLead(next);
+  }, []);
+
   const loadNext = useCallback(
-    async (options: { contactId?: number; background?: boolean } = {}) => {
+    async (options: { contactId?: number; background?: boolean; skipHistory?: boolean } = {}) => {
       if (isAdmin) {
         setLeadStatus('forbidden');
         setLeadError("Le poste d'appel est réservé aux commerciaux.");
@@ -431,7 +438,7 @@ export function AgentWorkspacePage() {
           if (options.contactId) {
             try {
               const raw = await api.contacts.get(options.contactId);
-              setLead({
+              commitLead({
                 item: {
                   id: 0,
                   campaignId: 0,
@@ -442,7 +449,7 @@ export function AgentWorkspacePage() {
                 contact: toAgentContact(raw),
                 campaign: { id: 0, name: 'Mon portefeuille' },
                 origin: 'portfolio',
-              });
+              }, options.skipHistory);
               setLeadStatus('ready');
               setMine([]);
               void loadPreview();
@@ -463,7 +470,7 @@ export function AgentWorkspacePage() {
           void loadPreview();
           return;
         }
-        setLead(toLead(result));
+        commitLead(toLead(result), options.skipHistory);
         setLeadStatus('ready');
         setLeadError(null);
         setTrainingBlock(null);
@@ -498,7 +505,7 @@ export function AgentWorkspacePage() {
         setNextLoading(false);
       }
     },
-    [isAdmin, loadMine, loadPreview],
+    [isAdmin, loadMine, loadPreview, commitLead],
   );
 
   /**
@@ -719,7 +726,7 @@ export function AgentWorkspacePage() {
 
       restoreCall(active);
       if (match) {
-        setLead(toLead(match));
+        commitLead(toLead(match), true);
         setLeadStatus('ready');
         void loadPreview();
         return true;
@@ -742,7 +749,7 @@ export function AgentWorkspacePage() {
         );
         return true;
       }
-      setLead({
+      commitLead({
         item: {
           id: active.queueItemId ?? 0,
           campaignId: active.campaignId ?? 0,
@@ -752,13 +759,13 @@ export function AgentWorkspacePage() {
         },
         contact: toAgentContact(raw),
         campaign: { id: active.campaignId ?? 0, name: 'Appel en cours' },
-      });
+      }, true);
       setLeadStatus('ready');
       return true;
     } catch {
       return false;
     }
-  }, [restoreCall, loadPreview]);
+  }, [restoreCall, loadPreview, commitLead]);
 
   const bootstrap = useCallback(async () => {
     if (isAdmin) {
@@ -804,6 +811,10 @@ export function AgentWorkspacePage() {
   }, [bootstrap]);
 
   useEffect(() => {
+    currentLeadRef.current = lead;
+  }, [lead]);
+
+  useEffect(() => {
     const goOnline = () => setOnline(true);
     const goOffline = () => setOnline(false);
     window.addEventListener('online', goOnline);
@@ -841,7 +852,7 @@ export function AgentWorkspacePage() {
    * file est injoignable, on s'arrête et on le dit, au lieu de boucler.
    */
   useEffect(() => {
-    if (!lead || leadStatus !== 'ready' || callPhase !== 'idle' || quickEditOpen) return;
+    if (!lead || leadStatus !== 'ready' || callPhase !== 'idle') return;
     if (!sessionActive) return;
     if (autoSkippedIds.current.has(lead.contact.id)) return;
 
@@ -903,29 +914,13 @@ export function AgentWorkspacePage() {
       return;
     }
     void loadNext();
-  }, [lead, leadStatus, callPhase, quickEditOpen, sessionActive, prospectingSession?.id, loadNext, toast]);
+  }, [lead, leadStatus, callPhase, sessionActive, prospectingSession?.id, loadNext, toast]);
 
   useEffect(() => {
     setDraft(EMPTY_DRAFT);
     setDraftErrors({});
     setScriptOpen(false);
-    // Changer de fiche ferme la capture rapide : le panneau est lié au prospect
-    // affiché, jamais à celui qui vient d'être remplacé.
-    setQuickEditOpen(false);
-    setQuickEditFocus(null);
-    setQuickEditDirty(false);
   }, [lead?.item.id, lead?.contact.id]);
-
-  /**
-   * Protège la capture en cours : sans voile modal, l'agent peut cliquer sur
-   * « Appeler » ou « Passer » ; une saisie non enregistrée ne doit pas
-   * disparaître silencieusement.
-   */
-  const quickEditBlocked = useCallback((): boolean => {
-    if (!quickEditOpen || !quickEditDirty) return false;
-    toast('Enregistrez ou fermez la fiche avant de continuer.', 'info');
-    return true;
-  }, [quickEditOpen, quickEditDirty, toast]);
 
   /* ------------------------------------------------------------------ *
    * Actions appel
@@ -992,7 +987,6 @@ export function AgentWorkspacePage() {
       toast('Session en pause : reprenez-la avant d’appeler.', 'info');
       return;
     }
-    if (quickEditBlocked()) return;
     // Le clavier peut déclencher « Appeler » là où le bouton est désactivé :
     // on applique la même règle (numéro composable, pas d'opposition).
     const skipReason = autoSkipReason(lead.contact);
@@ -1005,50 +999,20 @@ export function AgentWorkspacePage() {
       );
       return;
     }
-    // Composer sort de la page : le panneau ne doit pas rester ouvert au retour.
-    setQuickEditOpen(false);
-    setQuickEditFocus(null);
-    setQuickEditDirty(false);
     const href = telHref(lead.contact.phone);
     const started = await handleStart();
     if (!started || !href) return;
     window.location.href = href;
-  }, [lead, prospectingSession, quickEditBlocked, handleStart, toast]);
+  }, [lead, prospectingSession, handleStart, toast]);
 
-  const openQuickEdit = useCallback((focus?: 'email' | 'note') => {
-    if (!lead) return;
-    setQuickEditDirty(false);
-    setQuickEditFocus(focus ?? null);
-    setQuickEditOpen(true);
-  }, [lead]);
-
-  const closeQuickEdit = useCallback(() => {
-    setQuickEditOpen(false);
-    setQuickEditFocus(null);
-    setQuickEditDirty(false);
-  }, []);
-
-  /**
-   * Fusionne la fiche enregistrée dans le lead affiché SANS recharger la file.
-   * Recharger créerait un nouveau claim et ferait perdre la position d'appel ;
-   * seuls les champs capturés sont donc remplacés.
-   */
-  const handleQuickSaved = useCallback((saved: Contact) => {
+  const handlePrimaryChange = useCallback((kind: 'phone' | 'email', value: string) => {
     setLead((previous) => {
-      if (!previous || previous.contact.id !== saved.id) return previous;
+      if (!previous) return previous;
       return {
         ...previous,
         contact: {
           ...previous.contact,
-          contactName: saved.contactName ?? null,
-          email: saved.email ?? null,
-          phone: saved.phone ?? null,
-          city: saved.city ?? null,
-          activity: saved.activity ?? null,
-          hasSite: saved.hasSite ?? null,
-          siteUrl: saved.siteUrl ?? null,
-          siteStatus: saved.siteStatus ?? null,
-          notes: saved.notes ?? null,
+          [kind]: value,
         },
       };
     });
@@ -1087,7 +1051,6 @@ export function AgentWorkspacePage() {
   }, [loadNext, loadKpis, refreshProspectingSession]);
 
   const handleSaveDisposition = useCallback(async () => {
-    if (quickEditBlocked()) return;
     if (!online) {
       toast('Hors ligne : le compte rendu ne peut pas être enregistré.', 'error');
       return;
@@ -1117,7 +1080,7 @@ export function AgentWorkspacePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [online, draft, endCall, resetCall, refreshAfterCall, toast, quickEditBlocked]);
+  }, [online, draft, endCall, resetCall, refreshAfterCall, toast]);
 
   /* ------------------------------------------------------------------ *
    * File
@@ -1125,13 +1088,23 @@ export function AgentWorkspacePage() {
 
   const interactionBusy = callBusy || submitting || pendingAction !== null;
 
+  const showUndoSkip = useCallback((snapshot: CockpitLead, itemId: number) => {
+    if (undoSkipTimer.current) window.clearTimeout(undoSkipTimer.current);
+    setUndoSkip({ lead: snapshot, itemId });
+    undoSkipTimer.current = window.setTimeout(() => setUndoSkip(null), 10_000);
+  }, []);
+
+  const requestSkip = useCallback(() => {
+    if (!lead || interactionBusy || callPhase !== 'idle') return;
+    setSkipConfirmOpen(true);
+  }, [lead, interactionBusy, callPhase]);
+
   const skipLead = useCallback(async () => {
     if (!lead || interactionBusy || callPhase !== 'idle') return;
     if (!sessionActive) {
       toast('Démarrez votre session de prospection avant de passer une fiche.', 'info');
       return;
     }
-    if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -1140,10 +1113,12 @@ export function AgentWorkspacePage() {
       toast('Hors ligne : action désactivée.', 'error');
       return;
     }
+    const snapshot = lead;
     // Une fiche de portefeuille n'a pas d'item de file : on la marque comme
     // écartée pour que `/next` ne renvoie pas la même fiche en boucle.
     if (lead.item.id <= 0) {
       autoSkippedIds.current.add(lead.contact.id);
+      showUndoSkip(snapshot, 0);
       setLead(null);
       setLeadStatus('loading');
       await loadNext();
@@ -1152,14 +1127,75 @@ export function AgentWorkspacePage() {
     setPendingAction('skip');
     try {
       await api.queue.skip(lead.item.id);
-      toast('Fiche passée.', 'info');
+      showUndoSkip(snapshot, lead.item.id);
+      toast('Fiche passée. Annulation possible pendant 10 s.', 'info');
       await loadNext();
     } catch (error) {
       toast(errorMessage(error), 'error');
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadNext, quickEditBlocked]);
+  }, [
+    lead,
+    interactionBusy,
+    callPhase,
+    sessionActive,
+    trainingBlock,
+    online,
+    toast,
+    loadNext,
+    showUndoSkip,
+  ]);
+
+  const handleUndoSkip = useCallback(async () => {
+    if (!undoSkip) return;
+    const snapshot = undoSkip;
+    if (undoSkipTimer.current) {
+      window.clearTimeout(undoSkipTimer.current);
+      undoSkipTimer.current = null;
+    }
+    setUndoSkip(null);
+    if (snapshot.itemId > 0) {
+      try {
+        await api.queue.undoSkip(snapshot.itemId);
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+        return;
+      }
+      await loadNext({ contactId: snapshot.lead.contact.id, skipHistory: true });
+      toast('Fiche restaurée.', 'success');
+      return;
+    }
+    autoSkippedIds.current.delete(snapshot.lead.contact.id);
+    commitLead(snapshot.lead, true);
+    setLeadStatus('ready');
+    toast('Fiche restaurée.', 'success');
+  }, [undoSkip, loadNext, commitLead]);
+
+  const goPrevious = useCallback(async () => {
+    if (interactionBusy || callPhase !== 'idle') return;
+    const previous = leadHistory.current.pop();
+    if (!previous) {
+      toast('Aucune fiche précédente dans cette session.', 'info');
+      return;
+    }
+    if (previous.item.id > 0) {
+      try {
+        const claim = await api.queue.claim(previous.item.id);
+        commitLead(toLead(claim), true);
+        setLeadStatus('ready');
+        setLeadError(null);
+        return;
+      } catch {
+        // La fiche a pu être libérée ou reprise : on tente le deep link.
+      }
+    }
+    await loadNext({ contactId: previous.contact.id, skipHistory: true });
+  }, [interactionBusy, callPhase, toast, commitLead, loadNext]);
+
+  useEffect(() => () => {
+    if (undoSkipTimer.current) window.clearTimeout(undoSkipTimer.current);
+  }, []);
 
   const releaseLead = useCallback(async () => {
     // Idem : le portefeuille n'est pas une réservation de file.
@@ -1168,7 +1204,6 @@ export function AgentWorkspacePage() {
       toast('Démarrez votre session de prospection avant de libérer une fiche.', 'info');
       return;
     }
-    if (quickEditBlocked()) return;
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -1193,14 +1228,14 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadMine, quickEditBlocked]);
+  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadMine]);
 
   const loadClaim = useCallback((claim: AgentClaim) => {
-    setLead(toLead(claim));
+    commitLead(toLead(claim));
     setLeadStatus('ready');
     setLeadError(null);
     setNotice(null);
-  }, []);
+  }, [commitLead]);
 
   /* ------------------------------------------------------------------ *
    * Panneau de compte rendu
@@ -1271,10 +1306,9 @@ export function AgentWorkspacePage() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (cancelConfirmOpen || endSessionConfirmOpen) return;
+      if (cancelConfirmOpen || endSessionConfirmOpen || skipConfirmOpen) return;
       // Le panneau de capture a ses propres raccourcis (Échap, Entrée) : les
       // commandes du cockpit ne doivent pas changer de fiche derrière lui.
-      if (quickEditOpen) return;
       const action = resolveShortcut({
         key: event.key,
         target: event.target as KeyTargetLike | null,
@@ -1313,7 +1347,12 @@ export function AgentWorkspacePage() {
       }
       if (action.type === 'skip') {
         event.preventDefault();
-        void skipLead();
+        requestSkip();
+        return;
+      }
+      if (action.type === 'previous') {
+        event.preventDefault();
+        void goPrevious();
         return;
       }
       if (action.type === 'release') {
@@ -1330,14 +1369,15 @@ export function AgentWorkspacePage() {
   }, [
     cancelConfirmOpen,
     endSessionConfirmOpen,
-    quickEditOpen,
     cockpitPhase,
     selectDisposition,
     handleCall,
     handleConnect,
     handleWrapUp,
     handleSaveDisposition,
-    skipLead,
+    skipConfirmOpen,
+    requestSkip,
+    goPrevious,
     releaseLead,
     closeOverlays,
   ]);
@@ -1603,32 +1643,37 @@ export function AgentWorkspacePage() {
                 busy={interactionBusy || Boolean(trainingBlock) || !sessionActive}
                 online={online}
                 onStart={() => void handleCall()}
-                onSkip={() => void skipLead()}
+                onSkip={requestSkip}
                 onRelease={() => void releaseLead()}
-                onQuickEdit={openQuickEdit}
+                onPrimaryChange={handlePrimaryChange}
                 queueRemaining={queueRemaining}
               />
-              <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
-            </>
-          )}
 
-          {/* Mobile : le compte rendu suit la fiche, jamais une modale qui
-              masquerait le prospect. */}
-          {wrapUpVisible && lead && (
-            <div className="xl:hidden">
-              <DispositionPanel
-                draft={draft}
-                errors={draftErrors}
-                busy={submitting}
-                online={online}
-                elapsed={elapsedSeconds}
-                anomaly={anomaly}
-                onSelect={selectDisposition}
-                onChange={patchDraft}
-                onSubmit={() => void handleSaveDisposition()}
-                onClose={closeWrapUpPanel}
-              />
-            </div>
+              <ZoneLabel index={3} title="Disposition & suite" hint="Issue, prochaine action" />
+              {wrapUpVisible ? (
+                <DispositionPanel
+                  draft={draft}
+                  errors={draftErrors}
+                  busy={submitting}
+                  online={online}
+                  elapsed={elapsedSeconds}
+                  anomaly={anomaly}
+                  onSelect={selectDisposition}
+                  onChange={patchDraft}
+                  onSubmit={() => void handleSaveDisposition()}
+                  onClose={closeWrapUpPanel}
+                />
+              ) : (
+                <Card>
+                  <CardContent className="p-4 text-sm text-muted-foreground">
+                    La disposition s’ouvre quand vous terminez la conversation. Elle reste
+                    ici, sous la fiche, pour enchaîner sans scroller dans une colonne.
+                  </CardContent>
+                </Card>
+              )}
+              <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
+              <DaySummaryCard refreshKey={kpis?.today.calls ?? 0} />
+            </>
           )}
         </div>
 
@@ -1638,28 +1683,6 @@ export function AgentWorkspacePage() {
               <>
                 <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
                 <ScriptPanel lead={lead} draft={draft} />
-                <ZoneLabel index={3} title="Disposition & suite" hint="Issue, prochaine action" />
-                {wrapUpVisible ? (
-                  <DispositionPanel
-                    draft={draft}
-                    errors={draftErrors}
-                    busy={submitting}
-                    online={online}
-                    elapsed={elapsedSeconds}
-                    anomaly={anomaly}
-                    onSelect={selectDisposition}
-                    onChange={patchDraft}
-                    onSubmit={() => void handleSaveDisposition()}
-                    onClose={closeWrapUpPanel}
-                  />
-                ) : (
-                  <Card>
-                    <CardContent className="p-4 text-sm text-muted-foreground">
-                      La disposition s’ouvre quand vous terminez la conversation. Elle reste
-                      ici, au même endroit, pour enchaîner sans chercher.
-                    </CardContent>
-                  </Card>
-                )}
                 <CoachingTipsCard axes={sessionCoaching} />
               </>
             ) : null}
@@ -1696,16 +1719,27 @@ export function AgentWorkspacePage() {
         </div>
       )}
 
-      {lead && (
-        <ContactQuickEditDrawer
-          open={quickEditOpen}
-          contactId={lead.contact.id}
-          initialFocus={quickEditFocus}
-          onClose={closeQuickEdit}
-          onSaved={handleQuickSaved}
-          onDirtyChange={setQuickEditDirty}
-        />
+      {undoSkip && (
+        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-card px-4 py-2 text-sm shadow-lg">
+          <span>Fiche passée.</span>
+          <Button type="button" size="sm" variant="outline" onClick={() => void handleUndoSkip()}>
+            Annuler (10 s)
+          </Button>
+        </div>
       )}
+
+      <ConfirmDialog
+        open={skipConfirmOpen}
+        title="Passer à la fiche suivante ?"
+        description="La fiche sera passée. Vous aurez 10 secondes pour annuler immédiatement après."
+        confirmLabel="Passer"
+        cancelLabel="Rester sur la fiche"
+        onConfirm={() => {
+          setSkipConfirmOpen(false);
+          void skipLead();
+        }}
+        onClose={() => setSkipConfirmOpen(false)}
+      />
 
       <ConfirmDialog
         open={cancelConfirmOpen}
@@ -2176,8 +2210,14 @@ function ShortcutCard() {
           <Kbd>Entrée</Kbd>
         </p>
         <p className="flex items-center justify-between gap-2">
-          <span>Passer la fiche</span>
-          <Kbd>S</Kbd>
+          <span>Fiche suivante</span>
+          <span>
+            <Kbd>S</Kbd> ou <Kbd>→</Kbd>
+          </span>
+        </p>
+        <p className="flex items-center justify-between gap-2">
+          <span>Fiche précédente</span>
+          <Kbd>←</Kbd>
         </p>
         <p className="flex items-center justify-between gap-2">
           <span>Libérer la fiche</span>

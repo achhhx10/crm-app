@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import {
   chatChannelMembers,
   chatChannels,
+  chatLeaveRequests,
   chatMessages,
   chatReads,
   teamMembers,
@@ -1414,4 +1415,184 @@ export async function listDirectMetadata(): Promise<AdminDirectMetadata[]> {
       lastMessageAt: iso(aggregate?.lastMessageAt ?? null),
     };
   });
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Demandes de retrait d'un fil custom
+ * ------------------------------------------------------------------ */
+
+export interface ChatLeaveRequestView {
+  id: number;
+  channelId: number;
+  channelName: string;
+  userId: number;
+  userName: string;
+  createdAt: string;
+}
+
+export async function requestChannelLeave(
+  user: ChatActor,
+  channelId: number,
+): Promise<{ id: number; channelId: number; status: string }> {
+  const channel = await loadChannel(channelId);
+  if (channel.kind !== 'custom') {
+    throw new ChatError(400, 'channel_not_manageable', 'Seuls les canaux personnalisés ont des demandes de retrait');
+  }
+  if (user.role === 'admin') {
+    throw new ChatError(400, 'admin_member', 'Un administrateur gère les membres directement');
+  }
+  const [membership] = await db
+    .select({ userId: chatChannelMembers.userId })
+    .from(chatChannelMembers)
+    .where(
+      and(
+        eq(chatChannelMembers.channelId, channelId),
+        eq(chatChannelMembers.userId, user.userId),
+      ),
+    )
+    .limit(1);
+  if (!membership) {
+    throw new ChatError(409, 'not_member', 'Vous n’êtes pas membre explicite de ce fil');
+  }
+  const [agent] = await db
+    .select({ name: users.name })
+    .from(users)
+    .where(eq(users.id, user.userId))
+    .limit(1);
+  const agentName = agent?.name ?? `Agent #${user.userId}`;
+
+  let request: typeof chatLeaveRequests.$inferSelect | undefined;
+  try {
+    [request] = await db
+      .insert(chatLeaveRequests)
+      .values({ channelId, userId: user.userId })
+      .returning();
+  } catch (error) {
+    if ((error as { code?: string })?.code !== '23505') throw error;
+    [request] = await db
+      .select()
+      .from(chatLeaveRequests)
+      .where(
+        and(
+          eq(chatLeaveRequests.channelId, channelId),
+          eq(chatLeaveRequests.userId, user.userId),
+          eq(chatLeaveRequests.status, 'pending'),
+        ),
+      )
+      .limit(1);
+  }
+  if (!request) throw new ChatError(500, 'leave_request_failed', 'Demande impossible');
+
+  if (channel.createdBy !== null) {
+    await notify({
+      userId: channel.createdBy,
+      kind: 'chat.leave_request',
+      title: `Demande de retrait — #${channel.name}`,
+      body: `${agentName} demande à quitter ce fil. Il reste membre jusqu’à votre décision.`,
+      link: '/chat',
+      dedupeKey: `chat-leave:${request.id}`,
+    });
+  }
+  await audit({
+    entity: 'chat_channel',
+    entityId: channelId,
+    action: 'leave_request',
+    actorUserId: user.userId,
+    after: { requestId: request.id, memberId: user.userId },
+  });
+  return { id: request.id, channelId, status: request.status };
+}
+
+export async function listLeaveRequests(adminId: number): Promise<ChatLeaveRequestView[]> {
+  const rows = await db
+    .select({
+      id: chatLeaveRequests.id,
+      channelId: chatLeaveRequests.channelId,
+      channelName: chatChannels.name,
+      userId: chatLeaveRequests.userId,
+      userName: users.name,
+      createdAt: chatLeaveRequests.createdAt,
+    })
+    .from(chatLeaveRequests)
+    .innerJoin(chatChannels, eq(chatChannels.id, chatLeaveRequests.channelId))
+    .innerJoin(users, eq(users.id, chatLeaveRequests.userId))
+    .where(
+      and(
+        eq(chatLeaveRequests.status, 'pending'),
+        eq(chatChannels.createdBy, adminId),
+      ),
+    )
+    .orderBy(asc(chatLeaveRequests.createdAt));
+  return rows.map((row) => ({
+    ...row,
+    createdAt: row.createdAt.toISOString(),
+  }));
+}
+
+export async function decideLeaveRequest(
+  admin: ChatActor,
+  requestId: number,
+  approve: boolean,
+): Promise<{ id: number; status: 'approved' | 'rejected' }> {
+  await requireAdmin(admin);
+  const outcome = await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ request: chatLeaveRequests, channel: chatChannels })
+      .from(chatLeaveRequests)
+      .innerJoin(chatChannels, eq(chatChannels.id, chatLeaveRequests.channelId))
+      .where(eq(chatLeaveRequests.id, requestId))
+      .for('update');
+    if (!row) throw new ChatError(404, 'leave_request_not_found', 'Demande introuvable');
+    if (row.channel.createdBy !== admin.userId) {
+      throw new ChatError(403, 'not_channel_owner', 'Seul l’admin créateur du fil peut décider');
+    }
+    if (row.request.status !== 'pending') {
+      throw new ChatError(409, 'already_decided', 'Cette demande a déjà été traitée');
+    }
+    const status = approve ? 'approved' : 'rejected';
+    if (approve) {
+      await tx
+        .delete(chatChannelMembers)
+        .where(
+          and(
+            eq(chatChannelMembers.channelId, row.request.channelId),
+            eq(chatChannelMembers.userId, row.request.userId),
+          ),
+        );
+    }
+    const [updated] = await tx
+      .update(chatLeaveRequests)
+      .set({ status, decidedAt: new Date(), decidedBy: admin.userId })
+      .where(eq(chatLeaveRequests.id, requestId))
+      .returning();
+    return {
+      id: updated.id,
+      status,
+      requesterId: row.request.userId,
+      channelId: row.request.channelId,
+      channelName: row.channel.name,
+    } as const;
+  });
+
+  // Notifications et audit HORS transaction : sur PGlite (une seule connexion),
+  // une requête `db` depuis l'intérieur d'une transaction se bloquerait.
+  await notify({
+    userId: outcome.requesterId,
+    kind: 'chat.leave_decision',
+    title: approve ? `Retrait accepté — #${outcome.channelName}` : `Retrait refusé — #${outcome.channelName}`,
+    body: approve
+      ? 'Vous ne faites plus partie de ce fil. L’historique reste conservé.'
+      : 'Votre demande de retrait a été refusée. Vous restez membre du fil.',
+    link: '/chat',
+    dedupeKey: `chat-leave-decision:${outcome.id}`,
+  });
+  await audit({
+    entity: 'chat_channel',
+    entityId: outcome.channelId,
+    action: approve ? 'leave_approved' : 'leave_rejected',
+    actorUserId: admin.userId,
+    after: { requestId, userId: outcome.requesterId },
+  });
+  return { id: outcome.id, status: outcome.status };
 }

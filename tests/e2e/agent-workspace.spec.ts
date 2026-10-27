@@ -458,6 +458,38 @@ describe('P1.3 poste agent — KPI et confidentialité', () => {
     expect(res.body).not.toHaveProperty('createdBy');
   });
 
+  it('enrichit la fiche avec des coordonnées secondaires sans écraser le principal', async () => {
+    const contactId = claimedA.contact.id;
+    const before = await auth(request(app).get(`/api/contacts/${contactId}`));
+    const originalPhone = before.body.phone;
+
+    const added = await auth(request(app).post(`/api/contacts/${contactId}/channels`)).send({
+      kind: 'phone',
+      value: '+41790000123',
+      label: 'Responsable',
+    });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+    expect(added.body.channels).toHaveLength(1);
+
+    const channels = await auth(request(app).get(`/api/contacts/${contactId}/channels`));
+    expect(channels.status).toBe(200);
+    expect(channels.body.channels[0]).toMatchObject({ value: '+41790000123', label: 'Responsable' });
+
+    const promoted = await auth(
+      request(app).post(`/api/contacts/${contactId}/channels/${added.body.channel.id}/promote`),
+    );
+    expect(promoted.status, JSON.stringify(promoted.body)).toBe(200);
+    expect(promoted.body.primary).toBe('+41790000123');
+    expect(promoted.body.channels).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: originalPhone, label: 'Ancien principal' }),
+      ]),
+    );
+
+    const after = await auth(request(app).get(`/api/contacts/${contactId}`));
+    expect(after.body.phone).toBe('+41790000123');
+  });
+
   it('capture rapide : la note durable accepte des tags, séparés de la note d’appel', async () => {
     const res = await auth(
       request(app).post(`/api/contacts/${claimedA.contact.id}/notes`),

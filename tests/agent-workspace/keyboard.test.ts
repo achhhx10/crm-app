@@ -43,6 +43,8 @@ describe('raccourcis du poste d’appel', () => {
   it('mappe S et R seulement quand une fiche attend, sans appel en cours', () => {
     expect(press('s', phase('lead'))).toEqual({ type: 'skip' });
     expect(press('S', phase('lead'))).toEqual({ type: 'skip' });
+    expect(press('ArrowRight', phase('lead'))).toEqual({ type: 'skip' });
+    expect(press('ArrowLeft', phase('lead'))).toEqual({ type: 'previous' });
     expect(press('r', phase('lead'))).toEqual({ type: 'release' });
     expect(press('R', phase('lead'))).toEqual({ type: 'release' });
 

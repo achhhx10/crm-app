@@ -2375,7 +2375,7 @@ export function ContactsPage() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="px-3 py-2" style={{ width: widths.phone }}>
+                    <TableCell className="whitespace-nowrap px-3 py-2" style={{ width: widths.phone }}>
                       {contact.phone ? (
                         <a href={`tel:${contact.phone}`} className="text-primary hover:underline">
                           {contact.phone}

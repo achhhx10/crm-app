@@ -25,6 +25,7 @@ import {
   reorderCampaignItems,
   setCampaignStatus,
   skipItem,
+  undoSkippedItem,
   updateCampaign,
   upsertAssignmentRule,
   upsertQuota,
@@ -474,6 +475,21 @@ router.post(
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
     const result = await skipItem(req.user!.userId, id, { admin: isAdmin(req) });
+    if (!result.ok) {
+      sendItemFailure(res, result.reason);
+      return;
+    }
+    res.json({ ok: true, item: result.item });
+  }),
+);
+
+router.post(
+  '/:id/undo-skip',
+  requireRole('agent'),
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
+    const result = await undoSkippedItem(req.user!.userId, id);
     if (!result.ok) {
       sendItemFailure(res, result.reason);
       return;

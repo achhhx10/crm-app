@@ -906,6 +906,39 @@ describe('Lots 3/4 — raisonnement de la file', () => {
   });
 });
 
+describe('Lots 3/4 — annulation d’un skip accidentel', () => {
+  it('restaure la fiche pour le même agent, jamais pour un pair', async () => {
+    const agent = await insertUser('Agent Undo Skip', 'agent');
+    const other = await insertUser('Agent Undo Autre', 'agent');
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Undo Skip',
+      status: 'active',
+      createdBy: adminId,
+    });
+    const contact = await insertContact('Undo Skip SA', {
+      assignedTo: agent,
+      phone: '+41210000777',
+    });
+    await queue.enqueueContacts(campaign.campaign.id, { contactIds: [contact] });
+
+    const claimed = await queue.claimNext(agent);
+    expect(claimed.ok, JSON.stringify(claimed)).toBe(true);
+    if (!claimed.ok) return;
+
+    const skipped = await queue.skipItem(agent, claimed.item.id);
+    expect(skipped.ok).toBe(true);
+    const foreignUndo = await queue.undoSkippedItem(other, claimed.item.id);
+    expect(foreignUndo.ok).toBe(false);
+
+    const undone = await queue.undoSkippedItem(agent, claimed.item.id);
+    expect(undone.ok, JSON.stringify(undone)).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.item.status).toBe('pending');
+    expect(undone.item.assignedTo).toBe(agent);
+    expect(undone.item.lastOutcome).toBeNull();
+  });
+});
+
 describe('P1.1 — portefeuille et campagnes', () => {
   it('ne ressert pas via le portefeuille une fiche déjà traitée dans une campagne ouverte', async () => {
     const agent = await insertUser('Agent Anti Boucle', 'agent');

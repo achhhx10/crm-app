@@ -32,6 +32,7 @@ export type CockpitAction =
   | { type: 'wrap_up' }
   | { type: 'save' }
   | { type: 'skip' }
+  | { type: 'previous' }
   | { type: 'release' }
   | { type: 'close' };
 
@@ -88,6 +89,8 @@ export function resolveShortcut(input: ShortcutInput): CockpitAction | null {
   if (phase === 'lead') {
     if (key === 'a' || key === 'A') return { type: 'call' };
     if (key === 's' || key === 'S') return { type: 'skip' };
+    if (key === 'ArrowRight') return { type: 'skip' };
+    if (key === 'ArrowLeft') return { type: 'previous' };
     if (key === 'r' || key === 'R') return { type: 'release' };
   }
 

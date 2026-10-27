@@ -13,6 +13,7 @@ import {
   type AgentTodayViewProps,
 } from '../../src/pages/TodayPage';
 import { trainingBadgeFor } from '../../src/components/layout/Sidebar';
+import { ToastProvider } from '../../src/components/ui/toast';
 import { LeadCard, type CockpitLead } from '../../src/pages/phoning/LeadCard';
 import { SESSION_GOAL_CALLS, SESSION_GOAL_RDV, SessionGoalCard } from '../../src/pages/phoning/AgentWorkspacePage';
 import { RowActionsMenu } from '../../src/pages/ContactsPage';
@@ -242,7 +243,13 @@ const viewProps: AgentTodayViewProps = {
 };
 
 const render = (element: React.ReactElement) =>
-  renderToStaticMarkup(React.createElement(MemoryRouter, null, element));
+  renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(ToastProvider, null, element),
+    ),
+  );
 
 describe('V3 — Ma session avant les KPI', () => {
   it('place le bloc de session AVANT les chiffres et les actions', () => {

@@ -377,3 +377,77 @@ describe('P2.1 chat — accès direct et pagination', () => {
     expect(tooLarge.body.code).toBe('invalid_query');
   });
 });
+
+describe('Chat — demandes de retrait et archivage admin', () => {
+  it('l’agent reste membre jusqu’à la décision de l’admin créateur', async () => {
+    const created = await auth(
+      request(app).post('/api/admin/chat/channels'),
+      adminToken,
+    ).send({ name: 'Fil retrait', memberIds: [aliceId, bobId] });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const channelId = created.body.channel.id;
+
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      bobToken,
+    ).send({ body: 'Message conservé après retrait' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const requested = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave-request`),
+      aliceToken,
+    );
+    expect(requested.status, JSON.stringify(requested.body)).toBe(201);
+
+    // L'agent est TOUJOURS membre : la demande ne le retire pas.
+    const beforeDecision = await channelsOf(aliceToken);
+    expect(beforeDecision.some((channel) => channel.id === channelId)).toBe(true);
+
+    // Un autre admin ne voit pas la demande et ne peut pas décider.
+    const otherAdminEmail = 'other-chat-admin@test.ch';
+    const otherAdminId = await insertUser('Autre Admin Chat', otherAdminEmail, 'admin', null);
+    expect(otherAdminId).toBeGreaterThan(0);
+    const otherAdminToken = await login(otherAdminEmail);
+    const otherRequests = await auth(
+      request(app).get('/api/admin/chat/leave-requests'),
+      otherAdminToken,
+    );
+    expect(otherRequests.status).toBe(200);
+    expect(otherRequests.body.requests).toHaveLength(0);
+
+    const creatorRequests = await auth(
+      request(app).get('/api/admin/chat/leave-requests'),
+      adminToken,
+    );
+    expect(creatorRequests.status).toBe(200);
+    expect(creatorRequests.body.requests).toEqual([
+      expect.objectContaining({ channelId, userId: aliceId, channelName: 'Fil retrait' }),
+    ]);
+
+    const forbidden = await auth(
+      request(app).post(`/api/admin/chat/leave-requests/${creatorRequests.body.requests[0].id}/approve`),
+      otherAdminToken,
+    );
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('not_channel_owner');
+
+    const approved = await auth(
+      request(app).post(`/api/admin/chat/leave-requests/${creatorRequests.body.requests[0].id}/approve`),
+      adminToken,
+    );
+    expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+    expect(approved.body.status).toBe('approved');
+
+    const afterDecision = await channelsOf(aliceToken);
+    expect(afterDecision.some((channel) => channel.id === channelId)).toBe(false);
+
+    // L'historique du fil reste lisible par l'admin.
+    const history = await auth(
+      request(app).get(`/api/chat/channels/${channelId}/messages`),
+      adminToken,
+    );
+    expect(history.status).toBe(200);
+    expect(history.body.messages.map((message: { body: string }) => message.body))
+      .toContain('Message conservé après retrait');
+  });
+});

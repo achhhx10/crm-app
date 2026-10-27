@@ -7,16 +7,19 @@ import { parseId } from '../utils/paramId.js';
 import {
   ChatError,
   createCustomChannel,
+  decideLeaveRequest,
   deleteMessage,
   editMessage,
   getOrCreateDirect,
   listArchivedCustomChannels,
   listChannels,
+  listLeaveRequests,
   listDirectMetadata,
   listMessages,
   listPeople,
   markChannelRead,
   replaceCustomChannelMembers,
+  requestChannelLeave,
   sendMessage,
   unreadSummary,
   updateCustomChannel,
@@ -260,12 +263,56 @@ router.post(
   }),
 );
 
+router.post(
+  '/channels/:id/leave-request',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const request = await requestChannelLeave(actorOf(req), channelId);
+    res.status(201).json({ request });
+  }),
+);
+
 // ---------------------------------------------------------------------------
 // Administration — routeur séparé, protégé ENTIÈREMENT par requireRole('admin')
 // ---------------------------------------------------------------------------
 
 export const adminChatRouter = Router();
 adminChatRouter.use(authMiddleware, requireRole('admin'));
+
+adminChatRouter.get(
+  '/leave-requests',
+  handle(async (req, res) => {
+    res.json({ requests: await listLeaveRequests(req.user!.userId) });
+  }),
+);
+
+adminChatRouter.post(
+  '/leave-requests/:id/approve',
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Identifiant de demande invalide', code: 'invalid_request_id' });
+      return;
+    }
+    res.json(await decideLeaveRequest(actorOf(req), id, true));
+  }),
+);
+
+adminChatRouter.post(
+  '/leave-requests/:id/reject',
+  handle(async (req, res) => {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Identifiant de demande invalide', code: 'invalid_request_id' });
+      return;
+    }
+    res.json(await decideLeaveRequest(actorOf(req), id, false));
+  }),
+);
 
 adminChatRouter.get(
   '/directs',

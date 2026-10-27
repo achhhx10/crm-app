@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { and, desc, eq, exists, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { calls, contactNotes, contacts, meetings, repTargets, users } from '../db/schema.js';
+import { calls, contactChannels, contactNotes, contacts, meetings, repTargets, users } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { emitEvent } from '../utils/events.js';
@@ -285,7 +285,18 @@ const noteSchema = z.object({
   tags: z.array(z.string().max(30)).max(5).optional(),
 });
 
-router.post('/contacts/:id/notes', authMiddleware, validate(noteSchema), async (req: AuthRequest, res: Response) => {
+const channelSchema = z.object({
+  kind: z.enum(['phone', 'email']),
+  value: z.string().trim().min(1).max(200),
+  label: z.string().trim().max(80).optional().nullable(),
+}).superRefine((value, ctx) => {
+  if (value.kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.value)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Adresse email invalide' });
+  }
+  if (value.kind === 'phone' && value.value.replace(/[^\d+]/g, '').length < 6) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Numéro de téléphone invalide' });
+  }
+});router.post('/contacts/:id/notes', authMiddleware, validate(noteSchema), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id);
     if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
@@ -315,6 +326,161 @@ router.post('/contacts/:id/notes', authMiddleware, validate(noteSchema), async (
     res.status(500).json({ error: 'Erreer serveur'.replace('Erreer', 'Erreur') });
   }
 });
+
+/* ------------------------------------------------------------------ *
+ * Canaux secondaires (téléphone / email) — enrichissement pendant l'appel
+ * ------------------------------------------------------------------ */
+
+router.get('/contacts/:id/channels', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseId(req.params.id);
+    if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
+    const access = await loadContactAccess(req, id, 'read');
+    if (!access.ok) { deny(res, access.error, access.reason); return; }
+    const channels = await db
+      .select()
+      .from(contactChannels)
+      .where(eq(contactChannels.contactId, id))
+      .orderBy(desc(contactChannels.createdAt), desc(contactChannels.id));
+    res.json({ channels });
+  } catch (error) {
+    console.error('Channels list error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+router.post(
+  '/contacts/:id/channels',
+  authMiddleware,
+  validate(channelSchema),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const id = parseId(req.params.id);
+      if (id === null) { res.status(404).json({ error: 'Prospect non trouvé' }); return; }
+      const access = await loadContactAccess(req, id, 'write');
+      if (!access.ok) { deny(res, access.error, access.reason); return; }
+      const body = req.body as z.infer<typeof channelSchema>;
+      const value = body.kind === 'email' ? body.value.toLowerCase() : body.value.trim();
+      const [channel] = await db
+        .insert(contactChannels)
+        .values({
+          contactId: id,
+          kind: body.kind,
+          value,
+          label: body.label?.trim() || null,
+          createdBy: req.user!.userId,
+        })
+        .returning();
+      await emitEvent({
+        req,
+        kind: 'contact.updated',
+        contactIds: [id],
+        summary: `${body.kind === 'phone' ? 'Numéro' : 'Email'} secondaire ajouté — « ${access.contact.businessName} »`,
+        payload: { channelId: channel.id, kind: body.kind },
+      });
+      const channels = await db
+        .select()
+        .from(contactChannels)
+        .where(eq(contactChannels.contactId, id))
+        .orderBy(desc(contactChannels.createdAt), desc(contactChannels.id));
+      res.status(201).json({ channel, channels });
+    } catch (error) {
+      if ((error as { code?: string })?.code === '23505') {
+        res.status(409).json({ error: 'Cette coordonnée existe déjà pour ce prospect.' });
+        return;
+      }
+      console.error('Channel create error:', error);
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  },
+);
+
+router.post(
+  '/contacts/:id/channels/:channelId/promote',
+  authMiddleware,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const id = parseId(req.params.id);
+      const channelId = parseId(req.params.channelId);
+      if (id === null || channelId === null) {
+        res.status(404).json({ error: 'Coordonnée non trouvée' });
+        return;
+      }
+      const access = await loadContactAccess(req, id, 'write');
+      if (!access.ok) { deny(res, access.error, access.reason); return; }
+
+      const outcome = await db.transaction(async (tx) => {
+        const [contact] = await tx.select().from(contacts).where(eq(contacts.id, id)).for('update');
+        const [channel] = await tx
+          .select()
+          .from(contactChannels)
+          .where(and(eq(contactChannels.id, channelId), eq(contactChannels.contactId, id)))
+          .for('update');
+        if (!contact || !channel) return null;
+
+        const oldPrimary = channel.kind === 'phone' ? contact.phone : contact.email;
+        const newPrimary = channel.value;
+        await tx
+          .update(contacts)
+          .set(
+            channel.kind === 'phone'
+              ? { phone: newPrimary, updatedAt: new Date() }
+              : { email: newPrimary, updatedAt: new Date() },
+          )
+          .where(eq(contacts.id, id));
+
+        const old = oldPrimary?.trim() ?? '';
+        if (old && old.toLowerCase() !== newPrimary.toLowerCase()) {
+          const [duplicate] = await tx
+            .select({ id: contactChannels.id })
+            .from(contactChannels)
+            .where(
+              and(
+                eq(contactChannels.contactId, id),
+                eq(contactChannels.kind, channel.kind),
+                sql`lower(${contactChannels.value}) = lower(${old})`,
+                sql`${contactChannels.id} <> ${channel.id}`,
+              ),
+            )
+            .limit(1);
+          if (duplicate) {
+            await tx.delete(contactChannels).where(eq(contactChannels.id, channel.id));
+          } else {
+            await tx
+              .update(contactChannels)
+              .set({ value: old, label: 'Ancien principal', updatedAt: new Date() })
+              .where(eq(contactChannels.id, channel.id));
+          }
+        } else {
+          await tx.delete(contactChannels).where(eq(contactChannels.id, channel.id));
+        }
+
+        const nextChannels = await tx
+          .select()
+          .from(contactChannels)
+          .where(eq(contactChannels.contactId, id))
+          .orderBy(desc(contactChannels.createdAt), desc(contactChannels.id));
+        return { kind: channel.kind, primary: newPrimary, channels: nextChannels };
+      });
+
+      if (!outcome) {
+        res.status(404).json({ error: 'Coordonnée non trouvée' });
+        return;
+      }
+      await emitEvent({
+        req,
+        kind: 'contact.updated',
+        contactIds: [id],
+        summary: `Coordonnée principale mise à jour — « ${access.contact.businessName} »`,
+        payload: { kind: outcome.kind },
+      });
+      res.json(outcome);
+    } catch (error) {
+      console.error('Channel promote error:', error);
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  },
+);
 
 // --- Objectifs mensuels (admin les pose, le rep les lit) ---
 

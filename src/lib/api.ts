@@ -2161,6 +2161,17 @@ export interface ContactDossierReview {
  * ne contient que la liste blanche (pas de site, source, contactName…), et les
  * appels/revues sont ceux de l'agent. L'admin reçoit la fiche complète.
  */
+export interface ContactChannel {
+  id: number;
+  contactId: number;
+  kind: 'phone' | 'email';
+  value: string;
+  label: string | null;
+  createdBy: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ContactDossier {
   contact: import('../types').Contact;
   hidden: boolean;
@@ -5462,6 +5473,8 @@ export const api = {
     /** Passer une fiche : elle sort de la campagne (admin seul peut la rouvrir). */
     skip: (itemId: number) =>
       request<{ ok: true; item: QueueItem }>(`/queue/${itemId}/skip`, { method: 'POST' }),
+    undoSkip: (itemId: number) =>
+      request<{ ok: true; item: QueueItem }>(`/queue/${itemId}/undo-skip`, { method: 'POST' }),
     campaigns: (params: { status?: CampaignStatus; includeClosed?: boolean } = {}) => {
       const q = new URLSearchParams();
       if (params.status) q.set('status', params.status);
@@ -5617,6 +5630,11 @@ export const api = {
         { method: 'POST' },
       ),
     unread: () => request<ChatUnreadSummary>('/chat/unread'),
+    requestLeave: (channelId: number) =>
+      request<{ request: { id: number; channelId: number; status: string } }>(
+        `/chat/channels/${channelId}/leave-request`,
+        { method: 'POST' },
+      ),
     /** Administration des canaux de travail — réservée aux admins (403 sinon). */
     admin: {
       createChannel: (data: { name: string; memberIds: number[] }) =>
@@ -5637,6 +5655,15 @@ export const api = {
           method: 'PUT',
           body: JSON.stringify({ memberIds }),
         }),
+      leaveRequests: () =>
+        request<{ requests: Array<{ id: number; channelId: number; channelName: string; userId: number; userName: string; createdAt: string }> }>(
+          '/admin/chat/leave-requests',
+        ),
+      decideLeaveRequest: (id: number, approve: boolean) =>
+        request<{ id: number; status: 'approved' | 'rejected' }>(
+          `/admin/chat/leave-requests/${id}/${approve ? 'approve' : 'reject'}`,
+          { method: 'POST' },
+        ),
       /** Métadonnées uniquement : participants, volume, dernière activité. */
       directs: () => request<{ directs: ChatAdminDirectMetadata[] }>('/admin/chat/directs'),
     },
@@ -6250,6 +6277,18 @@ export const api = {
       request<Array<{ id: number; fromStage: string | null; toStage: string; changedBy: number | null; changedByName: string | null; createdAt: string }>>(`/contacts/${id}/history`),
     create: (data: any) => request<any>('/contacts', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/contacts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    channels: (id: number) =>
+      request<{ channels: ContactChannel[] }>(`/contacts/${id}/channels`),
+    addChannel: (id: number, data: { kind: 'phone' | 'email'; value: string; label?: string | null }) =>
+      request<{ channel: ContactChannel; channels: ContactChannel[] }>(
+        `/contacts/${id}/channels`,
+        { method: 'POST', body: JSON.stringify(data) },
+      ),
+    promoteChannel: (id: number, channelId: number) =>
+      request<{ kind: 'phone' | 'email'; primary: string; channels: ContactChannel[] }>(
+        `/contacts/${id}/channels/${channelId}/promote`,
+        { method: 'POST' },
+      ),
     bulkStage: (ids: number[], stage: string) =>
       request<any>('/contacts/bulk-stage', { method: 'PUT', body: JSON.stringify({ ids, stage }) }),
     bulkAssign: (ids: number[], assignedTo: number | null) =>

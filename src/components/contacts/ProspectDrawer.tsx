@@ -78,7 +78,7 @@ export function ProspectNameButton({
       aria-label={`Ouvrir le dossier de ${contact.businessName}`}
       title={`Ouvrir le dossier de ${contact.businessName}`}
       className={cn(
-        'inline-flex min-h-11 min-w-0 items-center truncate rounded-sm text-left font-medium text-foreground underline-offset-4 hover:text-primary hover:underline',
+        'inline-flex min-h-11 min-w-0 items-start whitespace-normal break-words rounded-sm text-left font-medium leading-snug text-foreground underline-offset-4 hover:text-primary hover:underline',
         FOCUS_RING,
         className,
       )}

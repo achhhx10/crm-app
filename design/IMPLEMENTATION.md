@@ -260,6 +260,26 @@
   (`crm-r4d9s5edp-achhhx10s-projects.vercel.app`) ; API
   `d6ff083e-e7cb-4481-9222-7dcd83c642ab`. Aucun changement de schéma.
 
+## Enrichissement inline et messagerie — 27 octobre 2026
+
+- **Fiche prospect sans panneau latéral** : les coordonnées existantes restent
+  visibles ; les champs d'enrichissement s'activent au décroché.
+- **Canaux secondaires** (`contact_channels`, migration `0034`) : plusieurs
+  numéros/emails, utilisables pour appeler, avec promotion en principal. La
+  promotion échange les valeurs : l'ancien principal reste en secondaire.
+- **Notes** : la note historique est en lecture seule ; les nouvelles notes
+  enrichissent la timeline `contact_notes` avec auteur et date.
+- **Cockpit** : disposition pleine largeur sous la fiche ; script sticky à
+  droite ; résumé du jour replié en bas (tous les appels du jour + 3 prochaines
+  fiches).
+- **Raccourcis** : A/D/T/R/S/1–8/Échap conservés, `→` suivant, `←` précédent.
+  Passage suivant confirmé, annulation possible 10 s (endpoint `undo-skip`).
+- **Prospects** : les noms longs passent à la ligne, la colonne téléphone reste
+  sur une ligne.
+- **Messagerie** : suppression/archivage admin (historique conservé) ;
+  demandes de retrait des agents (`chat_leave_requests`, migration `0035`),
+  validation par l'admin créateur du fil uniquement.
+
 ## Consolidation finale — 27 octobre 2026
 
 - **Dossier canonique** : `~/Desktop/business/websites/crm-app` (la refonte).
@@ -333,12 +353,12 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
 - `tests/agent-workspace` + `tests/regression` + `tests/unit` : **418 tests** OK après les Lots 3/4.
 - `tests/manager` : **13 tests** OK, dont les sessions ouvertes du périmètre.
-- `tests/queue` : **58 tests** OK, dont le raisonnement de la file.
+- `tests/queue` : **59 tests** OK, dont l’annulation de skip.
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
-- `npm run test:e2e` : **19 fichiers / 193 tests** OK, dont sessions, skips persistants, clôture des sessions abandonnées, historique et débrief.
-- Base locale : **34 migrations** (`0000` → `0033`), **72 tables**. Production : **34 migrations** après le déploiement du 27 octobre 2026.
+- `npm run test:e2e` : **19 fichiers / 195 tests** OK, dont sessions, skips persistants, clôture des sessions abandonnées, historique, canaux secondaires et demandes de retrait.
+- Base locale : **36 migrations** (`0000` → `0035`), **74 tables**. Production : **36 migrations** après le déploiement du 27 octobre 2026.
 - Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
 
 ## Captures

@@ -8,11 +8,9 @@ import {
   History,
   Lightbulb,
   MapPin,
-  Pencil,
   Phone,
   Search,
   SkipForward,
-  StickyNote,
   Undo2,
   UserRound,
 } from 'lucide-react';
@@ -24,6 +22,7 @@ import { formatDateTime } from '../../lib/utils';
 import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { dispositionMeta } from './dispositions';
 import type { CallPhase } from '../../hooks/useCallSession';
+import { ContactEnrichmentPanel } from './ContactEnrichmentPanel';
 
 export interface CockpitLead {
   /** Sous-ensemble utile au poste : une fiche reprise n'a pas tout le payload admin. */
@@ -66,8 +65,8 @@ interface LeadCardProps {
   onStart: () => void;
   onSkip: () => void;
   onRelease: () => void;
-  /** Ouvre la capture rapide sans quitter le cockpit. */
-  onQuickEdit?: (focus?: 'email' | 'note') => void;
+  /** Remonte la nouvelle coordonnée principale après promotion. */
+  onPrimaryChange?: (kind: 'phone' | 'email', value: string) => void;
   /** Nombre estimé de fiches encore disponibles après celle-ci. */
   queueRemaining?: number | null;
 }
@@ -79,10 +78,11 @@ interface LeadCardProps {
  * pas de source, pas de valeur d'affaire : l'agent n'en a pas besoin pour
  * appeler, et le serveur ne les envoie pas.
  */
-export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onQuickEdit, queueRemaining = null }: LeadCardProps) {
+export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onPrimaryChange, queueRemaining = null }: LeadCardProps) {
   const { contact, item, campaign, reasoning } = lead;
   const dnc = isDnc(contact);
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
+  const enrichmentEnabled = callPhase === 'in_call' || callPhase === 'wrap_up' || callPhase === 'ending';
   const phoneHref = telHref(contact.phone);
   const disabled = !online || busy || dnc || callActive || !phoneHref;
   const lastOutcome = dispositionMeta(item.lastOutcome)?.label ?? item.lastOutcome ?? null;
@@ -201,45 +201,14 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
                 </span>
               </span>
             }
-            action={
-              onQuickEdit ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 px-2 text-xs"
-                  onClick={() => onQuickEdit(contact.email ? undefined : 'email')}
-                >
-                  <Pencil className="mr-1 h-3 w-3" />
-                  {contact.email ? 'Modifier' : 'Ajouter'}
-                </Button>
-              ) : undefined
-            }
           />
         </div>
 
-        <div className="rounded-lg border bg-muted/25 p-3">
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              <StickyNote className="h-3.5 w-3.5" /> Note de fiche
-            </p>
-            {onQuickEdit && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8 px-2 text-xs"
-                onClick={() => onQuickEdit('note')}
-              >
-                <Pencil className="mr-1 h-3 w-3" />
-                {contact.notes?.trim() ? 'Modifier' : 'Ajouter'}
-              </Button>
-            )}
-          </div>
-          <p className="max-h-28 overflow-y-auto whitespace-pre-line text-sm text-foreground/90">
-            {contact.notes?.trim() || 'Aucune note sur cette fiche.'}
-          </p>
-        </div>
+        <ContactEnrichmentPanel
+          contact={contact}
+          enabled={enrichmentEnabled}
+          onPrimaryChange={onPrimaryChange ?? (() => undefined)}
+        />
 
         {/* UN SEUL CTA : il démarre la session ET compose le numéro. L'ancien
             écran séparait `tel:` de « Démarrer l'appel », ce qui permettait
@@ -286,15 +255,6 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
             <Search className="h-4 w-4" /> Rechercher sur Google
             <ExternalLink className="h-3 w-3" />
           </a>
-          {onQuickEdit && (
-            <button
-              type="button"
-              onClick={() => onQuickEdit()}
-              className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <Pencil className="h-3.5 w-3.5" /> Compléter la fiche
-            </button>
-          )}
           <Link
             to={`/contacts/${contact.id}`}
             className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
