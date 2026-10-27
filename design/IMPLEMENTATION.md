@@ -177,7 +177,10 @@
   déploiement). Le déploiement final a été fait depuis une copie sans `.git`,
   comme la mise en production précédente.
 
-## Lots 3 et 4 — Cockpit 3 zones, lead expliqué et coaching (livré)
+## Lots 3 et 4 — Cockpit 3 zones, lead expliqué et coaching (livré et déployé)
+
+> Déployé en production le 27 octobre 2026, sans migration supplémentaire
+> (voir le rapport ci-dessous).
 
 - **Cockpit en 3 zones** :
   1. **Lead & contexte** : fiche, dernier appel, prochaine action, capture rapide ;
@@ -226,6 +229,26 @@
   (`crm-mmyexmamq-achhhx10s-projects.vercel.app`) ; API
   `9ef93261-6e3d-4c34-ae4b-e94983658e6f`. La migration `0032` est additive ;
   un retour du code seul laisse la table en place sans effet de bord.
+
+## Déploiement production — 27 octobre 2026 (Lots 3 et 4)
+
+- **Code** : `000269c` (cockpit 3 zones, lead expliqué, file adaptative,
+  coaching live).
+- **Front Vercel** : `dpl_62N85GMZxrpfMmRSjMztSz8rsGMD`, déploiement
+  `crm-66j7y4b6t-achhhx10s-projects.vercel.app`, alias
+  `https://crm-app-beige-iota.vercel.app`.
+- **API Railway** : déploiement `34c53e39-5b00-4ffd-9448-083ada92eba3`,
+  service `crm-app`.
+- **Base** : aucune migration ; **33 migrations** (`0000` → `0032`).
+- **Smoke** : front `200` sur `/today`, `/phoning`, `/contacts`, `/affaires`,
+  `/manager`, `/admin/live` ; API health/ready `200` ; CORS `204` ; login
+  invalide `401` ; `/queue/next` sans jeton `401` ; bundle
+  `assets/index-BmbsNng9.js` avec l’URL API de production ; chunk agent
+  contenant « Pourquoi ce lead », « Script & objections », « Disposition &
+  suite », « Coaching en direct » et le compteur de fiches restantes.
+- **Rollback** : front `dpl_4w3A7DmqLPkbXtLZ1bUoesGkbLWk`
+  (`crm-r4d9s5edp-achhhx10s-projects.vercel.app`) ; API
+  `d6ff083e-e7cb-4481-9222-7dcd83c642ab`. Aucun changement de schéma.
 
 ## Ce qui reste
 
