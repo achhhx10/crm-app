@@ -221,7 +221,10 @@ process sort et Railway ne route pas vers l'instance.
 8. Checklist go-live (section 9).
 9. **Retirer le proxy TCP public PostgreSQL** une fois les migrations appliquées
    et le smoke vert : `railway tcp-proxy delete <id> --service Postgres`. L'API
-   continue d'utiliser `postgres.railway.internal` (réseau privé).
+   continue d'utiliser `postgres.railway.internal` (réseau privé). Pour une
+   migration ou une sauvegarde locale ultérieure, ouvrir un tunnel SSH
+   (`railway connect Postgres --ssh`) ou réactiver temporairement le proxy,
+   puis le retirer à nouveau.
 
 ## 9. Checklist go-live
 
