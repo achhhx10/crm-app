@@ -1,7 +1,7 @@
 # Implémentation B — Graphite
 
 **Dépôt canonique** : `~/Desktop/business/websites/crm-app`
-**Branche** : `main` — commit `a053faa` (refonte Graphite + prospection).
+**Branche** : `main` — commit `1eec5c6` (refonte Graphite + prospection + enrichissement).
 **Ancienne version** : tag `legacy/pre-refonte-b1dd141` (+ `legacy/pre-refonte-main`), conservée dans les sauvegardes.
 **Baseline Git copie** : `63b5bea`
 **Checkpoints** :
@@ -304,6 +304,29 @@
   fin `200`, débrief avec 2 axes, historique `200`, objectifs mémorisés.
 - **Vérification post-nettoyage** : 0 utilisateur smoke restant, 0 session
   résiduelle, ancien dossier absent, `crm-app-refonte-design` absent.
+
+## Déploiement production — 27 octobre 2026 (enrichissement et messagerie)
+
+- **Code** : `1eec5c6` (canaux secondaires, cockpit optimisé, demandes de
+  retrait).
+- **Front Vercel** : `dpl_D4YKZVcNWKX6eSkrSdN6jus8N7Gp`,
+  `crm-giu2zybbz-achhhx10s-projects.vercel.app`, alias
+  `https://crm-app-beige-iota.vercel.app`.
+- **API Railway** : `e892e6f4-3e17-4ce9-aa80-52386c1179e1`.
+- **Base** : migrations `0034_contact_channels` et
+  `0035_chat_leave_requests` appliquées ; **36 migrations**, **74 tables**.
+- **Sauvegarde avant migration** :
+  `2026-10-27-enrichment/pg-2026-10-27T14-25-47-673Z` (34 migrations).
+- **Smoke authentifié** : comptes admin/agent temporaires créés puis supprimés ;
+  login `200/200`, ajout de canal `201`, promotion `200`, ancien numéro conservé,
+  session `201`, skip `200`, fin `200`, débrief 2 axes, création de fil `201`,
+  demande de retrait `201`, demande visible par le créateur, approbation `200`,
+  agent retiré.
+- **Nettoyage vérifié** : 0 utilisateur smoke, 0 fil smoke, 0 prospect smoke,
+  `migrations = 36`.
+- **Rollback** : front `dpl_6WELsCuKA5Y93Unjt6m6Quzq4Yfn` ; API
+  `cffe0180-acbc-4c06-998c-0ec0a359b6fd`. Les migrations `0034`/`0035` sont
+  additives ; un retour du code seul laisse les tables en place.
 
 ## Ce qui reste
 
