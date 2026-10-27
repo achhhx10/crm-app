@@ -153,9 +153,10 @@ export function LoginPage() {
         </div>
 
         <div className="rounded-lg border border-border bg-card p-6">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Connexion</span>
-          <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">Accès sécurisé</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Connectez-vous à votre espace de travail.</p>
+          <div className="text-center">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Connexion</span>
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">Accès sécurisé</h1>
+          </div>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>
@@ -205,7 +206,7 @@ export function LoginPage() {
           </form>
 
           <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-            Accès sur invitation. Contactez votre administrateur.
+            Accès sur invitation. Demandez votre accès.
           </p>
         </div>
 

@@ -408,7 +408,7 @@ open design/implementation/index.html
 - `aigency-mark.svg` (courbe + étoile) pour le rail replié, `aigency-star.svg`
   pour le favicon et les icônes.
 - Login : logo seul, titre neutre **Accès sécurisé**, mention
-  « Accès sur invitation. Contactez votre administrateur. ».
+  « Accès sur invitation. Demandez votre accès. ».
 - Sidebar : wordmark à l’ouverture, mark dans le rail 72 px.
 - Favicon SVG + PNG 32, Apple Touch 180, icônes PWA 192/512.
 - `index.html`, `manifest.json` et `vite-plugin-pwa` alignés sur la marque.

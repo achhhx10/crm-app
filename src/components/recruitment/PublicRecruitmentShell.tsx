@@ -23,12 +23,12 @@ export function PublicRecruitmentShell({ children }: { children: React.ReactNode
         }}
       />
       <div className="relative w-full max-w-[460px]">
-        <div className="mb-5 flex justify-center">
-          <BrandLogo variant="full" className="h-9 max-w-[240px]" />
+        <div className="mb-7 flex justify-center">
+          <BrandLogo variant="full" className="h-20 max-w-[340px]" />
         </div>
         <div className="rounded-lg border border-border bg-card p-6">{children}</div>
         <p className="mt-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-          Accès sur invitation. Contactez votre administrateur.
+          Accès sur invitation. Demandez votre accès.
         </p>
       </div>
     </div>

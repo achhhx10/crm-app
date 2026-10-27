@@ -60,7 +60,8 @@ describe('marque Aigency', () => {
     const login = read('src/pages/LoginPage.tsx');
     expect(login).toContain('<BrandLogo variant="full"');
     expect(login).toContain('Accès sécurisé');
-    expect(login).toContain('Accès sur invitation. Contactez votre administrateur.');
+    expect(login).toContain('Accès sur invitation. Demandez votre accès.');
+    expect(login).not.toContain('Connectez-vous à votre espace de travail.');
     expect(login).toContain('AccessRequestDialog');
     expect(login).not.toContain('Prospection</p>');
     expect(login).not.toContain('CRM commercial');
