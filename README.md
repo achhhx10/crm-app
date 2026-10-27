@@ -9,11 +9,11 @@ le runner de migrations et les tests.
 
 > **Avertissement — `.env`**
 >
-> Le fichier `.env` à la racine pointe vers la **production**. `npm run dev`,
-> `npm run dev:server` et `npm run seed` le chargent via `tsx --env-file=.env`.
-> Ne les lancez jamais sans surcharger explicitement `DATABASE_URL` (et
-> `JWT_SECRET`) vers une base locale. Le CLI `scripts/migrate.mjs`, `npm start`
-> et `npx tsx server/index.ts` ne chargent **pas** `.env`.
+> Aucun `.env` n'est versionné. Créez-le depuis `.env.example` et pointez-le
+> vers une base **locale**. `npm run dev`, `npm run dev:server` et `npm run seed`
+> le chargent via `tsx --env-file=.env`. Ne pointez jamais ce fichier vers la
+> production : `npm start` et `scripts/migrate.mjs` utilisent les variables
+> d'environnement du service, pas ce fichier.
 
 ## Deux espaces, deux rôles
 

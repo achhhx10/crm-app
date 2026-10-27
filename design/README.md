@@ -1,6 +1,6 @@
 # Refonte design — 3 directions, 5 écrans, 30 captures
 
-Copie de travail isolée de `crm-app` (branche `v2`, commit `b1dd141`).
+Version canonique de `crm-app`, branche `main` (refonte Graphite + prospection).
 **La source n'est jamais modifiée.** Aucun package n'est installé, aucun build n'est lancé, aucun commit n'est créé.
 
 ## Ouvrir
@@ -14,7 +14,7 @@ open design/index.html
 Pour éviter les restrictions `file://` et charger les Google Fonts proprement :
 
 ```bash
-cd /Users/devops/Desktop/business/websites/crm-app-refonte-design
+cd /Users/devops/Desktop/business/websites/crm-app
 python3 -m http.server 4173
 # Galerie      : http://localhost:4173/design/
 # Captures     : http://localhost:4173/design/screenshots/

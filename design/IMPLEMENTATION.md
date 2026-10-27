@@ -1,7 +1,8 @@
 # Implémentation B — Graphite
 
-**Copie** : `~/Desktop/business/websites/crm-app-refonte-design`
-**Source** : `crm-app`, branche `v2`, commit `b1dd141` — intacte.
+**Dépôt canonique** : `~/Desktop/business/websites/crm-app`
+**Branche** : `main` — commit `a053faa` (refonte Graphite + prospection).
+**Ancienne version** : tag `legacy/pre-refonte-b1dd141` (+ `legacy/pre-refonte-main`), conservée dans les sauvegardes.
 **Baseline Git copie** : `63b5bea`
 **Checkpoints** :
 - `5b07d3e` — socle Graphite, polices, shell, primitives, login.
@@ -259,6 +260,31 @@
   (`crm-r4d9s5edp-achhhx10s-projects.vercel.app`) ; API
   `d6ff083e-e7cb-4481-9222-7dcd83c642ab`. Aucun changement de schéma.
 
+## Consolidation finale — 27 octobre 2026
+
+- **Dossier canonique** : `~/Desktop/business/websites/crm-app` (la refonte).
+- **Ancien dossier** : supprimé après archivage ; tags Git
+  `legacy/pre-refonte-b1dd141` et `legacy/pre-refonte-main`.
+- **GitHub** : `main` réécrit avec l’historique refonte et des auteurs
+  autorisés Vercel. Ancien `main` conservé via tag.
+- **Sauvegardes** :
+  - `2026-10-27-consolidation/crm-app-legacy-all.bundle`
+  - `2026-10-27-consolidation/crm-app-legacy-b1dd141.tar.gz`
+  - `2026-10-27-consolidation/crm-app-refonte-pre-rewrite.bundle`
+  - `2026-10-27-consolidation/crm-app-refonte-pre-rewrite.tar.gz`
+  - base avant `0033` : `pg-2026-10-27T12-10-54-767Z` (33 migrations).
+- **Base** : `0033_prospecting_session_skips` appliquée ; **34 migrations**,
+  colonne `skipped_contacts` présente.
+- **Front** : déploiement Git `dpl_2RfZi6ZAKsUeFrggZwirog1ohgaY`
+  (`crm-me23h75kr-achhhx10s-projects.vercel.app`), alias
+  `https://crm-app-beige-iota.vercel.app`, branche `main`.
+- **API** : déploiement Git `bab64936-e086-41dc-9b97-d4f884f0a428`.
+- **Smoke authentifié** : compte temporaire créé puis supprimé ; login `200`,
+  session `201`, objectifs `200`, skip `200` et persistant, current `200`,
+  fin `200`, débrief avec 2 axes, historique `200`, objectifs mémorisés.
+- **Vérification post-nettoyage** : 0 utilisateur smoke restant, 0 session
+  résiduelle, ancien dossier absent, `crm-app-refonte-design` absent.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
@@ -282,7 +308,7 @@ Les points fonctionnels restants :
 ## Lancer l'app
 
 ```bash
-cd ~/Desktop/business/websites/crm-app-refonte-design
+cd ~/Desktop/business/websites/crm-app
 npm install
 # API locale (exemple)
 PORT=3006 DATABASE_URL='postgresql://postgres:postgres@localhost:5433/crm' \
