@@ -12,7 +12,9 @@ import { useAuth } from '../lib/auth';
 import { homePathForRole } from '../lib/permissions';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { ShieldCheck, Sparkles, Users } from 'lucide-react';
+import { Sparkles, UserPlus, Users } from 'lucide-react';
+import { BrandLogo } from '../components/brand/BrandLogo';
+import { AccessRequestDialog } from '../components/recruitment/AccessRequestDialog';
 
 /** Destination mémorisée par PrivateRoute / AdminRoute avant la redirection. */
 interface LocationState {
@@ -64,6 +66,7 @@ export function LoginPage() {
   // expirée » qui masquait la vraie raison.
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const reduce = useReducedMotion();
 
   // La destination est lue UNE fois au montage : `saveSession()` l'efface
@@ -145,19 +148,13 @@ export function LoginPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={reduce ? { duration: 0 } : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       >
-        <div className="mb-5 flex flex-col items-center gap-2 text-center">
-          <div className="flex h-10 w-10 items-center justify-center rounded-md bg-primary font-display text-lg font-bold text-primary-foreground">
-            P
-          </div>
-          <div>
-            <p className="font-display text-lg font-semibold tracking-[-0.03em]">Prospection</p>
-            <p className="text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">CRM commercial</p>
-          </div>
+        <div className="mb-5 flex justify-center">
+          <BrandLogo variant="full" className="h-9 max-w-[240px]" />
         </div>
 
         <div className="rounded-lg border border-border bg-card p-6">
           <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Connexion</span>
-          <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">Reprendre la prospection.</h1>
+          <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">Accès sécurisé</h1>
           <p className="mt-1 text-sm text-muted-foreground">Connectez-vous à votre espace de travail.</p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
@@ -212,6 +209,13 @@ export function LoginPage() {
           </p>
         </div>
 
+        <div className="mt-4 text-center">
+          <Button type="button" variant="outline" onClick={() => setAccessOpen(true)}>
+            <UserPlus className="mr-2 h-4 w-4" aria-hidden="true" />
+            Demander un accès
+          </Button>
+        </div>
+
         <div className="mt-5 flex flex-wrap justify-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
             <Users className="h-3 w-3 text-primary" aria-hidden="true" /> Pensé pour les équipes commerciales
@@ -219,11 +223,10 @@ export function LoginPage() {
           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
             <Sparkles className="h-3 w-3 text-primary" aria-hidden="true" /> Formation intégrée
           </span>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-[10px] font-medium text-muted-foreground">
-            <ShieldCheck className="h-3 w-3 text-success" aria-hidden="true" /> Accès sécurisé
-          </span>
         </div>
       </motion.div>
+
+      <AccessRequestDialog open={accessOpen} onClose={() => setAccessOpen(false)} />
     </div>
   );
 }

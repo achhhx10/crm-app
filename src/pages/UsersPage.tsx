@@ -17,6 +17,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
 import { useToast } from '../components/ui/toast';
+import { RecruitmentPanel } from '../components/admin/RecruitmentPanel';
 import { CandidateTestsPanel } from '../components/admin/CandidateTestsPanel';
 import {
   Plus,
@@ -112,6 +113,7 @@ export const USERS_TABS = PAGE_TABS.users;
 const USERS_TAB_LABELS: Record<UsersTab, string> = {
   comptes: 'Comptes',
   candidats: 'Tests candidats',
+  recrutement: 'Recrutement',
 };
 
 export function UsersTabs({
@@ -124,7 +126,7 @@ export function UsersTabs({
   return (
     <div
       role="tablist"
-      aria-label="Comptes et tests candidats"
+      aria-label="Comptes, tests candidats et recrutement"
       data-testid="users-tabs"
       className="flex flex-wrap gap-2"
     >
@@ -1121,12 +1123,14 @@ export function UsersPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Équipe" />
-      {/* Les tests candidats ne sont plus noyés sous la table : deep link
-          `?tab=comptes|candidats`, premier onglet par défaut. */}
+      <PageHeader title={tab === 'recrutement' ? 'Recrutement' : 'Équipe'} />
+      {/* Les tests candidats et le recrutement ont leur propre onglet : deep
+          link `?tab=comptes|candidats|recrutement`, premier onglet par défaut. */}
       <UsersTabs tab={tab} onChange={selectTab} />
 
-      {tab === 'candidats' ? (
+      {tab === 'recrutement' ? (
+        <RecruitmentPanel />
+      ) : tab === 'candidats' ? (
         <>
           {supportError && (
             <ErrorState

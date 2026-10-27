@@ -4869,6 +4869,63 @@ async function uploadWithProgress<T>(
   });
 }
 
+
+/* ------------------------------------------------------------------ *
+ * Recrutement — invitations N1, demandes publiques, décision admin
+ * ------------------------------------------------------------------ */
+
+export type RecruitmentStatus =
+  | 'invited'
+  | 'email_confirmed'
+  | 'pending_admin'
+  | 'approved'
+  | 'account_created'
+  | 'rejected'
+  | 'expired';
+
+export interface RecruitmentAgentOverview {
+  invitations: RecruitmentCandidateView[];
+  quota: { limit: number; usedToday: number };
+}
+
+export interface RecruitmentCandidateView {
+  id: number;
+  email: string;
+  name: string | null;
+  phone: string | null;
+  city: string | null;
+  source: 'agent' | 'public';
+  status: RecruitmentStatus;
+  invitedBy: number | null;
+  invitedByName: string | null;
+  createdAt: string;
+  confirmedAt: string | null;
+  decidedAt: string | null;
+  adminNote: string | null;
+}
+
+export interface RecruitmentInvitationInfo {
+  emailMasked: string;
+  status: RecruitmentStatus;
+  name: string | null;
+  phone: string | null;
+  city: string | null;
+}
+
+export interface RecruitmentSetPasswordInfo {
+  emailMasked: string;
+  name: string | null;
+}
+
+export interface AccessRequestInput {
+  name: string;
+  email: string;
+  phone: string;
+  city: string;
+  message?: string;
+  consent: boolean;
+}
+
 export const api = {
   /**
    * FENÊTRE DE QUOTA (429) — les pollings doivent s'abstenir.
@@ -5894,9 +5951,25 @@ export const api = {
     request<{ audit: Array<{ id: number; entity: string; entityId: number | null; action: string; actorUserId: number | null; actorName: string | null; createdAt: string }> }>(
       `/admin/audit${entity ? `?entity=${encodeURIComponent(entity)}` : ''}`),
   retentionPreview: () =>
-    request<{ events: number; audit: number; eventsDays: number; auditDays: number }>('/admin/retention/preview'),
-  retentionPurge: (body: { confirm: true; eventsDays?: number; auditDays?: number }) =>
-    request<{ eventsDeleted: number; auditDeleted: number }>('/admin/retention/purge', {
+    request<{
+      events: number;
+      audit: number;
+      recruitment: number;
+      eventsDays: number;
+      auditDays: number;
+      recruitmentDays: number;
+    }>('/admin/retention/preview'),
+  retentionPurge: (body: {
+    confirm: true;
+    eventsDays?: number;
+    auditDays?: number;
+    recruitmentDays?: number;
+  }) =>
+    request<{
+      eventsDeleted: number;
+      auditDeleted: number;
+      recruitmentDeleted: number;
+    }>('/admin/retention/purge', {
       method: 'POST', body: JSON.stringify(body),
     }),
   /**
@@ -6613,5 +6686,116 @@ export const api = {
         truncated: res.headers.get('X-Import-Errors-Truncated') === 'true',
       };
     },
+  },
+
+  /**
+   * RECRUTEMENT — parcours agent N1 → recrue → admin.
+   *
+   * Les routes publiques sont appelées hors session : `redirectOn401` est
+   * désactivé pour qu'un lien expiré affiche son propre écran au lieu de
+   * renvoyer vers /login. Les routes agent/admin restent protégées par le
+   * jeton Bearer habituel.
+   */
+  recruitment: {
+    requestAccess: (input: AccessRequestInput) =>
+      request<{ ok: true }>('/public/recruitment/request-access', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }, { redirectOn401: false }),
+
+    invitation: (token: string) =>
+      request<RecruitmentInvitationInfo>(
+        `/public/recruitment/invitation/${encodeURIComponent(token)}`,
+        undefined,
+        { redirectOn401: false },
+      ),
+
+    confirmInvitation: (
+      token: string,
+      input: { name: string; phone: string; city: string; consent: boolean },
+    ) =>
+      request<{ ok: true; status: RecruitmentStatus }>(
+        `/public/recruitment/invitation/${encodeURIComponent(token)}/confirm`,
+        { method: 'POST', body: JSON.stringify(input) },
+        { redirectOn401: false },
+      ),
+
+    setPasswordInfo: (token: string) =>
+      request<RecruitmentSetPasswordInfo>(
+        `/public/recruitment/set-password/${encodeURIComponent(token)}`,
+        undefined,
+        { redirectOn401: false },
+      ),
+
+    setPassword: (token: string, password: string) =>
+      request<{ userId: number; email: string }>(
+        `/public/recruitment/set-password/${encodeURIComponent(token)}`,
+        { method: 'POST', body: JSON.stringify({ password }) },
+        { redirectOn401: false },
+      ),
+
+    mine: () => request<RecruitmentAgentOverview>('/recruitment/mine'),
+
+    invite: (email: string) =>
+      request<{
+        candidate: { id: number; email: string; status: RecruitmentStatus; createdAt: string };
+        emailQueued: boolean;
+        replayed: boolean;
+      }>('/recruitment/invite', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }),
+
+    cancel: (id: number) =>
+      request<{ ok: true }>(`/recruitment/${id}/cancel`, { method: 'POST' }),
+
+    adminList: (status?: RecruitmentStatus | 'all') => {
+      const q = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+      return request<{ candidates: RecruitmentCandidateView[] }>(`/admin/recruitment${q}`);
+    },
+
+    approve: (id: number, note?: string | null) =>
+      request<{
+        candidate: {
+          id: number;
+          email: string;
+          name: string | null;
+          phone: string | null;
+          city: string | null;
+          status: RecruitmentStatus;
+          adminNote: string | null;
+          decidedAt: string | null;
+        };
+        setPasswordLink: string | null;
+        emailQueued: boolean;
+      }>(`/admin/recruitment/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ note: note ?? null }),
+      }),
+
+    reject: (id: number, note?: string | null) =>
+      request<{
+        candidate: {
+          id: number;
+          email: string;
+          name: string | null;
+          phone: string | null;
+          city: string | null;
+          status: RecruitmentStatus;
+          adminNote: string | null;
+          decidedAt: string | null;
+        };
+        setPasswordLink: null;
+        emailQueued: boolean;
+      }>(`/admin/recruitment/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ note: note ?? null }),
+      }),
+
+    link: (id: number) =>
+      request<{ link: string; purpose: 'confirm_email' | 'set_password' }>(
+        `/admin/recruitment/${id}/link`,
+        { method: 'POST' },
+      ),
   },
 };

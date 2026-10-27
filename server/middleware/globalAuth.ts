@@ -34,7 +34,16 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/api/health/ready',
   '/api/auth/login',
   '/api/stream',
+  // Formulaire public de demande d'accès (recrutement).
+  '/api/public/recruitment/request-access',
 ]);
+
+/**
+ * Liens publics de recrutement : le token EST le secret. Le format est
+ * contraint (64 hex) pour qu'aucun sous-chemin arbitraire ne devienne public.
+ */
+const PUBLIC_RECRUITMENT_TOKEN_PATH =
+  /^\/api\/public\/recruitment\/(invitation|set-password)\/[A-Za-z0-9_-]{1,128}(?:\/confirm)?\/?$/;
 
 /** Le jeton de devis est un secret d'URL : un seul segment, pas de sous-chemin. */
 const PUBLIC_QUOTE_PATH = /^\/api\/q\/[^/]+\/?$/;
@@ -50,7 +59,11 @@ export function normalizeApiPath(originalUrl: string): string {
 
 export function isPublicApiPath(originalUrl: string): boolean {
   const path = normalizeApiPath(originalUrl);
-  return PUBLIC_EXACT_PATHS.has(path) || PUBLIC_QUOTE_PATH.test(path);
+  return (
+    PUBLIC_EXACT_PATHS.has(path)
+    || PUBLIC_QUOTE_PATH.test(path)
+    || PUBLIC_RECRUITMENT_TOKEN_PATH.test(path)
+  );
 }
 
 /**

@@ -2,29 +2,22 @@
 <html lang="fr" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/png" href="/icon-192.png" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="icon" type="image/svg+xml" href="/brand/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/brand/apple-touch-icon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0B0C0E" />
     <meta name="color-scheme" content="dark light" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CRM" />
-    <meta name="description" content="Application de prospection commerciale" />
+    <meta name="apple-mobile-web-app-title" content="Aigency" />
+    <meta name="description" content="Espace de travail Aigency" />
     <meta name="robots" content="noindex, nofollow" />
     <link rel="manifest" href="/manifest.json" />
-    <title>CRM Prospection</title>
+    <title>Aigency — Accès sécurisé</title>
   </head>
   <body>
-    <script>
-      (function () {
-        var stored = localStorage.getItem('crm_theme');
-        var isLight = stored === 'light';
-        document.documentElement.classList.toggle('dark', !isLight);
-        document.documentElement.classList.toggle('light', isLight);
-        document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

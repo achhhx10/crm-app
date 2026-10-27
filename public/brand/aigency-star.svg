@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="1544 270 56 64" role="img" aria-label="Aigency">
+<title>AIGENCY</title>
+<desc>Étoile Aigency scintillante.</desc>
+<defs>
+  <linearGradient id="trajectory" gradientUnits="userSpaceOnUse" x1="840" y1="550" x2="1550" y2="320">
+    <stop offset="0" stop-color="#092453"/>
+    <stop offset="0.16" stop-color="#084DC7"/>
+    <stop offset="0.33" stop-color="#055BE8"/>
+    <stop offset="0.5" stop-color="#0560F6"/>
+    <stop offset="0.67" stop-color="#1C70F9"/>
+    <stop offset="0.83" stop-color="#4784F9"/>
+    <stop offset="1" stop-color="#88ACFA"/>
+  </linearGradient>
+  <linearGradient id="spark" gradientUnits="userSpaceOnUse" x1="1552" y1="330" x2="1593" y2="277">
+    <stop offset="0" stop-color="#0963F7"/><stop offset="1" stop-color="#4B8FFF"/>
+  </linearGradient>
+  <style><![CDATA[
+  /* 4.6 s loading sweep -> star bloom -> reset. 100% pure SVG/CSS. */
+  .beam-sweep {
+    transform: translateX(675px);
+    animation: aipath-sweep 4.6s linear infinite;
+  }
+  .star-shape {
+    transform-box: view-box;
+    transform-origin: 1573px 302.5px;
+    animation: aistar-twinkle 4.6s ease-in-out infinite;
+  }
+  .star-aura {
+    opacity: 0;
+    animation: aistar-aura 4.6s ease-in-out infinite;
+  }
+  .star-highlight {
+    opacity: 0;
+    animation: aistar-highlight 4.6s ease-in-out infinite;
+  }
+  @keyframes aipath-sweep {
+    0%   { transform: translateX(680px); opacity: 0; }
+    6%   { transform: translateX(680px); opacity: 0; }
+    9%   { transform: translateX(710px); opacity: 1; }
+    60%  { transform: translateX(1420px); opacity: 1; }
+    65%  { transform: translateX(1470px); opacity: 0; }
+    100% { transform: translateX(1470px); opacity: 0; }
+  }
+  @keyframes aistar-twinkle {
+    0%, 60%, 100% { transform: rotate(0deg) scale(1); }
+    69% { transform: rotate(15deg) scale(1.09); }
+    77% { transform: rotate(45deg) scale(1.27); }
+    87% { transform: rotate(16deg) scale(1.1); }
+    94% { transform: rotate(0deg) scale(1); }
+  }
+  @keyframes aistar-aura {
+    0%, 59%, 97%, 100% { opacity: 0; }
+    66% { opacity: .28; }
+    76% { opacity: .95; }
+    84% { opacity: .42; }
+    92% { opacity: 0; }
+  }
+  @keyframes aistar-highlight {
+    0%, 62%, 97%, 100% { opacity: 0; }
+    73% { opacity: .4; }
+    78% { opacity: .85; }
+    87% { opacity: .2; }
+    94% { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .beam-sweep, .star-shape, .star-aura, .star-highlight { animation: none !important; }
+    .beam-sweep, .star-aura, .star-highlight { opacity: 0; }
+  }
+]]></style>
+  <!-- Every bright pixel is bounded by the exact original blue swoosh silhouette. -->
+  <clipPath id="aigency-arc-clip" clipPathUnits="userSpaceOnUse"><path d="M 1547,327 L1542,323 L1534,322 L1515,327 L1497,335 L1497,336 L1500,335 L1514,336 L1518,339 L1519,344 L1516,350 L1503,363 L1486,375 L1435,402 L1399,418 L1311,452 L1185,493 L1076,524 L919,562 L842,577 L854,576 L943,559 L1034,539 L1099,523 L1201,495 L1329,454 L1383,434 L1431,414 L1470,396 L1498,381 L1522,365 L1541,347 L1547,337 L1548,332 Z"/></clipPath>
+  <linearGradient id="aigency-travel-light" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+    <stop offset="0" stop-color="#66ADFF" stop-opacity="0"/>
+    <stop offset=".24" stop-color="#66ADFF" stop-opacity=".08"/>
+    <stop offset=".42" stop-color="#91C6FF" stop-opacity=".48"/>
+    <stop offset=".49" stop-color="#E3F6FF" stop-opacity=".98"/>
+    <stop offset=".52" stop-color="#FFFFFF" stop-opacity="1"/>
+    <stop offset=".56" stop-color="#B5DFFF" stop-opacity=".8"/>
+    <stop offset=".74" stop-color="#66ADFF" stop-opacity=".08"/>
+    <stop offset="1" stop-color="#66ADFF" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="aigency-travel-mask" x1="0" y1="0" x2="1" y2="0" gradientUnits="objectBoundingBox">
+    <stop offset="0" stop-color="white" stop-opacity="0"/>
+    <stop offset=".32" stop-color="white" stop-opacity=".05"/>
+    <stop offset=".49" stop-color="white" stop-opacity=".74"/>
+    <stop offset=".54" stop-color="white" stop-opacity="1"/>
+    <stop offset=".68" stop-color="white" stop-opacity=".06"/>
+    <stop offset="1" stop-color="white" stop-opacity="0"/>
+  </linearGradient>
+  <mask id="aigency-travel-halo-mask" maskUnits="userSpaceOnUse" x="165" y="244" width="1460" height="382">
+    <rect class="beam-sweep" x="0" y="244" width="280" height="382" fill="url(#aigency-travel-mask)"/>
+  </mask>
+  <filter id="aigency-blue-halo" x="-20%" y="-75%" width="140%" height="250%" color-interpolation-filters="sRGB">
+    <feGaussianBlur stdDeviation="5.8"/>
+  </filter>
+  <radialGradient id="aigency-star-aura-gradient">
+    <stop offset="0" stop-color="#F7FEFF" stop-opacity=".95"/>
+    <stop offset=".19" stop-color="#7BC6FF" stop-opacity=".72"/>
+    <stop offset=".45" stop-color="#2F84FF" stop-opacity=".33"/>
+    <stop offset="1" stop-color="#2476FF" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="aigency-star-white" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#9DCCFF"/><stop offset=".5" stop-color="white"/><stop offset="1" stop-color="#61ADFF"/>
+  </linearGradient>
+</defs>
+<circle class="star-aura" cx="1573" cy="302" r="65" fill="url(#aigency-star-aura-gradient)"/>
+<g class="star-shape" id="spark" fill="url(#spark)">
+  <path d="M 1573,278 L1572,279 L1571,287 L1568,294 L1564,298 L1560,300 L1552,302 L1564,307 L1568,311 L1570,315 L1570,318 L1571,319 L1571,322 L1573,327 L1573,324 L1574,323 L1574,320 L1575,319 L1577,311 L1582,306 L1586,305 L1589,303 L1592,303 L1591,301 L1588,301 L1581,298 L1577,294 L1577,292 L1574,286 Z"/>
+  <path class="star-highlight" d="M 1573,278 L1572,279 L1571,287 L1568,294 L1564,298 L1560,300 L1552,302 L1564,307 L1568,311 L1570,315 L1570,318 L1571,319 L1571,322 L1573,327 L1573,324 L1574,323 L1574,320 L1575,319 L1577,311 L1582,306 L1586,305 L1589,303 L1592,303 L1591,301 L1588,301 L1581,298 L1577,294 L1577,292 L1574,286 Z" fill="url(#aigency-star-white)"/>
+</g>
+</svg>

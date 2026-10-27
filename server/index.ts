@@ -11,6 +11,11 @@ import { fileURLToPath } from 'url';
 import authRoutes from './routes/auth.js';
 import contactsRoutes from './routes/contacts.js';
 import callsRoutes from './routes/calls.js';
+import {
+  recruitmentAdminRouter,
+  recruitmentAgentRouter,
+  recruitmentPublicRouter,
+} from './routes/recruitment.js';
 import dealsRoutes from './routes/deals.js';
 import referralsRoutes from './routes/referrals.js';
 import dashboardRoutes from './routes/dashboard.js';
@@ -47,6 +52,11 @@ import {
 } from './routes/trainingV2.js';
 import { startQueueWorker, stopQueueWorker } from './workers/index.js';
 import { drainOutbox, maybeQueueDailyDigest, maybeRemindMeetings } from './utils/digest.js';
+import { audit } from './utils/audit.js';
+import {
+  RECRUITMENT_RETENTION_DAYS,
+  purgeRecruitmentRetention,
+} from './services/retention.js';
 import { initEventBus, stopEventBus } from './utils/events.js';
 import { globalLimiter, loginLimiter } from './middleware/rateLimit.js';
 import { globalApiAuth } from './middleware/globalAuth.js';
@@ -229,7 +239,10 @@ app.use('/api', healthRoutes);
 app.use('/api', globalApiAuth);
 
 // API routes
+app.use('/api/public/recruitment', recruitmentPublicRouter);
 app.use('/api/auth', authRoutes);
+app.use('/api/recruitment', recruitmentAgentRouter);
+app.use('/api/admin/recruitment', recruitmentAdminRouter);
 app.use('/api/contacts', contactsRoutes);
 app.use('/api/calls', callsRoutes);
 app.use('/api/deals', dealsRoutes);
@@ -412,6 +425,7 @@ async function start() {
    */
   let lastOutboxDrain = 0;
   let lastSweep = 0;
+  let lastRetentionSweep = 0;
   const worker = setInterval(() => {
     const now = Date.now();
     void (async () => {
@@ -423,6 +437,24 @@ async function start() {
         lastSweep = now;
         try { await maybeRemindMeetings(); } catch (err: any) { console.error('worker rappels:', err?.message ?? err); }
         try { await maybeQueueDailyDigest(); } catch (err: any) { console.error('worker digest:', err?.message ?? err); }
+      }
+      // Conservation recrutement : une fois par 24 h, sans attendre une purge
+      // manuelle. La promesse faite aux recrues est de 12 mois maximum.
+      if (now - lastRetentionSweep > 24 * 3_600_000) {
+        lastRetentionSweep = now;
+        try {
+          const recruitmentDeleted = await purgeRecruitmentRetention();
+          if (recruitmentDeleted > 0) {
+            await audit({
+              entity: 'retention',
+              action: 'auto_purge',
+              before: { recruitmentDays: RECRUITMENT_RETENTION_DAYS },
+              after: { recruitmentDeleted, at: new Date().toISOString() },
+            });
+          }
+        } catch (err: any) {
+          console.error('worker retention:', err?.message ?? err);
+        }
       }
     })();
   }, 60_000);

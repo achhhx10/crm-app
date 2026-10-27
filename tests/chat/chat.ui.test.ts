@@ -87,6 +87,8 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       'members',
       'archived',
       'admin-directs',
+      'leave',
+      'leave-requests',
     ];
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
@@ -106,7 +108,9 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
   it('ne route plus les erreurs d’action vers la bannière de page', () => {
     expect(pageSource).not.toContain('actionError');
     expect(pageSource).not.toContain('setActionError');
-    expect(pageSource).not.toMatch(/\btoast\b/i);
+    // Les succès (demande de retrait, décision) peuvent utiliser le toast ;
+    // une ERREUR d'action reste dans la modale qui l'a déclenchée.
+    expect(pageSource).not.toMatch(/toast\([^;\n]*userFacingErrorMessage/);
   });
 
   it('conserve le message serveur tout en traduisant les pannes réseau', () => {

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { cn } from '../../lib/utils';
 import {
   AlertTriangle,
   Archive,
@@ -224,7 +225,7 @@ export function AdminDialog({
         aria-describedby={describedBy}
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
-        className={`relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6 ${className}`}
+        className={cn('relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6', className)}
       >
         {children}
         <button

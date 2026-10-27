@@ -60,6 +60,7 @@ celle qui est testée et documentée ici.
 | `NODE_ENV` | Recommandé | développement | Mettre `production` sur Railway. Le contrôle de `JWT_SECRET` ne dépend plus de cette variable, mais d'autres bibliothèques lisent `NODE_ENV`. |
 | `PORT` | Non | `3001` | Railway l'injecte automatiquement. Ne pas la fixer à 3001 dans Railway si la plateforme fournit déjà `PORT`. |
 | `CORS_ORIGIN` | **Oui en front séparé** | `http://localhost:5173` | Allowlist CORS/CSP. Plusieurs origines séparées par des virgules : `https://crm.vercel.app,https://crm-preview.vercel.app`. Les espaces et le slash final sont normalisés. Sans le domaine Vercel, le navigateur bloque tous les appels. |
+| `PUBLIC_APP_URL` | Non | première origine de `CORS_ORIGIN` | Base des liens envoyés par email (invitation, mot de passe). La définir explicitement en production pour que le lien ne dépende pas de l'ordre de `CORS_ORIGIN`. |
 | `UPLOAD_DIR` | Non | `os.tmpdir()/crm-uploads` | Répertoire des imports. **Éphémère** sans volume Railway : les fichiers sont perdus au redémarrage. |
 | `DEV_SEED_TOKEN` | Non | vide | **Laisser vide en production.** Tant qu'elle est absente, `/api/dev/*` répond 404. Si elle est posée, une session admin **et** l'en-tête `X-Dev-Token` sont exigés. |
 | `SMTP_HOST` | Non | — | Active l'envoi d'e-mails. Absent : l'outbox reste `pending` avec « SMTP non configuré », sans erreur visible dans l'UI. |
@@ -218,6 +219,9 @@ process sort et Railway ne route pas vers l'instance.
    changé (CORS est lu au démarrage).
 7. Smoke authentifié (section 10).
 8. Checklist go-live (section 9).
+9. **Retirer le proxy TCP public PostgreSQL** une fois les migrations appliquées
+   et le smoke vert : `railway tcp-proxy delete <id> --service Postgres`. L'API
+   continue d'utiliser `postgres.railway.internal` (réseau privé).
 
 ## 9. Checklist go-live
 

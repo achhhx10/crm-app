@@ -19,6 +19,7 @@ import * as modulesModule from '../../server/db/schema/modules.js';
 import * as productionModule from '../../server/db/schema/production.js';
 import * as prospectingModule from '../../server/db/schema/prospecting.js';
 import * as channelsModule from '../../server/db/schema/channels.js';
+import * as recruitmentModule from '../../server/db/schema/recruitment.js';
 
 const MODULES = {
   users: usersModule,
@@ -38,6 +39,7 @@ const MODULES = {
   production: productionModule,
   prospecting: prospectingModule,
   channels: channelsModule,
+  recruitment: recruitmentModule,
 } as const;
 
 function tablesOf(module: Record<string, unknown>): string[] {
@@ -47,7 +49,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 74 tables (historiques + V2.3 + Formation V2 + sessions) via schema.ts', () => {
+  it('conserve les 76 tables (historiques + V2.3 + Formation V2 + sessions + recrutement) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -97,6 +99,8 @@ describe('schéma modulaire', () => {
         'production_transitions',
         'prospecting_sessions',
         'queue_claims',
+        'recruitment_candidates',
+        'recruitment_tokens',
         'queue_items',
         'quote_links',
         'quote_views',
@@ -292,7 +296,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(74);
+    expect(seen.size).toBe(76);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -306,6 +310,8 @@ describe('schéma modulaire', () => {
     expect(seen.get('production_cases')).toBe('production');
     expect(seen.get('production_transitions')).toBe('production');
     expect(seen.get('prospecting_sessions')).toBe('prospecting');
+    expect(seen.get('recruitment_candidates')).toBe('recruitment');
+    expect(seen.get('recruitment_tokens')).toBe('recruitment');
     expect(seen.get('contact_channels')).toBe('channels');
     expect(seen.get('chat_leave_requests')).toBe('chat');
     expect(seen.get('offers')).toBe('deals');

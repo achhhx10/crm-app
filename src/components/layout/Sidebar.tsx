@@ -7,6 +7,7 @@ import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib
 import { useAuth } from '../../lib/auth';
 import { navigationSectionsForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
+import { BrandLogo } from '../brand/BrandLogo';
 import { FOCUS_RING } from '../ui/focus';
 import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
 import { chatBadgeLabel } from '../chat/mentions';
@@ -413,13 +414,15 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
         )}
       >
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className={cn('flex h-14 items-center gap-2.5 border-b border-border px-4', collapsed && 'lg:justify-center lg:px-0')}>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary">
-              <span className="text-[11px] font-bold text-primary-foreground">P</span>
-            </div>
-            <span className={cn('font-display text-[17px] font-semibold tracking-[-0.03em]', collapsed && 'lg:hidden')}>
-              Prospection
-            </span>
+          <div className={cn('flex h-14 items-center border-b border-border px-4', collapsed && 'lg:justify-center lg:px-0')}>
+            <BrandLogo
+              variant="full"
+              className={cn('h-7 max-w-[9.5rem]', collapsed && 'lg:hidden')}
+            />
+            <BrandLogo
+              variant="mark"
+              className={cn('hidden h-8 max-w-[3.25rem]', collapsed && 'lg:block')}
+            />
           </div>
 
           {/* Account block, above the navigation like a user-centric shell.

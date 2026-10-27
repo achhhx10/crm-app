@@ -680,6 +680,7 @@ describe('contrat — onglets deep-linkables', () => {
     expect(PAGE_TABS.users, 'PAGE_TABS.users a disparu alors que /users a des onglets').toEqual([
       'comptes',
       'candidats',
+      'recrutement',
     ]);
   });
 });

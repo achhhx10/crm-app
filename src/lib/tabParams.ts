@@ -18,7 +18,7 @@ export const PAGE_TABS = {
   production: ['production', 'payments', 'commissions'],
   manager: ['equipe', 'prospects', 'coaching'],
   coaching: ['calls', 'reviews'],
-  users: ['comptes', 'candidats'],
+  users: ['comptes', 'candidats', 'recrutement'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type PageTabKey = keyof typeof PAGE_TABS;

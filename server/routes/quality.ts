@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
-  activityEvents, auditLog, contactNotes, contacts, deals, meetings, repTargets,
-  stageProbabilities, users,
+  activityEvents, auditLog, contactNotes, contacts, deals, meetings,
+  repTargets, stageProbabilities, users,
 } from '../db/schema.js';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { retentionPurgeLimiter } from '../middleware/rateLimit.js';
@@ -12,6 +12,11 @@ import { validate } from '../middleware/validate.js';
 import { audit } from '../utils/audit.js';
 import { emitEvent } from '../utils/events.js';
 import { parseId } from '../utils/paramId.js';
+import {
+  RECRUITMENT_RETENTION_DAYS,
+  countRecruitmentRetention,
+  purgeRecruitmentRetention,
+} from '../services/retention.js';
 import {
   CityError,
   deleteCityAlias,
@@ -1040,10 +1045,18 @@ router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => 
  */
 const RETENTION_AUDIT_DAYS_DEFAULT = 365;
 
+/**
+ * Données de recrutement : 12 mois après la dernière action. Une demande
+ * refusée, expirée ou convertie n'a plus de base légale au-delà ; les tokens
+ * suivent en cascade. La valeur est alignée sur la promesse faite aux recrues.
+ */
+export const RETENTION_RECRUITMENT_DAYS_DEFAULT = RECRUITMENT_RETENTION_DAYS;
+
 const purgeSchema = z.object({
   confirm: z.literal(true),
   eventsDays: z.number().int().min(1).max(3650).optional(),
-  auditDays: z.number().int().int().min(1).max(3650).optional(),
+  auditDays: z.number().int().min(1).max(3650).optional(),
+  recruitmentDays: z.number().int().min(1).max(3650).optional(),
 });
 
 // Quota ciblé (5 / 15 min, clé IP + admin), posé après le contrôle de rôle et
@@ -1054,19 +1067,32 @@ router.post('/admin/retention/purge', ...admin, retentionPurgeLimiter, validate(
   try {
     const eventsDays = req.body.eventsDays ?? 90;
     const auditDays = req.body.auditDays ?? RETENTION_AUDIT_DAYS_DEFAULT;
+    const recruitmentDays = req.body.recruitmentDays ?? RETENTION_RECRUITMENT_DAYS_DEFAULT;
     const eventsCut = new Date(Date.now() - eventsDays * 86_400_000);
     const auditCut = new Date(Date.now() - auditDays * 86_400_000);
-
-    const [ev, au] = await Promise.all([
+    const [ev, au, recruitmentDeleted] = await Promise.all([
       db.delete(activityEvents).where(lt(activityEvents.createdAt, eventsCut)).returning({ id: activityEvents.id }),
       db.delete(auditLog).where(lt(auditLog.createdAt, auditCut)).returning({ id: auditLog.id }),
+      purgeRecruitmentRetention(recruitmentDays),
     ]);
     await audit({
       entity: 'retention', action: 'purge', actorUserId: req.user!.userId,
-      before: { eventsDays, auditDays },
-      after: { eventsDeleted: ev.length, auditDeleted: au.length, at: new Date().toISOString() },
+      before: { eventsDays, auditDays, recruitmentDays },
+      after: {
+        eventsDeleted: ev.length,
+        auditDeleted: au.length,
+        recruitmentDeleted,
+        at: new Date().toISOString(),
+      },
     });
-    res.json({ eventsDeleted: ev.length, auditDeleted: au.length, eventsDays, auditDays });
+    res.json({
+      eventsDeleted: ev.length,
+      auditDeleted: au.length,
+      recruitmentDeleted,
+      eventsDays,
+      auditDays,
+      recruitmentDays,
+    });
   } catch (error) {
     console.error('Retention purge error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -1078,17 +1104,21 @@ router.get('/admin/retention/preview', ...admin, async (req: AuthRequest, res: R
   try {
     const eventsDays = Number(req.query.eventsDays) || 90;
     const auditDays = Number(req.query.auditDays) || RETENTION_AUDIT_DAYS_DEFAULT;
-    const [ev, au] = await Promise.all([
+    const recruitmentDays = Number(req.query.recruitmentDays) || RETENTION_RECRUITMENT_DAYS_DEFAULT;
+    const [ev, au, recruitment] = await Promise.all([
       db.select({ n: sql<number>`count(*)::int` }).from(activityEvents)
         .where(lt(activityEvents.createdAt, new Date(Date.now() - eventsDays * 86_400_000))),
       db.select({ n: sql<number>`count(*)::int` }).from(auditLog)
         .where(lt(auditLog.createdAt, new Date(Date.now() - auditDays * 86_400_000))),
+      countRecruitmentRetention(recruitmentDays),
     ]);
     res.json({
       events: Number(ev[0]?.n ?? 0),
       audit: Number(au[0]?.n ?? 0),
+      recruitment,
       eventsDays,
       auditDays,
+      recruitmentDays,
     });
   } catch (error) {
     console.error('Retention preview error:', error);

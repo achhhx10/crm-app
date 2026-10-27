@@ -77,11 +77,12 @@ describe('VAGUE 3 — contrat de requête de la roster', () => {
 });
 
 describe('VAGUE 3 — onglets comptes / candidats', () => {
-  it('le catalogue déclare les deux onglets, Comptes par défaut', () => {
-    expect(PAGE_TABS.users).toEqual(['comptes', 'candidats']);
+  it('le catalogue déclare les onglets, Comptes par défaut', () => {
+    expect(PAGE_TABS.users).toEqual(['comptes', 'candidats', 'recrutement']);
     expect(USERS_TABS).toBe(PAGE_TABS.users);
     expect(readTab('users', new URLSearchParams())).toBe('comptes');
     expect(readTab('users', new URLSearchParams('tab=candidats'))).toBe('candidats');
+    expect(readTab('users', new URLSearchParams('tab=recrutement'))).toBe('recrutement');
   });
 
   it('une valeur inconnue retombe sur Comptes sans écran vide', () => {
@@ -94,6 +95,7 @@ describe('VAGUE 3 — onglets comptes / candidats', () => {
     expect(html).toContain('role="tablist"');
     expect(html).toContain('Comptes');
     expect(html).toContain('Tests candidats');
+    expect(html).toContain('Recrutement');
     expect(html).toMatch(/aria-selected="true"[^>]*>.*Comptes/s);
   });
 
@@ -105,6 +107,7 @@ describe('VAGUE 3 — onglets comptes / candidats', () => {
     expect(source).toMatch(/api\.auth\.users\(\{[\s\S]{0,500}sort,/);
     // Le message de vide est gardé derrière l'état de chargement/recherche.
     expect(source).toContain('refreshing || loading || searchPending');
+    expect(source).toMatch(/tab === 'recrutement'[\s\S]{0,700}RecruitmentPanel/);
     expect(source).toMatch(/tab === 'candidats'[\s\S]{0,700}CandidateTestsPanel/);
     // Un seul rendu du panneau : il n'est plus empilé sous la table.
     expect(source.match(/<CandidateTestsPanel/g)?.length).toBe(1);

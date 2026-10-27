@@ -1,6 +1,8 @@
 import { Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../pages/LoginPage';
 import { NotFoundPage } from '../pages/NotFoundPage';
+import { InvitationPage } from '../pages/InvitationPage';
+import { SetPasswordPage } from '../pages/SetPasswordPage';
 import { adminRoutes } from './admin';
 import { managerRoutes } from './manager';
 import { agentRoutes } from './agent';
@@ -45,6 +47,9 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      {/* Liens publics envoyés par email : le token EST l'authentification. */}
+      <Route path="/invitation/:token" element={<InvitationPage />} />
+      <Route path="/set-password/:token" element={<SetPasswordPage />} />
 
       <Route element={<PrivateRoute />}>
         {allRoutes.map((route) => (

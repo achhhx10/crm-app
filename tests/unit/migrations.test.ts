@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(36);
+    expect(migrations).toHaveLength(37);
 
     const statements = last!.sql
       .split('\n')
@@ -338,6 +338,41 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
     expect(statements).not.toMatch(/\bUPDATE\s+briefs\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0036_recruitment crée le parcours d’invitation sans compte anticipé', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0036_recruitment');
+    expect(migration).toBeDefined();
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS recruitment_candidates');
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS recruitment_tokens');
+    // Aucun compte n'est créé avant le mot de passe : la table users n'est
+    // référencée que comme auteur (invited_by / decided_by / converted_user_id).
+    expect(statements).not.toMatch(/INSERT\s+INTO\s+users/i);
+    expect(statements).not.toMatch(/ALTER\s+TABLE\s+users/i);
+
+    // Unicité active, sans bloquer une réinvitation après refus/expiration.
+    expect(statements).toContain('recruitment_candidates_email_active_uq');
+    expect(statements).toContain("WHERE status NOT IN ('rejected', 'expired')");
+    expect(statements).toContain('recruitment_candidates_phone_active_uq');
+    expect(statements).toContain("phone_normalized IS NOT NULL AND status NOT IN ('rejected', 'expired')");
+
+    // Tokens hashés, usage unique et expiration.
+    expect(statements).toContain('token_hash TEXT NOT NULL UNIQUE');
+    expect(statements).toContain('expires_at TIMESTAMP NOT NULL');
+    expect(statements).toContain('used_at TIMESTAMP');
+    expect(statements).toContain("purpose IN ('confirm_email', 'set_password')");
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
     expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 

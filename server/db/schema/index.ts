@@ -26,3 +26,4 @@ export * from './modules';
 export * from './production';
 export * from './prospecting';
 export * from './channels';
+export * from './recruitment';

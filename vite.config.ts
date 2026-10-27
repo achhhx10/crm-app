@@ -8,7 +8,12 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon-192.png', 'icon-512.png'],
+      includeAssets: [
+        'brand/icon-192.png',
+        'brand/icon-512.png',
+        'brand/favicon.svg',
+        'brand/apple-touch-icon.png',
+      ],
       manifest: false,
       workbox: {
         // Les agents doivent basculer sur le build fraîchement déployé au

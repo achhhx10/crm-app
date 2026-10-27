@@ -342,3 +342,20 @@ export function createConnectionLimiter(
     next();
   };
 }
+
+/**
+ * Formulaires publics de recrutement : 20 requêtes / 15 min / IP.
+ * Le token et l'email restent validés séparément ; ce quota borne le spam,
+ * l'énumération et les tentatives de confirmation.
+ */
+export const recruitmentPublicLimiter = createLimiter({
+  limit: 20,
+  message: 'Trop de demandes. Réessayez dans quelques minutes.',
+});
+
+/** Invitations d'agents : 10 / 15 min / IP + utilisateur (le quota métier est 5/j). */
+export const recruitmentInviteLimiter = createLimiter({
+  limit: 10,
+  keyGenerator: cleUtilisateur,
+  message: 'Trop d’invitations envoyées. Réessayez dans quelques minutes.',
+});

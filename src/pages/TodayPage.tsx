@@ -22,6 +22,7 @@ import { useAuth } from '../lib/auth';
 import { AGENT_ACADEMY_PATH, AGENT_COACHING_PATH, AGENT_PHONING_PATH, ADMIN_HOME_PATH as ADMIN_HOME_CANONICAL_PATH } from '../lib/permissions';
 import { AdminTodayPage } from './AdminTodayPage';
 import { ProspectingHistoryCard } from './phoning/ProspectingHistoryCard';
+import { AgentInvitationsCard } from '../components/recruitment/AgentInvitationsCard';
 
 /**
  * « Aujourd'hui » — LE SEUL accueil de l'agent (E1.1).
@@ -235,6 +236,10 @@ export function AgentTodayView({
   onAckBrief,
 }: AgentTodayViewProps) {
   const today = summary?.kpis?.today ?? null;
+  // N1 : le V2 fait foi quand un programme est publié ; sinon le repli legacy
+  // reste la règle (même décision que le gate serveur).
+  const canInvite = v2Certified === true
+    || (v2Certified === null && training?.status.canCall === true);
 
   return (
     <div className="space-y-6">
@@ -274,10 +279,13 @@ export function AgentTodayView({
         hasActiveSession={Boolean(prospectingSession?.session)}
       />
 
-      {/* 2. Trois actions maximum, déjà triées par le serveur. */}
+      {/* 2. Recrutement : réservé aux agents N1, sans voler la place à l'action. */}
+      <AgentInvitationsCard canInvite={canInvite} />
+
+      {/* 3. Trois actions maximum, déjà triées par le serveur. */}
       <PriorityActions items={data?.items ?? []} loading={!data && !error} />
 
-      {/* 3. Les chiffres ne précèdent plus l'action : ils sont repliés. */}
+      {/* 4. Les chiffres ne précèdent plus l'action : ils sont repliés. */}
       <details
         data-testid="today-kpis-details"
         className="group rounded-lg border bg-card"
