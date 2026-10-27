@@ -415,14 +415,16 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       >
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-14 items-center justify-center border-b border-border px-2">
-            <BrandLogo
-              variant="full"
-              className={cn('h-12 max-w-[12rem]', collapsed && 'lg:hidden')}
-            />
-            <BrandLogo
-              variant="mark"
-              className={cn('hidden h-auto w-[3.75rem] max-w-full', collapsed && 'lg:block')}
-            />
+            {/* Le basculement se fait sur le CONTENEUR, pas sur l'image : les
+                images de BrandLogo portent déjà dark:block/dark:hidden, et un
+                lg:hidden posé sur l'image perdrait contre la spécificité du
+                variant sombre. */}
+            <div className={cn('flex justify-center', collapsed && 'lg:hidden')}>
+              <BrandLogo variant="full" className="h-12 max-w-[12rem]" />
+            </div>
+            <div className={cn('hidden', collapsed && 'lg:block')}>
+              <BrandLogo variant="mark" className="h-auto w-[3.75rem] max-w-full" />
+            </div>
           </div>
 
           {/* Account block, above the navigation like a user-centric shell.
