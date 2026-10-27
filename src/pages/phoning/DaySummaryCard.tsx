@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarCheck2, ChevronDown, Clock3, ListChecks, PhoneCall } from 'lucide-react';
 import { Badge } from '../../components/ui/badge';
-import { Card, CardContent } from '../../components/ui/card';
+import { CardContent } from '../../components/ui/card';
 import { api, type QueuePreview } from '../../lib/api';
 import { dispositionMeta } from './dispositions';
 
@@ -36,7 +36,13 @@ function timeLabel(value: string | null): string {
  * trois prochaines fiches. Les données viennent de `/calls` et de l'aperçu de
  * file ; aucun compteur n'est inventé côté navigateur.
  */
-export function DaySummaryCard({ refreshKey = 0 }: { refreshKey?: number }) {
+export function DaySummaryCard({
+  refreshKey = 0,
+  today = null,
+}: {
+  refreshKey?: number;
+  today?: { calls: number; connected: number; rdv: number } | null;
+}) {
   const [calls, setCalls] = useState<DayCall[]>([]);
   const [preview, setPreview] = useState<QueuePreview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -46,7 +52,7 @@ export function DaySummaryCard({ refreshKey = 0 }: { refreshKey?: number }) {
     setLoading(true);
     Promise.all([
       api.calls.list({ limit: '100' }).catch(() => ({ calls: [], total: 0 })),
-      api.queue.preview({ limit: 3 }).catch(() => null),
+      api.queue.preview({ limit: 100 }).catch(() => null),
     ]).then(([callResult, queuePreview]) => {
       if (cancelled) return;
       const today = dayKey(new Date());
@@ -60,12 +66,13 @@ export function DaySummaryCard({ refreshKey = 0 }: { refreshKey?: number }) {
   }, [refreshKey]);
 
   const counts = useMemo(() => {
+    if (today) return today;
     const connected = calls.filter(
       (call) => call.result && !['pas_decroche', 'messagerie', 'numero_invalide'].includes(call.result),
     ).length;
     const rdv = calls.filter((call) => call.result === 'rdv_obtenu').length;
     return { calls: calls.length, connected, rdv };
-  }, [calls]);
+  }, [calls, today]);
 
   const next = useMemo(() => {
     if (!preview) return [];

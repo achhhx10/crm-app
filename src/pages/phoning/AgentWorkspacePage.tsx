@@ -606,6 +606,7 @@ export function AgentWorkspacePage() {
       // session précédente redeviennent éligibles.
       autoSkippedIds.current.clear();
       setAutoSkipped({ missingPhone: 0, dnc: 0 });
+      leadHistory.current = [];
       // Une fiche déjà affichée (deep link, portefeuille) est conservée : on ne
       // remplace pas le prospect choisi par le prochain de la file.
       await Promise.allSettled([
@@ -695,6 +696,7 @@ export function AgentWorkspacePage() {
       setProspectingSession(null);
       setSessionStats(null);
       setSessionCoaching([]);
+      leadHistory.current = [];
       setDebrief(result);
       setLead(null);
       setLeadStatus('empty');
@@ -1185,10 +1187,10 @@ export function AgentWorkspacePage() {
         commitLead(toLead(claim), true);
         setLeadStatus('ready');
         setLeadError(null);
-        return;
       } catch {
-        // La fiche a pu être libérée ou reprise : on tente le deep link.
+        toast('La fiche précédente n’est plus disponible.', 'error');
       }
+      return;
     }
     await loadNext({ contactId: previous.contact.id, skipHistory: true });
   }, [interactionBusy, callPhase, toast, commitLead, loadNext]);
@@ -1672,7 +1674,7 @@ export function AgentWorkspacePage() {
                 </Card>
               )}
               <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
-              <DaySummaryCard refreshKey={kpis?.today.calls ?? 0} />
+              <DaySummaryCard refreshKey={kpis?.today.calls ?? 0} today={kpis?.today ?? null} />
             </>
           )}
         </div>

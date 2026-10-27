@@ -822,6 +822,16 @@ export function ChatPage() {
             <div className="mb-2 space-y-1">
               <button
                 type="button"
+                onClick={openLeaveRequests}
+                className={cn(
+                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
+              >
+                Demandes de retrait
+              </button>
+              <button
+                type="button"
                 onClick={openAdminDirects}
                 className={cn(
                   'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
