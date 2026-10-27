@@ -180,6 +180,41 @@ describe('D15/P10 — périmètre manager', () => {
     expect(fr.body.agents.map((agent: any) => agent.email)).toEqual(['agent-sales-fr@test.ch']);
   });
 
+  it('voit les sessions de prospection ouvertes de son périmètre seulement', async () => {
+    await db.insert(schema.prospectingSessions).values({
+      userId: agentSalesChId,
+      status: 'active',
+      objectiveCalls: 15,
+      objectiveRdv: 2,
+    });
+    await db.insert(schema.prospectingSessions).values({
+      userId: agentSalesFrId,
+      status: 'paused',
+      objectiveCalls: 10,
+      objectiveRdv: 1,
+    });
+
+    const ch = await auth(request(app).get('/api/manager/overview'));
+    expect(ch.status, JSON.stringify(ch.body)).toBe(200);
+    expect(ch.body.activeSessions).toHaveLength(1);
+    expect(ch.body.activeSessions[0]).toMatchObject({
+      agentId: agentSalesChId,
+      agentName: 'Agent Sales CH',
+      status: 'active',
+      objectiveCalls: 15,
+      calls: 0,
+      rdv: 0,
+    });
+
+    const fr = await auth(request(app).get('/api/manager/overview'), managerFrToken);
+    expect(fr.status, JSON.stringify(fr.body)).toBe(200);
+    expect(fr.body.activeSessions).toHaveLength(1);
+    expect(fr.body.activeSessions[0]).toMatchObject({
+      agentId: agentSalesFrId,
+      status: 'paused',
+    });
+  });
+
   it('ne donne pas accès aux routes admin globales', async () => {
     for (const path of ['/api/admin/training/overview', '/api/admin/payments', '/api/admin/production/cases']) {
       const res = await auth(request(app).get(path));

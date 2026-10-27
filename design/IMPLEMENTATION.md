@@ -139,6 +139,12 @@
 - **Barre de session** : chrono qui se fige en pause, progression appels/RDV,
   pause/reprise, terminer avec confirmation. Pause = session en pause **et**
   présence en pause (distribution réellement suspendue).
+- **Objectif modifiable en cours de session** : la barre ouvre un dialogue
+  « Objectifs » ; le serveur refuse la modification après la fin pour que le
+  débrief reste stable.
+- **Visibilité manager** : `GET /api/manager/overview` renvoie les sessions
+  ouvertes du périmètre (agent, statut, objectif, appels, RDV) ; la page
+  Manager affiche la carte « Sessions de prospection en cours ».
 - **Reprise après F5** : `GET /current` restaure la session et ses compteurs.
   `/today` affiche un bandeau « Session en cours / en pause » avec les chiffres
   serveur et un CTA « Reprendre ma session ».
@@ -187,8 +193,7 @@ Les points fonctionnels restants :
 
 - Cockpit : refonte en 3 zones (lead / script / disposition), « pourquoi ce
   lead » et file adaptative.
-- Prospection : visibilité manager des sessions ouvertes, historique de débrief
-  et objectif ajustable en cours de session.
+- Prospection : historique de débrief et objectif par défaut mémorisé.
 - Chat : références prospect / affaire.
 - P2 : `createQuote`, rétention persistée, onboarding, hors-ligne terrain.
 - Compositions fines : fiche prospect en 3 onglets, cockpit phoning en 3 zones.
@@ -220,10 +225,11 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
 - `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
 - `tests/agent-workspace` + `tests/regression` + `tests/unit` : **417 tests** OK après le Lot 2.
+- `tests/manager` : **13 tests** OK, dont les sessions ouvertes du périmètre.
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
-- `npm run test:e2e` : **19 fichiers / 189 tests** OK, dont le parcours session de prospection.
+- `npm run test:e2e` : **19 fichiers / 190 tests** OK, dont le parcours session, les objectifs et la visibilité manager.
 - Base locale : **33 migrations** (`0000` → `0032`), **72 tables**. La production reste à 32 migrations tant que `0032` n'y est pas appliquée.
 - Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
 

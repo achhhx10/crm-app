@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Loader2,
   Minus,
+  PhoneCall,
   RefreshCw,
   Search,
   UserCog,
@@ -462,6 +463,44 @@ export function ManagerPage() {
 
       <TabPanel idPrefix="manager" tab="equipe" active={tab === 'equipe'}>
         <div className="space-y-4">
+        <Card data-testid="manager-active-sessions">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <PhoneCall className="h-4 w-4 text-primary" /> Sessions de prospection en cours
+            </CardTitle>
+            <CardDescription>
+              Sessions ouvertes par les agents de votre périmètre, avec leurs compteurs serveur.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            {(overview?.activeSessions ?? []).length === 0 ? (
+              <p className="p-6 text-sm text-muted-foreground">
+                Aucune session de prospection ouverte dans votre périmètre.
+              </p>
+            ) : (
+              <ul className="divide-y" data-testid="manager-active-session-list">
+                {(overview?.activeSessions ?? []).map((session) => (
+                  <li key={session.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{session.agentName}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Depuis {formatDateTime(session.startedAt)} · {session.calls} / {session.objectiveCalls} appels ·{' '}
+                        {session.rdv} / {session.objectiveRdv} RDV
+                      </p>
+                    </div>
+                    <Badge
+                      variant={session.status === 'paused' ? 'outline' : 'secondary'}
+                      className={session.status === 'paused' ? 'border-warning/40 text-warning' : 'border-success/40 bg-success/10 text-success'}
+                    >
+                      {session.status === 'paused' ? 'En pause' : 'En cours'}
+                    </Badge>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
+
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2">

@@ -4692,6 +4692,17 @@ export interface ManagerAgentView {
 export interface ManagerOverview {
   scope: { departmentId: number | null; departmentName: string | null; country: string; agentCount: number };
   agents: ManagerAgentView[];
+  activeSessions: Array<{
+    id: number;
+    agentId: number;
+    agentName: string;
+    status: 'active' | 'paused';
+    startedAt: string;
+    objectiveCalls: number;
+    objectiveRdv: number;
+    calls: number;
+    rdv: number;
+  }>;
   counts: { contacts: number; calls7d: number; signedDeals30d: number; certified: number; partial: number; blocked: number };
 }
 
@@ -5688,6 +5699,11 @@ export const api = {
       request<ProspectingSessionCurrent & { replayed: boolean }>(
         `/me/prospecting-sessions/${id}/resume`,
         { method: 'POST' },
+      ),
+    updateObjectives: (id: number, data: { objectiveCalls: number; objectiveRdv: number }) =>
+      request<ProspectingSessionCurrent>(
+        `/me/prospecting-sessions/${id}/objectives`,
+        { method: 'PATCH', body: JSON.stringify(data) },
       ),
     end: (id: number) =>
       request<ProspectingSessionDebrief & { replayed: boolean }>(

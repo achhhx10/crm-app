@@ -1,10 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarCheck2, Pause, PhoneCall, Play, Square, Timer } from 'lucide-react';
+import { CalendarCheck2, Pause, PhoneCall, Play, Settings2, Square, Target, Timer } from 'lucide-react';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent } from '../../components/ui/card';
+import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog';
+import { Input } from '../../components/ui/input';
 import type { ProspectingSessionRow, ProspectingSessionStats } from '../../lib/api';
 import { formatSessionElapsed, sessionElapsedSeconds, sessionRatio } from './session';
+
+export interface SessionObjectives {
+  objectiveCalls: number;
+  objectiveRdv: number;
+}
 
 export interface SessionBarProps {
   session: ProspectingSessionRow;
@@ -15,6 +22,7 @@ export interface SessionBarProps {
   onPause: () => void;
   onResume: () => void;
   onEnd: () => void;
+  onUpdateObjectives: (values: SessionObjectives) => Promise<boolean> | boolean;
 }
 
 function Progress({
@@ -72,12 +80,41 @@ export function SessionBar({
   onPause,
   onResume,
   onEnd,
+  onUpdateObjectives,
 }: SessionBarProps) {
   const [now, setNow] = useState(() => Date.now());
+  const [objectiveOpen, setObjectiveOpen] = useState(false);
+  const [objectiveCalls, setObjectiveCalls] = useState(String(session.objectiveCalls));
+  const [objectiveRdv, setObjectiveRdv] = useState(String(session.objectiveRdv));
+  const [objectiveError, setObjectiveError] = useState<string | null>(null);
+
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const openObjectives = () => {
+    setObjectiveCalls(String(session.objectiveCalls));
+    setObjectiveRdv(String(session.objectiveRdv));
+    setObjectiveError(null);
+    setObjectiveOpen(true);
+  };
+
+  const saveObjectives = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const calls = Number(objectiveCalls);
+    const rdv = Number(objectiveRdv);
+    if (
+      !Number.isInteger(calls) || calls < 0 || calls > 500
+      || !Number.isInteger(rdv) || rdv < 0 || rdv > 100
+    ) {
+      setObjectiveError('Objectifs attendus : 0–500 appels et 0–100 RDV, en nombres entiers.');
+      return;
+    }
+    setObjectiveError(null);
+    const ok = await onUpdateObjectives({ objectiveCalls: calls, objectiveRdv: rdv });
+    if (ok) setObjectiveOpen(false);
+  };
 
   const paused = session.status === 'paused';
   const elapsed = sessionElapsedSeconds(session, now);
@@ -85,8 +122,9 @@ export function SessionBar({
   const rdv = stats?.rdv ?? 0;
 
   return (
-    <Card data-testid="session-bar" className={paused ? 'border-warning/40' : 'border-primary/30'}>
-      <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4">
+    <>
+      <Card data-testid="session-bar" className={paused ? 'border-warning/40' : 'border-primary/30'}>
+        <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4">
         <div className="flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10">
             <Timer className="h-5 w-5 text-primary" aria-hidden="true" />
@@ -120,6 +158,17 @@ export function SessionBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={openObjectives}
+            disabled={busy}
+            className="gap-2 text-muted-foreground hover:text-foreground"
+            title="Ajuster les objectifs de la session"
+          >
+            <Settings2 className="h-4 w-4" aria-hidden="true" />
+            Objectif
+          </Button>
           {paused ? (
             <Button
               type="button"
@@ -156,7 +205,66 @@ export function SessionBar({
             Terminer
           </Button>
         </div>
-      </CardContent>
-    </Card>
+        </CardContent>
+      </Card>
+
+      <Dialog
+        open={objectiveOpen}
+        onClose={() => setObjectiveOpen(false)}
+        aria-label="Ajuster les objectifs de la session"
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Target className="h-4 w-4 text-primary" aria-hidden="true" />
+            Objectifs de la session
+          </DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(event) => void saveObjectives(event)} className="mt-4 space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="session-edit-calls" className="text-sm font-medium">Appels</label>
+              <Input
+                id="session-edit-calls"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={500}
+                step={1}
+                className="mt-1"
+                value={objectiveCalls}
+                onChange={(event) => setObjectiveCalls(event.target.value)}
+                disabled={busy}
+              />
+            </div>
+            <div>
+              <label htmlFor="session-edit-rdv" className="text-sm font-medium">RDV</label>
+              <Input
+                id="session-edit-rdv"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={100}
+                step={1}
+                className="mt-1"
+                value={objectiveRdv}
+                onChange={(event) => setObjectiveRdv(event.target.value)}
+                disabled={busy}
+              />
+            </div>
+          </div>
+          {objectiveError && (
+            <p role="alert" className="text-sm text-destructive">{objectiveError}</p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setObjectiveOpen(false)} disabled={busy}>
+              Annuler
+            </Button>
+            <Button type="submit" loading={busy}>
+              Enregistrer les objectifs
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+    </>
   );
 }

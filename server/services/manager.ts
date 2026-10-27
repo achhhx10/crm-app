@@ -6,6 +6,7 @@ import {
   contacts,
   deals,
   departments,
+  prospectingSessions,
   users,
 } from '../db/schema.js';
 import {
@@ -25,6 +26,7 @@ import {
   type ReviewInput,
   type ReviewUpdateInput,
 } from './coaching.js';
+import { getProspectingSessionStats } from './prospectingSessions.js';
 
 /**
  * ESPACE MANAGER (D15/P10).
@@ -186,6 +188,18 @@ export interface ManagerAgentView {
   missing: TrainingMissingItem[];
 }
 
+export interface ManagerActiveSessionView {
+  id: number;
+  agentId: number;
+  agentName: string;
+  status: 'active' | 'paused';
+  startedAt: string;
+  objectiveCalls: number;
+  objectiveRdv: number;
+  calls: number;
+  rdv: number;
+}
+
 export interface ManagerOverview {
   scope: {
     departmentId: number | null;
@@ -196,6 +210,7 @@ export interface ManagerOverview {
     agentCount: number;
   };
   agents: ManagerAgentView[];
+  activeSessions: ManagerActiveSessionView[];
   counts: { contacts: number; calls7d: number; signedDeals30d: number; certified: number; partial: number; blocked: number };
 }
 
@@ -232,6 +247,7 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
         agentCount: 0,
       },
       agents: [],
+      activeSessions: [],
       counts: { contacts: 0, calls7d: 0, signedDeals30d: 0, certified: 0, partial: 0, blocked: 0 },
     };
   }
@@ -267,6 +283,36 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
   ).length;
   const blocked = agents.filter((agent) => !agent.canCall).length;
 
+  // Sessions de prospection ouvertes dans le périmètre. Les compteurs sont
+  // calculés par le service de session, jamais par le navigateur du manager.
+  const sessionRows = await db
+    .select()
+    .from(prospectingSessions)
+    .where(
+      and(
+        inArray(prospectingSessions.userId, agentIds),
+        inArray(prospectingSessions.status, ['active', 'paused']),
+      ),
+    )
+    .orderBy(desc(prospectingSessions.startedAt));
+  const nameByAgent = new Map(context.agentRows.map((row) => [row.id, row.name]));
+  const activeSessions: ManagerActiveSessionView[] = await Promise.all(
+    sessionRows.map(async (session) => {
+      const stats = await getProspectingSessionStats(session);
+      return {
+        id: session.id,
+        agentId: session.userId,
+        agentName: nameByAgent.get(session.userId) ?? `Agent #${session.userId}`,
+        status: session.status as 'active' | 'paused',
+        startedAt: session.startedAt.toISOString(),
+        objectiveCalls: session.objectiveCalls,
+        objectiveRdv: session.objectiveRdv,
+        calls: stats.calls,
+        rdv: stats.rdv,
+      };
+    }),
+  );
+
   return {
     scope: {
       departmentId: context.departmentId,
@@ -277,6 +323,7 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
       agentCount: agents.length,
     },
     agents,
+    activeSessions,
     counts: {
       contacts: Number(contactCount?.n ?? 0),
       calls7d: Number(callCount?.n ?? 0),

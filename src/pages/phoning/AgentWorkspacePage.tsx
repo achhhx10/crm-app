@@ -48,7 +48,7 @@ import { TargetProgressCard } from './TargetProgressCard';
 import { ContactQuickEditDrawer } from './ContactQuickEditDrawer';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
 import { autoSkipReason } from './autoSkip';
-import { SessionBar } from './SessionBar';
+import { SessionBar, type SessionObjectives } from './SessionBar';
 import { SessionStartCard, type SessionStartValues } from './SessionStartCard';
 import { SessionDebriefDialog } from './SessionDebriefDialog';
 import { DispositionPanel } from './DispositionPanel';
@@ -627,8 +627,27 @@ export function AgentWorkspacePage() {
     }
   }, [prospectingSession, sessionBusy, lead, loadNext, toast]);
 
-  const handleEndSession = useCallback(async () => {
-    if (!prospectingSession || sessionBusy) return;
+  const handleUpdateObjectives = useCallback(
+    async (values: SessionObjectives): Promise<boolean> => {
+      if (!prospectingSession || sessionBusy) return false;
+      setSessionBusy(true);
+      try {
+        const result = await api.prospectingSessions.updateObjectives(prospectingSession.id, values);
+        setProspectingSession(result.session);
+        setSessionStats(result.stats);
+        toast('Objectifs de session mis à jour.', 'success');
+        return true;
+      } catch (error) {
+        toast(errorMessage(error), 'error');
+        return false;
+      } finally {
+        setSessionBusy(false);
+      }
+    },
+    [prospectingSession, sessionBusy, toast],
+  );
+
+  const handleEndSession = useCallback(async () => {    if (!prospectingSession || sessionBusy) return;
     setEndSessionConfirmOpen(false);
     setSessionBusy(true);
     try {
@@ -1424,6 +1443,7 @@ export function AgentWorkspacePage() {
           onPause={() => void handlePauseSession()}
           onResume={() => void handleResumeSession()}
           onEnd={() => setEndSessionConfirmOpen(true)}
+          onUpdateObjectives={handleUpdateObjectives}
         />
       ) : (
         <SessionStartCard

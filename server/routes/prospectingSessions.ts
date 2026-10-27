@@ -13,6 +13,7 @@ import {
   pauseProspectingSession,
   resumeProspectingSession,
   startProspectingSession,
+  updateProspectingObjectives,
   type ProspectingQueueSource,
 } from '../services/prospectingSessions.js';
 
@@ -32,6 +33,11 @@ const startSchema = z.object({
   queueSource: z.enum(['queue', 'portfolio', 'mixed']).optional(),
   campaignId: z.number().int().positive().nullable().optional(),
   language: z.string().max(12).nullable().optional(),
+});
+
+const objectivesSchema = z.object({
+  objectiveCalls: z.number().int().min(0).max(500),
+  objectiveRdv: z.number().int().min(0).max(100),
 });
 
 function sendError(res: Response, error: unknown): void {
@@ -91,8 +97,19 @@ router.post('/start', validate(startSchema), async (req: AuthRequest, res: Respo
   }
 });
 
-router.post('/:id/pause', async (req: AuthRequest, res: Response) => {
+router.patch('/:id/objectives', validate(objectivesSchema), async (req: AuthRequest, res: Response) => {
   const id = sessionIdOr404(req, res);
+  if (id === null) return;
+  try {
+    const body = req.body as z.infer<typeof objectivesSchema>;
+    const session = await updateProspectingObjectives(req.user!.userId, id, body);
+    res.json({ session, stats: await getProspectingSessionStats(session) });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post('/:id/pause', async (req: AuthRequest, res: Response) => {  const id = sessionIdOr404(req, res);
   if (id === null) return;
   try {
     const result = await pauseProspectingSession(req.user!.userId, id);

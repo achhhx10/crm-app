@@ -138,6 +138,49 @@ async function loadOwnedSession(userId: number, sessionId: number): Promise<Pros
   return session;
 }
 
+/**
+ * Ajuste les objectifs d'une session ouverte. Le changement est refusé après
+ * la fin : le débrief doit rester stable.
+ */
+export async function updateProspectingObjectives(
+  userId: number,
+  sessionId: number,
+  input: { objectiveCalls: number; objectiveRdv: number },
+): Promise<ProspectingSession> {
+  return db.transaction(async (tx) => {
+    const [session] = await tx
+      .select()
+      .from(prospectingSessions)
+      .where(and(eq(prospectingSessions.id, sessionId), eq(prospectingSessions.userId, userId)))
+      .for('update');
+    if (!session) {
+      throw new ProspectingSessionError(404, 'session_not_found', 'Session de prospection introuvable');
+    }
+    if (session.status === 'ended') {
+      throw new ProspectingSessionError(409, 'session_ended', 'Cette session est déjà terminée');
+    }
+    const now = new Date();
+    const [updated] = await tx
+      .update(prospectingSessions)
+      .set({
+        objectiveCalls: clampObjective(
+          input.objectiveCalls,
+          session.objectiveCalls,
+          MAX_OBJECTIVE_CALLS,
+        ),
+        objectiveRdv: clampObjective(
+          input.objectiveRdv,
+          session.objectiveRdv,
+          MAX_OBJECTIVE_RDV,
+        ),
+        updatedAt: now,
+      })
+      .where(eq(prospectingSessions.id, session.id))
+      .returning();
+    return updated;
+  });
+}
+
 export async function pauseProspectingSession(
   userId: number,
   sessionId: number,

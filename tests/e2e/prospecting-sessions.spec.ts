@@ -151,6 +151,15 @@ describe('Lot 2 — session de prospection', () => {
     expect(replay.body.session.objectiveCalls).toBe(5);
   });
 
+  it('ajuste les objectifs d’une session ouverte', async () => {
+    const res = await auth(
+      request(app).patch(`/api/me/prospecting-sessions/${sessionId}/objectives`),
+    ).send({ objectiveCalls: 8, objectiveRdv: 3 });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.session).toMatchObject({ objectiveCalls: 8, objectiveRdv: 3 });
+    expect(res.body.stats.calls).toBe(0);
+  });
+
   it('met la session en pause puis la reprend, sans doublon', async () => {
     const paused = await auth(
       request(app).post(`/api/me/prospecting-sessions/${sessionId}/pause`),
