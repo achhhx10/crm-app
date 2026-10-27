@@ -117,10 +117,10 @@
   déjà la relance (« Rappeler — non décroché / messagerie », date à J+1) sans
   présélectionner la décision.
 
-## Lot 2 — Session serveur, reprise et débrief (livré, non déployé)
+## Lot 2 — Session serveur, reprise et débrief (livré et déployé)
 
-> État : implémenté et testé en local. La migration `0032` n'est pas appliquée
-> en production ; le déploiement fera l'objet d'une demande explicite.
+> Déployé en production le 27 octobre 2026 avec la migration `0032` et les
+> sauvegardes pré/post (voir le rapport de déploiement ci-dessous).
 
 - **Table `prospecting_sessions`** (migration `0032`) : objectif appels/RDV,
   statut `active` / `paused` / `ended`, source de file, campagne, langue,
@@ -177,6 +177,34 @@
   déploiement). Le déploiement final a été fait depuis une copie sans `.git`,
   comme la mise en production précédente.
 
+## Déploiement production — 27 octobre 2026 (Lot 2)
+
+- **Code** : `9ebb151` (session serveur, débrief, visibilité manager, objectifs
+  ajustables).
+- **Front Vercel** : `dpl_4w3A7DmqLPkbXtLZ1bUoesGkbLWk`, déploiement
+  `crm-r4d9s5edp-achhhx10s-projects.vercel.app`, alias
+  `https://crm-app-beige-iota.vercel.app`.
+- **API Railway** : déploiement `d6ff083e-e7cb-4481-9222-7dcd83c642ab`,
+  service `crm-app`.
+- **Base** : migration `0032_prospecting_sessions` appliquée ; **33
+  migrations** (`0000` → `0032`), table `prospecting_sessions` présente.
+- **Sauvegardes** :
+  - avant migration : `2026-10-27-production-lot2/pg-2026-10-27T10-44-35-333Z`
+    (32 migrations, 63 312 lignes) ;
+  - après migration : `2026-10-27-production-lot2/pg-2026-10-27T10-48-58-544Z`
+    (33 migrations, 63 313 lignes).
+- **Smoke** : front `200` sur `/today`, `/phoning`, `/contacts`, `/affaires`,
+  `/manager`, `/admin/live` ; API health/ready `200` ; CORS `204` ; login
+  invalide `401` ; route session sans jeton `401` ; bundle
+  `assets/index-CeEP_R5e.js` avec `VITE_API_URL` de production ; chunks
+  Today/Agent/Manager contenant le bandeau de session, la carte de démarrage,
+  le débrief, les objectifs et les sessions manager. Requête DB de contrôle :
+  `migrations = 33`, `table = prospecting_sessions`.
+- **Rollback** : front `dpl_4QZZwRwoPe3UZBaLSpRX3Rs9UDPa`
+  (`crm-mmyexmamq-achhhx10s-projects.vercel.app`) ; API
+  `9ef93261-6e3d-4c34-ae4b-e94983658e6f`. La migration `0032` est additive ;
+  un retour du code seul laisse la table en place sans effet de bord.
+
 ## Ce qui reste
 
 La refonte est **systémique** : toutes les pages héritent des tokens, de la coque et des primitives. Les compositions spécifiques restantes demandent encore une passe écran par écran :
@@ -230,7 +258,7 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.
 - `npm run test:e2e` : **19 fichiers / 190 tests** OK, dont le parcours session, les objectifs et la visibilité manager.
-- Base locale : **33 migrations** (`0000` → `0032`), **72 tables**. La production reste à 32 migrations tant que `0032` n'y est pas appliquée.
+- Base locale : **33 migrations** (`0000` → `0032`), **72 tables**. Production : **33 migrations** après le déploiement du 27 octobre 2026.
 - Suite unitaire complète : non relancée en entier après le Lot 2 (très longue dans cet environnement). Les sous-ensembles ciblés ci-dessus couvrent la navigation, la file, les migrations, la confidentialité, le schéma et les parcours E2E.
 
 ## Captures
