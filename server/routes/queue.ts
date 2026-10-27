@@ -142,6 +142,7 @@ function sendClaim(req: AuthRequest, res: Response, result: ClaimResult): void {
       contact: projectContact(result.contact as unknown as Record<string, unknown>, req.user),
       campaign: result.campaign,
       claim: result.claim,
+      reasoning: result.reasoning,
     });
     return;
   }

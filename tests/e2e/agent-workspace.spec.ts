@@ -199,6 +199,9 @@ describe('P1.3 poste agent — file et claim', () => {
     expect(res.body.contact).toBeTruthy();
     expect(res.body.campaign.id).toBe(campaignId);
     expect(res.body.claim).toMatchObject({ queueItemId: res.body.item.id, releasedAt: null });
+    expect(res.body.reasoning).toMatchObject({ source: 'queue' });
+    expect(typeof res.body.reasoning.primary).toBe('string');
+    expect(Array.isArray(res.body.reasoning.details)).toBe(true);
 
     claimedA = res.body;
 
@@ -502,6 +505,7 @@ describe('V2 E2.4 poste agent — fiche de portefeuille', () => {
     expect(res.body.campaign.id).toBe(0);
     expect(res.body.claim.id).toBe(0);
     expect(res.body.contact.id).toBe(contactPortfolio);
+    expect(res.body.reasoning).toMatchObject({ source: 'portfolio' });
   });
 
   it('démarre l’appel, enregistre la disposition et la relance', async () => {

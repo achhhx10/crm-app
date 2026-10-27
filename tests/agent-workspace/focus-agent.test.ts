@@ -464,6 +464,13 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
       dnc: null,
     },
     campaign: { id: 1, name: 'Campagne test' },
+    reasoning: {
+      primary: 'Relance due',
+      details: ['Relance échue le 27.10.', '2 tentatives · dernier résultat : À rappeler.'],
+      timeBucket: 'morning',
+      languageMatch: true,
+      source: 'queue',
+    },
   };
 
   it('un seul CTA « Appeler », aucun tel: séparé ni « Démarrer l’appel »', () => {
@@ -484,6 +491,25 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
     expect(html).toContain('Appeler · +41 21 555 44 33');
     expect(html).not.toContain('href="tel:');
     expect(html).not.toContain('Démarrer l’appel');
+  });
+
+  it('explique pourquoi ce lead est servi et combien restent', () => {
+    const html = render(
+      React.createElement(LeadCard, {
+        lead,
+        callPhase: 'idle',
+        busy: false,
+        online: true,
+        queueRemaining: 4,
+        onStart: () => undefined,
+        onSkip: () => undefined,
+        onRelease: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('Pourquoi ce lead');
+    expect(html).toContain('Relance due');
+    expect(html).toContain('4 restantes');
   });
 
   it('montre un objectif de SESSION, pas l’objectif du mois', () => {

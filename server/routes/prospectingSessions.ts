@@ -68,10 +68,11 @@ router.get('/current', async (req: AuthRequest, res: Response) => {
   try {
     const session = await getOpenProspectingSession(req.user!.userId);
     if (!session) {
-      res.json({ session: null, stats: null });
+      res.json({ session: null, stats: null, coaching: [] });
       return;
     }
-    res.json({ session, stats: await getProspectingSessionStats(session) });
+    const stats = await getProspectingSessionStats(session);
+    res.json({ session, stats, coaching: coachingAxes(stats) });
   } catch (error) {
     sendError(res, error);
   }
@@ -87,9 +88,11 @@ router.post('/start', validate(startSchema), async (req: AuthRequest, res: Respo
       campaignId: body.campaignId ?? null,
       language: body.language ?? null,
     });
+    const stats = await getProspectingSessionStats(result.session);
     res.status(result.replayed ? 200 : 201).json({
       session: result.session,
-      stats: await getProspectingSessionStats(result.session),
+      stats,
+      coaching: coachingAxes(stats),
       replayed: result.replayed,
     });
   } catch (error) {
@@ -103,7 +106,8 @@ router.patch('/:id/objectives', validate(objectivesSchema), async (req: AuthRequ
   try {
     const body = req.body as z.infer<typeof objectivesSchema>;
     const session = await updateProspectingObjectives(req.user!.userId, id, body);
-    res.json({ session, stats: await getProspectingSessionStats(session) });
+    const stats = await getProspectingSessionStats(session);
+    res.json({ session, stats, coaching: coachingAxes(stats) });
   } catch (error) {
     sendError(res, error);
   }
@@ -113,9 +117,11 @@ router.post('/:id/pause', async (req: AuthRequest, res: Response) => {  const id
   if (id === null) return;
   try {
     const result = await pauseProspectingSession(req.user!.userId, id);
+    const stats = await getProspectingSessionStats(result.session);
     res.json({
       session: result.session,
-      stats: await getProspectingSessionStats(result.session),
+      stats,
+      coaching: coachingAxes(stats),
       replayed: result.replayed,
     });
   } catch (error) {
@@ -128,9 +134,11 @@ router.post('/:id/resume', async (req: AuthRequest, res: Response) => {
   if (id === null) return;
   try {
     const result = await resumeProspectingSession(req.user!.userId, id);
+    const stats = await getProspectingSessionStats(result.session);
     res.json({
       session: result.session,
-      stats: await getProspectingSessionStats(result.session),
+      stats,
+      coaching: coachingAxes(stats),
       replayed: result.replayed,
     });
   } catch (error) {

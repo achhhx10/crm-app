@@ -8,6 +8,7 @@ import {
   contacts,
   queueClaims,
   queueItems,
+  trainingLanguageQualifications,
   users,
   type AgentQuota,
   type AssignmentRule,
@@ -631,6 +632,121 @@ export interface ClaimSuccess {
   contact: typeof contacts.$inferSelect;
   campaign: Campaign;
   claim: QueueClaim;
+  /** Pourquoi le serveur a servi CETTE fiche maintenant. */
+  reasoning: LeadReasoning;
+}
+
+export type LeadTimeBucket = 'morning' | 'afternoon' | 'evening';
+
+/**
+ * Explication serveur de la fiche servie. Elle est additive : les clients qui
+ * ne la lisent pas continuent de fonctionner, mais le cockpit peut afficher
+ * « pourquoi ce lead » sans recalculer une heuristique dans le navigateur.
+ */
+export interface LeadReasoning {
+  primary: string;
+  details: string[];
+  timeBucket: LeadTimeBucket;
+  languageMatch: boolean | null;
+  source: 'queue' | 'portfolio';
+}
+
+const OUTCOME_LABELS: Record<string, string> = {
+  pas_decroche: 'Pas décroché',
+  messagerie: 'Messagerie',
+  pas_interesse: 'Pas intéressé',
+  interesse: 'Intéressé',
+  rdv_obtenu: 'RDV obtenu',
+  refus: 'Refus',
+  a_rappeler: 'À rappeler',
+  numero_invalide: 'Numéro invalide',
+};
+
+function zurichHour(now: Date = new Date()): number {
+  return Number(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Zurich',
+      hour: '2-digit',
+      hour12: false,
+    }).format(now),
+  );
+}
+
+function shortDate(value: Date): string {
+  return new Intl.DateTimeFormat('fr-CH', {
+    timeZone: 'Europe/Zurich',
+    day: '2-digit',
+    month: '2-digit',
+  }).format(value);
+}
+
+async function loadQualifiedLocales(userId: number, executor: any = db): Promise<string[]> {
+  const rows = await executor
+    .select({ locale: trainingLanguageQualifications.locale })
+    .from(trainingLanguageQualifications)
+    .where(
+      and(
+        eq(trainingLanguageQualifications.userId, userId),
+        eq(trainingLanguageQualifications.status, 'qualified'),
+      ),
+    );
+  return rows.map((row: { locale: string }) => row.locale);
+}
+
+export function buildLeadReasoning(
+  source: 'queue' | 'portfolio',
+  item: QueueItem,
+  contact: typeof contacts.$inferSelect,
+  localeList: string[],
+  now: Date = new Date(),
+): LeadReasoning {
+  const hour = zurichHour(now);
+  const timeBucket: LeadTimeBucket = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  const dueAt = item.dueAt ? new Date(item.dueAt) : null;
+  const dueNow = dueAt !== null && dueAt.getTime() <= now.getTime();
+  const languageMatch =
+    contact.language && localeList.length > 0
+      ? localeList.includes(contact.language)
+      : null;
+
+  let primary: string;
+  if (source === 'portfolio') primary = 'Prospect de votre portefeuille';
+  else if (dueNow) primary = 'Relance due';
+  else if (item.attempts > 0 || item.lastOutcome) primary = 'Suite de votre dernier appel';
+  else primary = 'Nouvelle fiche de campagne';
+
+  const details: string[] = [];
+  if (dueNow && dueAt) details.push(`Relance échue le ${shortDate(dueAt)}.`);
+  if (item.attempts > 0) {
+    const last = item.lastOutcome ? OUTCOME_LABELS[item.lastOutcome] ?? item.lastOutcome : null;
+    details.push(
+      `${item.attempts} tentative${item.attempts > 1 ? 's' : ''}${last ? ` · dernier résultat : ${last}` : ''}.`,
+    );
+  }
+  if (contact.hasSite === 'pas_de_site') details.push('Aucun site : angle refonte.');
+  if (contact.googleRating !== null && contact.googleRating >= 4.5) {
+    details.push(`Note Google ${contact.googleRating.toFixed(1)}.`);
+  }
+  if (contact.language) {
+    details.push(
+      `Langue ${contact.language}${languageMatch === true ? ' · qualifiée' : languageMatch === false ? ' · non qualifiée' : ''}.`,
+    );
+  }
+  details.push(
+    timeBucket === 'morning'
+      ? 'Matin : les relances passent devant.'
+      : timeBucket === 'afternoon'
+        ? 'Après-midi : place aux nouvelles fiches.'
+        : 'Soir : dernière ligne droite, relances courtes.',
+  );
+
+  return {
+    primary,
+    details: details.slice(0, 3),
+    timeBucket,
+    languageMatch,
+    source,
+  };
 }
 
 export interface ClaimFailure {
@@ -712,6 +828,10 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
     const itemFilter = target.itemId ?? null;
     const contactFilter = target.contactId ?? null;
     const excludeContactIds = normalizeExcludeIds(target.excludeContactIds);
+    const qualifiedLocales = await loadQualifiedLocales(userId, tx);
+    const languageMatchSql = qualifiedLocales.length === 0
+      ? sql`FALSE`
+      : sql`ct.language IN (${sql.join(qualifiedLocales.map((locale) => sql`${locale}`), sql`, `)})`;
 
     // La sous-requête de quota est répétée trois fois : c'est le prix pour que
     // la limite soit évaluée au moment exact du verrou, sans aller-retour
@@ -791,6 +911,11 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
          ORDER BY
            CASE WHEN qi.assigned_to = ${userId} THEN 0 ELSE 1 END,
            c.priority DESC,
+           CASE WHEN EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Zurich') < 12
+                     AND qi.due_at IS NOT NULL
+                     AND qi.due_at <= NOW()
+                THEN 0 ELSE 1 END,
+           CASE WHEN ${languageMatchSql} THEN 0 ELSE 1 END,
            CASE WHEN COALESCE(ar.strategy, 'round_robin') = 'scoring'
                 THEN qi.priority_score ELSE 0 END DESC,
            qi.position ASC,
@@ -876,7 +1001,15 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
     const [contact] = await tx.select().from(contacts).where(eq(contacts.id, before.contact_id)).limit(1);
     const [campaign] = await tx.select().from(campaigns).where(eq(campaigns.id, before.campaign_id)).limit(1);
 
-    return { ok: true, source: 'queue', item, contact, campaign, claim };
+    return {
+      ok: true,
+      source: 'queue',
+      item,
+      contact,
+      campaign,
+      claim,
+      reasoning: buildLeadReasoning('queue', item, contact, qualifiedLocales),
+    };
     });
   } catch (error) {
     // Filet de dernier recours : si deux claims actifs se croisaient malgré
@@ -1095,7 +1228,13 @@ async function findActiveClaimForContact(userId: number, contactId: number): Pro
     )
     .limit(1);
   if (!row) return null;
-  return { ok: true, source: 'queue', ...row };
+  const qualifiedLocales = await loadQualifiedLocales(userId);
+  return {
+    ok: true,
+    source: 'queue',
+    ...row,
+    reasoning: buildLeadReasoning('queue', row.item, row.contact, qualifiedLocales),
+  };
 }
 
 /**
@@ -1233,17 +1372,21 @@ async function claimPortfolioLead(
     contactReassigned: false,
   };
 
+  const qualifiedLocales = await loadQualifiedLocales(userId);
+  const enrichedContact = {
+    ...contact,
+    lastCallAt: lastCall?.date ?? null,
+    nextStepAt: lastCall?.nextStepAt ?? null,
+  } as typeof contacts.$inferSelect;
+
   return {
     ok: true,
     source: 'portfolio',
     item,
-    contact: {
-      ...contact,
-      lastCallAt: lastCall?.date ?? null,
-      nextStepAt: lastCall?.nextStepAt ?? null,
-    } as typeof contacts.$inferSelect,
+    contact: enrichedContact,
     campaign,
     claim,
+    reasoning: buildLeadReasoning('portfolio', item, enrichedContact, qualifiedLocales),
   };
 }
 
@@ -2011,6 +2154,7 @@ export interface AgentClaimView {
   item: QueueItem;
   contact: typeof contacts.$inferSelect;
   campaign: Campaign;
+  reasoning: LeadReasoning;
 }
 
 /** Claims actifs de l'agent (son travail en cours), du plus urgent au plus ancien. */
@@ -2029,7 +2173,11 @@ export async function listAgentClaims(userId: number): Promise<AgentClaimView[]>
       ),
     )
     .orderBy(asc(queueClaims.expiresAt));
-  return rows;
+  const qualifiedLocales = await loadQualifiedLocales(userId);
+  return rows.map((row) => ({
+    ...row,
+    reasoning: buildLeadReasoning('queue', row.item, row.contact, qualifiedLocales),
+  }));
 }
 
 export interface ListItemsFilters {

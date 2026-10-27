@@ -121,7 +121,7 @@ describe('Lot 2 — session de prospection', () => {
   it('renvoie null avant la première session', async () => {
     const res = await auth(request(app).get('/api/me/prospecting-sessions/current'));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ session: null, stats: null });
+    expect(res.body).toMatchObject({ session: null, stats: null, coaching: [] });
   });
 
   it('démarre une session avec objectif, de façon idempotente', async () => {
@@ -210,6 +210,8 @@ describe('Lot 2 — session de prospection', () => {
     });
     expect(current.body.stats.connectedRate).toBeCloseTo(2 / 3, 5);
     expect(current.body.stats.durationSeconds).toBeGreaterThanOrEqual(0);
+    expect(Array.isArray(current.body.coaching)).toBe(true);
+    expect(current.body.coaching.length).toBeGreaterThanOrEqual(2);
   });
 
   it('termine la session et renvoie un débrief stable', async () => {
@@ -222,7 +224,7 @@ describe('Lot 2 — session de prospection', () => {
     expect(ended.body.coaching.length).toBeLessThanOrEqual(3);
 
     const current = await auth(request(app).get('/api/me/prospecting-sessions/current'));
-    expect(current.body).toEqual({ session: null, stats: null });
+    expect(current.body).toMatchObject({ session: null, stats: null, coaching: [] });
 
     const replay = await auth(request(app).post(`/api/me/prospecting-sessions/${sessionId}/end`));
     expect(replay.status).toBe(200);
@@ -263,6 +265,6 @@ describe('Lot 2 — session de prospection', () => {
       request(app).get('/api/me/prospecting-sessions/current'),
       otherToken,
     );
-    expect(otherCurrent.body).toEqual({ session: null, stats: null });
+    expect(otherCurrent.body).toMatchObject({ session: null, stats: null, coaching: [] });
   });
 });

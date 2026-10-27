@@ -2319,6 +2319,14 @@ export interface AgentCallContact {
   dnc: number | boolean | null;
 }
 
+export interface LeadReasoning {
+  primary: string;
+  details: string[];
+  timeBucket: 'morning' | 'afternoon' | 'evening';
+  languageMatch: boolean | null;
+  source: 'queue' | 'portfolio';
+}
+
 /** 200 de `GET /api/queue/next` (claim atomique). */
 export interface QueueNextResult {
   /**
@@ -2332,6 +2340,8 @@ export interface QueueNextResult {
   contact: AgentCallContact;
   campaign: QueueCampaignBase;
   claim: QueueClaim;
+  /** Explication serveur de la priorité (additif). */
+  reasoning?: LeadReasoning;
 }
 
 /**
@@ -2363,6 +2373,7 @@ export interface AgentClaim {
   item: QueueItem;
   contact: AgentCallContact;
   campaign: QueueCampaignBase;
+  reasoning?: LeadReasoning;
 }
 
 /* ------------------------------------------------------------------ *
@@ -2538,6 +2549,8 @@ export interface ProspectingSessionStats {
 export interface ProspectingSessionCurrent {
   session: ProspectingSessionRow | null;
   stats: ProspectingSessionStats | null;
+  /** Axes de coaching live dérivés des dispositions (additif). */
+  coaching?: string[];
 }
 
 export interface ProspectingSessionStartInput {

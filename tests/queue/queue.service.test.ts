@@ -862,6 +862,50 @@ describe('P1.1 — ownership et portefeuille', () => {
   });
 });
 
+describe('Lots 3/4 — raisonnement de la file', () => {
+  const contact = {
+    language: 'de',
+    hasSite: 'pas_de_site',
+    googleRating: 4.8,
+  } as any;
+
+  it('explique une relance due, la langue et l’heure', () => {
+    const dueAt = new Date('2026-10-27T07:00:00.000Z');
+    const item = {
+      dueAt,
+      attempts: 2,
+      lastOutcome: 'a_rappeler',
+    } as any;
+    const reasoning = queue.buildLeadReasoning(
+      'queue',
+      item,
+      contact,
+      ['de', 'fr'],
+      new Date('2026-10-27T08:00:00.000Z'),
+    );
+
+    expect(reasoning.primary).toBe('Relance due');
+    expect(reasoning.timeBucket).toBe('morning');
+    expect(reasoning.languageMatch).toBe(true);
+    expect(reasoning.details.join(' ')).toContain('2 tentatives');
+    expect(reasoning.details.join(' ')).toContain('Aucun site');
+  });
+
+  it('explique une fiche de portefeuille sans campagne', () => {
+    const reasoning = queue.buildLeadReasoning(
+      'portfolio',
+      { dueAt: null, attempts: 0, lastOutcome: null } as any,
+      contact,
+      [],
+      new Date('2026-10-27T14:00:00.000Z'),
+    );
+    expect(reasoning.primary).toBe('Prospect de votre portefeuille');
+    expect(reasoning.languageMatch).toBeNull();
+    expect(reasoning.timeBucket).toBe('afternoon');
+    expect(reasoning.details.join(' ')).toContain('Langue de');
+  });
+});
+
 describe('P1.1 — portefeuille et campagnes', () => {
   it('ne ressert pas via le portefeuille une fiche déjà traitée dans une campagne ouverte', async () => {
     const agent = await insertUser('Agent Anti Boucle', 'agent');

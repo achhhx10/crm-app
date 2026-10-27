@@ -177,6 +177,28 @@
   déploiement). Le déploiement final a été fait depuis une copie sans `.git`,
   comme la mise en production précédente.
 
+## Lots 3 et 4 — Cockpit 3 zones, lead expliqué et coaching (livré)
+
+- **Cockpit en 3 zones** :
+  1. **Lead & contexte** : fiche, dernier appel, prochaine action, capture rapide ;
+  2. **Script & objections** : ouverture, objections, relance, RDV ;
+  3. **Disposition & suite** : toujours au même endroit, active au compte rendu,
+     avec un emplacement explicite avant l’appel.
+- **« Pourquoi ce lead »** : le serveur renvoie une explication additive
+  (`reasoning`) avec la fiche : relance due, suite du dernier appel, nouvelle
+  fiche, portefeuille, ancienneté, site, note Google, langue. Le cockpit affiche
+  aussi le nombre de fiches restantes (`100+` au-delà de la borne).
+- **File adaptative** : à priorité de campagne égale, les relances dues passent
+  devant le matin et les fiches dont la langue correspond aux qualifications de
+  l’agent remontent. L’ordre reste décidé par le serveur.
+- **Coaching en direct** : les axes dérivés des dispositions de la session sont
+  calculés côté serveur et affichés dans la zone Script/Coaching ; le débrief
+  reprend les mêmes axes.
+- **Auto-skip** : déjà livré au Lot 1, conservé dans le cockpit 3 zones.
+- **Mobile / clavier** : drawer script, bottom sheet de disposition, raccourcis
+  A/D/T/Entrée/S/R/1–8 inchangés.
+- **Hors périmètre explicite** : softphone intégré et mode hors-ligne complet.
+
 ## Déploiement production — 27 octobre 2026 (Lot 2)
 
 - **Code** : `9ebb151` (session serveur, débrief, visibilité manager, objectifs
@@ -219,12 +241,12 @@ La refonte est **systémique** : toutes les pages héritent des tokens, de la co
 
 Les points fonctionnels restants :
 
-- Cockpit : refonte en 3 zones (lead / script / disposition), « pourquoi ce
-  lead » et file adaptative.
 - Prospection : historique de débrief et objectif par défaut mémorisé.
 - Chat : références prospect / affaire.
-- P2 : `createQuote`, rétention persistée, onboarding, hors-ligne terrain.
-- Compositions fines : fiche prospect en 3 onglets, cockpit phoning en 3 zones.
+- P2 : `createQuote`, rétention persistée, onboarding.
+- Premium : softphone intégré et mode hors-ligne complet, si décision explicite.
+- Compositions fines restantes : formation, manager, messagerie, import,
+  campagnes, catalogue, fiche prospect en 3 onglets.
 
 ## Lancer l'app
 
@@ -252,8 +274,9 @@ VITE_API_URL='http://localhost:3006/api' npx vite --port 4180
 - `tests/payments` : **7 tests** OK, dont la contre-passation.
 - `tests/calls` : **33 tests** OK, dont la suite d'appel obligatoire.
 - `tests/acceptance` + `tests/queue` + `tests/agent-workspace` + `tests/regression` : **345 tests** OK après le Lot 1.
-- `tests/agent-workspace` + `tests/regression` + `tests/unit` : **417 tests** OK après le Lot 2.
+- `tests/agent-workspace` + `tests/regression` + `tests/unit` : **418 tests** OK après les Lots 3/4.
 - `tests/manager` : **13 tests** OK, dont les sessions ouvertes du périmètre.
+- `tests/queue` : **56 tests** OK, dont le raisonnement de la file.
 - `tests/db` (migrations PGlite) : **21 tests** OK.
 - `tests/privacy` : **23 tests** OK, dont la projection agent et la mise à jour rapide.
 - `tests/contacts` : **15 tests** OK.

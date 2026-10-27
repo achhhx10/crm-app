@@ -51,6 +51,7 @@ import { autoSkipReason } from './autoSkip';
 import { SessionBar, type SessionObjectives } from './SessionBar';
 import { SessionStartCard, type SessionStartValues } from './SessionStartCard';
 import { SessionDebriefDialog } from './SessionDebriefDialog';
+import { CoachingTipsCard } from './CoachingTipsCard';
 import { DispositionPanel } from './DispositionPanel';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -100,6 +101,7 @@ function toLead(source: QueueNextResult | AgentClaim): CockpitLead {
     contact: source.contact,
     campaign: source.campaign,
     origin: 'source' in source && source.source === 'portfolio' ? 'portfolio' : undefined,
+    reasoning: source.reasoning,
   };
 }
 
@@ -265,6 +267,8 @@ export function AgentWorkspacePage() {
   const [nextLoading, setNextLoading] = useState(false);
   const [mine, setMine] = useState<AgentClaim[]>([]);
   const [pendingAction, setPendingAction] = useState<'skip' | 'release' | null>(null);
+  /** Compteur de fiches encore disponibles, pour la barre « file ». */
+  const [queueRemaining, setQueueRemaining] = useState<number | null>(null);
 
   const [kpis, setKpis] = useState<Record<KpiPeriod, PersonalKpis> | null>(null);
   const [kpiLoading, setKpiLoading] = useState(true);
@@ -283,6 +287,7 @@ export function AgentWorkspacePage() {
    */
   const [prospectingSession, setProspectingSession] = useState<ProspectingSessionRow | null>(null);
   const [sessionStats, setSessionStats] = useState<ProspectingSessionStats | null>(null);
+  const [sessionCoaching, setSessionCoaching] = useState<string[]>([]);
   const [sessionLoading, setSessionLoading] = useState(true);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [sessionBusy, setSessionBusy] = useState(false);
@@ -372,9 +377,12 @@ export function AgentWorkspacePage() {
    */
   const loadPreview = useCallback(async () => {
     try {
-      setPreview(await api.queue.preview());
+      const result = await api.queue.preview({ limit: 100 });
+      setPreview(result);
+      setQueueRemaining(result.counts.queue + result.counts.portfolio);
     } catch {
       setPreview(null);
+      setQueueRemaining(null);
     }
   }, []);
 
@@ -436,6 +444,7 @@ export function AgentWorkspacePage() {
               });
               setLeadStatus('ready');
               setMine([]);
+              void loadPreview();
               return;
             } catch (error) {
               setLeadStatus('error');
@@ -450,6 +459,7 @@ export function AgentWorkspacePage() {
           setQueueReason(reason);
           setLeadStatus('empty');
           void loadMine();
+          void loadPreview();
           return;
         }
         setLead(toLead(result));
@@ -457,6 +467,7 @@ export function AgentWorkspacePage() {
         setLeadError(null);
         setTrainingBlock(null);
         setMine([]);
+        void loadPreview();
       } catch (error) {
         // GATE DE FORMATION — cas le plus important du poste d'appel.
         //
@@ -501,10 +512,12 @@ export function AgentWorkspacePage() {
       const result = await api.prospectingSessions.current();
       setProspectingSession(result.session);
       setSessionStats(result.stats);
+      setSessionCoaching(result.coaching ?? []);
       return result.session;
     } catch (error) {
       setProspectingSession(null);
       setSessionStats(null);
+      setSessionCoaching([]);
       setSessionError(errorMessage(error));
       return null;
     } finally {
@@ -518,6 +531,7 @@ export function AgentWorkspacePage() {
       const result = await api.prospectingSessions.current();
       setProspectingSession(result.session);
       setSessionStats(result.stats);
+      setSessionCoaching(result.coaching ?? []);
     } catch {
       // Un rafraîchissement raté ne doit pas effacer l'objectif affiché.
     }
@@ -539,6 +553,7 @@ export function AgentWorkspacePage() {
         });
         setProspectingSession(result.session);
         setSessionStats(result.stats);
+        setSessionCoaching(result.coaching ?? []);
         setPresence('online');
         void api.setPresence('online').catch(() => undefined);
         toast(
@@ -591,6 +606,7 @@ export function AgentWorkspacePage() {
       const result = await api.prospectingSessions.pause(prospectingSession.id);
       setProspectingSession(result.session);
       setSessionStats(result.stats);
+      setSessionCoaching(result.coaching ?? []);
       setPresence('pause');
       try {
         await api.setPresence('pause');
@@ -612,6 +628,7 @@ export function AgentWorkspacePage() {
       const result = await api.prospectingSessions.resume(prospectingSession.id);
       setProspectingSession(result.session);
       setSessionStats(result.stats);
+      setSessionCoaching(result.coaching ?? []);
       setPresence('online');
       try {
         await api.setPresence('online');
@@ -635,6 +652,7 @@ export function AgentWorkspacePage() {
         const result = await api.prospectingSessions.updateObjectives(prospectingSession.id, values);
         setProspectingSession(result.session);
         setSessionStats(result.stats);
+        setSessionCoaching(result.coaching ?? []);
         toast('Objectifs de session mis à jour.', 'success');
         return true;
       } catch (error) {
@@ -654,6 +672,7 @@ export function AgentWorkspacePage() {
       const result = await api.prospectingSessions.end(prospectingSession.id);
       setProspectingSession(null);
       setSessionStats(null);
+      setSessionCoaching([]);
       setDebrief(result);
       setLead(null);
       setLeadStatus('empty');
@@ -687,6 +706,7 @@ export function AgentWorkspacePage() {
       if (match) {
         setLead(toLead(match));
         setLeadStatus('ready');
+        void loadPreview();
         return true;
       }
 
@@ -723,7 +743,7 @@ export function AgentWorkspacePage() {
     } catch {
       return false;
     }
-  }, [restoreCall]);
+  }, [restoreCall, loadPreview]);
 
   const bootstrap = useCallback(async () => {
     if (isAdmin) {
@@ -1456,8 +1476,13 @@ export function AgentWorkspacePage() {
         <p role="alert" className="text-xs text-destructive">{sessionError}</p>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_23rem]">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
         <div className="min-w-0 space-y-4">
+          <ZoneLabel
+            index={1}
+            title="Lead & contexte"
+            hint="Qui appeler, pourquoi maintenant"
+          />
           {callActive && (
             <CallTimerBar
               phase={callPhase}
@@ -1547,6 +1572,7 @@ export function AgentWorkspacePage() {
                 onSkip={() => void skipLead()}
                 onRelease={() => void releaseLead()}
                 onQuickEdit={openQuickEdit}
+                queueRemaining={queueRemaining}
               />
               <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
             </>
@@ -1574,21 +1600,34 @@ export function AgentWorkspacePage() {
 
         <aside className="hidden xl:block">
           <div className="sticky top-24 space-y-4">
-            {wrapUpVisible && lead ? (
-              <DispositionPanel
-                draft={draft}
-                errors={draftErrors}
-                busy={submitting}
-                online={online}
-                elapsed={elapsedSeconds}
-                anomaly={anomaly}
-                onSelect={selectDisposition}
-                onChange={patchDraft}
-                onSubmit={() => void handleSaveDisposition()}
-                onClose={closeWrapUpPanel}
-              />
-            ) : lead ? (
-              <ScriptPanel lead={lead} draft={draft} />
+            {lead ? (
+              <>
+                <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
+                <ScriptPanel lead={lead} draft={draft} />
+                <ZoneLabel index={3} title="Disposition & suite" hint="Issue, prochaine action" />
+                {wrapUpVisible ? (
+                  <DispositionPanel
+                    draft={draft}
+                    errors={draftErrors}
+                    busy={submitting}
+                    online={online}
+                    elapsed={elapsedSeconds}
+                    anomaly={anomaly}
+                    onSelect={selectDisposition}
+                    onChange={patchDraft}
+                    onSubmit={() => void handleSaveDisposition()}
+                    onClose={closeWrapUpPanel}
+                  />
+                ) : (
+                  <Card>
+                    <CardContent className="p-4 text-sm text-muted-foreground">
+                      La disposition s’ouvre quand vous terminez la conversation. Elle reste
+                      ici, au même endroit, pour enchaîner sans chercher.
+                    </CardContent>
+                  </Card>
+                )}
+                <CoachingTipsCard axes={sessionCoaching} />
+              </>
             ) : null}
             <ShortcutCard />
           </div>
@@ -2046,6 +2085,30 @@ function EmptyQueue({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function ZoneLabel({
+  index,
+  title,
+  hint,
+}: {
+  index: number;
+  title: string;
+  hint: string;
+}) {
+  return (
+    <div className="flex items-baseline gap-2 px-1">
+      <span className="font-mono text-[10px] font-semibold text-primary">
+        {String(index).padStart(2, '0')}
+      </span>
+      <div>
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-foreground">
+          {title}
+        </h2>
+        <p className="text-[11px] text-muted-foreground">{hint}</p>
+      </div>
+    </div>
   );
 }
 

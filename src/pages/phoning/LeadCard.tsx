@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ExternalLink,
   History,
+  Lightbulb,
   MapPin,
   Pencil,
   Phone,
@@ -20,7 +21,7 @@ import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { DncBadge, StageBadge } from '../../components/ui/status-badges';
 import { formatDateTime } from '../../lib/utils';
-import type { AgentCallContact, QueueCampaignBase, QueueItem } from '../../lib/api';
+import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { dispositionMeta } from './dispositions';
 import type { CallPhase } from '../../hooks/useCallSession';
 
@@ -35,6 +36,8 @@ export interface CockpitLead {
    * de file à rendre. Elles sont donc masquées, pas seulement désactivées.
    */
   origin?: 'queue' | 'portfolio';
+  /** Explication serveur de la priorité. */
+  reasoning?: LeadReasoning;
 }
 
 function isDnc(contact: AgentCallContact): boolean {
@@ -65,6 +68,8 @@ interface LeadCardProps {
   onRelease: () => void;
   /** Ouvre la capture rapide sans quitter le cockpit. */
   onQuickEdit?: (focus?: 'email' | 'note') => void;
+  /** Nombre estimé de fiches encore disponibles après celle-ci. */
+  queueRemaining?: number | null;
 }
 
 /**
@@ -74,8 +79,8 @@ interface LeadCardProps {
  * pas de source, pas de valeur d'affaire : l'agent n'en a pas besoin pour
  * appeler, et le serveur ne les envoie pas.
  */
-export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onQuickEdit }: LeadCardProps) {
-  const { contact, item, campaign } = lead;
+export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onQuickEdit, queueRemaining = null }: LeadCardProps) {
+  const { contact, item, campaign, reasoning } = lead;
   const dnc = isDnc(contact);
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
   const phoneHref = telHref(contact.phone);
@@ -93,6 +98,12 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           <Badge variant="outline" title="Campagne source">
             {campaign.name}
           </Badge>
+          {queueRemaining !== null && (
+            <Badge variant="outline" title="Fiches encore disponibles dans votre file">
+              {queueRemaining >= 100 ? '100+' : queueRemaining} restante
+              {queueRemaining > 1 ? 's' : ''}
+            </Badge>
+          )}
           <span className="ml-auto text-xs text-muted-foreground">
             {item.attempts > 0 ? `Tentative ${item.attempts}` : 'Premier appel'}
           </span>
@@ -126,6 +137,29 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
       </CardHeader>
 
       <CardContent className="space-y-5 p-5">
+        {reasoning && (
+          <section
+            data-testid="lead-reasoning"
+            className="rounded-lg border border-primary/25 bg-primary/5 p-3"
+          >
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-primary">
+              <Lightbulb className="h-3.5 w-3.5" aria-hidden="true" />
+              Pourquoi ce lead
+            </p>
+            <p className="mt-1 text-sm font-semibold">{reasoning.primary}</p>
+            {reasoning.details.length > 0 && (
+              <ul className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
+                {reasoning.details.map((detail) => (
+                  <li key={detail} className="flex gap-1.5">
+                    <span aria-hidden="true">·</span>
+                    <span>{detail}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
         {dnc && (
           <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
             <Ban className="mt-0.5 h-4 w-4 shrink-0" />
