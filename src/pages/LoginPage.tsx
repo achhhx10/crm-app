@@ -148,8 +148,8 @@ export function LoginPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={reduce ? { duration: 0 } : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       >
-        <div className="mb-5 flex justify-center">
-          <BrandLogo variant="full" className="h-9 max-w-[240px]" />
+        <div className="mb-7 flex justify-center">
+          <BrandLogo variant="full" className="h-20 max-w-[340px]" />
         </div>
 
         <div className="rounded-lg border border-border bg-card p-6">

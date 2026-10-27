@@ -414,14 +414,14 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
         )}
       >
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className={cn('flex h-14 items-center border-b border-border px-4', collapsed && 'lg:justify-center lg:px-0')}>
+          <div className="flex h-14 items-center justify-center border-b border-border px-2">
             <BrandLogo
               variant="full"
-              className={cn('h-7 max-w-[9.5rem]', collapsed && 'lg:hidden')}
+              className={cn('h-12 max-w-[12rem]', collapsed && 'lg:hidden')}
             />
             <BrandLogo
               variant="mark"
-              className={cn('hidden h-8 max-w-[3.25rem]', collapsed && 'lg:block')}
+              className={cn('hidden h-auto w-[3.75rem] max-w-full', collapsed && 'lg:block')}
             />
           </div>
 
