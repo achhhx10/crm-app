@@ -24,6 +24,7 @@ import {
   ApiError,
   api,
   type TrainingAdminOverview,
+  type TrainingV2AdminConsole,
   type TrainingV2AdminMarketApproval,
   type TrainingV2AdminProgram,
   type TrainingV2AdminProgramDetail,
@@ -2344,108 +2345,85 @@ export function TrainingReviewConsole() {
     }
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setPendingLoading(true);
-    const [
-      programResult,
-      allReviewResult,
-      statsResult,
-      overviewResult,
-      publicationsResult,
-      marketsResult,
-      pendingResult,
-    ] = await Promise.allSettled([
-      api.adminTrainingV2.programs(),
-      api.adminTrainingV2.review(),
-      api.adminTrainingV2.stats(),
-      api.adminTraining.overview(),
-      api.adminTrainingV2.publications(),
-      api.adminTrainingV2.markets(),
-      api.adminTrainingV2.pendingAttempts(),
-    ]);
-
-    const nextErrors: SourceErrors = { ...EMPTY_ERRORS };
-
-    if (programResult.status === 'fulfilled') {
-      setPrograms(programResult.value.programs);
-    } else {
-      setPrograms(null);
-      nextErrors.programs = `Programmes : ${errorMessage(programResult.reason)}`;
-    }
-
-    if (allReviewResult.status === 'fulfilled') {
-      setAllReviewItems(allReviewResult.value.items);
-    } else {
-      setAllReviewItems(null);
-      nextErrors.allReview = `Aperçu de revue : ${errorMessage(allReviewResult.reason)}`;
-    }
-
-    if (statsResult.status === 'fulfilled') {
-      setStats(statsResult.value);
-    } else {
-      setStats(null);
-      nextErrors.stats = `Statistiques : ${errorMessage(statsResult.reason)}`;
-    }
-
-    if (overviewResult.status === 'fulfilled') {
-      setOverview(overviewResult.value);
-    } else {
-      setOverview(null);
-      nextErrors.overview = `Agents bloqués : ${errorMessage(overviewResult.reason)}`;
-    }
-
-    if (publicationsResult.status === 'fulfilled') {
-      setPublications(publicationsResult.value.items);
-    } else {
-      setPublications(null);
-      nextErrors.publications = `Publications : ${errorMessage(publicationsResult.reason)}`;
-    }
-
-    if (marketsResult.status === 'fulfilled') {
-      setMarketApprovals(marketsResult.value.items);
-    } else {
-      setMarketApprovals(null);
-      nextErrors.markets = `Marchés : ${errorMessage(marketsResult.reason)}`;
-    }
-
-    if (pendingResult.status === 'fulfilled') {
-      setPendingAttempts(pendingResult.value.items);
-    } else {
-      setPendingAttempts(null);
-      nextErrors.pending = `Tentatives à noter : ${errorMessage(pendingResult.reason)}`;
-    }
-
-    setErrors((current) => ({
-      ...nextErrors,
-      review: nextErrors.review ?? current.review,
-    }));
-    setLoading(false);
-    setPendingLoading(false);
+  const applyConsole = useCallback((result: TrainingV2AdminConsole) => {
+    setPrograms(result.programs);
+    setAllReviewItems(result.reviewAll);
+    setReviewItems(result.review);
+    setStats(result.stats);
+    setOverview(result.overview);
+    setPublications(result.publications);
+    setMarketApprovals(result.markets);
+    setPendingAttempts(result.pendingAttempts);
+    setErrors({
+      programs: result.errors.programs ? `Programmes : ${result.errors.programs}` : null,
+      review: result.errors.review ? `File de revue : ${result.errors.review}` : null,
+      allReview: result.errors.reviewAll ? `Aperçu de revue : ${result.errors.reviewAll}` : null,
+      stats: result.errors.stats ? `Statistiques : ${result.errors.stats}` : null,
+      overview: result.errors.overview ? `Agents bloqués : ${result.errors.overview}` : null,
+      publications: result.errors.publications ? `Publications : ${result.errors.publications}` : null,
+      markets: result.errors.markets ? `Marchés : ${result.errors.markets}` : null,
+      pending: result.errors.pendingAttempts ? `Tentatives à noter : ${result.errors.pendingAttempts}` : null,
+    });
   }, []);
 
+  /**
+   * UN appel pour toute la console. Les huit requêtes parallèles d'avant
+   * saturaient le quota global et faisaient afficher huit cartes 429.
+   */
+  const loadAll = useCallback(async (reviewStatus: ReviewStatus) => {
+    setLoading(true);
+    setPendingLoading(true);
+    setReviewLoading(true);
+    try {
+      applyConsole(await api.adminTrainingV2.console(reviewStatus));
+    } catch (error) {
+      const message = errorMessage(error);
+      setPrograms(null);
+      setAllReviewItems(null);
+      setReviewItems(null);
+      setStats(null);
+      setOverview(null);
+      setPublications(null);
+      setMarketApprovals(null);
+      setPendingAttempts(null);
+      setErrors({
+        programs: `Programmes : ${message}`,
+        review: `File de revue : ${message}`,
+        allReview: `Aperçu de revue : ${message}`,
+        stats: `Statistiques : ${message}`,
+        overview: `Agents bloqués : ${message}`,
+        publications: `Publications : ${message}`,
+        markets: `Marchés : ${message}`,
+        pending: `Tentatives à noter : ${message}`,
+      });
+    } finally {
+      setLoading(false);
+      setPendingLoading(false);
+      setReviewLoading(false);
+    }
+  }, [applyConsole]);
+
   useEffect(() => {
-    void loadAll();
-    void loadReview('pending');
-  }, [loadAll, loadReview]);
+    void loadAll('pending');
+  }, [loadAll]);
 
   const retryAll = useCallback(() => {
-    void loadAll();
-    void loadReview(reviewFilter);
-  }, [loadAll, loadReview, reviewFilter]);
+    void loadAll(reviewFilter);
+  }, [loadAll, reviewFilter]);
 
   const changeReviewStatus = useCallback(
     (status: ReviewStatus) => {
       setReviewFilter(status);
+      // Un changement de filtre ne recharge que la file : le reste n'a pas bougé.
       void loadReview(status);
     },
     [loadReview],
   );
 
   const reloadAfterDecision = useCallback(async () => {
-    await loadAll();
-    await loadReview(reviewFilter);
-  }, [loadAll, loadReview, reviewFilter]);
+    // L'agrégat inclut déjà la file filtrée : inutile de la redemander.
+    await loadAll(reviewFilter);
+  }, [loadAll, reviewFilter]);
 
   /* --- publication ------------------------------------------------------ */
 
@@ -2620,14 +2598,14 @@ export function TrainingReviewConsole() {
         });
         setLastGrade(result);
         toast('Note enregistrée.', 'success');
-        await loadAll();
+        await loadAll(reviewFilter);
       } catch (error) {
         setGradeError(errorMessage(error));
       } finally {
         setGradeBusy(false);
       }
     },
-    [loadAll, toast],
+    [loadAll, reviewFilter, toast],
   );
 
   /* --- dérivés ---------------------------------------------------------- */

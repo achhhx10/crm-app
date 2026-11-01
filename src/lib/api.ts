@@ -1732,7 +1732,8 @@ export async function refreshAccessToken(): Promise<string | null> {
         return null;
       }
       if (res.status === 429) {
-        openRateLimitWindow(parseRetryAfter(res.headers.get('Retry-After')) ?? DEFAULT_RATE_LIMIT_SECONDS);
+        // Quota ciblé du refresh : ne pas geler toute l'application. Le
+        // prochain tick de session réessaiera à l'expiration du jeton.
         return null;
       }
       if (res.status === 401 || res.status === 403) {
@@ -1821,13 +1822,19 @@ function combineSignals(timeoutSignal: AbortSignal, callerSignal?: AbortSignal |
  * recopiées dans chaque fonction.
  * ------------------------------------------------------------------ */
 
-/** 429 reçu du serveur : ouvre la fenêtre globale et renvoie l'erreur typée. */
+/** 429 reçu du serveur : ouvre la fenêtre globale UNIQUEMENT si le serveur la déclare globale. */
 function rateLimitedApiError(
   retryAfterHeader: string | null,
   payload: Record<string, unknown> | null = null,
 ): ApiError {
-  const retryAfter = parseRetryAfter(retryAfterHeader);
-  const state = openRateLimitWindow(retryAfter ?? DEFAULT_RATE_LIMIT_SECONDS);
+  const retryAfter = parseRetryAfter(retryAfterHeader) ?? DEFAULT_RATE_LIMIT_SECONDS;
+  // `route` = quota ciblé (login, refresh, purge…). Ne pas geler l'app : les
+  // autres écrans n'ont rien fait de mal. `global` (ou absence de scope, pour
+  // compatibilité avec un serveur plus ancien) = budget toutes-routes épuisé.
+  const scope = payload?.scope === 'route' ? 'route' : 'global';
+  const state = scope === 'global'
+    ? openRateLimitWindow(retryAfter)
+    : { until: Date.now() + retryAfter * 1000, retryAfterSeconds: Math.max(1, Math.ceil(retryAfter)) };
   return new ApiError(
     429,
     `Trop de requêtes — réessai dans ${retryAfterLabel(state.retryAfterSeconds)}.`,
@@ -2007,7 +2014,8 @@ async function downloadProtected(path: string, fallbackName: string): Promise<{ 
   }
 
   if (res.status === 429) {
-    throw rateLimitedApiError(res.headers.get('Retry-After'));
+    const body = await res.json().catch(() => null);
+    throw rateLimitedApiError(res.headers.get('Retry-After'), asPayload(body));
   }
 
   if (res.status === 401) {
@@ -4276,6 +4284,24 @@ export interface TrainingV2Stats {
   }>;
 }
 
+export interface TrainingV2AdminConsole {
+  programs: TrainingV2AdminProgram[] | null;
+  reviewAll: TrainingV2ReviewItem[] | null;
+  review: TrainingV2ReviewItem[] | null;
+  stats: TrainingV2Stats | null;
+  overview: TrainingAdminOverview | null;
+  publications: TrainingV2AdminPublication[] | null;
+  markets: TrainingV2AdminMarketApproval[] | null;
+  pendingAttempts: TrainingV2PendingManualAttempt[] | null;
+  errors: Partial<Record<
+    'programs' | 'reviewAll' | 'review' | 'stats' | 'overview'
+    | 'publications' | 'markets' | 'pendingAttempts',
+    string
+  >>;
+  reviewStatus: 'pending' | 'approved' | 'rejected';
+  generatedAt: string;
+}
+
 /* ---- Formation V2 — manager ---- */
 
 export interface TrainingV2ManagerAgent {
@@ -5122,6 +5148,15 @@ export const api = {
    * Toute décision est auditée côté serveur.
    */
   adminTrainingV2: {
+    /**
+     * Console complète en UN appel : la page faisait huit requêtes parallèles
+     * et tombait en 429 avec huit cartes identiques. Les sections en échec
+     * reviennent `null` avec un message dans `errors`, sans casser le reste.
+     */
+    console: (reviewStatus: 'pending' | 'approved' | 'rejected' = 'pending') =>
+      request<TrainingV2AdminConsole>(
+        `/admin/training/v2/console?reviewStatus=${encodeURIComponent(reviewStatus)}`,
+      ),
     programs: () => request<{ programs: TrainingV2AdminProgram[] }>('/admin/training/v2/programs'),
     programDetail: (programId: number) =>
       request<TrainingV2AdminProgramDetail>(`/admin/training/v2/programs/${programId}`),
@@ -6650,7 +6685,8 @@ export const api = {
       }
 
       if (res.status === 429) {
-        throw rateLimitedApiError(res.headers.get('Retry-After'));
+        const body = await res.json().catch(() => null);
+        throw rateLimitedApiError(res.headers.get('Retry-After'), asPayload(body));
       }
 
       if (res.status === 401) {

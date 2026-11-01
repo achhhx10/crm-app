@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import rateLimit, { ipKeyGenerator, type RateLimitRequestHandler } from 'express-rate-limit';
 import type { Request, Response } from 'express';
 import type { AuthRequest } from './auth.js';
@@ -13,7 +14,7 @@ import type { AuthRequest } from './auth.js';
  * ┌─────────────────────────────────────────┬──────────────┬───────────┬───────────────────┐
  * │ Portée                                   │ Quota        │ Fenêtre   │ Clé               │
  * ├─────────────────────────────────────────┼──────────────┼───────────┼───────────────────┤
- * │ toutes les routes (globalLimiter)        │ 300          │ 15 min    │ IP                │
+ * │ toutes les routes (globalLimiter)        │ 900          │ 15 min    │ IP + session      │
  * │ POST /api/auth/login (loginLimiter)      │ 20           │ 15 min    │ IP + email        │
  * │ sondes DB /api/health[/ready]            │ 300          │ 15 min    │ IP                │
  * │ jeton de flux (streamTokenLimiter)       │ 30           │ 15 min    │ IP + utilisateur  │
@@ -50,6 +51,46 @@ const cleUtilisateur = (req: Request): string => {
   return `${ipKeyGenerator(req.ip ?? '')}${userId ? `#${userId}` : ''}`;
 };
 
+/**
+ * Clé du limiteur GLOBAL.
+ *
+ * Le limiteur est monté APRÈS `globalApiAuth` (server/index.ts) : une requête
+ * authentifiée porte un `userId` stable. Utiliser l'IP seule faisait partager
+ * un unique seau à tous les postes d'un même bureau (NAT, proxy, VPN) — la
+ * console Formation V2 tombait alors en 429 avec huit cartes identiques.
+ *
+ * Le `userId` ne peut pas être forgé : `globalApiAuth` a déjà vérifié le jeton.
+ * Pour les routes publiques (recrutement, devis), on ajoute une empreinte
+ * SHA-256 du Bearer s'il existe, sinon `anon`. Le jeton n'est jamais décodé ni
+ * journalisé ; seule une empreinte tronquée sert de discriminant.
+ */
+export const cleGlobale = (req: Request): string => {
+  // Monté APRÈS `globalApiAuth` : une route authentifiée porte un `userId`
+  // stable, impossible à faire tourner pour obtenir un seau neuf.
+  const userId = (req as AuthRequest).user?.userId;
+  if (userId) return `${ipKeyGenerator(req.ip ?? '')}#u${userId}`;
+
+  // Routes publiques (login exclu, recrutement, devis) : pas d'utilisateur.
+  // L'empreinte du Bearer sert de discriminant si un jeton est présent ;
+  // sinon tout appelant anonyme d'une IP partage le seau.
+  const authorization = req.headers.authorization;
+  const session = authorization
+    ? createHash('sha256').update(authorization).digest('hex').slice(0, 16)
+    : 'anon';
+  return `${ipKeyGenerator(req.ip ?? '')}#${session}`;
+};
+
+/**
+ * Portée d'un 429.
+ *
+ * - `global` : le budget « toutes routes » est épuisé. Le front met en pause
+ *   tous ses pollings (c'est le seul cas où geler l'application est utile).
+ * - `route` : seul ce point d'entrée est limité (login, refresh, purge…).
+ *   Le front doit afficher l'erreur de la section concernée sans bloquer le
+ *   reste de l'application.
+ */
+export type RateLimitScope = 'global' | 'route';
+
 export interface OptionsLimiteur {
   /** Nombre d'appels autorisés sur la fenêtre. */
   limit: number;
@@ -61,6 +102,11 @@ export interface OptionsLimiteur {
   keyGenerator?: (req: Request) => string;
   /** Requêtes qui ne consomment pas ce quota (ex. SSE, login, health). */
   skip?: (req: Request) => boolean;
+  /**
+   * Portée du refus. `route` par défaut : un quota ciblé ne doit jamais
+   * geler les autres écrans. Seul le limiteur global déclare `global`.
+   */
+  scope?: RateLimitScope;
 }
 
 /**
@@ -92,8 +138,14 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
       const retryAfter = reset instanceof Date
         ? Math.max(0, Math.ceil((reset.getTime() - Date.now()) / 1000))
         : Math.ceil((options.windowMs ?? FENETRE_15_MIN) / 1000);
+      const scope: RateLimitScope = opts.scope ?? 'route';
       res.setHeader('Retry-After', String(retryAfter));
-      res.status(options.statusCode).json({ error: opts.message });
+      res.status(options.statusCode).json({
+        error: opts.message,
+        code: 'rate_limited',
+        scope,
+        retryAfter,
+      });
     },
     message: { error: opts.message },
   });
@@ -104,7 +156,22 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
 // ---------------------------------------------------------------------------
 
 /**
- * 300 requêtes / 15 min / IP, sur les routes `/api` qui ne sont pas exclues.
+ * 900 requêtes / 15 min par **IP + session**, sur les routes `/api` qui ne
+ * sont pas exclues.
+ *
+ * Historique : 300 / 15 min / IP. C'était un budget d'API, pas un budget
+ * d'application : le front maintient plusieurs pollings (cloche, briefs, chat,
+ * sidebar, activité) et toute une équipe derrière la même IP partageait le
+ * même seau. La console Formation V2 (8 chargements) suffisait à faire tomber
+ * les autres écrans en 429.
+ *
+ * 900 / 15 min = 60 requêtes/min par session, largement au-dessus du usage
+ * réel, tout en restant une borne anti-abus. Les routes sensibles gardent
+ * leurs quotas ciblés, plus stricts.
+ *
+ * La clé inclut l'utilisateur authentifié (voir `cleGlobale`) : deux personnes
+ * derrière le même NAT ne se pénalisent plus. Pour les routes publiques, une
+ * empreinte du Bearer (ou `anon`) départage les appelants.
  *
  * Exclusions volontaires :
  *   - `/api/auth/login` : son propre quota (20/15 min) est plus strict et sa
@@ -133,9 +200,11 @@ const GLOBAL_LIMITER_EXEMPT_PATHS = new Set([
 ]);
 
 export const globalLimiter = createLimiter({
-  limit: 300,
+  limit: 900,
   windowMs: FENETRE_15_MIN,
   message: 'Trop de requêtes, veuillez réessayer plus tard',
+  scope: 'global',
+  keyGenerator: cleGlobale,
   skip: (req) => {
     if (req.method === 'OPTIONS') return true;
     const path = (req.originalUrl || req.url || '').split('?')[0];
@@ -282,41 +351,22 @@ export const scriptsUpdateLimiter = createLimiter({
 });
 
 // ---------------------------------------------------------------------------
-// ⚠️ RISQUE CONNU — NON CORRIGÉ VOLONTAIREMENT (arbitrage produit)
+// SSE ET QUOTA GLOBAL — état réel
 // ---------------------------------------------------------------------------
 //
-// `globalLimiter` s'applique à `/api/stream` : UNE connexion SSE persistante
-// consomme une unité du budget de 300/15 min de l'IP, et le client ne la
-// « rend » jamais (la fenêtre est glissante, pas un compteur de sessions).
-// Deux conséquences, aucune corrigée ici :
+// `/api/stream` est dans `GLOBAL_LIMITER_EXEMPT_PATHS` : une connexion SSE
+// persistante ne consomme pas le budget de requêtes. Le repli `/api/activity`
+// (polling 15 s) reste, lui, dans le budget : c'est une requête courte et
+// répétée, et c'est ce que le client doit espacer quand le flux tombe.
 //
-//   1. Un onglet temps réel ouvert en permanence consomme en boucle : à chaque
-//      reconnexion EventSource (retry 3 s, réseau instable) le compteur
-//      descend. Le gate verify-load le documente et s'auto-limite pour cette
-//      raison exacte (scripts/verify-load.mjs, « BUDGET DU RATE-LIMITER »).
-//   2. Avec `trust proxy = 1`, la clé est le dernier `X-Forwarded-For`. Si le
-//      proxy ne propage pas l'en-tête, `req.ip` retombe sur l'IP du proxy :
-//      TOUT LE BUREAU partage alors un seul compteur de 300/15 min.
+// L'ancien commentaire de ce fichier affirmait l'inverse (le SSE payait le
+// quota). Il ne correspondait plus au code ; le test de non-régression
+// `tests/observability/rate-limit-scope.test.ts` verrouille l'exemption.
 //
-// Ce module n'a pas touché à ce comportement : le changer sans mesure ferait
-// échouer le gate de charge (verify-load, 200 clients = 200 requêtes d'un coup)
-// et, si la clé reste mal répartie, pourrait multiplier les 429 par le nombre
-// de répliques.
-//
-// OPTION PROPOSÉE (à trancher, NON APPLIQUÉE) :
-//   a) exclure le chemin `/api/stream` du compteur de requêtes avec un
-//      `skip: (req) => req.path === '/api/stream'` sur le limiteur global ;
-//   b) le remplacer par un plafond de CONNEXIONS SIMULTANÉES par utilisateur,
-//      ci-dessous (`createConnectionLimiter`), qui borne ce que le globalLimiter
-//      ne peut pas borner : une connexion = une place, pas un débit ;
-//   c) garder `/api/activity` (le repli polling) dans le budget global : c'est
-//      une interrogation courte et répétée, c'est elle qu'un onglet vivant doit
-//      continuer de payer.
-//
-// Gain : un onglet temps réel ne peut plus consommer le budget de requêtes d'un
-// utilisateur. Perte : le compteur « toutes routes » n'est plus une mesure
-// simple de la charge d'une IP — c'est le prix d'un SSE, qui n'est pas une
-// requête mais un flux.
+// `trust proxy = 1` reste indispensable derrière le seul proxy Railway. Si un
+// second proxy (Cloudflare devant l'API, par exemple) est ajouté un jour, il
+// faudra passer à 2 — sinon `req.ip` devient l'IP du proxy et la clé par
+// session reste heureusement le seul discriminant fiable.
 
 /**
  * Plafond de CONNEXIONS SIMULTANÉES — PRÊT À CÂBLER, VOLONTAIREMENT INUTILISÉ.

@@ -65,6 +65,7 @@ import {
   unpublishPublication,
   upsertMarketApproval,
 } from '../services/trainingV2.js';
+import { getAdminOverview } from '../services/training.js';
 
 /* ========================================================================= *
  * OUTILS
@@ -453,6 +454,66 @@ trainingV2Routes.get('/me', async (req: AuthRequest, res: Response) => {
 
 export const adminTrainingV2Routes = Router();
 adminTrainingV2Routes.use(authMiddleware, requireAdmin);
+
+/**
+ * GET /console — UN SEUL appel pour toute la console Formation V2.
+ *
+ * La page chargeait huit ressources en parallèle (programmes, revue complète,
+ * revue filtrée, stats, agents bloqués, publications, marchés, tentatives à
+ * noter). Chaque requête consommait le quota global et la moindre panne de ce
+ * quota affichait huit cartes « Trop de requêtes ».
+ *
+ * Ici les lectures restent indépendantes : `Promise.allSettled` renvoie une
+ * section `null` et renseigne `errors.<section>` si elle échoue, sans faire
+ * tomber les sept autres. Les routes unitaires restent en place pour les
+ * actions et la compatibilité.
+ */
+adminTrainingV2Routes.get('/console', async (req: AuthRequest, res: Response) => {
+  const raw = req.query.reviewStatus;
+  if (raw !== undefined && (typeof raw !== 'string' || !reviewStatuses.has(raw))) {
+    res.status(400).json({ error: 'Statut de revue invalide', code: 'invalid_status' });
+    return;
+  }
+  const reviewStatus = (raw as 'pending' | 'approved' | 'rejected' | undefined) ?? 'pending';
+
+  const [programs, reviewAll, review, stats, overview, publications, markets, pending] =
+    await Promise.allSettled([
+      listAdminPrograms(),
+      listReviewQueue(),
+      listReviewQueue(reviewStatus),
+      getAdminStats(),
+      getAdminOverview(),
+      listAdminPublications(),
+      listMarketApprovals(),
+      listPendingManualAttempts(),
+    ]);
+
+  const errors: Record<string, string> = {};
+  const section = <T>(result: PromiseSettledResult<T>, key: string): T | null => {
+    if (result.status === 'fulfilled') return result.value;
+    errors[key] = result.reason instanceof TrainingV2Error
+      ? result.reason.message
+      : 'Erreur serveur';
+    if (!(result.reason instanceof TrainingV2Error)) {
+      console.error(`[training-v2] console ${key}:`, result.reason);
+    }
+    return null;
+  };
+
+  res.json({
+    programs: section(programs, 'programs'),
+    reviewAll: section(reviewAll, 'reviewAll'),
+    review: section(review, 'review'),
+    stats: section(stats, 'stats'),
+    overview: section(overview, 'overview'),
+    publications: section(publications, 'publications'),
+    markets: section(markets, 'markets'),
+    pendingAttempts: section(pending, 'pendingAttempts'),
+    errors,
+    reviewStatus,
+    generatedAt: new Date().toISOString(),
+  });
+});
 
 adminTrainingV2Routes.get('/programs', async (_req: AuthRequest, res: Response) => {
   try {

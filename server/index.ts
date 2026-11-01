@@ -212,15 +212,14 @@ app.use(cors({
 
 // Rate limiting — quotas, clés et messages sont définis dans
 // middleware/rateLimit.ts (UN seul endroit à ajuster) :
-//   - globalLimiter : 300 / 15 min / IP, sur `/api` HORS login, health, SSE
-//     et pré-vols CORS ;
+//   - globalLimiter : 900 / 15 min par IP + session, sur `/api` HORS login,
+//     health, SSE et pré-vols CORS ;
 //   - loginLimiter  : 20 / 15 min, clé IP + email en minuscules.
 // ORDRE : `express.json()` d'abord (la clé du login contient l'email), puis
-// le limiteur global monté sur `/api`. Le statique et le catch-all SPA ne
-// passent donc plus par le quota global. Le login est exclu du global mais
-// garde son quota dédié, plus strict.
+// le limiteur de connexion. Le quota global est monté plus bas, APRÈS
+// `globalApiAuth`, pour que sa clé porte l'utilisateur authentifié. Le statique
+// et le catch-all SPA ne passent pas par le quota global.
 app.use(express.json({ limit: '1mb' }));
-app.use('/api', globalLimiter);
 app.use('/api/auth/login', loginLimiter);
 
 // Health check (routes publiques par construction).
@@ -237,6 +236,12 @@ app.use('/api', healthRoutes);
 // public /api/q/:token, SSE /api/stream). Une route ajoutée demain est donc
 // protégée sans qu'on ait à y penser — l'oubli devient impossible.
 app.use('/api', globalApiAuth);
+
+// Le quota global vient APRÈS l'authentification : sa clé peut ainsi utiliser
+// `userId` (stable, non forgeable) plutôt que la seule IP. Sans cela, tous les
+// postes d'un même bureau partageaient 300 requêtes / 15 min, et la console
+// Formation V2 tombait en 429 sur huit sections à la fois.
+app.use('/api', globalLimiter);
 
 // API routes
 app.use('/api/public/recruitment', recruitmentPublicRouter);

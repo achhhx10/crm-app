@@ -187,6 +187,46 @@ describe('request()', () => {
 
     expect(error).toMatchObject({ status: 503, retryAfter: 12 });
   });
+
+  it('un 429 scope=route ne gèle pas les autres écrans', async () => {
+    const api = await loadApi();
+    globalThis.fetch = (async () =>
+      jsonResponse(
+        { error: 'Trop de requêtes', code: 'rate_limited', scope: 'route' },
+        429,
+        { 'Retry-After': '7' },
+      )) as unknown as typeof fetch;
+
+    const error = await capture(api.api.metrics.contacts());
+
+    expect(error).toBeInstanceOf(api.ApiError);
+    expect(error).toMatchObject({ status: 429, code: 'rate_limited', retryAfter: 7 });
+    expect(api.isRateLimited()).toBe(false);
+
+    // La requête suivante doit repartir : le quota ciblé ne bloque que sa route.
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return jsonResponse({ ok: true });
+    }) as unknown as typeof fetch;
+    await api.api.metrics.contacts();
+    expect(calls).toBe(1);
+  });
+
+  it('un 429 scope=global ouvre la fenêtre globale', async () => {
+    const api = await loadApi();
+    globalThis.fetch = (async () =>
+      jsonResponse(
+        { error: 'Trop de requêtes', code: 'rate_limited', scope: 'global' },
+        429,
+        { 'Retry-After': '9' },
+      )) as unknown as typeof fetch;
+
+    const error = await capture(api.api.metrics.contacts());
+
+    expect(error).toMatchObject({ status: 429, retryAfter: 9 });
+    expect(api.isRateLimited()).toBe(true);
+  });
 });
 
 /* ================================================================== *

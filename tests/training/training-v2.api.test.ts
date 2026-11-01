@@ -1372,7 +1372,54 @@ describe('Formation V2 — non-fuite des nouveaux endpoints', () => {
 });
 
 /* ======================================================================== *
- * 11. DÉPUBLICATION PAR publicationId RÉEL
+ * 11. CONSOLE AGRÉGÉE — UN SEUL APPEL POUR TOUTE LA PAGE
+ * ======================================================================== */
+
+describe('Formation V2 — console agrégée', () => {
+  it('renvoie les huit sections en un appel, sans corrigé', async () => {
+    const res = await auth(
+      request(app).get('/api/admin/training/v2/console?reviewStatus=pending'),
+      adminToken,
+    );
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(Array.isArray(res.body.programs)).toBe(true);
+    expect(Array.isArray(res.body.reviewAll)).toBe(true);
+    expect(Array.isArray(res.body.review)).toBe(true);
+    expect(res.body.stats).toBeTruthy();
+    expect(res.body.overview).toBeTruthy();
+    expect(Array.isArray(res.body.publications)).toBe(true);
+    expect(Array.isArray(res.body.markets)).toBe(true);
+    expect(Array.isArray(res.body.pendingAttempts)).toBe(true);
+    expect(res.body.errors).toEqual({});
+    expect(res.body.reviewStatus).toBe('pending');
+    assertNoScoringFields(res.body);
+    assertNoSecrets(res.body);
+  });
+
+  it('refuse un statut de revue inconnu', async () => {
+    const res = await auth(
+      request(app).get('/api/admin/training/v2/console?reviewStatus=inconnu'),
+      adminToken,
+    );
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_status');
+  });
+
+  it('exige le rôle admin', async () => {
+    const res = await auth(
+      request(app).get('/api/admin/training/v2/console'),
+      agentToken,
+    );
+
+    expect(res.status).toBe(403);
+  });
+});
+
+
+/* ======================================================================== *
+ * 12. DÉPUBLICATION PAR publicationId RÉEL
  * ======================================================================== */
 
 describe('Formation V2 — dépublication par référence réelle', () => {

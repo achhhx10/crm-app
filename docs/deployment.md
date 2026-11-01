@@ -298,11 +298,15 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    les workers et le rate limit en mémoire ne se partagent pas entre répliques.
    Passer à plusieurs répliques exige Redis (rate limit) et `EVENT_BUS=pg` +
    une réflexion sur les workers (éviter les doublons).
-2. **Rate limit en mémoire** : 300 requêtes / 15 min / IP, 20 / 15 min par
-   (IP, e-mail), et un quota dédié de 300 / 15 min / IP pour les sondes DB
-   `/api/health` et `/api/health/ready`. Les compteurs sont perdus au
-   redémarrage et ne sont pas partagés. Le quota est par client uniquement si
-   `trust proxy` reste à 1 et que Railway est le seul proxy.
+2. **Rate limit en mémoire** : 900 requêtes / 15 min **par IP + session**
+   (empreinte du Bearer), 20 / 15 min par (IP, e-mail), et un quota dédié de
+   300 / 15 min / IP pour les sondes DB `/api/health` et `/api/health/ready`.
+   Les 429 portent `scope: "global"` (budget toutes-routes) ou `scope: "route"`
+   (quota ciblé) : seul le premier doit mettre les pollings du front en pause.
+   Les compteurs sont perdus au redémarrage et ne sont pas partagés. Le quota
+   reste par client tant que `trust proxy` reste à 1 et que Railway est le seul
+   proxy ; l'empreinte de session protège de toute façon les postes derrière un
+   même NAT.
 3. **Uploads éphémères** : sans volume Railway monté sur `UPLOAD_DIR`, les
    fichiers d'import disparaissent au redémarrage.
 4. **Academy / Formation V2** : les 3 programmes sont importés en `draft` ;
