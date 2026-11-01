@@ -64,7 +64,7 @@ d'être écrite.
   que de laisser un process zombie. `SIGTERM`/`SIGINT` → fermeture serveur,
   `pool.end()`, sortie en 10 s maximum.
 - **Sécurité réseau.** `helmet` (CSP et COEP désactivés), CORS sur allowlist
-  `CORS_ORIGIN`, rate limit global 900 requêtes / 15 min par IP + session, rate
+  `CORS_ORIGIN`, rate limit global 900 requêtes / 15 min par utilisateur authentifié, rate
   limit login 20 / 15 min par couple (IP, e-mail), corps JSON limité à 1 Mo.
 - **Le front et l'API sont sur des origines différentes en production.** Le front
   lit `VITE_API_URL` au build (défaut `/api` = même origine) ; le proxy Vite en

@@ -127,7 +127,7 @@ d’invitation ajoute le gate N1.
 
 | Surface | Quota |
 |---|---|
-| Global `/api` | 900 / 15 min / IP + session |
+| Global `/api` | 900 / 15 min / utilisateur |
 | Login | 20 / 15 min / IP + email |
 | Formulaires publics recrutement | 20 / 15 min / IP |
 | Invitation agent | 10 / 15 min / IP + utilisateur, puis quota métier 5/jour |

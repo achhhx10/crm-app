@@ -14,7 +14,7 @@ import type { AuthRequest } from './auth.js';
  * ┌─────────────────────────────────────────┬──────────────┬───────────┬───────────────────┐
  * │ Portée                                   │ Quota        │ Fenêtre   │ Clé               │
  * ├─────────────────────────────────────────┼──────────────┼───────────┼───────────────────┤
- * │ toutes les routes (globalLimiter)        │ 900          │ 15 min    │ IP + session      │
+ * │ toutes les routes (globalLimiter)        │ 900          │ 15 min    │ utilisateur       │
  * │ POST /api/auth/login (loginLimiter)      │ 20           │ 15 min    │ IP + email        │
  * │ sondes DB /api/health[/ready]            │ 300          │ 15 min    │ IP                │
  * │ jeton de flux (streamTokenLimiter)       │ 30           │ 15 min    │ IP + utilisateur  │
@@ -48,7 +48,11 @@ export const FENETRE_15_MIN = 15 * 60 * 1000;
  */
 const cleUtilisateur = (req: Request): string => {
   const userId = (req as AuthRequest).user?.userId;
-  return `${ipKeyGenerator(req.ip ?? '')}${userId ? `#${userId}` : ''}`;
+  // L'utilisateur authentifié est un discriminant stable et non forgeable.
+  // L'IP seule ne l'est pas derrière certains proxys (X-Forwarded-For à
+  // plusieurs sauts) : la mêler à la clé fragmentait le quota en plusieurs
+  // seaux et affaiblissait les limites ciblées.
+  return userId ? `u${userId}` : ipKeyGenerator(req.ip ?? '');
 };
 
 /**
@@ -66,9 +70,11 @@ const cleUtilisateur = (req: Request): string => {
  */
 export const cleGlobale = (req: Request): string => {
   // Monté APRÈS `globalApiAuth` : une route authentifiée porte un `userId`
-  // stable, impossible à faire tourner pour obtenir un seau neuf.
+  // stable, impossible à faire tourner pour obtenir un seau neuf. On ne
+  // mélange pas l'IP : derrière un proxy à plusieurs sauts, elle peut varier
+  // d'une requête à l'autre et fragmenter le quota en seaux indépendants.
   const userId = (req as AuthRequest).user?.userId;
-  if (userId) return `${ipKeyGenerator(req.ip ?? '')}#u${userId}`;
+  if (userId) return `u${userId}`;
 
   // Routes publiques (login exclu, recrutement, devis) : pas d'utilisateur.
   // L'empreinte du Bearer sert de discriminant si un jeton est présent ;
@@ -156,7 +162,7 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
 // ---------------------------------------------------------------------------
 
 /**
- * 900 requêtes / 15 min par **IP + session**, sur les routes `/api` qui ne
+ * 900 requêtes / 15 min par **utilisateur authentifié**, sur les routes `/api` qui ne
  * sont pas exclues.
  *
  * Historique : 300 / 15 min / IP. C'était un budget d'API, pas un budget
@@ -169,7 +175,7 @@ export function createLimiter(opts: OptionsLimiteur): RateLimitRequestHandler {
  * réel, tout en restant une borne anti-abus. Les routes sensibles gardent
  * leurs quotas ciblés, plus stricts.
  *
- * La clé inclut l'utilisateur authentifié (voir `cleGlobale`) : deux personnes
+ * La clé est l'utilisateur authentifié (voir `cleGlobale`) : deux personnes
  * derrière le même NAT ne se pénalisent plus. Pour les routes publiques, une
  * empreinte du Bearer (ou `anon`) départage les appelants.
  *

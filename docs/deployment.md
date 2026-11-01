@@ -298,7 +298,7 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    les workers et le rate limit en mémoire ne se partagent pas entre répliques.
    Passer à plusieurs répliques exige Redis (rate limit) et `EVENT_BUS=pg` +
    une réflexion sur les workers (éviter les doublons).
-2. **Rate limit en mémoire** : 900 requêtes / 15 min **par IP + session**
+2. **Rate limit en mémoire** : 900 requêtes / 15 min **par utilisateur authentifié**
    (empreinte du Bearer), 20 / 15 min par (IP, e-mail), et un quota dédié de
    300 / 15 min / IP pour les sondes DB `/api/health` et `/api/health/ready`.
    Les 429 portent `scope: "global"` (budget toutes-routes) ou `scope: "route"`

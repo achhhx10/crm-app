@@ -68,8 +68,8 @@ describe('quota global — clé par session', () => {
     }) as any;
 
     // Deux jetons du même utilisateur (refresh) partagent le même seau.
-    expect(cleGlobale(asUser(7, 'Bearer ancien')))
-      .toBe(cleGlobale(asUser(7, 'Bearer nouveau')));
+    expect(cleGlobale(asUser(7, 'Bearer ancien'))).toBe('u7');
+    expect(cleGlobale(asUser(7, 'Bearer nouveau'))).toBe('u7');
 
     // Deux utilisateurs restent séparés.
     expect(cleGlobale(asUser(7, 'Bearer jeton')))
