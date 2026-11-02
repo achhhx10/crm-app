@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
-import { Loader2, MessageSquare, Pencil, Trash2 } from 'lucide-react';
+import { Loader2, MessageSquare, Pencil, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage } from '../../lib/api';
+import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
 import { splitMentions, type MentionCandidate } from './mentions';
 
@@ -35,6 +36,12 @@ interface MessageListProps {
   busyMessageId?: number | null;
   onEdit?: (message: ChatMessage) => void;
   onDelete?: (message: ChatMessage) => void;
+  /** Ouvre/crée un fil direct avec l'auteur d'un message. */
+  onDirectAuthor?: (member: MentionCandidate) => void;
+  /** Insère `@nom` dans le composeur du canal courant. */
+  onMentionAuthor?: (member: MentionCandidate) => void;
+  /** Uniquement si une vraie route profil existe (admin). */
+  onViewProfile?: (member: MentionCandidate) => void;
 }
 
 const timeFormatter = new Intl.DateTimeFormat('fr-FR', {
@@ -82,6 +89,52 @@ function authorLabel(message: ChatMessage, currentUserId?: number | null): strin
   return message.authorName?.trim() || 'Auteur supprimé';
 }
 
+export interface AuthorMenuActions {
+  direct: () => void;
+  mention: () => void;
+  profile: () => void;
+}
+
+/**
+ * Menu du nom d'auteur. Il ne propose que des actions réellement disponibles :
+ * pas d'e-mail (le contrat `ChatMember` n'en expose pas) et pas de profil si
+ * l'appelant n'a pas la route `/admin/agents/:id`.
+ */
+export function buildAuthorMenuItems(args: {
+  name: string;
+  canDirect: boolean;
+  canMention: boolean;
+  canViewProfile: boolean;
+  actions: AuthorMenuActions;
+}): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [];
+  if (args.canDirect) {
+    items.push({
+      id: 'direct',
+      label: `Envoyer un message direct à ${args.name}`,
+      icon: <MessageSquare className="h-4 w-4" />,
+      onSelect: args.actions.direct,
+    });
+  }
+  if (args.canMention) {
+    items.push({
+      id: 'mention',
+      label: 'Mentionner dans ce canal',
+      icon: <span aria-hidden="true">@</span>,
+      onSelect: args.actions.mention,
+    });
+  }
+  if (args.canViewProfile) {
+    items.push({
+      id: 'profile',
+      label: 'Voir le profil',
+      icon: <UserRound className="h-4 w-4" />,
+      onSelect: args.actions.profile,
+    });
+  }
+  return items;
+}
+
 export function MessageList({
   messages,
   members,
@@ -95,6 +148,9 @@ export function MessageList({
   busyMessageId = null,
   onEdit,
   onDelete,
+  onDirectAuthor,
+  onMentionAuthor,
+  onViewProfile,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -114,6 +170,23 @@ export function MessageList({
       prependRef.current = { height: el.scrollHeight, top: el.scrollTop };
     }
     onLoadOlder();
+  };
+
+  /**
+   * Repli tactile sans kebab permanent sur chaque nom : un appui sur le nom
+   * synthétise le `contextmenu` que la primitive écoute déjà, avec les
+   * coordonnées du nom. Le clic droit et Maj+F10 restent natifs.
+   */
+  const openAuthorMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    event.currentTarget.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left,
+        clientY: rect.bottom,
+      }),
+    );
   };
 
   useEffect(() => {
@@ -203,6 +276,32 @@ export function MessageList({
             const canEdit = own && !deleted && Boolean(onEdit);
             const canDelete = (own || canModerate) && !deleted && Boolean(onDelete);
             const busy = busyMessageId === message.id;
+            const authorMember =
+              message.authorId !== null
+                ? members.find((member) => member.id === message.authorId) ?? {
+                    id: message.authorId,
+                    name: message.authorName?.trim() || 'Auteur',
+                    role: null,
+                  }
+                : null;
+            const canDirect = !own && !deleted && authorMember !== null && Boolean(onDirectAuthor);
+            const canMention = !own && !deleted && authorMember !== null && Boolean(onMentionAuthor);
+            const canViewProfile =
+              !own && !deleted && authorMember !== null && Boolean(onViewProfile);
+            const authorMenuItems =
+              authorMember && (canDirect || canMention || canViewProfile)
+                ? buildAuthorMenuItems({
+                    name: authorMember.name,
+                    canDirect,
+                    canMention,
+                    canViewProfile,
+                    actions: {
+                      direct: () => onDirectAuthor?.(authorMember),
+                      mention: () => onMentionAuthor?.(authorMember),
+                      profile: () => onViewProfile?.(authorMember),
+                    },
+                  })
+                : [];
 
             return (
               <React.Fragment key={message.id}>
@@ -231,7 +330,24 @@ export function MessageList({
                     )}
                   >
                     <span className="font-medium text-foreground/80">
-                      {authorLabel(message, currentUserId)}
+                      {authorMenuItems.length > 0 ? (
+                        <ContextMenu
+                          label={`Actions pour ${authorMember?.name ?? 'cet auteur'}`}
+                          items={authorMenuItems}
+                          kebab={false}
+                        >
+                          <button
+                            type="button"
+                            onClick={openAuthorMenu}
+                            title="Actions sur l’auteur"
+                            className="rounded font-medium text-foreground/80 underline-offset-2 hover:underline"
+                          >
+                            {authorLabel(message, currentUserId)}
+                          </button>
+                        </ContextMenu>
+                      ) : (
+                        authorLabel(message, currentUserId)
+                      )}
                     </span>
                     <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
                     {message.editedAt && !deleted && (

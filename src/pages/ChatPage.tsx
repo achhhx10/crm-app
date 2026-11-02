@@ -1,13 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Bell,
+  BellOff,
+  CheckCheck,
+  Eye,
   Hash,
+  Link2,
   LogOut,
   MessageSquare,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Shield,
@@ -19,7 +26,8 @@ import {
 } from 'lucide-react';
 import { MessageComposer } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
-import { chatBadgeLabel } from '../components/chat/mentions';
+import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
+import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
 import { useChat } from '../hooks/useChat';
@@ -30,6 +38,7 @@ import {
   userFacingErrorMessage,
   type ChatAdminDirectMetadata,
   type ChatChannel,
+  type ChatChannelPrefs,
   type ChatChannelRef,
   type ChatMessage,
   type ChatPerson,
@@ -108,6 +117,154 @@ function directPeerName(channel: ChatChannel, currentUserId: number | null | und
   const others = channel.members.filter((member) => member.id !== currentUserId);
   if (others.length === 0) return channel.name;
   return others.map((member) => member.name).join(', ');
+}
+
+/**
+ * Sémantique de sortie selon le type de canal.
+ *
+ * Fonction pure : l'interface ne décide jamais de son propre chef qu'un canal
+ * « obligatoire » peut être quitté. Les trois familles ont trois réponses :
+ *  - `custom` : retrait immédiat de la membership (dernier membre → archivage) ;
+ *  - `direct` : masquage personnel, réapparition à la prochaine activité ;
+ *  - `general` / `team` / `admin` : non quittable, on propose sourdine/masquage.
+ */
+export type LeaveBehavior = {
+  leavable: boolean;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  warning?: string;
+  explanation?: string;
+};
+
+export function leaveBehaviorFor(
+  kind: ChatChannel['kind'],
+  options: { lastMember?: boolean } = {},
+): LeaveBehavior {
+  if (kind === 'custom') {
+    return {
+      leavable: true,
+      title: 'Quitter ce canal ?',
+      description:
+        'Vous ne recevrez plus ses messages et il disparaîtra de votre liste. L’historique reste conservé pour les autres membres.',
+      confirmLabel: 'Quitter le canal',
+      warning: options.lastMember
+        ? 'Vous êtes le dernier membre : le canal sera archivé et devra être restauré par un administrateur.'
+        : undefined,
+    };
+  }
+  if (kind === 'direct') {
+    return {
+      leavable: true,
+      title: 'Quitter cette conversation ?',
+      description:
+        'La conversation sera masquée pour vous uniquement. Elle réapparaîtra à la prochaine activité ou si vous la rouvrez depuis « Nouveau message ».',
+      confirmLabel: 'Masquer la conversation',
+    };
+  }
+  return {
+    leavable: false,
+    title: 'Ce canal est obligatoire',
+    description:
+      'Les canaux général, équipe et admin ne peuvent pas être quittés. Vous pouvez les mettre en sourdine ou les masquer de votre liste.',
+    explanation:
+      'La sourdine coupe les notifications et le badge de non-lu. Le masquage retire le canal de votre liste sans supprimer votre accès.',
+  };
+}
+
+/** Lien profond partageable vers un canal (origine injectée pour rester pur). */
+export function chatChannelLink(channelId: number, origin: string): string {
+  return `${origin}/chat?channel=${channelId}`;
+}
+
+export interface ChannelMenuActions {
+  open: () => void;
+  markRead: () => void;
+  markUnread: () => void;
+  togglePin: () => void;
+  toggleMute: () => void;
+  toggleArchive: () => void;
+  copyLink: () => void;
+  leave: () => void;
+}
+
+/**
+ * Construit les entrées du menu d'un canal. Exportée pour verrouiller par test
+ * les libellés, l'état coché (épinglé / muet) et l'action destructive.
+ */
+export function buildChannelMenuItems(args: {
+  label: string;
+  kind: ChatChannel['kind'];
+  prefs: ChatChannelPrefs;
+  unread: number;
+  actions: ChannelMenuActions;
+}): ContextMenuItem[] {
+  const { kind, prefs, unread, actions } = args;
+  const archivedLabel =
+    kind === 'direct'
+      ? prefs.archived
+        ? 'Réafficher la conversation'
+        : 'Masquer la conversation'
+      : prefs.archived
+        ? 'Réafficher dans la liste'
+        : 'Archiver pour moi';
+  return [
+    {
+      id: 'open',
+      label: 'Ouvrir la conversation',
+      icon: <MessageSquare className="h-4 w-4" />,
+      onSelect: actions.open,
+    },
+    {
+      id: 'mark-read',
+      label: 'Marquer comme lu',
+      icon: <CheckCheck className="h-4 w-4" />,
+      disabled: unread <= 0,
+      onSelect: actions.markRead,
+    },
+    {
+      id: 'mark-unread',
+      label: 'Marquer comme non lu',
+      icon: <Eye className="h-4 w-4" />,
+      onSelect: actions.markUnread,
+    },
+    { type: 'separator' },
+    {
+      id: 'pin',
+      label: prefs.pinned ? 'Désépingler' : 'Épingler',
+      icon: prefs.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />,
+      checked: prefs.pinned,
+      onSelect: actions.togglePin,
+    },
+    {
+      id: 'mute',
+      label: prefs.muted ? 'Réactiver les notifications' : 'Mettre en sourdine',
+      icon: prefs.muted ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />,
+      checked: prefs.muted,
+      onSelect: actions.toggleMute,
+    },
+    {
+      id: 'archive',
+      label: archivedLabel,
+      icon: <Archive className="h-4 w-4" />,
+      checked: prefs.archived,
+      onSelect: actions.toggleArchive,
+    },
+    { type: 'separator' },
+    {
+      id: 'copy-link',
+      label: 'Copier le lien',
+      icon: <Link2 className="h-4 w-4" />,
+      onSelect: actions.copyLink,
+    },
+    {
+      id: 'leave',
+      label: kind === 'direct' ? 'Quitter la conversation…' : 'Quitter le canal…',
+      icon: <LogOut className="h-4 w-4" />,
+      destructive: true,
+      onSelect: actions.leave,
+    },
+  ];
 }
 
 const dateTimeFormatter = new Intl.DateTimeFormat('fr-FR', {
@@ -211,6 +368,7 @@ export function ChatDialog({ title, description, error, onClose, children }: Cha
 export function ChatPage() {
   const { user, role } = useAuth();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const isAdmin = role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedId = parseChannelId(searchParams.get('channel'));
@@ -236,6 +394,12 @@ export function ChatPage() {
     loadOlder,
     refresh,
     clearError,
+    includeArchived,
+    setIncludeArchived,
+    setChannelPrefs,
+    leaveChannel,
+    markChannelUnread,
+    markChannelRead,
   } = useChat(activeChannelId);
 
   // Erreur d'action rattachée à UNE modale : elle s'affiche dans le panneau
@@ -287,10 +451,11 @@ export function ChatPage() {
   // même endroit. `replace` évite d'empiler l'historique.
   useEffect(() => {
     if (loadingChannels || channels.length === 0) return;
+    const visible = channels.filter((channel) => !channel.prefs.archived && !channel.isArchived);
     const nextId =
       requestedId && channels.some((channel) => channel.id === requestedId)
         ? requestedId
-        : channels[0].id;
+        : (visible[0] ?? channels[0]).id;
     setActiveChannelId(nextId);
     if (requestedId === nextId) return;
     const next = new URLSearchParams(searchParams);
@@ -453,19 +618,170 @@ export function ChatPage() {
       .finally(() => setAdminDirectsLoading(false));
   };
 
-  const requestLeave = async () => {
+  /**
+   * Sortie immédiate (C3). L'ancienne demande d'approbation admin n'est plus
+   * l'entrée principale : le serveur applique la sémantique du type de canal.
+   * Un canal obligatoire n'arrive jamais ici (le dialogue ne propose alors que
+   * sourdine/masquage), donc `CHANNEL_NOT_LEAVABLE` reste un filet de sécurité.
+   */
+  const confirmLeave = async () => {
     if (!leaveTarget || leaveBusy) return;
     setLeaveBusy(true);
     setModalError(null);
-    try {
-      await api.chat.requestLeave(leaveTarget.id);
-      setLeaveTarget(null);
-      toast('Demande envoyée à l’admin créateur du fil.', 'success');
-    } catch (error) {
-      setModalError({ scope: 'leave', message: userFacingErrorMessage(error, 'Demande impossible') });
-    } finally {
+    const target = leaveTarget;
+    const res = await leaveChannel(target.id);
+    if (!res) {
+      setModalError({
+        scope: 'leave',
+        message: 'Impossible de quitter ce canal. Vérifiez votre connexion puis réessayez.',
+      });
       setLeaveBusy(false);
+      return;
     }
+    if (res.kind === 'direct' || res.hidden) {
+      toast(
+        'Conversation masquée. Elle réapparaîtra à la prochaine activité ou via « Nouveau message ».',
+        'success',
+      );
+    } else if (res.channelArchived) {
+      toast('Vous avez quitté le canal. Dernier membre : le canal est archivé.', 'success');
+    } else {
+      toast('Vous avez quitté le canal.', 'success');
+    }
+    setLeaveTarget(null);
+    setLeaveBusy(false);
+  };
+
+  const applyChannelPrefs = async (
+    channel: ChatChannel,
+    patch: { pinned?: boolean; muted?: boolean; archived?: boolean },
+    successMessage: string,
+  ) => {
+    const prefs = await setChannelPrefs(channel.id, patch);
+    if (!prefs) {
+      toast('Réglage impossible. Réessayez.', 'error');
+      return;
+    }
+    toast(successMessage, 'success');
+  };
+
+  const togglePin = (channel: ChatChannel) =>
+    void applyChannelPrefs(
+      channel,
+      { pinned: !channel.prefs.pinned },
+      channel.prefs.pinned ? 'Canal désépinglé.' : 'Canal épinglé.',
+    );
+
+  const toggleMute = (channel: ChatChannel) =>
+    void applyChannelPrefs(
+      channel,
+      { muted: !channel.prefs.muted },
+      channel.prefs.muted ? 'Notifications réactivées.' : 'Canal mis en sourdine.',
+    );
+
+  const toggleArchive = (channel: ChatChannel) =>
+    void applyChannelPrefs(
+      channel,
+      { archived: !channel.prefs.archived },
+      channel.prefs.archived ? 'Canal réaffiché dans la liste.' : 'Canal masqué de votre liste.',
+    );
+
+  const muteFromLeaveDialog = async () => {
+    if (!leaveTarget) return;
+    const prefs = await setChannelPrefs(leaveTarget.id, { muted: true });
+    if (!prefs) {
+      toast('Mise en sourdine impossible. Réessayez.', 'error');
+      return;
+    }
+    toast('Canal mis en sourdine.', 'success');
+    setLeaveTarget(null);
+  };
+
+  const archiveFromLeaveDialog = async () => {
+    if (!leaveTarget) return;
+    const prefs = await setChannelPrefs(leaveTarget.id, { archived: true });
+    if (!prefs) {
+      toast('Masquage impossible. Réessayez.', 'error');
+      return;
+    }
+    toast('Canal masqué de votre liste.', 'success');
+    setLeaveTarget(null);
+  };
+
+  const markRead = async (channel: ChatChannel) => {
+    await markChannelRead(channel.id);
+    toast('Canal marqué comme lu.', 'success');
+  };
+
+  const markUnread = async (channel: ChatChannel) => {
+    const res = await markChannelUnread(channel.id);
+    if (!res) {
+      toast('Marquage non lu impossible. Réessayez.', 'error');
+      return;
+    }
+    toast('Canal marqué comme non lu.', 'success');
+  };
+
+  const copyChannelLink = async (channel: ChatChannel) => {
+    const link = chatChannelLink(channel.id, window.location.origin);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(link);
+        toast('Lien copié dans le presse-papiers.', 'success');
+        return;
+      }
+    } catch {
+      /* repli ci-dessous : presse-papiers refusé ou indisponible */
+    }
+    const field = document.createElement('textarea');
+    field.value = link;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.select();
+    try {
+      const copied = document.execCommand('copy');
+      toast(copied ? 'Lien copié dans le presse-papiers.' : link, copied ? 'success' : 'info');
+    } catch {
+      toast(link, 'info');
+    } finally {
+      field.remove();
+    }
+  };
+
+  // Mention depuis le menu d'un auteur : on insère dans le composeur existant
+  // via la setter native, sans réimplémenter son état contrôlé.
+  const mentionAuthor = (member: MentionCandidate) => {
+    const composer = document.getElementById('chat-composer') as HTMLTextAreaElement | null;
+    if (!composer) return;
+    const current = composer.value;
+    const prefix = current.length > 0 && !current.endsWith(' ') ? `${current} ` : current;
+    const next = `${prefix}@${member.name} `;
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value',
+    )?.set;
+    setter?.call(composer, next);
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    composer.focus();
+    requestAnimationFrame(() => composer.setSelectionRange(next.length, next.length));
+  };
+
+  const directWithAuthor = async (member: MentionCandidate) => {
+    try {
+      const result = await api.chat.direct(member.id);
+      await refresh();
+      selectChannel(result.channel.id);
+      toast(`Conversation ouverte avec ${member.name}.`, 'success');
+    } catch (err) {
+      const message = userFacingErrorMessage(err, 'Ouverture de la conversation impossible');
+      toast(message, 'error');
+    }
+  };
+
+  const viewAuthorProfile = (member: MentionCandidate) => {
+    navigate(`/admin/agents/${member.id}`);
   };
 
   const openLeaveRequests = () => {
@@ -604,29 +920,39 @@ export function ChatPage() {
     });
   };
 
+  const isHiddenChannel = useCallback(
+    (channel: ChatChannel) => channel.prefs.archived || channel.isArchived,
+    [],
+  );
   const channelSection = useMemo(
-    () => channels.filter((channel) => channel.kind !== 'direct'),
-    [channels],
+    () => channels.filter((channel) => channel.kind !== 'direct' && !isHiddenChannel(channel)),
+    [channels, isHiddenChannel],
   );
   const directSection = useMemo(
     () =>
       channels
-        .filter((channel) => channel.kind === 'direct')
+        .filter((channel) => channel.kind === 'direct' && !isHiddenChannel(channel))
         .sort((a, b) => {
+          // Les épinglés d'abord (le serveur renvoie déjà cet ordre, on le
+          // conserve), puis l'activité la plus récente.
+          if (a.prefs.pinned !== b.prefs.pinned) return a.prefs.pinned ? -1 : 1;
           const aDate = a.lastMessageAt ? new Date(a.lastMessageAt).getTime() : 0;
           const bDate = b.lastMessageAt ? new Date(b.lastMessageAt).getTime() : 0;
           return bDate - aDate;
         }),
-    [channels],
+    [channels, isHiddenChannel],
   );
-  const unreadChannels = useMemo(
-    () => channelSection.reduce((sum, channel) => sum + (Number(channel.unread) || 0), 0),
-    [channelSection],
+  const archivedSection = useMemo(
+    () => (includeArchived ? channels.filter(isHiddenChannel) : []),
+    [channels, includeArchived, isHiddenChannel],
   );
-  const unreadDirects = useMemo(
-    () => directSection.reduce((sum, channel) => sum + (Number(channel.unread) || 0), 0),
-    [directSection],
-  );
+  const unreadInSection = (section: ChatChannel[]) =>
+    section.reduce(
+      (sum, channel) => sum + (channel.prefs.muted ? 0 : Number(channel.unread) || 0),
+      0,
+    );
+  const unreadChannels = useMemo(() => unreadInSection(channelSection), [channelSection]);
+  const unreadDirects = useMemo(() => unreadInSection(directSection), [directSection]);
 
   const currentUserId = user?.id ?? null;
   const activeIsDirect = activeChannel?.kind === 'direct';
@@ -650,63 +976,118 @@ export function ChatPage() {
     const meta = KIND_META[channel.kind] ?? KIND_META.general;
     const Icon = meta.icon;
     const label = direct ? directPeerName(channel, currentUserId) : channel.name;
+    const hidden = isHiddenChannel(channel);
+    const menuItems = buildChannelMenuItems({
+      label,
+      kind: channel.kind,
+      prefs: channel.prefs,
+      unread: channel.unread,
+      actions: {
+        open: () => selectChannel(channel.id),
+        markRead: () => void markRead(channel),
+        markUnread: () => void markUnread(channel),
+        togglePin: () => togglePin(channel),
+        toggleMute: () => toggleMute(channel),
+        toggleArchive: () => toggleArchive(channel),
+        copyLink: () => void copyChannelLink(channel),
+        leave: () => {
+          setModalError(null);
+          setLeaveTarget(channel);
+        },
+      },
+    });
     return (
-      <li key={channel.id}>
-        <button
-          type="button"
-          onClick={() => selectChannel(channel.id)}
-          aria-current={active ? 'page' : undefined}
-          aria-label={`${label}${channel.unread > 0 ? `, ${channel.unread} non lu${channel.unread > 1 ? 's' : ''}` : ''}`}
-          className={cn(
-            'group flex min-h-11 w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
-            FOCUS_RING,
-            active
-              ? 'bg-primary/10 text-foreground'
-              : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
-          )}
+      <li key={channel.id} data-channel-id={channel.id} data-pinned={channel.prefs.pinned || undefined} data-muted={channel.prefs.muted || undefined} data-archived={hidden || undefined}>
+        <ContextMenu
+          label={`Actions pour ${label}`}
+          items={menuItems}
+          kebabLabel={`Actions pour ${label}`}
+          className="w-full"
         >
-          {direct ? (
-            <span
-              className={cn(
-                'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
-                active ? 'bg-primary/20 text-primary' : 'bg-muted text-muted-foreground',
-              )}
-              aria-hidden="true"
-            >
-              {initials(label)}
-            </span>
-          ) : (
-            <span
-              className={cn(
-                'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-                active ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
-              )}
-              aria-hidden="true"
-            >
-              <Icon className="h-4 w-4" />
-            </span>
-          )}
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-2">
-              <span className="flex min-w-0 items-center gap-1 truncate text-sm font-medium">
-                {!direct && <Hash className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />}
-                <span className="truncate">{label}</span>
+          <button
+            type="button"
+            onClick={() => selectChannel(channel.id)}
+            aria-current={active ? 'page' : undefined}
+            aria-label={`${label}${channel.unread > 0 ? `, ${channel.unread} non lu${channel.unread > 1 ? 's' : ''}` : ''}${channel.prefs.muted ? ', en sourdine' : ''}${hidden ? ', archivé' : ''}`}
+            className={cn(
+              'group flex min-h-11 flex-1 items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',
+              FOCUS_RING,
+              hidden && 'opacity-70',
+              active
+                ? 'bg-primary/10 text-foreground'
+                : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+            )}
+          >
+            {direct ? (
+              <span
+                className={cn(
+                  'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
+                  active ? 'bg-primary/20 text-primary' : 'bg-muted text-muted-foreground',
+                )}
+                aria-hidden="true"
+              >
+                {initials(label)}
               </span>
-              {channel.unread > 0 && (
-                <span
-                  className="ml-auto rounded-full bg-destructive px-2 py-0.5 text-[11px] font-semibold tabular-nums text-destructive-foreground"
-                  aria-hidden="true"
-                >
-                  {chatBadgeLabel(channel.unread)}
+            ) : (
+              <span
+                className={cn(
+                  'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                  active ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
+                )}
+                aria-hidden="true"
+              >
+                <Icon className="h-4 w-4" />
+              </span>
+            )}
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2">
+                <span className="flex min-w-0 items-center gap-1 truncate text-sm font-medium">
+                  {!direct && <Hash className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />}
+                  <span className="truncate">{label}</span>
                 </span>
-              )}
+                {channel.prefs.pinned && (
+                  <Pin
+                    className="h-3 w-3 shrink-0 text-primary"
+                    aria-label="Épinglé"
+                  />
+                )}
+                {channel.prefs.muted && (
+                  <BellOff
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-label="En sourdine"
+                  />
+                )}
+                {hidden && (
+                  <Archive
+                    className="h-3 w-3 shrink-0 text-muted-foreground"
+                    aria-label={channel.isArchived ? 'Canal archivé' : 'Masqué pour vous'}
+                  />
+                )}
+                {channel.unread > 0 && (
+                  <span
+                    className={cn(
+                      'ml-auto rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+                      channel.prefs.muted
+                        ? 'bg-muted text-muted-foreground'
+                        : 'bg-destructive text-destructive-foreground',
+                    )}
+                    aria-hidden="true"
+                  >
+                    {chatBadgeLabel(channel.unread)}
+                  </span>
+                )}
+              </span>
+              <span className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
+                <span className="uppercase tracking-wide">
+                  {direct ? 'Direct' : meta.label}
+                  {channel.prefs.muted ? ' · sourdine' : ''}
+                  {hidden ? ' · archivé' : ''}
+                </span>
+                {channel.lastMessagePreview && <span className="truncate">{channel.lastMessagePreview}</span>}
+              </span>
             </span>
-            <span className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-              <span className="uppercase tracking-wide">{direct ? 'Direct' : meta.label}</span>
-              {channel.lastMessagePreview && <span className="truncate">{channel.lastMessagePreview}</span>}
-            </span>
-          </span>
-        </button>
+          </button>
+        </ContextMenu>
       </li>
     );
   };
@@ -813,11 +1194,53 @@ export function ChatPage() {
                   <ul className="space-y-1">{directSection.map((channel) => renderChannelItem(channel, true))}</ul>
                 )}
               </section>
+
+              {includeArchived && (
+                <section aria-labelledby="chat-archived-heading" className="mt-3">
+                  <div className="flex items-center justify-between px-2 py-1.5">
+                    <h3
+                      id="chat-archived-heading"
+                      className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground"
+                    >
+                      Archivés et masqués
+                    </h3>
+                    <span className="text-[10px] tabular-nums text-muted-foreground">
+                      {archivedSection.length}
+                    </span>
+                  </div>
+                  {archivedSection.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-muted-foreground">
+                      Aucun canal archivé ou masqué.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {archivedSection.map((channel) =>
+                        renderChannelItem(channel, channel.kind === 'direct'),
+                      )}
+                    </ul>
+                  )}
+                  <p className="px-3 pb-1 pt-2 text-[10px] text-muted-foreground">
+                    Utilisez le menu d’un canal pour le réafficher.
+                  </p>
+                </section>
+              )}
             </>
           )}
         </div>
 
         <div className="border-t px-3 py-2">
+          <button
+            type="button"
+            onClick={() => setIncludeArchived(!includeArchived)}
+            aria-pressed={includeArchived}
+            className={cn(
+              'mb-2 flex min-h-11 w-full items-center gap-2 rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+              FOCUS_RING,
+            )}
+          >
+            <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {includeArchived ? 'Masquer les archivés' : 'Afficher les archivés'}
+          </button>
           {isAdmin && (
             <div className="mb-2 space-y-1">
               <button
@@ -966,8 +1389,8 @@ export function ChatPage() {
                 <button
                   type="button"
                   onClick={() => { setModalError(null); setLeaveTarget(activeChannel); }}
-                  aria-label="Demander à quitter ce fil"
-                  title="Demander à quitter ce fil"
+                  aria-label="Quitter ce canal"
+                  title="Quitter ce canal"
                   className={cn(
                     'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
                     FOCUS_RING,
@@ -1045,6 +1468,9 @@ export function ChatPage() {
               busyMessageId={busyMessageId}
               onEdit={openEdit}
               onDelete={openDelete}
+              onMentionAuthor={mentionAuthor}
+              onDirectAuthor={(member) => void directWithAuthor(member)}
+              onViewProfile={isAdmin ? viewAuthorProfile : undefined}
             />
 
             <MessageComposer
@@ -1233,35 +1659,86 @@ export function ChatPage() {
       )}
 
       {/* Dialogues — Archiver un canal custom */}
-      {leaveTarget && (
-        <ChatDialog
-          title="Demander à quitter ce fil ?"
-          description="Vous resterez membre tant que l’admin créateur du fil n’a pas approuvé. L’historique reste conservé."
-          error={modalError?.scope === 'leave' ? modalError.message : null}
-          onClose={() => setLeaveTarget(null)}
-        >
-          <p className="mb-4 text-sm">
-            Fil : <span className="font-medium">#{leaveTarget.name}</span>
-          </p>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setLeaveTarget(null)}
-              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
-            >
-              Annuler
-            </button>
-            <button
-              type="button"
-              disabled={leaveBusy}
-              onClick={() => void requestLeave()}
-              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
-            >
-              Envoyer la demande
-            </button>
-          </div>
-        </ChatDialog>
-      )}
+      {leaveTarget && (() => {
+        const lastMember =
+          leaveTarget.kind === 'custom' &&
+          leaveTarget.members.filter((member) => member.id !== currentUserId).length === 0;
+        const behavior = leaveBehaviorFor(leaveTarget.kind, { lastMember });
+        return (
+          <ChatDialog
+            title={behavior.title}
+            description={behavior.description}
+            error={modalError?.scope === 'leave' ? modalError.message : null}
+            onClose={() => setLeaveTarget(null)}
+          >
+            <p className="mb-3 text-sm">
+              {leaveTarget.kind === 'direct' ? 'Conversation avec' : 'Canal'}{' '}
+              <span className="font-medium">
+                {leaveTarget.kind === 'direct'
+                  ? directPeerName(leaveTarget, currentUserId)
+                  : `#${leaveTarget.name}`}
+              </span>
+            </p>
+            {behavior.warning && (
+              <p
+                role="status"
+                className="mb-4 flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1">{behavior.warning}</span>
+              </p>
+            )}
+            {behavior.explanation && (
+              <p className="mb-4 text-xs text-muted-foreground">{behavior.explanation}</p>
+            )}
+            {behavior.leavable ? (
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLeaveTarget(null)}
+                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={leaveBusy}
+                  onClick={() => void confirmLeave()}
+                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  {behavior.confirmLabel ?? 'Confirmer'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLeaveTarget(null)}
+                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void muteFromLeaveDialog()}
+                  className={`min-h-11 rounded-md border border-input px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  Mettre en sourdine
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction}
+                  onClick={() => void archiveFromLeaveDialog()}
+                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  Masquer de ma liste
+                </button>
+              </div>
+            )}
+          </ChatDialog>
+        );
+      })()}
 
       {leaveRequestsOpen && (
         <ChatDialog

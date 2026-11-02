@@ -5,7 +5,8 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { CHAT_PAGE_TITLE, ChatDialog } from '../../src/pages/ChatPage';
+import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
+import { buildAuthorMenuItems } from '../../src/components/chat/MessageList';
 import * as chatHook from '../../src/hooks/useChat';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
@@ -228,5 +229,182 @@ describe('VAGUE 3 — le polling rafraîchit le fil actif', () => {
     // Un changement de canal pendant une requête ne doit pas marquer lu le fil
     // quitté (le badge resterait faux).
     expect(hookSource).toContain('activeChannelRef.current !== activeChannelId');
+  });
+});
+
+describe('C4 — menu de canal', () => {
+  const noop = () => {};
+  const actions = {
+    open: noop,
+    markRead: noop,
+    markUnread: noop,
+    togglePin: noop,
+    toggleMute: noop,
+    toggleArchive: noop,
+    copyLink: noop,
+    leave: noop,
+  };
+  const prefs = {
+    pinned: false,
+    muted: false,
+    archived: false,
+    pinnedAt: null,
+    mutedAt: null,
+    archivedAt: null,
+  };
+
+  it('expose toutes les actions attendues, y compris l’état coché', () => {
+    const items = buildChannelMenuItems({
+      label: 'Équipe',
+      kind: 'team',
+      prefs: { ...prefs, pinned: true, muted: true },
+      unread: 3,
+      actions,
+    });
+    const entries = items.filter((item) => item.type !== 'separator');
+    expect(entries.map((item) => ('id' in item ? item.id : ''))).toEqual([
+      'open',
+      'mark-read',
+      'mark-unread',
+      'pin',
+      'mute',
+      'archive',
+      'copy-link',
+      'leave',
+    ]);
+
+    const pin = entries.find((item) => 'id' in item && item.id === 'pin');
+    const mute = entries.find((item) => 'id' in item && item.id === 'mute');
+    const leave = entries.find((item) => 'id' in item && item.id === 'leave');
+    expect(pin && 'checked' in pin ? pin.checked : null).toBe(true);
+    expect(mute && 'checked' in mute ? mute.checked : null).toBe(true);
+    expect(leave && 'destructive' in leave ? leave.destructive : null).toBe(true);
+  });
+
+  it('désactive « marquer comme lu » sans non-lu et adapte les libellés direct', () => {
+    const items = buildChannelMenuItems({
+      label: 'Fatou',
+      kind: 'direct',
+      prefs: { ...prefs, archived: true },
+      unread: 0,
+      actions,
+    });
+    const read = items.find((item) => 'id' in item && item.id === 'mark-read');
+    const archive = items.find((item) => 'id' in item && item.id === 'archive');
+    const leave = items.find((item) => 'id' in item && item.id === 'leave');
+    expect(read && 'disabled' in read ? read.disabled : null).toBe(true);
+    expect(archive && 'label' in archive ? archive.label : null).toBe(
+      'Réafficher la conversation',
+    );
+    expect(leave && 'label' in leave ? leave.label : null).toBe(
+      'Quitter la conversation…',
+    );
+  });
+
+  it('branche le menu sur chaque ligne et garde un kebab tactile', () => {
+    expect(pageSource).toContain("from '../components/ui/context-menu'");
+    expect(pageSource).toContain('buildChannelMenuItems({');
+    expect(pageSource).toContain('kebabLabel={`Actions pour ${label}`}');
+    // La ligne est un bouton frère du kebab, pas un bouton imbriqué.
+    expect(pageSource).toContain('<ContextMenu');
+    expect(pageSource).not.toContain('<button type="button" onClick={() => selectChannel');
+  });
+
+  it('construit le lien profond partageable', () => {
+    expect(chatChannelLink(42, 'https://crm.example')).toBe(
+      'https://crm.example/chat?channel=42',
+    );
+    expect(pageSource).toContain('chatChannelLink(channel.id, window.location.origin)');
+  });
+});
+
+describe('C4 — matrice de sortie selon le type de canal', () => {
+  it('custom : sortie immédiate, avertissement si dernier membre', () => {
+    const behavior = leaveBehaviorFor('custom', { lastMember: true });
+    expect(behavior.leavable).toBe(true);
+    expect(behavior.confirmLabel).toBe('Quitter le canal');
+    expect(behavior.warning).toContain('dernier membre');
+  });
+
+  it('direct : masquage personnel avec politique de réapparition', () => {
+    const behavior = leaveBehaviorFor('direct');
+    expect(behavior.leavable).toBe(true);
+    expect(behavior.description).toContain('réapparaîtra');
+    expect(behavior.confirmLabel).toBe('Masquer la conversation');
+  });
+
+  it('general/team/admin : non quittable, alternative sourdine/masquage', () => {
+    for (const kind of ['general', 'team', 'admin'] as const) {
+      const behavior = leaveBehaviorFor(kind);
+      expect(behavior.leavable).toBe(false);
+      expect(behavior.explanation).toContain('sourdine');
+    }
+  });
+
+  it('le dialogue de sortie est branché sur la matrice', () => {
+    expect(pageSource).toContain('leaveBehaviorFor(leaveTarget.kind');
+    expect(pageSource).toContain('confirmLeave');
+    expect(pageSource).not.toContain('api.chat.requestLeave');
+    expect(pageSource).not.toContain('Envoyer la demande');
+  });
+});
+
+describe('C4 — vue archivés et préférences visibles', () => {
+  it('bascule includeArchived et rend une section dédiée', () => {
+    expect(pageSource).toContain('aria-pressed={includeArchived}');
+    expect(pageSource).toContain('setIncludeArchived(!includeArchived)');
+    expect(pageSource).toContain('Afficher les archivés');
+    expect(pageSource).toContain('chat-archived-heading');
+    expect(pageSource).toContain('data-pinned={channel.prefs.pinned || undefined}');
+    expect(pageSource).toContain('data-muted={channel.prefs.muted || undefined}');
+    expect(pageSource).toContain('data-archived={hidden || undefined}');
+  });
+
+  it('exclut les canaux en sourdine du compteur local de section', () => {
+    expect(pageSource).toContain('channel.prefs.muted ? 0 : Number(channel.unread) || 0');
+  });
+});
+
+describe('C4 — menu du nom d’auteur', () => {
+  const actions = { direct: () => {}, mention: () => {}, profile: () => {} };
+
+  it('n’expose que les actions disponibles', () => {
+    const items = buildAuthorMenuItems({
+      name: 'Fatou',
+      canDirect: true,
+      canMention: true,
+      canViewProfile: false,
+      actions,
+    });
+    expect(items.map((item) => ('id' in item ? item.id : '')).filter(Boolean)).toEqual([
+      'direct',
+      'mention',
+    ]);
+    expect(items.some((item) => 'label' in item && String(item.label).includes('e-mail'))).toBe(
+      false,
+    );
+  });
+
+  it('ajoute le profil seulement quand la route existe (admin)', () => {
+    const items = buildAuthorMenuItems({
+      name: 'Fatou',
+      canDirect: false,
+      canMention: false,
+      canViewProfile: true,
+      actions,
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0] && 'id' in items[0] ? items[0].id : null).toBe('profile');
+    expect(pageSource).toContain('onViewProfile={isAdmin ? viewAuthorProfile : undefined}');
+    expect(pageSource).toContain('/admin/agents/');
+  });
+
+  it('ouvre le menu au clic/tactile sans kebab permanent', () => {
+    const messageListSource = read('src/components/chat/MessageList.tsx');
+    expect(messageListSource).toContain('openAuthorMenu');
+    expect(messageListSource).toContain("new MouseEvent('contextmenu'");
+    expect(messageListSource).toContain('<ContextMenu');
+    expect(messageListSource).toContain('kebab={false}');
+    expect(messageListSource).not.toContain('Copier l’e-mail');
   });
 });
