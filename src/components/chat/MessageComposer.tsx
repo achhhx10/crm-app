@@ -28,6 +28,12 @@ interface MessageComposerProps {
   sending: boolean;
   disabled?: boolean;
   channelName: string;
+  /** Identifiant DOM du textarea : unique quand deux composeurs coexistent. */
+  composerId?: string;
+  /** Libellé accessible du champ ; par défaut « Votre message dans #canal ». */
+  label?: string;
+  /** Placeholder ; par défaut celui du canal. */
+  placeholder?: string;
 }
 
 export function MessageComposer({
@@ -36,6 +42,9 @@ export function MessageComposer({
   sending,
   disabled = false,
   channelName,
+  composerId = 'chat-composer',
+  label,
+  placeholder,
 }: MessageComposerProps) {
   const [body, setBody] = useState('');
   const [caret, setCaret] = useState(0);
@@ -207,12 +216,12 @@ export function MessageComposer({
         </button>
 
         <div className="min-w-0 flex-1">
-          <label htmlFor="chat-composer" className="sr-only">
-            Votre message dans #{channelName}
+          <label htmlFor={composerId} className="sr-only">
+            {label ?? `Votre message dans #${channelName}`}
           </label>
           <textarea
             ref={textareaRef}
-            id="chat-composer"
+            id={composerId}
             value={body}
             rows={1}
             maxLength={MAX_LENGTH}
@@ -222,9 +231,10 @@ export function MessageComposer({
             onClick={handleSelect}
             onKeyDown={handleKeyDown}
             placeholder={
-              disabled
+              placeholder ??
+              (disabled
                 ? 'Sélectionnez un canal pour écrire'
-                : 'Écrire un message… (@ pour mentionner)'
+                : 'Écrire un message… (@ pour mentionner)')
             }
             aria-expanded={pickerOpen}
             aria-controls={pickerOpen ? MENTION_LIST_ID : undefined}

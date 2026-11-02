@@ -38,6 +38,8 @@ interface MessageListProps {
   onDelete?: (message: ChatMessage) => void;
   /** Toggle d'une réaction ; absent = chips en lecture seule. */
   onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
+  /** Ouvre le fil d'un message racine. Absent = pas d'action de fil. */
+  onOpenThread?: (message: ChatMessage) => void;
   /** Ouvre/crée un fil direct avec l'auteur d'un message. */
   onDirectAuthor?: (member: MentionCandidate) => void;
   /** Insère `@nom` dans le composeur du canal courant. */
@@ -84,6 +86,21 @@ function dayLabel(value: string): string {
 function timeLabel(value: string): string {
   const date = parseDate(value);
   return date ? timeFormatter.format(date) : '—';
+}
+
+/** « 1 réponse », « 3 réponses », « Aucune réponse » — jamais « 0 réponses ». */
+export function replyCountLabel(count: number): string {
+  const value = Math.max(0, Math.trunc(Number(count) || 0));
+  if (value === 0) return 'Aucune réponse';
+  return value === 1 ? '1 réponse' : `${value} réponses`;
+}
+
+/** Résumé court de la dernière réponse, affiché sous la racine du fil. */
+export function lastReplyLabel(value: string | null): string | null {
+  if (!value) return null;
+  const date = parseDate(value);
+  if (!date) return null;
+  return `Dernière réponse ${dayLabel(value)} à ${timeFormatter.format(date)}`;
 }
 
 /**
@@ -306,6 +323,7 @@ export function MessageList({
   onEdit,
   onDelete,
   onToggleReaction,
+  onOpenThread,
   onDirectAuthor,
   onMentionAuthor,
   onViewProfile,
@@ -430,6 +448,12 @@ export function MessageList({
             const newDay = !previous || dayKey(previous.createdAt) !== dayKey(message.createdAt);
             const own = message.authorId !== null && message.authorId === currentUserId;
             const deleted = message.deletedAt !== null;
+            // Une réponse de fil ne propose JAMAIS l'action de fil : un seul
+            // niveau d'imbrication, décidé par le serveur et reflété ici.
+            const isReply = message.parentMessageId !== null;
+            const replyCount = Math.max(0, Math.trunc(Number(message.replyCount) || 0));
+            const lastReply = lastReplyLabel(message.lastReplyAt);
+            const canReply = !isReply && !deleted && Boolean(onOpenThread);
             const segments = deleted ? [] : splitMentions(message.body, members);
             const canEdit = own && !deleted && Boolean(onEdit);
             const canDelete = (own || canModerate) && !deleted && Boolean(onDelete);
@@ -595,13 +619,49 @@ export function MessageList({
                       })}
                     </div>
                   )}
-                  {(canReact || canEdit || canDelete) && (
+                  {!isReply && replyCount > 0 && (
+                    <div className={cn('px-1 pt-0.5', own && 'self-end')}>
+                      {onOpenThread ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenThread(message)}
+                          aria-label={`Ouvrir le fil : ${replyCountLabel(replyCount)}${lastReply ? `, ${lastReply.toLowerCase()}` : ''}`}
+                          title="Ouvrir le fil de discussion"
+                          className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                          <span>{replyCountLabel(replyCount)}</span>
+                          {lastReply && (
+                            <span className="font-normal text-muted-foreground">· {lastReply}</span>
+                          )}
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                          <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                          <span>{replyCountLabel(replyCount)}</span>
+                          {lastReply && <span>· {lastReply}</span>}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(canReact || canEdit || canDelete || canReply) && (
                     <div
                       className={cn(
                         'flex items-center gap-1 px-1 text-muted-foreground opacity-80 transition-opacity hover:opacity-100 focus-within:opacity-100',
                         own && 'justify-end',
                       )}
                     >
+                      {canReply && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenThread?.(message)}
+                          aria-label="Répondre dans un fil"
+                          title="Répondre dans un fil"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground"
+                        >
+                          <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
                       {canReact && (
                         <ReactionPicker
                           messageId={message.id}

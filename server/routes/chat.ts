@@ -19,6 +19,7 @@ import {
   listDirectMetadata,
   listMessages,
   listPeople,
+  listReplies,
   markChannelRead,
   markChannelUnread,
   replaceCustomChannelMembers,
@@ -35,8 +36,9 @@ import {
  * API du chat interne (P2.1, étendu V2 Lot 4).
  *
  *   GET  /api/chat/channels                  → canaux accessibles + non-lu
- *   GET  /api/chat/channels/:id/messages     → messages (curseur `before`)
- *   POST /api/chat/channels/:id/messages     → écrire + mentions (rate-limited)
+ *   GET  /api/chat/channels/:id/messages     → messages racines (curseur `before`)
+ *   POST /api/chat/channels/:id/messages     → écrire + mentions + parent de fil
+ *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
  *   POST /api/chat/channels/:id/read         → avancer le curseur
  *   GET  /api/chat/unread                    → total + détail par canal
@@ -117,6 +119,8 @@ const chatReactionLimiter = createLimiter({
 const sendMessageSchema = z.object({
   body: z.string().trim().min(1, 'Le message ne peut pas être vide').max(2000, 'Le message dépasse 2000 caractères'),
   mentions: z.array(z.number().int().positive()).max(50).optional(),
+  /** Réponse de fil : identifiant du message racine, un seul niveau. */
+  parentMessageId: z.number().int().positive().optional(),
 });
 
 const editMessageSchema = z.object({
@@ -247,6 +251,26 @@ router.get(
   }),
 );
 
+router.get(
+  '/messages/:id/replies',
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    const parsed = messagesQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_query',
+      });
+      return;
+    }
+    res.json(await listReplies(actorOf(req), messageId, parsed.data));
+  }),
+);
+
 router.post(
   '/channels/:id/messages',
   chatSendLimiter,
@@ -258,9 +282,14 @@ router.post(
     }
     const parsed = sendMessageSchema.safeParse(req.body);
     if (!parsed.success) {
+      // Un parent mal typé a son propre code : l'interface peut distinguer un
+      // corps invalide d'un fil invalide sans lire le message serveur.
+      const invalidParent = parsed.error.issues.some(
+        (issue) => issue.path[0] === 'parentMessageId',
+      );
       res.status(400).json({
         error: parsed.error.errors.map((issue) => issue.message).join(', '),
-        code: 'invalid_body',
+        code: invalidParent ? 'invalid_parent' : 'invalid_body',
       });
       return;
     }

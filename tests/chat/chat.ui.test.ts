@@ -10,7 +10,10 @@ import {
   MESSAGE_REACTIONS,
   buildAuthorMenuItems,
   buildReactionChips,
+  lastReplyLabel,
+  replyCountLabel,
 } from '../../src/components/chat/MessageList';
+import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
 import * as chatHook from '../../src/hooks/useChat';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
@@ -34,6 +37,7 @@ const sidebarSource = read('src/components/layout/Sidebar.tsx');
 const headerSource = read('src/components/layout/Header.tsx');
 const composerSource = read('src/components/chat/MessageComposer.tsx');
 const messageListSource = read('src/components/chat/MessageList.tsx');
+const threadPanelSource = read('src/components/chat/ThreadPanel.tsx');
 const apiSource = read('src/lib/api.ts');
 
 const renderDialog = (error?: string | null) =>
@@ -449,8 +453,12 @@ describe('C4 — menu du nom d’auteur', () => {
 
   it('conserve un handoff réel : le composeur expose #chat-composer', () => {
     // L'action « Mentionner » ne doit pas être morte : la cible DOM existe.
-    expect(composerSource).toContain('id="chat-composer"');
-    expect(composerSource).toContain('<textarea');
+    // Le composeur du canal utilise l'id par défaut ; celui du panneau de fil
+    // en reçoit un distinct pour éviter un doublon d'id quand les deux sont
+    // visibles côte à côte sur desktop.
+    expect(composerSource).toContain("composerId = 'chat-composer'");
+    expect(composerSource).toContain('id={composerId}');
+    expect(pageSource).toContain('<MessageComposer');
     expect(pageSource).toContain("document.getElementById('chat-composer')");
     expect(pageSource).toContain('HTMLTextAreaElement.prototype');
   });
@@ -579,5 +587,192 @@ describe('Lot 2 — réactions dans le fil', () => {
     expect(hookSource).toContain('loadTail(activeChannelId)');
     expect(apiSource).toContain('toggleReaction: (messageId: number, reaction: ChatReactionCode)');
     expect(apiSource).toContain('reactions: ChatReaction[]');
+  });
+});
+
+/**
+ * Lot 2 — fils. Mêmes contraintes que le reste du harnais : pas de jsdom. On
+ * verrouille les fonctions pures, le rendu statique du panneau (aria, actions,
+ * absence de pièce jointe) et le câblage page → liste → hook → API.
+ */
+describe('Lot 2 — fils de discussion', () => {
+  const rootMessage = {
+    id: 10,
+    channelId: 1,
+    authorId: 2,
+    authorName: 'Alice',
+    body: 'Message racine du fil',
+    mentions: [],
+    createdAt: '2026-11-03T09:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    parentMessageId: null,
+    replyCount: 3,
+    lastReplyAt: '2026-11-03T10:15:00.000Z',
+    reactions: [],
+  };
+
+  const replyMessage = {
+    ...rootMessage,
+    id: 11,
+    authorId: 3,
+    authorName: 'Bob',
+    body: 'Première réponse du fil',
+    createdAt: '2026-11-03T10:15:00.000Z',
+    parentMessageId: 10,
+    replyCount: 0,
+    lastReplyAt: null,
+  };
+
+  const renderThread = (overrides: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(ThreadPanel, {
+        root: rootMessage,
+        replies: [replyMessage],
+        hasMore: false,
+        loading: false,
+        loadingOlder: false,
+        sending: false,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        channelArchived: false,
+        canModerate: false,
+        busyMessageId: null,
+        onLoadOlder: () => {},
+        onSend: async () => {},
+        onClose: () => {},
+        onToggleReaction: () => {},
+        ...overrides,
+      } as any),
+    );
+
+  it('formate le compteur et le résumé de dernière réponse sans « 0 réponses »', () => {
+    expect(replyCountLabel(0)).toBe('Aucune réponse');
+    expect(replyCountLabel(1)).toBe('1 réponse');
+    expect(replyCountLabel(3)).toBe('3 réponses');
+    expect(replyCountLabel(Number.NaN)).toBe('Aucune réponse');
+    expect(lastReplyLabel(null)).toBeNull();
+    expect(lastReplyLabel('2026-11-03T10:15:00.000Z')).toContain('Dernière réponse');
+  });
+
+  it('rend le panneau accessible : titre, racine, réponses, fermeture et composeur dédié', () => {
+    const markup = renderThread();
+
+    expect(markup).toContain('aria-label="Fil de discussion"');
+    expect(markup).toContain('>Fil de discussion</h2>');
+    expect(markup).toContain('aria-label="Fermer le fil"');
+    expect(markup).toContain('aria-label="Message d’origine"');
+    expect(markup).toContain('Message racine du fil');
+    expect(markup).toContain('Première réponse du fil');
+    expect(markup).toContain('3 réponses');
+    expect(markup).toContain('Répondre dans le fil…');
+    expect(markup).toContain('id="chat-thread-composer"');
+    expect(markup).toContain('Votre réponse dans le fil');
+  });
+
+  it('ne propose jamais l’action de fil sur une réponse et n’ajoute aucune pièce jointe', () => {
+    const markup = renderThread();
+
+    // Le libellé du placeholder contient « dans le fil » : on cible l'action.
+    expect(markup).not.toContain('aria-label="Répondre dans un fil"');
+    expect(markup).not.toContain('Paperclip');
+    expect(threadPanelSource).not.toContain('AttachmentPreview');
+    expect(threadPanelSource).not.toMatch(/<button[^>]*>\s*<button/);
+    expect(messageListSource).not.toMatch(/<button[^>]*>\s*<button/);
+
+    // La liste de réponses reçoit le toggle de réaction mais PAS onOpenThread.
+    expect(threadPanelSource).toContain('<MessageList');
+    expect(threadPanelSource).toContain('onToggleReaction={onToggleReaction}');
+    expect(threadPanelSource).not.toMatch(/onOpenThread=/);
+  });
+
+  it('affiche un état vide et bloque le composeur quand la racine est supprimée', () => {
+    const empty = renderThread({ replies: [] });
+    expect(empty).toContain('Aucune réponse pour l’instant');
+
+    const deleted = renderThread({
+      root: {
+        ...rootMessage,
+        body: '',
+        deletedAt: '2026-11-03T11:00:00.000Z',
+        deletedBy: 1,
+        replyCount: 0,
+        lastReplyAt: null,
+      },
+    });
+    expect(deleted).toContain('Message supprimé');
+    expect(deleted).toContain('Ce message a été supprimé');
+    expect(deleted).toMatch(/textarea[^>]*disabled/);
+  });
+
+  it('câble l’entrée de fil dans la liste des messages racines', () => {
+    expect(messageListSource).toContain('onOpenThread?: (message: ChatMessage) => void');
+    expect(messageListSource).toContain('aria-label="Répondre dans un fil"');
+    expect(messageListSource).toContain('const isReply = message.parentMessageId !== null');
+    expect(messageListSource).toContain('const canReply = !isReply');
+    expect(messageListSource).toContain('replyCountLabel(replyCount)');
+    expect(messageListSource).toContain('lastReplyLabel(message.lastReplyAt)');
+    expect(messageListSource).toContain('onOpenThread(message)');
+    // Un clic sur le résumé ouvre le même fil que le bouton d'action.
+    expect(messageListSource).toContain('Ouvrir le fil');
+  });
+
+  it('garde 11 portées de modale et branche le panneau dans la page', () => {
+    const scopes = [
+      'new-direct',
+      'new-channel',
+      'rename',
+      'archive',
+      'edit',
+      'delete',
+      'members',
+      'archived',
+      'admin-directs',
+      'leave',
+      'leave-requests',
+    ];
+    expect(scopes).toHaveLength(11);
+    for (const scope of scopes) {
+      expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
+    }
+
+    expect(pageSource).toContain("searchParams.get('thread')");
+    expect(pageSource).toContain("next.set('thread'");
+    expect(pageSource).toContain("next.delete('thread')");
+    expect(pageSource).toContain("mobileView === 'thread-panel'");
+    expect(pageSource).toContain('<ThreadPanel');
+    expect(pageSource).toContain('onOpenThread={handleOpenThread}');
+    expect(pageSource).toContain('onSend={sendReply}');
+    expect(pageSource).toContain('onClose={handleCloseThread}');
+    expect(pageSource).toContain('loadOlderReplies');
+    expect(pageSource).toContain('threadLoadingOlder');
+  });
+
+  it('expose le contrat de fil du hook et du client API', () => {
+    expect(hookSource).toContain('const [threadRoot, setThreadRoot]');
+    expect(hookSource).toContain('const [threadReplies, setThreadReplies]');
+    expect(hookSource).toContain('const [threadHasMore, setThreadHasMore]');
+    expect(hookSource).toContain('const [threadLoading, setThreadLoading]');
+    expect(hookSource).toContain('const [threadSending, setThreadSending]');
+    expect(hookSource).toContain('const openThread = useCallback');
+    expect(hookSource).toContain('const closeThread = useCallback');
+    expect(hookSource).toContain('const loadOlderReplies = useCallback');
+    expect(hookSource).toContain('const sendReply = useCallback');
+    expect(hookSource).toContain('api.chat.replies(rootId');
+    expect(hookSource).toContain('parentMessageId: root.id');
+    expect(hookSource).toContain('Number(event.payload?.parentMessageId) === activeThread.id');
+    expect(hookSource).toContain('setThreadReplies((prev) => mergeMessages(prev, page.replies))');
+    // Les réactions existantes ne sont pas court-circuitées par le fil.
+    expect(hookSource).toContain("event.kind === 'chat.message.reaction'");
+    expect(hookSource).toContain('loadThreadTail');
+
+    expect(apiSource).toContain('export interface ChatMessageRepliesPage');
+    expect(apiSource).toContain('replies: (messageId: number, params:');
+    expect(apiSource).toContain('parentMessageId?: number');
+    expect(apiSource).toContain('parentMessageId: number | null');
+    expect(apiSource).toContain('replyCount: number');
+    expect(apiSource).toContain('lastReplyAt: string | null');
   });
 });

@@ -84,6 +84,7 @@ export function applyReactionToggle(message: ChatMessage, reaction: ChatReaction
 }
 
 const PAGE_SIZE = 50;
+const THREAD_PAGE_SIZE = 50;
 
 /** Id le plus récent d'une page (0 si elle est vide). */
 function newestMessageId(messages: ChatMessage[]): number {
@@ -118,6 +119,24 @@ export interface UseChatResult {
   /** Somme du non-lu des canaux NON mis en sourdine (badge de navigation). */
   unreadCount: number;
   sendMessage: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
+  /**
+   * Réponses du fil ouvert. `threadRoot` est null quand aucun fil n'est
+   * affiché ; les cinq autres valeurs décrivent son chargement et son envoi.
+   */
+  threadRoot: ChatMessage | null;
+  threadReplies: ChatMessage[];
+  threadHasMore: boolean;
+  threadLoading: boolean;
+  threadLoadingOlder: boolean;
+  threadSending: boolean;
+  /** Ouvre un fil (recharge la queue des réponses). */
+  openThread: (rootId: number) => Promise<void>;
+  /** Ferme le fil et annule tout chargement en vol. */
+  closeThread: () => void;
+  /** Charge les réponses plus anciennes (curseur `before`). */
+  loadOlderReplies: () => Promise<void>;
+  /** Répond dans le fil ouvert ; renvoie le message créé ou null. */
+  sendReply: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
   /**
    * Toggle optimiste d'une réaction. En cas d'échec serveur, l'état exact
    * d'AVANT le clic est restauré pour ce message et `error` est renseigné ;
@@ -230,6 +249,18 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   // Miroir synchrone du fil : sert de snapshot avant une bascule de réaction
   // optimiste, sans dépendre du moment où React exécute l'updater.
   const messagesRef = useRef<ChatMessage[]>([]);
+  // État du fil ouvert. `threadRequestRef` invalide les réponses d'un fil
+  // quitté (ou d'un autre fil) : aucune réponse tardive ne peut écraser l'état
+  // courant, comme pour les messages du canal.
+  const [threadRoot, setThreadRoot] = useState<ChatMessage | null>(null);
+  const [threadReplies, setThreadReplies] = useState<ChatMessage[]>([]);
+  const [threadHasMore, setThreadHasMore] = useState(false);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [threadLoadingOlder, setThreadLoadingOlder] = useState(false);
+  const [threadSending, setThreadSending] = useState(false);
+  const threadRootRef = useRef<ChatMessage | null>(null);
+  const threadRepliesRef = useRef<ChatMessage[]>([]);
+  const threadRequestRef = useRef(0);
 
   useEffect(() => {
     channelsRef.current = channels;
@@ -238,6 +269,28 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  useEffect(() => {
+    threadRootRef.current = threadRoot;
+  }, [threadRoot]);
+
+  useEffect(() => {
+    threadRepliesRef.current = threadReplies;
+  }, [threadReplies]);
+
+  // Changement de canal : le fil appartenait au canal précédent, on le ferme
+  // avant que ses réponses ne puissent se mélanger au nouveau contexte.
+  useEffect(() => {
+    threadRequestRef.current += 1;
+    threadRootRef.current = null;
+    threadRepliesRef.current = [];
+    setThreadRoot(null);
+    setThreadReplies([]);
+    setThreadHasMore(false);
+    setThreadLoading(false);
+    setThreadLoadingOlder(false);
+    setThreadSending(false);
+  }, [activeChannelId]);
 
   /**
    * Recharge la liste. `includeArchived` vient de l'état : le passage à la vue
@@ -273,6 +326,123 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     setHasMore((prev) => prev || page.hasMore);
     return page;
   }, []);
+
+  /**
+   * Recharge la queue du fil déjà ouvert. On fusionne par id : les réponses
+   * plus anciennes déjà chargées restent en place, une réponse reçue par SSE
+   * ne peut pas créer de doublon.
+   */
+  const loadThreadTail = useCallback(async (rootId: number) => {
+    const page = await api.chat.replies(rootId, { limit: THREAD_PAGE_SIZE });
+    if (threadRootRef.current?.id !== rootId) return page;
+    setThreadRoot(page.root);
+    setThreadReplies((prev) => mergeMessages(prev, page.replies));
+    setThreadHasMore((prev) => prev || page.hasMore);
+    return page;
+  }, []);
+
+  const openThread = useCallback(async (rootId: number) => {
+    const requestId = ++threadRequestRef.current;
+    threadRootRef.current = null;
+    setThreadRoot(null);
+    setThreadLoading(true);
+    setThreadHasMore(false);
+    setThreadReplies([]);
+    try {
+      const page = await api.chat.replies(rootId, { limit: THREAD_PAGE_SIZE });
+      if (threadRequestRef.current !== requestId) return;
+      setThreadRoot(page.root);
+      setThreadReplies(page.replies);
+      setThreadHasMore(page.hasMore);
+      setError(null);
+    } catch (err) {
+      if (threadRequestRef.current !== requestId) return;
+      setThreadRoot(null);
+      setThreadReplies([]);
+      setError(chatActionError(err, 'Chargement du fil impossible'));
+    } finally {
+      if (threadRequestRef.current === requestId) setThreadLoading(false);
+    }
+  }, []);
+
+  const closeThread = useCallback(() => {
+    threadRequestRef.current += 1;
+    threadRootRef.current = null;
+    threadRepliesRef.current = [];
+    setThreadRoot(null);
+    setThreadReplies([]);
+    setThreadHasMore(false);
+    setThreadLoading(false);
+    setThreadLoadingOlder(false);
+    setThreadSending(false);
+  }, []);
+
+  const loadOlderReplies = useCallback(async () => {
+    const root = threadRootRef.current;
+    const oldest = threadRepliesRef.current[0]?.id;
+    if (!root || !oldest || !threadHasMore || threadLoading || threadLoadingOlder) return;
+    setThreadLoadingOlder(true);
+    try {
+      const page = await api.chat.replies(root.id, { before: oldest, limit: THREAD_PAGE_SIZE });
+      if (threadRootRef.current?.id !== root.id) return;
+      setThreadReplies((prev) => mergeMessages(page.replies, prev));
+      setThreadHasMore(page.hasMore);
+    } catch (err) {
+      setError(chatActionError(err, 'Chargement des réponses impossible'));
+    } finally {
+      setThreadLoadingOlder(false);
+    }
+  }, [threadHasMore, threadLoading, threadLoadingOlder]);
+
+  const sendReply = useCallback(
+    async (body: string, mentions: number[]): Promise<ChatMessage | null> => {
+      const root = threadRootRef.current;
+      if (!root) return null;
+      setThreadSending(true);
+      try {
+        const res = await api.chat.send(root.channelId, {
+          body,
+          mentions,
+          parentMessageId: root.id,
+        });
+        setThreadReplies((prev) => mergeMessages(prev, [res.message]));
+        // La racine affichée dans le canal et dans le panneau garde le même
+        // compteur : la réponse optimiste est immédiatement cohérente, puis le
+        // prochain chargement remplace le tout par la valeur serveur.
+        const withReply = (message: ChatMessage): ChatMessage =>
+          message.id === root.id
+            ? {
+                ...message,
+                replyCount: (Number(message.replyCount) || 0) + 1,
+                lastReplyAt: res.message.createdAt,
+              }
+            : message;
+        setMessages((prev) => prev.map(withReply));
+        setThreadRoot((prev) => (prev ? withReply(prev) : prev));
+        setChannels((prev) =>
+          prev.map((channel) =>
+            channel.id === root.channelId
+              ? {
+                  ...channel,
+                  unread: 0,
+                  lastMessageAt: res.message.createdAt,
+                  lastMessagePreview: res.message.body.slice(0, 140),
+                }
+              : channel,
+          ),
+        );
+        setError(null);
+        window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        return res.message;
+      } catch (err) {
+        setError(chatActionError(err, 'Envoi de la réponse impossible'));
+        throw err;
+      } finally {
+        setThreadSending(false);
+      }
+    },
+    [],
+  );
 
   // Canaux : chargement initial + polling de repli + retour d'onglet.
   useEffect(() => {
@@ -445,6 +615,24 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     );
     if (!concernsActive) return;
 
+    // Fil ouvert : une réponse de CE fil (ou une édition / suppression /
+    // réaction dans le canal, dont on ne connaît pas le parent) recharge la
+    // queue du fil. Un message racine continue de suivre le comportement du
+    // canal ; il ne pollue jamais la liste des réponses.
+    const activeThread = threadRootRef.current;
+    if (activeThread) {
+      const threadTouched = messageEvents.some((event) => {
+        if (Number(event.payload?.channelId) !== activeChannelId) return false;
+        if (event.kind !== 'chat.message') return true;
+        return Number(event.payload?.parentMessageId) === activeThread.id;
+      });
+      if (threadTouched) {
+        void loadThreadTail(activeThread.id).catch(() => {
+          /* le polling suivant couvre */
+        });
+      }
+    }
+
     // Une édition, un tombstone ou une réaction ne crée pas de non-lu : le
     // message existait déjà. Seul un vrai `chat.message` avance le curseur.
     const hasNewMessage = newMessageEvents.length > 0;
@@ -470,7 +658,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       .catch(() => {
         /* idem */
       });
-  }, [events, ready, activeChannelId, loadChannels, loadTail]);
+  }, [events, ready, activeChannelId, loadChannels, loadTail, loadThreadTail]);
 
   const sendMessage = useCallback(
     async (body: string, mentions: number[]): Promise<ChatMessage | null> => {
@@ -561,7 +749,9 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   const refresh = useCallback(async () => {
     await loadChannels(true);
     if (activeChannelId) await loadTail(activeChannelId);
-  }, [activeChannelId, loadChannels, loadTail]);
+    const root = threadRootRef.current;
+    if (root) await loadThreadTail(root.id);
+  }, [activeChannelId, loadChannels, loadTail, loadThreadTail]);
 
   // Miroir synchrone de `includeArchived` : évite de relancer un chargement
   // (et un indicateur) quand l'écran réapplique la même valeur.
@@ -731,6 +921,16 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     unreadChannels,
     unreadCount,
     sendMessage,
+    threadRoot,
+    threadReplies,
+    threadHasMore,
+    threadLoading,
+    threadLoadingOlder,
+    threadSending,
+    openThread,
+    closeThread,
+    loadOlderReplies,
+    sendReply,
     toggleReaction,
     loadOlder,
     refresh,

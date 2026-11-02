@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { MessageComposer } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
+import { ThreadPanel } from '../components/chat/ThreadPanel';
 import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
@@ -387,12 +388,21 @@ export function ChatPage() {
   const isAdmin = role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedId = parseChannelId(searchParams.get('channel'));
+  // Lien profond de fil optionnel : résolu contre les racines déjà chargées
+  // du canal (aucun endpoint « liste des fils » n'est inventé).
+  const requestedThreadId = parseChannelId(searchParams.get('thread'));
   // Le canal sélectionné est résolu APRÈS réception de la liste : un id présent
   // dans l'URL mais hors périmètre ne doit pas déclencher une requête de
   // messages avant qu'on sache qu'il est autorisé.
   const [activeChannelId, setActiveChannelId] = useState<number | null>(null);
-  // Mobile uniquement : la liste et le fil ne sont jamais affichés ensemble.
-  const [mobileView, setMobileView] = useState<'list' | 'thread'>(requestedId ? 'thread' : 'list');
+  // Mobile uniquement : la liste, le fil du canal et le panneau de fil ne sont
+  // jamais affichés ensemble.
+  const [mobileView, setMobileView] = useState<'list' | 'thread' | 'thread-panel'>(
+    requestedThreadId ? 'thread-panel' : requestedId ? 'thread' : 'list',
+  );
+  // Un lien profond n'est tenté qu'une fois par identifiant : un fil
+  // inaccessible ne doit pas boucler sur `openThread`.
+  const deepLinkThreadRef = useRef<number | null>(null);
 
   const {
     channels,
@@ -416,6 +426,16 @@ export function ChatPage() {
     leaveChannel,
     markChannelUnread,
     markChannelRead,
+    threadRoot,
+    threadReplies,
+    threadHasMore,
+    threadLoading,
+    threadLoadingOlder,
+    threadSending,
+    openThread,
+    closeThread,
+    loadOlderReplies,
+    sendReply,
   } = useChat(activeChannelId);
 
   // Erreur d'action rattachée à UNE modale : elle s'affiche dans le panneau
@@ -480,12 +500,52 @@ export function ChatPage() {
   }, [channels, loadingChannels, requestedId, searchParams, setSearchParams]);
 
   const selectChannel = (channelId: number) => {
+    closeThread();
     setActiveChannelId(channelId);
     setMobileView('thread');
     const next = new URLSearchParams(searchParams);
     next.set('channel', String(channelId));
+    // Le fil appartenait au canal précédent : le lien profond ne doit pas
+    // rouvrir un fil homonyme par hasard.
+    next.delete('thread');
     setSearchParams(next);
   };
+
+  /** Ouvre le fil d'une racine et reflète l'état dans l'URL (partageable). */
+  const handleOpenThread = (message: ChatMessage) => {
+    deepLinkThreadRef.current = message.id;
+    setMobileView('thread-panel');
+    const next = new URLSearchParams(searchParams);
+    next.set('thread', String(message.id));
+    setSearchParams(next);
+    void openThread(message.id);
+  };
+
+  const handleCloseThread = () => {
+    closeThread();
+    setMobileView('thread');
+    const next = new URLSearchParams(searchParams);
+    next.delete('thread');
+    setSearchParams(next, { replace: true });
+  };
+
+  /**
+   * Lien profond `?thread=<rootId>` : on n'ouvre le panneau que si la racine
+   * est effectivement dans la page de messages déjà chargée. Un fil ancien
+   * (hors page) est ignoré plutôt que deviné via une route qui n'existe pas.
+   */
+  useEffect(() => {
+    if (!requestedThreadId || loadingMessages) return;
+    if (threadRoot?.id === requestedThreadId) return;
+    if (deepLinkThreadRef.current === requestedThreadId) return;
+    const root = messages.find(
+      (message) => message.id === requestedThreadId && message.parentMessageId === null,
+    );
+    if (!root) return;
+    deepLinkThreadRef.current = requestedThreadId;
+    setMobileView('thread-panel');
+    void openThread(requestedThreadId);
+  }, [requestedThreadId, loadingMessages, messages, threadRoot, openThread]);
 
   const setDialogError = (scope: ChatDialogScope, err: unknown, fallback: string) => {
     // `userFacingErrorMessage` conserve le message métier renvoyé par le
@@ -981,6 +1041,10 @@ export function ChatPage() {
   const ChannelIcon = kindMeta?.icon ?? Hash;
   const members = useMemo(() => activeChannel?.members ?? [], [activeChannel]);
   const visibleError = error;
+  // Panneau de fil : visible sur desktop dès qu'une racine est chargée, et sur
+  // mobile uniquement quand `mobileView` l'a explicitement demandé.
+  const threadPanelVisible =
+    threadRoot !== null || (threadLoading && mobileView === 'thread-panel');
 
   const clearErrors = () => {
     setModalError(null);
@@ -1478,37 +1542,86 @@ export function ChatPage() {
         )}
 
         {activeChannel ? (
-          <>
-            <MessageList
-              messages={messages}
-              members={members}
-              currentUserId={currentUserId}
-              channelName={activeDisplayName}
-              loading={loadingMessages}
-              loadingOlder={loadingOlder}
-              hasMore={hasMore}
-              onLoadOlder={() => void loadOlder()}
-              canModerate={isAdmin}
-              busyMessageId={busyMessageId}
-              onEdit={openEdit}
-              onDelete={openDelete}
-              onToggleReaction={toggleReaction}
-              onMentionAuthor={mentionAuthor}
-              onDirectAuthor={(member) => void directWithAuthor(member)}
-              onViewProfile={isAdmin ? viewAuthorProfile : undefined}
-            />
+          <div className="flex min-h-0 flex-1">
+            <div
+              className={cn(
+                'flex min-w-0 flex-1 flex-col',
+                threadPanelVisible && mobileView === 'thread-panel' && 'hidden md:flex',
+              )}
+            >
+              <MessageList
+                messages={messages}
+                members={members}
+                currentUserId={currentUserId}
+                channelName={activeDisplayName}
+                loading={loadingMessages}
+                loadingOlder={loadingOlder}
+                hasMore={hasMore}
+                onLoadOlder={() => void loadOlder()}
+                canModerate={isAdmin}
+                busyMessageId={busyMessageId}
+                onEdit={openEdit}
+                onDelete={openDelete}
+                onToggleReaction={toggleReaction}
+                onOpenThread={handleOpenThread}
+                onMentionAuthor={mentionAuthor}
+                onDirectAuthor={(member) => void directWithAuthor(member)}
+                onViewProfile={isAdmin ? viewAuthorProfile : undefined}
+              />
 
-            <MessageComposer
-              // La clé remet le composeur à zéro quand on change de canal : un
-              // brouillon destiné à #équipe ne doit pas partir dans #général.
-              key={activeChannelId ?? 'none'}
-              members={members}
-              channelName={activeDisplayName}
-              sending={sending}
-              disabled={!activeChannel || activeChannel.isArchived}
-              onSend={sendMessage}
-            />
-          </>
+              <MessageComposer
+                // La clé remet le composeur à zéro quand on change de canal : un
+                // brouillon destiné à #équipe ne doit pas partir dans #général.
+                key={activeChannelId ?? 'none'}
+                members={members}
+                channelName={activeDisplayName}
+                sending={sending}
+                disabled={!activeChannel || activeChannel.isArchived}
+                onSend={sendMessage}
+              />
+            </div>
+
+            {threadPanelVisible && (
+              <div
+                className={cn(
+                  'min-h-0 w-full flex-col md:w-80 lg:w-96',
+                  mobileView === 'thread-panel' ? 'flex' : 'hidden md:flex',
+                )}
+              >
+                {threadRoot ? (
+                  <ThreadPanel
+                    root={threadRoot}
+                    replies={threadReplies}
+                    hasMore={threadHasMore}
+                    loading={threadLoading}
+                    loadingOlder={threadLoadingOlder}
+                    sending={threadSending}
+                    members={members}
+                    currentUserId={currentUserId}
+                    channelName={activeDisplayName}
+                    channelArchived={activeChannel.isArchived}
+                    canModerate={isAdmin}
+                    busyMessageId={busyMessageId}
+                    onLoadOlder={() => void loadOlderReplies()}
+                    onSend={sendReply}
+                    onClose={handleCloseThread}
+                    onEdit={openEdit}
+                    onDelete={openDelete}
+                    onToggleReaction={toggleReaction}
+                  />
+                ) : (
+                  <div
+                    className="flex flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground"
+                    aria-busy="true"
+                    aria-label="Chargement du fil"
+                  >
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground/30 border-t-muted-foreground" />
+                    Chargement du fil…
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <MessageSquare className="h-9 w-9 text-muted-foreground/60" aria-hidden="true" />

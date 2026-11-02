@@ -2802,6 +2802,12 @@ export interface ChatMessage {
   deletedAt: string | null;
   /** Auteur de la suppression (auteur ou admin modérateur). */
   deletedBy: number | null;
+  /** Message racine du fil, null pour un message racine. */
+  parentMessageId: number | null;
+  /** Nombre de réponses du fil ; toujours 0 sur une réponse. */
+  replyCount: number;
+  /** Date de la dernière réponse du fil ; null si aucune réponse. */
+  lastReplyAt: string | null;
   /** Agrégat des réactions ; vide pour un message supprimé. */
   reactions: ChatReaction[];
 }
@@ -2820,6 +2826,16 @@ export interface ChatUnreadSummary {
 
 export interface ChatMessagesPage {
   messages: ChatMessage[];
+  hasMore: boolean;
+}
+
+/** Réponse de `GET /api/chat/messages/:id/replies`. */
+export interface ChatMessageRepliesPage {
+  /** Le message racine, même s'il a été supprimé entre-temps (tombstone). */
+  root: ChatMessage;
+  /** Réponses actives ou tombstonées, ordre chronologique croissant. */
+  replies: ChatMessage[];
+  /** `true` s'il reste des réponses plus anciennes à charger. */
   hasMore: boolean;
 }
 
@@ -5807,11 +5823,22 @@ export const api = {
       const s = q.toString();
       return request<ChatMessagesPage>(`/chat/channels/${channelId}/messages${s ? `?${s}` : ''}`);
     },
-    send: (channelId: number, data: { body: string; mentions?: number[] }) =>
+    send: (channelId: number, data: { body: string; mentions?: number[]; parentMessageId?: number }) =>
       request<{ message: ChatMessage }>(`/chat/channels/${channelId}/messages`, {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /**
+     * Réponses d'un fil. `before` = id de la plus ancienne réponse déjà
+     * affichée ; sans curseur, le serveur renvoie la queue du fil.
+     */
+    replies: (messageId: number, params: { before?: number; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (typeof params.before === 'number' && params.before > 0) q.set('before', String(params.before));
+      if (typeof params.limit === 'number' && params.limit > 0) q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<ChatMessageRepliesPage>(`/chat/messages/${messageId}/replies${s ? `?${s}` : ''}`);
+    },
     /** Modification par l'auteur uniquement, tant que le message est actif. */
     editMessage: (messageId: number, body: string) =>
       request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {

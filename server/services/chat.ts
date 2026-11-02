@@ -153,6 +153,12 @@ export interface ChatMessageRow {
   /** Tombstone : le corps n'est plus exposé, la ligne reste. */
   deletedAt: string | null;
   deletedBy: number | null;
+  /** Message racine du fil, null pour un message racine (Lot 2). */
+  parentMessageId: number | null;
+  /** Nombre de réponses du fil ; toujours 0 sur une réponse. */
+  replyCount: number;
+  /** Date de la dernière réponse du fil ; null si aucune réponse. */
+  lastReplyAt: string | null;
   /** Réactions agrégées ; vide pour un message supprimé. */
   reactions: ChatReactionSummary[];
 }
@@ -492,6 +498,20 @@ export function normalizeMentions(raw: unknown): number[] {
   return [...ids];
 }
 
+/**
+ * Message parent d'une réponse. `null` explicite = message racine.
+ * Tout identifiant non entier positif est un 400 `invalid_parent` : le fil ne
+ * doit jamais accepter un parent deviné ou tronqué.
+ */
+export function normalizeParentMessageId(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new ChatError(400, 'invalid_parent', 'Message parent invalide');
+  }
+  return n;
+}
+
 /** Nom d'un canal custom : une ligne, bornée, jamais vide. */
 export function normalizeChannelName(raw: unknown): string {
   if (typeof raw !== 'string') {
@@ -625,8 +645,10 @@ function messageRow(
     editedAt?: Date | string | null;
     deletedAt?: Date | string | null;
     deletedBy?: number | null;
+    parentMessageId?: number | null;
   },
   reactions: ChatReactionSummary[] = [],
+  thread: { replyCount?: number; lastReplyAt?: Date | string | null } = {},
 ): ChatMessageRow {
   const deletedAt = iso(row.deletedAt);
   return {
@@ -642,6 +664,9 @@ function messageRow(
     editedAt: iso(row.editedAt),
     deletedAt,
     deletedBy: row.deletedBy ?? null,
+    parentMessageId: row.parentMessageId ?? null,
+    replyCount: Math.max(0, Number(thread.replyCount) || 0),
+    lastReplyAt: iso(thread.lastReplyAt),
     // Les réactions d'un tombstone sont masquées comme le corps.
     reactions: deletedAt ? [] : reactions,
   };
@@ -926,8 +951,50 @@ export interface ListMessagesOptions {
   limit?: number | null;
 }
 
+interface ThreadSummary {
+  replyCount: number;
+  lastReplyAt: Date | string | null;
+}
+
+/**
+ * Agrégats de fils pour un LOT de messages racines.
+ *
+ * Une seule requête GROUP BY (pas une sous-requête corrélée par message) :
+ * `COUNT(*)` et `MAX(created_at)` sont calculés pour les racines de la page
+ * uniquement. Les réponses supprimées comptent : leur ligne reste dans le fil
+ * et doit rester visible comme contexte.
+ */
+async function threadSummariesForRoots(rootIds: number[]): Promise<Map<number, ThreadSummary>> {
+  const byRoot = new Map<number, ThreadSummary>();
+  if (rootIds.length === 0) return byRoot;
+
+  const rows = await db
+    .select({
+      rootId: chatMessages.parentMessageId,
+      replyCount: sql<number>`COUNT(*)::int`,
+      lastReplyAt: sql<Date | null>`MAX(${chatMessages.createdAt})`,
+    })
+    .from(chatMessages)
+    .where(inArray(chatMessages.parentMessageId, rootIds))
+    .groupBy(chatMessages.parentMessageId);
+
+  for (const row of rows) {
+    if (row.rootId === null) continue;
+    byRoot.set(row.rootId, {
+      replyCount: Number(row.replyCount) || 0,
+      lastReplyAt: row.lastReplyAt,
+    });
+  }
+  return byRoot;
+}
+
 /**
  * Messages d'un canal, ordre chronologique croissant.
+ *
+ * Depuis le Lot 2, la liste principale ne contient QUE les messages racines :
+ * une réponse vit dans son fil et n'est jamais insérée dans le flux du canal
+ * (sinon elle apparaîtrait deux fois). Chaque racine porte `replyCount` et
+ * `lastReplyAt`, agrégés en une requête bornée par la page.
  *
  * `before` est un curseur d'identifiant (pas un OFFSET) : la pagination reste
  * stable même si un message arrive entre deux pages. On lit `limit + 1` pour
@@ -946,7 +1013,10 @@ export async function listMessages(
     ? Math.min(rawLimit, MESSAGE_LIMIT_MAX)
     : MESSAGE_LIMIT_DEFAULT;
 
-  const conditions = [eq(chatMessages.channelId, channelId)];
+  const conditions = [
+    eq(chatMessages.channelId, channelId),
+    isNull(chatMessages.parentMessageId),
+  ];
   if (typeof options.before === 'number' && Number.isInteger(options.before) && options.before > 0) {
     conditions.push(lt(chatMessages.id, options.before));
   }
@@ -963,6 +1033,114 @@ export async function listMessages(
       editedAt: chatMessages.editedAt,
       deletedAt: chatMessages.deletedAt,
       deletedBy: chatMessages.deletedBy,
+      parentMessageId: chatMessages.parentMessageId,
+    })
+    .from(chatMessages)
+    .leftJoin(users, eq(chatMessages.authorId, users.id))
+    .where(and(...conditions))
+    .orderBy(desc(chatMessages.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  const pageRows = rows.slice(0, limit).reverse();
+  const page = pageRows.map((row) => messageRow(row));
+  // Les tombstones ne portent pas de réactions visibles : on ne les interroge
+  // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
+  const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
+  const [reactionsByMessage, threadSummaries] = await Promise.all([
+    reactionsForMessages(user.userId, reactionIds),
+    threadSummariesForRoots(page.map((message) => message.id)),
+  ]);
+  for (const message of page) {
+    const thread = threadSummaries.get(message.id);
+    if (thread) {
+      message.replyCount = thread.replyCount;
+      message.lastReplyAt = iso(thread.lastReplyAt);
+    }
+    message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
+  }
+  return { messages: page, hasMore };
+}
+
+export interface ListRepliesOptions {
+  before?: number | null;
+  limit?: number | null;
+}
+
+/**
+ * Réponses d'un message racine, ordre chronologique croissant.
+ *
+ * La première page est la QUEUE du fil (les `limit` réponses les plus
+ * récentes, remises dans l'ordre ascendant) ; `before` charge les plus
+ * anciennes. `hasMore` indique qu'il reste des réponses avant la première de
+ * la page. L'accès est vérifié sur le canal de la racine AVANT de renvoyer le
+ * moindre contenu.
+ */
+export async function listReplies(
+  user: ChatActor,
+  rootMessageId: number,
+  options: ListRepliesOptions = {},
+): Promise<{ root: ChatMessageRow; replies: ChatMessageRow[]; hasMore: boolean }> {
+  const [rootRow] = await db
+    .select({
+      id: chatMessages.id,
+      channelId: chatMessages.channelId,
+      authorId: chatMessages.authorId,
+      authorName: users.name,
+      body: chatMessages.body,
+      mentions: chatMessages.mentions,
+      createdAt: chatMessages.createdAt,
+      editedAt: chatMessages.editedAt,
+      deletedAt: chatMessages.deletedAt,
+      deletedBy: chatMessages.deletedBy,
+      parentMessageId: chatMessages.parentMessageId,
+    })
+    .from(chatMessages)
+    .leftJoin(users, eq(chatMessages.authorId, users.id))
+    .where(eq(chatMessages.id, rootMessageId))
+    .limit(1);
+
+  if (!rootRow) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+
+  // 403/404 du canal avant toute lecture du fil : un non-membre n'apprend rien.
+  await getChannelForUser(user, rootRow.channelId);
+
+  if (rootRow.parentMessageId !== null) {
+    throw new ChatError(
+      400,
+      'invalid_parent_level',
+      'Un fil ne peut être ouvert que depuis un message racine',
+    );
+  }
+
+  const rawLimit = Number(options.limit);
+  const limit = Number.isInteger(rawLimit) && rawLimit > 0
+    ? Math.min(rawLimit, MESSAGE_LIMIT_MAX)
+    : MESSAGE_LIMIT_DEFAULT;
+
+  const conditions = [
+    eq(chatMessages.parentMessageId, rootMessageId),
+    eq(chatMessages.channelId, rootRow.channelId),
+  ];
+  if (typeof options.before === 'number' && Number.isInteger(options.before) && options.before > 0) {
+    conditions.push(lt(chatMessages.id, options.before));
+  }
+
+  const rows = await db
+    .select({
+      id: chatMessages.id,
+      channelId: chatMessages.channelId,
+      authorId: chatMessages.authorId,
+      authorName: users.name,
+      body: chatMessages.body,
+      mentions: chatMessages.mentions,
+      createdAt: chatMessages.createdAt,
+      editedAt: chatMessages.editedAt,
+      deletedAt: chatMessages.deletedAt,
+      deletedBy: chatMessages.deletedBy,
+      parentMessageId: chatMessages.parentMessageId,
     })
     .from(chatMessages)
     .leftJoin(users, eq(chatMessages.authorId, users.id))
@@ -972,19 +1150,76 @@ export async function listMessages(
 
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse().map((row) => messageRow(row));
-  // Les tombstones ne portent pas de réactions visibles : on ne les interroge
-  // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
-  const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
-  const reactionsByMessage = await reactionsForMessages(user.userId, reactionIds);
+  const rootDeleted = rootRow.deletedAt !== null;
+  const reactionIds = [
+    ...page.filter((message) => message.deletedAt === null).map((message) => message.id),
+    ...(rootDeleted ? [] : [rootRow.id]),
+  ];
+  const [reactionsByMessage, thread] = await Promise.all([
+    reactionsForMessages(user.userId, reactionIds),
+    threadSummariesForRoots([rootMessageId]),
+  ]);
   for (const message of page) {
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
   }
-  return { messages: page, hasMore };
+
+  const summary = thread.get(rootMessageId);
+  const root = messageRow(
+    rootRow,
+    rootDeleted ? [] : (reactionsByMessage.get(rootRow.id) ?? []),
+    {
+      replyCount: summary?.replyCount,
+      lastReplyAt: summary?.lastReplyAt,
+    },
+  );
+
+  return { root, replies: page, hasMore };
 }
 
 export interface SendMessageInput {
   body: string;
   mentions?: number[];
+  /** Message racine du fil (Lot 2). Absent/null = message racine. */
+  parentMessageId?: number | null;
+}
+
+/**
+ * Valide le parent d'une réponse avant insertion.
+ *
+ * UN SEUL NIVEAU : le parent doit être une racine du MÊME canal, non supprimée.
+ * Les codes sont stables et distincts pour que l'interface puisse expliquer le
+ * refus (fil fermé, message supprimé, parent d'un autre canal).
+ */
+async function assertReplyParent(channelId: number, parentMessageId: number): Promise<void> {
+  const [parent] = await db
+    .select({
+      id: chatMessages.id,
+      channelId: chatMessages.channelId,
+      parentMessageId: chatMessages.parentMessageId,
+      deletedAt: chatMessages.deletedAt,
+    })
+    .from(chatMessages)
+    .where(eq(chatMessages.id, parentMessageId))
+    .limit(1);
+
+  if (!parent) {
+    throw new ChatError(404, 'parent_not_found', 'Le message parent est introuvable');
+  }
+  if (parent.channelId !== channelId) {
+    // Le parent n'appartient pas à la conversation ciblée : identifiant
+    // inutilisable ici. Aucun contenu de l'autre canal n'est renvoyé.
+    throw new ChatError(400, 'invalid_parent', 'Le message parent appartient à un autre canal');
+  }
+  if (parent.deletedAt) {
+    throw new ChatError(409, 'parent_deleted', 'Impossible de répondre à un message supprimé');
+  }
+  if (parent.parentMessageId !== null) {
+    throw new ChatError(
+      409,
+      'invalid_parent_level',
+      'Les réponses ne peuvent pas être imbriquées : répondez au message racine',
+    );
+  }
 }
 
 /**
@@ -992,12 +1227,15 @@ export interface SendMessageInput {
  *
  * L'ordre est délibéré :
  *   1. accès (403/404) et archivage (409) ;
- *   2. mentions validées contre les membres RÉELS du canal — une mention vers
+ *   2. parent de fil validé (racine, même canal, non supprimée) ;
+ *   3. mentions validées contre les membres RÉELS du canal — une mention vers
  *      un agent d'une autre équipe est un 400, pas une notification ;
- *   3. insertion ;
- *   4. curseur de l'auteur (sinon son propre message compterait comme non lu) ;
- *   5. événement `chat.message` visible des seuls membres ;
- *   6. notifications de mention, après l'événement, pour que le badge et la
+ *   4. insertion ;
+ *   5. curseur de l'auteur (sinon son propre message compterait comme non lu) ;
+ *   6. événement `chat.message` visible des seuls membres, avec
+ *      `parentMessageId` pour que chaque client sache s'il s'agit d'une racine
+ *      ou d'une réponse de fil ;
+ *   7. notifications de mention, après l'événement, pour que le badge et la
  *      cloche ne se contredisent pas si l'un des deux échoue.
  *
  * Pour un direct, `channelMembers` ne renvoie QUE les deux participants :
@@ -1014,6 +1252,10 @@ export async function sendMessage(
   }
   const body = normalizeMessageBody(input.body);
   const mentions = normalizeMentions(input.mentions);
+  const parentMessageId = normalizeParentMessageId(input.parentMessageId);
+  if (parentMessageId !== null) {
+    await assertReplyParent(channelId, parentMessageId);
+  }
 
   const members = await channelMembers(channel);
   const allowed = new Set(members.map((member) => member.id));
@@ -1028,7 +1270,7 @@ export async function sendMessage(
 
   const [inserted] = await db
     .insert(chatMessages)
-    .values({ channelId, authorId: user.userId, body, mentions })
+    .values({ channelId, authorId: user.userId, body, mentions, parentMessageId })
     .returning();
 
   // `NOW()` côté base, jamais `new Date()` : `created_at` est posé par le même
@@ -1081,6 +1323,9 @@ export async function sendMessage(
       messageId: inserted.id,
       authorId: user.userId,
       mentions,
+      // Une réponse de fil est un `chat.message` normal : le parent permet aux
+      // clients de router l'événement vers le fil concerné sans seconde route.
+      parentMessageId: inserted.parentMessageId ?? null,
     },
     visibleUserIds,
     dedupeKey: `chat-message:${inserted.id}`,
@@ -1110,6 +1355,7 @@ export async function sendMessage(
     body: inserted.body,
     mentions: inserted.mentions,
     createdAt: inserted.createdAt,
+    parentMessageId: inserted.parentMessageId,
   });
 }
 
