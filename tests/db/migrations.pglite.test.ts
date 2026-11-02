@@ -48,7 +48,12 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-describe('migrations versionnées (PGlite)', () => {
+// PGlite + 38 migrations : un run complet prend ~46-48 s sur une base neuve.
+// Le timeout global (60 s) est trop juste sous charge (suite complète en
+// parallèle) ; chaque suite déclare donc son propre budget de 120 s.
+const MIGRATION_TIMEOUT = 120_000;
+
+describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('crée toutes les tables et charge les données de référence sur une base vide', async () => {
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
@@ -893,7 +898,7 @@ describe('migrations versionnées (PGlite)', () => {
   });
 });
 
-describe('V2.3 — référentiel des villes (0019)', () => {
+describe('V2.3 — référentiel des villes (0019)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('crée city_aliases, sème les alias historiques et n’affecte aucun prospect', async () => {
     const db = await newDb();
     await runMigrations(db, { lock: false });
@@ -952,7 +957,7 @@ describe('V2.3 — référentiel des villes (0019)', () => {
   });
 });
 
-describe('V2.3 — tests candidats et cooldowns (0020)', () => {
+describe('V2.3 — tests candidats et cooldowns (0020)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('crée les tables, un seul test actif par candidat et un seul cooldown actif par prospect', async () => {
     const db = await newDb();
     await runMigrations(db, { lock: false });
@@ -1070,7 +1075,7 @@ describe('V2.3 — tests candidats et cooldowns (0020)', () => {
   });
 });
 
-describe('V2.3 — modules D20/D21 (0021)', () => {
+describe('V2.3 — modules D20/D21 (0021)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('crée module_configurations, applique les statuts finaux after_sales actif / commissions désactivé', async () => {
     const db = await newDb();
     await runMigrations(db, { lock: false });
@@ -1125,7 +1130,7 @@ describe('V2.3 — modules D20/D21 (0021)', () => {
   });
 });
 
-describe('V2.3 — production, catalogue, paiements, manager (0023-0026)', () => {
+describe('V2.3 — production, catalogue, paiements, manager (0023-0026)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('applique les contraintes de workflow, devise, paiement et scope pays', async () => {
     const db = await newDb();
     await runMigrations(db, { lock: false });
