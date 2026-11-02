@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(37);
+    expect(migrations).toHaveLength(38);
 
     const statements = last!.sql
       .split('\n')
@@ -373,6 +373,41 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
     expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0037_chat_user_prefs stocke les préférences par utilisateur sans toucher au canal', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0037_chat_user_prefs');
+    expect(migration).toBeDefined();
+
+    // La migration suit 0036 et n'est déclarée qu'une seule fois.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0037_chat_user_prefs')).toHaveLength(1);
+    expect(versions.indexOf('0037_chat_user_prefs')).toBe(versions.indexOf('0036_recruitment') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Une ligne par couple (canal, utilisateur), supprimée en cascade.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_channel_prefs');
+    expect(statements).toContain('PRIMARY KEY (channel_id, user_id)');
+    expect(statements).toContain('REFERENCES chat_channels(id) ON DELETE CASCADE');
+    expect(statements).toContain('REFERENCES users(id) ON DELETE CASCADE');
+    // Les trois préférences sont nullables : absence = comportement par défaut.
+    expect(statements).toContain('pinned_at TIMESTAMP');
+    expect(statements).toContain('muted_at TIMESTAMP');
+    expect(statements).toContain('archived_at TIMESTAMP');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_channel_prefs_user');
+    expect(statements).toContain('ON chat_channel_prefs (user_id)');
+
+    // Additif : le canal existant n'est jamais réécrit, aucune donnée effacée.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bALTER\s+TABLE\s+chat_channels\b/i);
     expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 
