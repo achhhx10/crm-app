@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
+import { and, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -78,19 +79,54 @@ async function login(email: string): Promise<string> {
   return res.body.token;
 }
 
-async function channelsOf(token: string) {
-  const res = await auth(request(app).get('/api/chat/channels'), token);
+async function channelsOf(token: string, query = '') {
+  const res = await auth(request(app).get(`/api/chat/channels${query}`), token);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
   return res.body.channels as Array<{
     id: number;
     slug: string;
     name: string;
     kind: string;
+    isArchived: boolean;
     unread: number;
     lastMessagePreview: string | null;
     members: Array<{ id: number; name: string; role: string }>;
+    prefs: {
+      pinned: boolean;
+      muted: boolean;
+      archived: boolean;
+      pinnedAt: string | null;
+      mutedAt: string | null;
+      archivedAt: string | null;
+    };
   }>;
 }
+
+let userSeq = 0;
+
+/** Crée un compte isolé : chaque test Lot 1 a ses propres utilisateurs. */
+async function createUser(
+  prefix: string,
+  role = 'agent',
+  teamId: number | null = null,
+): Promise<{ id: number; token: string; email: string; name: string }> {
+  userSeq += 1;
+  const name = `${prefix} ${userSeq}`;
+  const email = `${prefix.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}-${userSeq}@test.ch`;
+  const id = await insertUser(name, email, role, teamId);
+  return { id, token: await login(email), email, name };
+}
+
+/** Crée un canal custom appartenant à l'admin du harnais (adminId). */
+async function createCustomChannel(name: string, memberIds: number[]): Promise<number> {
+  const created = await auth(request(app).post('/api/admin/chat/channels'), adminToken).send({
+    name,
+    memberIds,
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  return created.body.channel.id as number;
+}
+
 
 beforeAll(async () => {
   pg = new PGlite();
@@ -451,3 +487,344 @@ describe('Chat — demandes de retrait et archivage admin', () => {
       .toContain('Message conservé après retrait');
   });
 });
+
+/**
+ * Lot 1 — préférences personnelles, retrait par type de canal, non-lu manuel.
+ *
+ * Tous les cas créent leurs propres comptes et canaux : aucune dépendance à
+ * l'ordre des tests ni aux compteurs de non-lu des parcours P2.1 ci-dessus.
+ */
+describe('Chat Lot 1 — préférences et retrait', () => {
+  const prefsOf = async (token: string, channelId: number, includeArchived = false) => {
+    const channels = await channelsOf(
+      token,
+      includeArchived ? '?includeArchived=true' : '',
+    );
+    return channels.find((channel) => channel.id === channelId);
+  };
+
+  it('valide les préférences, rend les épinglés en tête et masque les archivés', async () => {
+    const user = await createUser('Prefs User', 'agent', teamA);
+    const channels = await channelsOf(user.token);
+    const general = channels.find((channel) => channel.slug === 'general')!;
+    const teamChannel = channels.find((channel) => channel.slug === `team-${teamA}`)!;
+    expect(general).toBeTruthy();
+    expect(teamChannel).toBeTruthy();
+
+    const empty = await auth(
+      request(app).patch(`/api/chat/channels/${general.id}/prefs`),
+      user.token,
+    ).send({});
+    expect(empty.status, JSON.stringify(empty.body)).toBe(400);
+    expect(empty.body.code).toBe('invalid_prefs');
+
+    const nonBoolean = await auth(
+      request(app).patch(`/api/chat/channels/${general.id}/prefs`),
+      user.token,
+    ).send({ pinned: 'yes' });
+    expect(nonBoolean.status, JSON.stringify(nonBoolean.body)).toBe(400);
+    expect(nonBoolean.body.code).toBe('invalid_prefs');
+
+    // Épingler le canal d'équipe : il passe devant `general`.
+    const pinned = await auth(
+      request(app).patch(`/api/chat/channels/${teamChannel.id}/prefs`),
+      user.token,
+    ).send({ pinned: true, muted: true });
+    expect(pinned.status, JSON.stringify(pinned.body)).toBe(200);
+    expect(pinned.body.prefs).toMatchObject({ pinned: true, muted: true, archived: false });
+
+    const ordered = await channelsOf(user.token);
+    expect(ordered[0].id).toBe(teamChannel.id);
+    expect(ordered[0].prefs.pinned).toBe(true);
+
+    // Archiver masque le canal par défaut, `includeArchived=true` le rend.
+    const archived = await auth(
+      request(app).patch(`/api/chat/channels/${general.id}/prefs`),
+      user.token,
+    ).send({ archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+    expect(archived.body.prefs.archived).toBe(true);
+
+    expect((await channelsOf(user.token)).some((channel) => channel.id === general.id)).toBe(false);
+    const withArchived = await prefsOf(user.token, general.id, true);
+    expect(withArchived).toBeTruthy();
+    expect(withArchived!.prefs.archived).toBe(true);
+
+    // Remettre à zéro reste possible : aucune préférence n'est définitive.
+    const restored = await auth(
+      request(app).patch(`/api/chat/channels/${general.id}/prefs`),
+      user.token,
+    ).send({ archived: false, pinned: false, muted: false });
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+    expect(restored.body.prefs).toMatchObject({ pinned: false, muted: false, archived: false });
+  });
+
+  it('sort les canaux en sourdine du résumé non-lu sans les cacher', async () => {
+    const a = await createUser('Mute Alice');
+    const b = await createUser('Mute Bob');
+    const channelId = await createCustomChannel('Fil sourdine', [a.id, b.id]);
+
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      b.token,
+    ).send({ body: 'Message à mettre en sourdine' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const beforeMute = await auth(request(app).get('/api/chat/unread'), a.token);
+    expect(beforeMute.status, JSON.stringify(beforeMute.body)).toBe(200);
+    expect(
+      beforeMute.body.channels.some((channel: { channelId: number }) => channel.channelId === channelId),
+    ).toBe(true);
+    expect(beforeMute.body.total).toBeGreaterThanOrEqual(1);
+
+    const muted = await auth(
+      request(app).patch(`/api/chat/channels/${channelId}/prefs`),
+      a.token,
+    ).send({ muted: true });
+    expect(muted.status, JSON.stringify(muted.body)).toBe(200);
+
+    const afterMute = await auth(request(app).get('/api/chat/unread'), a.token);
+    expect(afterMute.status, JSON.stringify(afterMute.body)).toBe(200);
+    expect(
+      afterMute.body.channels.some((channel: { channelId: number }) => channel.channelId === channelId),
+    ).toBe(false);
+    expect(afterMute.body.total).toBe(0);
+
+    // Le canal reste visible avec son compteur : seul le badge est filtré.
+    const listed = await prefsOf(a.token, channelId);
+    expect(listed).toBeTruthy();
+    expect(listed!.unread).toBe(1);
+  });
+
+  it('recalcule le non-lu manuel juste avant le dernier message', async () => {
+    const a = await createUser('Unread Alice');
+    const b = await createUser('Unread Bob');
+    const channelId = await createCustomChannel('Fil non-lu', [a.id, b.id]);
+
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      b.token,
+    ).send({ body: 'Dernier message du fil' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const read = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/read`),
+      a.token,
+    );
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(read.body.unread).toBe(0);
+
+    const unread = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/unread`),
+      a.token,
+    );
+    expect(unread.status, JSON.stringify(unread.body)).toBe(200);
+    expect(unread.body).toMatchObject({ channelId, unread: 1 });
+    expect(typeof unread.body.lastReadAt).toBe('string');
+
+    const listed = await prefsOf(a.token, channelId);
+    expect(listed!.unread).toBe(1);
+  });
+
+  it('retire immédiatement un membre d’un canal custom non vide', async () => {
+    const a = await createUser('Custom Leave Alice');
+    const b = await createUser('Custom Leave Bob');
+    const channelId = await createCustomChannel('Fil quittable', [a.id, b.id]);
+
+    const left = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave`),
+      a.token,
+    );
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    expect(left.body).toMatchObject({
+      channelId,
+      kind: 'custom',
+      left: true,
+      channelArchived: false,
+    });
+
+    expect((await channelsOf(a.token)).some((channel) => channel.id === channelId)).toBe(false);
+    expect((await channelsOf(b.token)).some((channel) => channel.id === channelId)).toBe(true);
+
+    // Le canal n'est pas archivé pour les membres restants.
+    const stillWritable = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      b.token,
+    ).send({ body: 'Toujours actif après un départ' });
+    expect(stillWritable.status, JSON.stringify(stillWritable.body)).toBe(201);
+  });
+
+  it('archive le canal custom quand le dernier membre le quitte (audit + notification admin)', async () => {
+    const last = await createUser('Dernier Membre');
+    const channelId = await createCustomChannel('Fil dernier membre', [last.id]);
+
+    const left = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave`),
+      last.token,
+    );
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    expect(left.body).toMatchObject({ channelId, kind: 'custom', left: true, channelArchived: true });
+
+    // Trace d'audit dédiée au départ du dernier membre.
+    const auditRows = await db
+      .select({ action: schema.auditLog.action, after: schema.auditLog.after })
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_channel'),
+          eq(schema.auditLog.entityId, channelId),
+          eq(schema.auditLog.action, 'leave_last_member'),
+        ),
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0].after).toMatchObject({ left: true, channelArchived: true });
+
+    // Les admins sont notifiés et retrouvent le canal dans « Canaux archivés ».
+    const notifications = await auth(
+      request(app).get('/api/notifications?unread=1'),
+      adminToken,
+    );
+    expect(notifications.status, JSON.stringify(notifications.body)).toBe(200);
+    expect(
+      notifications.body.notifications.find(
+        (item: { kind: string; title: string }) =>
+          item.kind === 'chat.channel_archived' && item.title.includes('Fil dernier membre'),
+      ),
+    ).toBeTruthy();
+
+    const archivedList = await auth(
+      request(app).get('/api/admin/chat/channels/archived'),
+      adminToken,
+    );
+    expect(archivedList.status, JSON.stringify(archivedList.body)).toBe(200);
+    expect(
+      archivedList.body.channels.some((channel: { id: number }) => channel.id === channelId),
+    ).toBe(true);
+
+    // Le canal archivé refuse les nouvelles écritures.
+    const refused = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      adminToken,
+    ).send({ body: 'Écriture interdite' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('channel_archived');
+  });
+
+  it('renvoie CHANNEL_NOT_LEAVABLE pour general, team et admin', async () => {
+    const user = await createUser('Non Leavable', 'agent', teamA);
+    const channels = await channelsOf(user.token);
+    const general = channels.find((channel) => channel.slug === 'general')!;
+    const teamChannel = channels.find((channel) => channel.slug === `team-${teamA}`)!;
+
+    for (const channelId of [general.id, teamChannel.id]) {
+      const res = await auth(
+        request(app).post(`/api/chat/channels/${channelId}/leave`),
+        user.token,
+      );
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+      expect(res.body.code).toBe('CHANNEL_NOT_LEAVABLE');
+    }
+
+    const adminLeave = await auth(
+      request(app).post(`/api/chat/channels/${adminChannelId}/leave`),
+      adminToken,
+    );
+    expect(adminLeave.status, JSON.stringify(adminLeave.body)).toBe(400);
+    expect(adminLeave.body.code).toBe('CHANNEL_NOT_LEAVABLE');
+  });
+
+  it('masque un message direct pour soi, puis le fait réapparaître au message ou à la réouverture', async () => {
+    const a = await createUser('DM Alice');
+    const b = await createUser('DM Bob');
+
+    const opened = await auth(request(app).post('/api/chat/direct'), a.token).send({
+      userId: b.id,
+    });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(201);
+    const channelId = opened.body.channel.id as number;
+    expect(opened.body.channel.kind).toBe('direct');
+
+    const hidden = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave`),
+      a.token,
+    );
+    expect(hidden.status, JSON.stringify(hidden.body)).toBe(200);
+    expect(hidden.body).toMatchObject({
+      channelId,
+      kind: 'direct',
+      left: true,
+      hidden: true,
+      resurfacePolicy: 'new_message_or_reopen',
+    });
+
+    // Alice ne le voit plus par défaut ; Bob le voit toujours.
+    expect((await channelsOf(a.token)).some((channel) => channel.id === channelId)).toBe(false);
+    expect((await channelsOf(b.token)).some((channel) => channel.id === channelId)).toBe(true);
+    const archivedView = await prefsOf(a.token, channelId, true);
+    expect(archivedView).toBeTruthy();
+    expect(archivedView!.prefs.archived).toBe(true);
+
+    // Réouverture explicite via POST /api/chat/direct.
+    const reopened = await auth(request(app).post('/api/chat/direct'), a.token).send({
+      userId: b.id,
+    });
+    expect(reopened.status, JSON.stringify(reopened.body)).toBe(201);
+    expect(reopened.body.channel.id).toBe(channelId);
+    expect((await channelsOf(a.token)).some((channel) => channel.id === channelId)).toBe(true);
+
+    // Re-masquage puis nouveau message : le fil revient tout seul.
+    const hiddenAgain = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave`),
+      a.token,
+    );
+    expect(hiddenAgain.status, JSON.stringify(hiddenAgain.body)).toBe(200);
+    expect((await channelsOf(a.token)).some((channel) => channel.id === channelId)).toBe(false);
+
+    const sent = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/messages`),
+      b.token,
+    ).send({ body: 'Je relance la conversation' });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    expect((await channelsOf(a.token)).some((channel) => channel.id === channelId)).toBe(true);
+  });
+
+  it('annule seulement sa propre demande de retrait legacy en attente', async () => {
+    const member = await createUser('Legacy Cancel');
+    const peer = await createUser('Legacy Peer');
+    const channelId = await createCustomChannel('Fil legacy annulable', [member.id, peer.id]);
+
+    const requested = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/leave-request`),
+      member.token,
+    );
+    expect(requested.status, JSON.stringify(requested.body)).toBe(201);
+    expect(requested.body.request).toMatchObject({ channelId, status: 'pending' });
+
+    const cancel = await auth(
+      request(app).delete(`/api/chat/channels/${channelId}/leave-request`),
+      member.token,
+    );
+    expect(cancel.status, JSON.stringify(cancel.body)).toBe(200);
+    expect(cancel.body).toMatchObject({ channelId, cancelled: true });
+
+    // La demande a disparu de la file admin du créateur.
+    const requests = await auth(
+      request(app).get('/api/admin/chat/leave-requests'),
+      adminToken,
+    );
+    expect(requests.status, JSON.stringify(requests.body)).toBe(200);
+    expect(
+      requests.body.requests.some((request: { channelId: number }) => request.channelId === channelId),
+    ).toBe(false);
+
+    // Une seconde annulation ne trouve plus rien : code stable.
+    const again = await auth(
+      request(app).delete(`/api/chat/channels/${channelId}/leave-request`),
+      member.token,
+    );
+    expect(again.status).toBe(404);
+    expect(again.body.code).toBe('leave_request_not_found');
+  });
+});
+

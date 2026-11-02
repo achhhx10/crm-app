@@ -612,3 +612,119 @@ Deux points utiles :
 Toujours arrêter le serveur (3002), vérifier l'hôte local et faire un dump de
 sécurité avant un `dropdb`/`pg_restore`. Le dump ne contient **jamais** la
 production.
+
+---
+
+## 20. Lot 1 chat — préférences personnelles, retrait et non-lu
+
+Le Lot 1 ajoute des réglages **par utilisateur et par canal** sans modifier le
+canal partagé : épingler, mettre en sourdine, masquer, et quitter selon le type
+de fil.
+
+### 20.1 Migration 0037
+
+`0037_chat_user_prefs.sql` crée `chat_channel_prefs` :
+
+| Colonne | Sens |
+|---|---|
+| `channel_id`, `user_id` | clé primaire composite, `ON DELETE CASCADE` des deux côtés |
+| `pinned_at` | non NULL = épinglé en tête de liste |
+| `muted_at` | non NULL = hors badge non-lu et hors notifications |
+| `archived_at` | non NULL = fil masqué pour **cet** utilisateur |
+| `created_at`, `updated_at` | horodatages |
+
+Index `idx_chat_channel_prefs_user (user_id)` pour la lecture inverse. La
+migration est additive et idempotente (`CREATE TABLE IF NOT EXISTS`) ; aucune
+colonne de `chat_channels` n'est réécrite. Les canaux `general`/`team`/`admin`
+gardent leur périmètre calculé à la lecture.
+
+### 20.2 Endpoints
+
+| Route | Effet |
+|---|---|
+| `PATCH /api/chat/channels/:id/prefs` `{pinned?,muted?,archived?}` | booléens stricts, au moins une clé ; `400 invalid_prefs` sinon. `true` pose l'horodatage, `false` le remet à NULL |
+| `GET /api/chat/channels?includeArchived=true` | liste par défaut sans les canaux globalement archivés ni les fils masqués par l'utilisateur ; la vue « archivés » les rend |
+| `POST /api/chat/channels/:id/unread` | recale `last_read_at` à 1 ms avant le dernier message ; `409 no_messages` sur fil vide |
+| `POST /api/chat/channels/:id/leave` | retrait selon la matrice §20.3 |
+| `DELETE /api/chat/channels/:id/leave-request` | annule **sa** demande legacy encore `pending` ; `404 leave_request_not_found` sinon |
+
+`GET /api/chat/channels` renvoie `prefs {pinned,muted,archived,pinnedAt,mutedAt,archivedAt}`
+et trie les épinglés en premier, puis `general`, `team`, `custom`, `admin`,
+`direct`. `GET /api/chat/unread` exclut les canaux `muted` du total et du
+détail : un canal muet reste visible avec son compteur, il ne nourrit
+simplement plus le badge ni la cloche.
+
+### 20.3 Matrice de retrait
+
+| Type de canal | `POST /leave` | Conséquence |
+|---|---|---|
+| `custom` | supprime la membership explicite | immédiat ; si c'était le **dernier** membre, le canal passe `archived`, l'audit écrit `leave_last_member` et tous les admins actifs reçoivent `chat.channel_archived` |
+| `direct` | pose `archived_at` pour l'appelant, **conserve** la membership | masqué pour soi ; réapparaît au prochain message ou via `POST /api/chat/direct` |
+| `general`, `team`, `admin` | refus `400 CHANNEL_NOT_LEAVABLE` | utiliser « Mettre en sourdine » ou « Masquer » |
+
+Un canal `custom` archivé conserve son historique et reste restaurable par
+l'admin (`GET /api/admin/chat/channels/archived` puis
+`PATCH /api/admin/chat/channels/:id {archived:false}`). Aucune ligne de message
+n'est supprimée par un départ.
+
+### 20.4 Messages directs : masquage et réapparition
+
+- Quitter un DM ne supprime **jamais** la membership : `getOrCreateDirect`
+  recréerait le fil au premier envoi. On pose seulement `archived_at`.
+- Politique de réapparition : un **nouveau message** dans le fil efface
+  `archived_at` pour tous les participants masqués ; `POST /api/chat/direct`
+  fait de même pour l'appelant.
+- L'admin non participant ne voit **jamais** le contenu ni l'événement du DM.
+  `GET /api/admin/chat/directs` reste limité aux métadonnées (§12).
+
+### 20.5 SSE et visibilité
+
+- `chat.channel.updated` est émis après un changement de préférence ou un
+  retrait, avec `visibleUserIds` = membres réels du canal.
+- Pour un `direct`, ces identifiants sont **strictement les deux
+  participants** : un admin non participant ne reçoit jamais l'événement.
+- Les événements `chat.message` et `chat.channel_updated` suivent la même
+  règle de périmètre que la liste des canaux.
+
+### 20.6 Interface
+
+- Ligne de canal : menu contextuel au **clic droit**, au clavier
+  **Shift+F10** (ou touche Menu), et via le bouton **kebab**. Actions :
+  ouvrir, marquer lu/non lu, épingler, mettre en sourdine, masquer, copier le
+  lien, quitter.
+- La ligne n'est pas un bouton imbriqué : le menu et le bouton d'ouverture
+  sont des éléments frères, accessibles au clavier.
+- Bascule **Canaux archivés** pour revoir les fils masqués et les restaurer.
+- Menu du nom d'auteur : ouvrir un DM, mentionner, voir le profil admin.
+- L'action « Quitter » d'un admin n'apparaît que s'il est **membre explicite**
+  du canal ; elle reste refusée côté serveur pour `general`/`team`/`admin`.
+
+### 20.7 Demandes de retrait legacy
+
+Les routes historiques d'approbation admin restent en place :
+`GET /api/admin/chat/leave-requests`,
+`POST /api/admin/chat/leave-requests/:id/approve|reject`. Une demande `pending`
+peut être annulée par son auteur via `DELETE /api/chat/channels/:id/leave-request`.
+Le nouveau `POST /leave` d'un canal `custom` est immédiat et ne passe pas par
+cette file.
+
+### 20.8 Tests et exploitation
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+```
+
+- Les parcours E2E créent des comptes et des canaux uniques par test : ils sont
+  rejouables sans nettoyage préalable.
+- Rollback : pas de `down`. Restaurer une sauvegarde (§8) ou publier une
+  migration additive compensatoire. Supprimer `chat_channel_prefs` ferait
+  perdre épingles, sourdines et masquages, **pas** les messages ni les canaux.
+- Ne pas éditer `chat_channel_prefs` en SQL pour « réparer » un affichage :
+  passer par `PATCH .../prefs`, qui est la seule voie auditée et cohérente avec
+  le cache SSE des clients.
+- Un canal custom archivé par le départ de son dernier membre n'est pas
+  supprimé : le restaurer avant de le réutiliser, ou en créer un nouveau.
+
