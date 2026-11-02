@@ -49,7 +49,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 76 tables (historiques + V2.3 + Formation V2 + sessions + recrutement) via schema.ts', () => {
+  it('conserve les 77 tables (historiques + V2.3 + Formation V2 + sessions + recrutement) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -73,6 +73,7 @@ describe('schéma modulaire', () => {
         'campaigns',
         'chat_channels',
         'chat_channel_members',
+        'chat_channel_prefs',
         'chat_leave_requests',
         'chat_messages',
         'chat_reads',
@@ -296,7 +297,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(76);
+    expect(seen.size).toBe(77);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -323,6 +324,7 @@ describe('schéma modulaire', () => {
     expect(seen.get('team_members')).toBe('users');
     expect(seen.get('chat_channels')).toBe('chat');
     expect(seen.get('chat_channel_members')).toBe('chat');
+    expect(seen.get('chat_channel_prefs')).toBe('chat');
     expect(seen.get('chat_messages')).toBe('chat');
     expect(seen.get('chat_reads')).toBe('chat');
     expect(seen.get('training_modules')).toBe('training');
