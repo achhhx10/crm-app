@@ -49,7 +49,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 77 tables (historiques + V2.3 + Formation V2 + sessions + recrutement) via schema.ts', () => {
+  it('conserve les 79 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lot 2) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -71,10 +71,12 @@ describe('schéma modulaire', () => {
         'calls',
         'candidate_tests',
         'campaigns',
+        'chat_attachments',
         'chat_channels',
         'chat_channel_members',
         'chat_channel_prefs',
         'chat_leave_requests',
+        'chat_message_reactions',
         'chat_messages',
         'chat_reads',
         'city_aliases',
@@ -297,7 +299,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(77);
+    expect(seen.size).toBe(79);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -327,6 +329,9 @@ describe('schéma modulaire', () => {
     expect(seen.get('chat_channel_prefs')).toBe('chat');
     expect(seen.get('chat_messages')).toBe('chat');
     expect(seen.get('chat_reads')).toBe('chat');
+    // Lot 2 : réactions et pièces jointes restent dans le module chat.
+    expect(seen.get('chat_message_reactions')).toBe('chat');
+    expect(seen.get('chat_attachments')).toBe('chat');
     expect(seen.get('training_modules')).toBe('training');
     expect(seen.get('training_certifications')).toBe('training');
   });
@@ -352,11 +357,47 @@ describe('schéma modulaire', () => {
     // V2.3 — tombstone et édition : le corps n'est plus immuable.
     const messages = getTableColumns(chatModule.chatMessages);
     expect(Object.keys(messages).sort()).toEqual(
-      expect.arrayContaining(['editedAt', 'deletedAt', 'deletedBy']),
+      expect.arrayContaining(['editedAt', 'deletedAt', 'deletedBy', 'parentMessageId']),
     );
     expect(messages.editedAt.notNull).toBe(false);
     expect(messages.deletedAt.notNull).toBe(false);
     expect(messages.deletedBy.notNull).toBe(false);
+    // Lot 2 — fil de discussion : racine NULL, réponse non NULL. Le service
+    // garantit un seul niveau ; la base interdit seulement l'auto-réponse.
+    expect(messages.parentMessageId.notNull).toBe(false);
+
+    // Lot 2 — réactions : clé primaire (message, utilisateur, code stable).
+    const reactions = getTableColumns(chatModule.chatMessageReactions);
+    expect(Object.keys(reactions).sort()).toEqual([
+      'createdAt',
+      'messageId',
+      'reaction',
+      'userId',
+    ]);
+    expect(reactions.messageId.notNull).toBe(true);
+    expect(reactions.userId.notNull).toBe(true);
+    expect(reactions.reaction.columnType).toBe('PgText');
+    expect(reactions.createdAt.notNull).toBe(true);
+
+    // Lot 2 — pièces jointes : méta typées, octets en `bytea` (jamais listés).
+    const attachments = getTableColumns(chatModule.chatAttachments);
+    expect(Object.keys(attachments).sort()).toEqual([
+      'channelId',
+      'createdAt',
+      'data',
+      'filename',
+      'id',
+      'messageId',
+      'mime',
+      'size',
+      'uploaderId',
+    ]);
+    // NULL = upload effectué mais pas encore rattaché à un message.
+    expect(attachments.messageId.notNull).toBe(false);
+    expect(attachments.data.columnType).toBe('PgCustomColumn');
+    expect(attachments.size.columnType).toBe('PgInteger');
+    expect(attachments.channelId.notNull).toBe(true);
+    expect(attachments.uploaderId.notNull).toBe(true);
   });
 
   it('expose le domaine formation (contenu, parcours, certification)', () => {

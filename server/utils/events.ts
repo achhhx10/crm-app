@@ -61,7 +61,12 @@ export type EventKind =
   // V2 Lot 1 — préférences / retrait / masquage d'un canal. Diffusé aux SEULS
   // membres réellement autorisés (`visibleUserIds`), jamais aux admins qui ne
   // voient pas un message direct.
-  | 'chat.channel.updated';
+  | 'chat.channel.updated'
+  // Lot 2 — réaction ajoutée ou retirée. Contrat minimal :
+  // { channelId, messageId, userId, reaction, added }. Jamais le corps du
+  // message, jamais les octets d'une pièce jointe : le client recharge l'état
+  // autorisé depuis l'API.
+  | 'chat.message.reaction';
 
 export interface ActivityEvent {
   id: number;

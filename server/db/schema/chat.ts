@@ -1,6 +1,9 @@
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   boolean,
+  check,
+  customType,
   index,
   integer,
   pgTable,
@@ -13,14 +16,28 @@ import {
 import { teams, users } from './users';
 
 /**
+ * `bytea` n'a pas de builder natif dans Drizzle : le type custom garde le
+ * typage (`Buffer`) aligné sur le DDL de la migration 0038. Les listes de
+ * messages ne sélectionnent JAMAIS cette colonne — seules les méta
+ * (id, filename, mime, size) sortent de l'API.
+ */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+/**
  * CHAT INTERNE (P2.1, étendu V2 Lot 4).
  *
- * Quatre tables, volontairement minimales :
+ * Six tables, volontairement minimales :
  *   - chat_channels        : le canal (général, équipe, administration,
  *                            personnalisé, message direct) ;
  *   - chat_channel_members : les membres EXPLICITES des canaux custom/direct ;
  *   - chat_messages        : le message, avec ses mentions résolues en ids ;
- *   - chat_reads           : le curseur de lecture de chaque utilisateur.
+ *   - chat_reads           : le curseur de lecture de chaque utilisateur ;
+ *   - chat_message_reactions : réactions stables par message et utilisateur ;
+ *   - chat_attachments     : pièces jointes images, octets en base.
  *
  * APPARTENANCE DÉRIVÉE vs EXPLICITE
  * ----------------------------------
@@ -126,6 +143,15 @@ export const chatMessages = pgTable(
     body: text('body').notNull(),
     /** Ids des utilisateurs mentionnés, validés côté service avant insertion. */
     mentions: integer('mentions').array().notNull().default(sql`'{}'::integer[]`),
+    /**
+     * Message racine d'un fil (Lot 2, migration 0038). NULL = message racine.
+     * Un seul niveau : le service n'accepte qu'un parent racine, la base
+     * interdit seulement l'auto-réponse (parent_message_id <> id).
+     */
+    parentMessageId: integer('parent_message_id').references(
+      (): AnyPgColumn => chatMessages.id,
+      { onDelete: 'cascade' },
+    ),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     /**
      * Dernière modification du corps par son auteur. NULL = jamais modifié.
@@ -147,6 +173,91 @@ export const chatMessages = pgTable(
     channelIdx: index('idx_chat_messages_channel').on(table.channelId, table.id),
     authorIdx: index('idx_chat_messages_author').on(table.authorId),
     deletedIdx: index('idx_chat_messages_deleted_at').on(table.deletedAt),
+    // Lot 2 — flux d'un canal sans les réponses de fil (index partiel), puis
+    // lecture des réponses d'un message racine.
+    rootsIdx: index('idx_chat_messages_roots')
+      .on(table.channelId, table.id)
+      .where(sql`${table.parentMessageId} IS NULL`),
+    parentIdx: index('idx_chat_messages_parent').on(table.parentMessageId, table.id),
+    parentCheck: check(
+      'chat_messages_parent_message_check',
+      sql`${table.parentMessageId} IS NULL OR ${table.parentMessageId} <> ${table.id}`,
+    ),
+  }),
+);
+
+/**
+ * Réactions d'un message (Lot 2, migration 0038).
+ *
+ * Un code stable et fermé par utilisateur et par message :
+ * `thumbs_up | heart | laugh | tada | eyes | check`. La clé primaire complète
+ * porte l'unicité du toggle ; l'index sur `message_id` sert l'agrégation d'un
+ * lot de messages. Aucune notification n'est déclenchée par une réaction.
+ */
+export const chatMessageReactions = pgTable(
+  'chat_message_reactions',
+  {
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    reaction: text('reaction').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.messageId, table.userId, table.reaction] }),
+    messageIdx: index('idx_chat_message_reactions_message').on(table.messageId),
+    reactionCheck: check(
+      'chat_message_reactions_reaction_check',
+      sql`${table.reaction} IN ('thumbs_up', 'heart', 'laugh', 'tada', 'eyes', 'check')`,
+    ),
+  }),
+);
+
+/**
+ * Pièces jointes images (Lot 2, migration 0038).
+ *
+ * Les octets vivent en base (`data BYTEA`, plafond 2 Mio) : aucune URL
+ * publique, la lecture passe par une route qui vérifie l'accès au canal.
+ * `message_id` est NULLABLE le temps de l'upload, puis rattaché au message
+ * dans la même transaction. Seules les méta (id, filename, mime, size) sont
+ * renvoyées par les listes : `data` n'est jamais sélectionnée.
+ */
+export const chatAttachments = pgTable(
+  'chat_attachments',
+  {
+    id: serial('id').primaryKey(),
+    channelId: integer('channel_id')
+      .notNull()
+      .references(() => chatChannels.id, { onDelete: 'cascade' }),
+    /** NULL = upload non encore rattaché à un message. */
+    messageId: integer('message_id').references(() => chatMessages.id, { onDelete: 'cascade' }),
+    uploaderId: integer('uploader_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    filename: text('filename').notNull(),
+    mime: text('mime').notNull(),
+    /** 1 octet .. 2 Mio, borné aussi par la base. */
+    size: integer('size').notNull(),
+    data: bytea('data').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    messageIdx: index('idx_chat_attachments_message').on(table.messageId),
+    channelMessageIdx: index('idx_chat_attachments_channel_message').on(
+      table.channelId,
+      table.messageId,
+    ),
+    sizeCheck: check(
+      'chat_attachments_size_check',
+      sql`${table.size} BETWEEN 1 AND 2097152`,
+    ),
+    mimeCheck: check(
+      'chat_attachments_mime_check',
+      sql`${table.mime} IN ('image/jpeg', 'image/png', 'image/webp')`,
+    ),
   }),
 );
 

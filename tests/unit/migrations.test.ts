@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(38);
+    expect(migrations).toHaveLength(39);
 
     const statements = last!.sql
       .split('\n')
@@ -408,6 +408,63 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
     expect(statements).not.toMatch(/\bALTER\s+TABLE\s+chat_channels\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0038_chat_lot2 ajoute réactions, pièces jointes et fils sans casser le tombstone', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0038_chat_lot2');
+    expect(migration).toBeDefined();
+
+    // Une seule déclaration, immédiatement après 0037.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0038_chat_lot2')).toHaveLength(1);
+    expect(versions.indexOf('0038_chat_lot2')).toBe(versions.indexOf('0037_chat_user_prefs') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Réactions : clé primaire complète et vocabulaire fermé.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_message_reactions');
+    expect(statements).toContain('PRIMARY KEY (message_id, user_id, reaction)');
+    expect(statements).toContain('chat_message_reactions_reaction_check');
+    expect(statements).toContain("'thumbs_up', 'heart', 'laugh', 'tada', 'eyes', 'check'");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_message_reactions_message');
+
+    // Pièces jointes : octets en base, plafond et MIME contrôlés en base.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_attachments');
+    expect(statements).toContain('data BYTEA NOT NULL');
+    expect(statements).toContain('size INTEGER NOT NULL');
+    expect(statements).toContain('CHECK (size BETWEEN 1 AND 2097152)');
+    expect(statements).toContain("mime IN ('image/jpeg', 'image/png', 'image/webp')");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_attachments_channel_message');
+    expect(statements).toContain('ON chat_attachments (channel_id, message_id)');
+
+    // Fils : auto-référence, garde-fou, index racines partiel et réponses.
+    expect(statements).toContain(
+      'ADD COLUMN IF NOT EXISTS parent_message_id INTEGER REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('chat_messages_parent_message_check');
+    expect(statements).toContain('parent_message_id IS NULL OR parent_message_id <> id');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_roots');
+    expect(statements).toContain('WHERE parent_message_id IS NULL');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_parent');
+
+    // Corps : la contrainte de 0018 est remplacée par une borne 0..2000 pour
+    // les messages actifs ; un tombstone garde un corps vide.
+    expect(statements).toContain('DROP CONSTRAINT IF EXISTS chat_messages_body_check');
+    expect(statements).toContain('ADD CONSTRAINT chat_messages_body_check');
+    expect(statements).toContain('deleted_at IS NOT NULL AND char_length(btrim(body)) = 0');
+    expect(statements).toContain('deleted_at IS NULL AND char_length(btrim(body)) <= 2000');
+
+    // Additif : aucune table/colonne/index supprimé, aucune donnée effacée.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bALTER\s+TABLE\s+chat_channels\b/i);
+    expect(statements).not.toMatch(/\bUPDATE\s+chat_messages\b/i);
     expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 
