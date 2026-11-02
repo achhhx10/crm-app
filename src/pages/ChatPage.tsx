@@ -197,9 +197,20 @@ export function buildChannelMenuItems(args: {
   kind: ChatChannel['kind'];
   prefs: ChatChannelPrefs;
   unread: number;
+  /**
+   * L'utilisateur peut-il réellement quitter ce canal ?
+   *
+   * Un agent non-admin peut toujours ouvrir la sortie : les canaux
+   * general/team/admin affichent alors le dialogue explicatif (sourdine /
+   * masquage), custom/direct quittent pour de vrai. Un admin ne peut quitter
+   * que les canaux custom/direct dont il est membre explicite — sinon le
+   * serveur répond 409 not_member. On omet l'entrée plutôt que de la laisser
+   * échouer.
+   */
+  canLeave: boolean;
   actions: ChannelMenuActions;
 }): ContextMenuItem[] {
-  const { kind, prefs, unread, actions } = args;
+  const { kind, prefs, unread, actions, canLeave } = args;
   const archivedLabel =
     kind === 'direct'
       ? prefs.archived
@@ -257,13 +268,17 @@ export function buildChannelMenuItems(args: {
       icon: <Link2 className="h-4 w-4" />,
       onSelect: actions.copyLink,
     },
-    {
-      id: 'leave',
-      label: kind === 'direct' ? 'Quitter la conversation…' : 'Quitter le canal…',
-      icon: <LogOut className="h-4 w-4" />,
-      destructive: true,
-      onSelect: actions.leave,
-    },
+    ...(canLeave
+      ? [
+          {
+            id: 'leave',
+            label: kind === 'direct' ? 'Quitter la conversation…' : 'Quitter le canal…',
+            icon: <LogOut className="h-4 w-4" />,
+            destructive: true,
+            onSelect: actions.leave,
+          } satisfies ContextMenuItem,
+        ]
+      : []),
   ];
 }
 
@@ -977,11 +992,19 @@ export function ChatPage() {
     const Icon = meta.icon;
     const label = direct ? directPeerName(channel, currentUserId) : channel.name;
     const hidden = isHiddenChannel(channel);
+    // Un admin n'est membre explicite que s'il figure dans channel.members :
+    // sur un custom implicite, « Quitter » produirait un 409 not_member.
+    const canLeave = isAdmin
+      ? (channel.kind === 'custom' || channel.kind === 'direct') &&
+        Boolean(currentUserId) &&
+        channel.members.some((member) => member.id === currentUserId)
+      : true;
     const menuItems = buildChannelMenuItems({
       label,
       kind: channel.kind,
       prefs: channel.prefs,
       unread: channel.unread,
+      canLeave,
       actions: {
         open: () => selectChannel(channel.id),
         markRead: () => void markRead(channel),

@@ -28,6 +28,7 @@ const hookSource = read('src/hooks/useChat.ts');
 const dialogPrimitiveSource = read('src/components/ui/dialog.tsx');
 const sidebarSource = read('src/components/layout/Sidebar.tsx');
 const headerSource = read('src/components/layout/Header.tsx');
+const composerSource = read('src/components/chat/MessageComposer.tsx');
 
 const renderDialog = (error?: string | null) =>
   renderToStaticMarkup(
@@ -259,6 +260,7 @@ describe('C4 — menu de canal', () => {
       kind: 'team',
       prefs: { ...prefs, pinned: true, muted: true },
       unread: 3,
+      canLeave: true,
       actions,
     });
     const entries = items.filter((item) => item.type !== 'separator');
@@ -287,6 +289,7 @@ describe('C4 — menu de canal', () => {
       kind: 'direct',
       prefs: { ...prefs, archived: true },
       unread: 0,
+      canLeave: true,
       actions,
     });
     const read = items.find((item) => 'id' in item && item.id === 'mark-read');
@@ -299,6 +302,45 @@ describe('C4 — menu de canal', () => {
     expect(leave && 'label' in leave ? leave.label : null).toBe(
       'Quitter la conversation…',
     );
+  });
+
+  it('omet « Quitter » quand le serveur refuserait (admin hors membres explicites)', () => {
+    // Admin sur un custom implicite : le serveur répond 409 not_member.
+    const adminImplicit = buildChannelMenuItems({
+      label: 'Projet',
+      kind: 'custom',
+      prefs,
+      unread: 0,
+      canLeave: false,
+      actions,
+    });
+    const implicitIds = adminImplicit
+      .filter((item) => item.type !== 'separator')
+      .map((item) => ('id' in item ? item.id : ''));
+    expect(implicitIds).not.toContain('leave');
+    // Les alternatives sourdine / archivage restent disponibles.
+    expect(implicitIds).toEqual(expect.arrayContaining(['mute', 'archive']));
+
+    // Agent non-admin : la sortie reste proposée sur tous les types de canal.
+    for (const kind of ['general', 'team', 'admin', 'custom', 'direct'] as const) {
+      const agentItems = buildChannelMenuItems({
+        label: 'Canal',
+        kind,
+        prefs,
+        unread: 0,
+        canLeave: true,
+        actions,
+      });
+      expect(
+        agentItems.some((item) => 'id' in item && item.id === 'leave'),
+        `leave présent pour ${kind} côté agent`,
+      ).toBe(true);
+    }
+
+    // Le calcul côté page exige une membership explicite pour un admin.
+    expect(pageSource).toContain('const canLeave = isAdmin');
+    expect(pageSource).toContain('channel.members.some((member) => member.id === currentUserId)');
+    expect(pageSource).toContain('canLeave,');
   });
 
   it('branche le menu sur chaque ligne et garde un kebab tactile', () => {
@@ -397,6 +439,14 @@ describe('C4 — menu du nom d’auteur', () => {
     expect(items[0] && 'id' in items[0] ? items[0].id : null).toBe('profile');
     expect(pageSource).toContain('onViewProfile={isAdmin ? viewAuthorProfile : undefined}');
     expect(pageSource).toContain('/admin/agents/');
+  });
+
+  it('conserve un handoff réel : le composeur expose #chat-composer', () => {
+    // L'action « Mentionner » ne doit pas être morte : la cible DOM existe.
+    expect(composerSource).toContain('id="chat-composer"');
+    expect(composerSource).toContain('<textarea');
+    expect(pageSource).toContain("document.getElementById('chat-composer')");
+    expect(pageSource).toContain('HTMLTextAreaElement.prototype');
   });
 
   it('ouvre le menu au clic/tactile sans kebab permanent', () => {
