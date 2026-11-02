@@ -2675,10 +2675,43 @@ export interface ChatMember {
 }
 
 /**
+ * Préférences PERSONNELLES d'un utilisateur sur un canal (migration 0037).
+ *
+ * Elles ne sont jamais partagées : le serveur ne joint que la ligne de
+ * l'appelant. `true` (épinglé / en sourdine / masqué) est daté, ce qui permet
+ * l'ordre « épinglés d'abord » et une future expiration.
+ */
+export interface ChatChannelPrefs {
+  pinned: boolean;
+  muted: boolean;
+  archived: boolean;
+  pinnedAt: string | null;
+  mutedAt: string | null;
+  archivedAt: string | null;
+}
+
+/** Patch accepté par `PATCH /api/chat/channels/:id/prefs` (au moins une clé). */
+export interface ChatChannelPrefsPatch {
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+}
+
+/** Réponse de `PATCH /api/chat/channels/:id/prefs`. */
+export interface ChatChannelPrefsResult {
+  prefs: ChatChannelPrefs;
+}
+
+/**
  * Canal tel que renvoyé par `GET /api/chat/channels`.
  *
  * `unread` est calculé par le serveur (`chat_reads.last_read_at`), jamais par
  * le client : deux onglets ouverts ne peuvent pas se contredire.
+ *
+ * `prefs` regroupe les réglages de l'UTILISATEUR COURANT. Les canaux masqués
+ * (`prefs.archived`) ou globalement archivés sont absents de la liste par
+ * défaut ; `channels({ includeArchived: true })` les renvoie pour la vue
+ * « Archivés ».
  */
 export interface ChatChannel {
   id: number;
@@ -2697,6 +2730,8 @@ export interface ChatChannel {
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   members: ChatMember[];
+  /** Réglages personnels de l'appelant sur ce canal. */
+  prefs: ChatChannelPrefs;
 }
 
 /** Référence minimale renvoyée par les créations/modifications. */
@@ -2760,6 +2795,43 @@ export interface ChatUnreadSummary {
 export interface ChatMessagesPage {
   messages: ChatMessage[];
   hasMore: boolean;
+}
+
+/**
+ * Réponse de `POST /api/chat/channels/:id/leave`.
+ *
+ * - `custom` : la membership est supprimée (`left: true`) ; si l'appelant
+ *   était le dernier membre, le canal est archivé (`channelArchived: true`) ;
+ * - `direct` : le fil est seulement masqué pour l'appelant (`hidden: true`) ;
+ *   il réapparaît à la prochaine activité ou via `POST /api/chat/direct`
+ *   (`resurfacePolicy: 'new_message_or_reopen'`) ;
+ * - `general` / `team` / `admin` : refusé (400 `CHANNEL_NOT_LEAVABLE`).
+ */
+export interface LeaveChannelResult {
+  channelId: number;
+  kind: ChatChannelKind;
+  left: boolean;
+  hidden?: boolean;
+  resurfacePolicy?: 'new_message_or_reopen';
+  channelArchived?: boolean;
+}
+
+/** Réponse de `DELETE /api/chat/channels/:id/leave-request`. */
+export interface ChatCancelLeaveRequestResult {
+  channelId: number;
+  cancelled: boolean;
+}
+
+/**
+ * Réponse de `POST /api/chat/channels/:id/unread`.
+ *
+ * Le curseur recule juste avant le dernier message : `unread` vaut donc au
+ * moins 1. Aucun compteur n'est stocké, il reste cohérent avec `listChannels`.
+ */
+export interface ChatMarkUnreadResult {
+  channelId: number;
+  lastReadAt: string;
+  unread: number;
 }
 
 /* ------------------------------------------------------------------ *
@@ -5674,7 +5746,19 @@ export const api = {
    * d'une autre équipe, même si l'identifiant est deviné.
    */
   chat: {
-    channels: () => request<{ channels: ChatChannel[] }>('/chat/channels'),
+    /**
+     * Canaux accessibles + non-lu + dernier message + membres + préférences.
+     * `includeArchived` ouvre la vue « Archivés » (canaux masqués pour
+     * l'appelant ou globalement archivés) ; sinon ils sont exclus.
+     */
+    channels: (params: { includeArchived?: boolean } = {}) => {
+      const q = new URLSearchParams();
+      if (typeof params.includeArchived === 'boolean') {
+        q.set('includeArchived', params.includeArchived ? 'true' : 'false');
+      }
+      const s = q.toString();
+      return request<{ channels: ChatChannel[] }>(`/chat/channels${s ? `?${s}` : ''}`);
+    },
     /**
      * Personnes actives avec qui ouvrir un message direct. Le serveur exclut
      * l'appelant et ne renvoie que id, nom et rôle (jamais email/mot de passe).
@@ -5721,6 +5805,27 @@ export const api = {
         `/chat/channels/${channelId}/read`,
         { method: 'POST' },
       ),
+    /** Marque le canal comme non lu (recule le curseur juste avant le dernier message). */
+    markChannelUnread: (channelId: number) =>
+      request<ChatMarkUnreadResult>(`/chat/channels/${channelId}/unread`, { method: 'POST' }),
+    /** Épingle / met en sourdine / masque le canal pour l'appelant uniquement. */
+    setChannelPrefs: (channelId: number, patch: ChatChannelPrefsPatch) =>
+      request<ChatChannelPrefsResult>(`/chat/channels/${channelId}/prefs`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }),
+    /**
+     * Quitte un canal. `custom` supprime la membership, `direct` masque le fil
+     * (jamais de suppression de membership), les canaux obligatoires renvoient
+     * 400 `CHANNEL_NOT_LEAVABLE`.
+     */
+    leaveChannel: (channelId: number) =>
+      request<LeaveChannelResult>(`/chat/channels/${channelId}/leave`, { method: 'POST' }),
+    /** Annule sa propre demande de retrait legacy encore `pending` (404 sinon). */
+    cancelLeaveRequest: (channelId: number) =>
+      request<ChatCancelLeaveRequestResult>(`/chat/channels/${channelId}/leave-request`, {
+        method: 'DELETE',
+      }),
     unread: () => request<ChatUnreadSummary>('/chat/unread'),
     requestLeave: (channelId: number) =>
       request<{ request: { id: number; channelId: number; status: string } }>(

@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type ChatChannel, type ChatMessage } from '../lib/api';
+import {
+  api,
+  ApiError,
+  type ChatCancelLeaveRequestResult,
+  type ChatChannel,
+  type ChatChannelPrefs,
+  type ChatChannelPrefsPatch,
+  type ChatMarkUnreadResult,
+  type ChatMessage,
+  type LeaveChannelResult,
+} from '../lib/api';
 import { useLiveEvents } from './useLiveEvents';
 
 /**
@@ -54,16 +64,106 @@ export interface UseChatResult {
   sending: boolean;
   error: string | null;
   connected: boolean;
+  /**
+   * `true` : la liste contient aussi les canaux masqués pour l'appelant
+   * (`prefs.archived`) et globalement archivés. Par défaut `false`, comme le
+   * contrat serveur.
+   */
+  includeArchived: boolean;
+  /** Bascule la vue « Archivés » et recharge la liste depuis le serveur. */
+  setIncludeArchived: (value: boolean) => void;
+  /** Canaux non mis en sourdine ayant du non-lu (badge / notifications). */
+  unreadChannels: ChatChannel[];
+  /** Somme du non-lu des canaux NON mis en sourdine (badge de navigation). */
+  unreadCount: number;
   sendMessage: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
   loadOlder: () => Promise<void>;
   refresh: () => Promise<void>;
   clearError: () => void;
+  /**
+   * À utiliser à la place de `api.chat.setChannelPrefs` : met à jour
+   * `channels[].prefs` immédiatement puis confirme avec la réponse serveur.
+   * En cas d'échec, les préférences précédentes sont restaurées et `error` est
+   * renseigné ; la fonction renvoie `null` (jamais d'exception pour l'UI).
+   */
+  setChannelPrefs: (
+    channelId: number,
+    patch: ChatChannelPrefsPatch,
+  ) => Promise<ChatChannelPrefs | null>;
+  /**
+   * Quitte un canal selon son type. Met la liste à jour (retrait pour un
+   * `custom`, masquage pour un `direct`) puis recharge l'état serveur.
+   * `CHANNEL_NOT_LEAVABLE` est traduit en message actionnable dans `error`.
+   * Renvoie `null` en cas d'échec (après avoir renseigné `error`).
+   */
+  leaveChannel: (channelId: number) => Promise<LeaveChannelResult | null>;
+  /** Annule la demande de retrait legacy en attente (404 → message dédié). */
+  cancelLeaveRequest: (channelId: number) => Promise<ChatCancelLeaveRequestResult | null>;
+  /** Marque le canal comme non lu et réconcilie le non-lu local. */
+  markChannelUnread: (channelId: number) => Promise<ChatMarkUnreadResult | null>;
+  /** Marque le canal comme lu (curseur serveur) et remet son badge à zéro. */
+  markChannelRead: (channelId: number) => Promise<void>;
+}
+
+const CHAT_ERROR_FALLBACK = 'Action impossible sur ce canal';
+
+/**
+ * Traduit les codes stables du contrat chat en messages français actionnables.
+ *
+ * On teste `code`, jamais le message serveur : le texte peut changer sans
+ * casser l'écran, et un 400 `CHANNEL_NOT_LEAVABLE` doit proposer une
+ * alternative (sourdine / masquage) plutôt qu'un « Bad Request ».
+ */
+export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): string {
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case 'CHANNEL_NOT_LEAVABLE':
+        return 'Ce canal est obligatoire : utilisez « Mettre en sourdine » ou « Masquer » pour ne plus le suivre.';
+      case 'channel_forbidden':
+        return 'Vous n’avez pas accès à ce canal.';
+      case 'channel_not_found':
+        return 'Ce canal n’existe plus ou ne vous est plus accessible.';
+      case 'leave_request_not_found':
+        return 'Aucune demande de retrait en attente.';
+      case 'no_messages':
+        return 'Ce canal ne contient aucun message à marquer non lu.';
+      case 'invalid_prefs':
+        return 'Réglage invalide : chaque préférence doit être un booléen.';
+      case 'not_member':
+        return 'Vous n’êtes plus membre de ce canal.';
+      default:
+        return err.message || fallback;
+    }
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+/**
+ * Applique un patch de préférences en local.
+ *
+ * Les horodatages sont posés côté client uniquement pour l'affichage
+ * optimiste ; la réponse du serveur les remplace immédiatement après. Un champ
+ * absent du patch conserve sa valeur (PATCH partiel).
+ */
+function applyPrefsPatch(prefs: ChatChannelPrefs, patch: ChatChannelPrefsPatch): ChatChannelPrefs {
+  const now = new Date().toISOString();
+  return {
+    pinned: patch.pinned ?? prefs.pinned,
+    muted: patch.muted ?? prefs.muted,
+    archived: patch.archived ?? prefs.archived,
+    pinnedAt:
+      patch.pinned === undefined ? prefs.pinnedAt : patch.pinned ? now : null,
+    mutedAt: patch.muted === undefined ? prefs.mutedAt : patch.muted ? now : null,
+    archivedAt:
+      patch.archived === undefined ? prefs.archivedAt : patch.archived ? now : null,
+  };
 }
 
 export function useChat(activeChannelId: number | null): UseChatResult {
   const { events, connected, ready } = useLiveEvents(40);
 
   const [channels, setChannels] = useState<ChatChannel[]>([]);
+  const [includeArchived, setIncludeArchivedState] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadingChannels, setLoadingChannels] = useState(true);
@@ -77,7 +177,18 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   // Canal réellement affiché : une réponse partie avant un changement de canal
   // ne doit pas fusionner ses messages dans le nouveau fil.
   const activeChannelRef = useRef<number | null>(null);
+  // Dernière liste connue : sert de snapshot AVANT une mise à jour optimiste
+  // (rollback des préférences) sans dépendre d'un rendu intermédiaire.
+  const channelsRef = useRef<ChatChannel[]>([]);
 
+  useEffect(() => {
+    channelsRef.current = channels;
+  }, [channels]);
+
+  /**
+   * Recharge la liste. `includeArchived` vient de l'état : le passage à la vue
+   * « Archivés » relance donc ce callback (et son polling) avec le bon filtre.
+   */
   const loadChannels = useCallback(async (silent = false) => {
     // Quota serveur (429) : le repli de polling s'abstient pendant la fenêtre.
     if (api.isRateLimited()) {
@@ -85,7 +196,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       return [];
     }
     try {
-      const res = await api.chat.channels();
+      const res = await api.chat.channels({ includeArchived });
       setChannels(res.channels || []);
       if (!silent) setError(null);
       return res.channels || [];
@@ -97,7 +208,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     } finally {
       setLoadingChannels(false);
     }
-  }, []);
+  }, [includeArchived]);
 
   const loadTail = useCallback(async (channelId: number) => {
     const page = await api.chat.messages(channelId, { limit: PAGE_SIZE });
@@ -220,7 +331,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     seenRef.current = fresh.reduce((max, event) => Math.max(max, event.id), seenRef.current);
 
     const chatEvents = fresh.filter((event) => event.kind.startsWith('chat.message'));
-    if (chatEvents.length === 0) return;
+    // `chat.channel.updated` : préférences (épinglé/sourdine/masqué), départ
+    // d'un membership ou archivage d'un canal. Le payload ne porte qu'un
+    // diff partiel : la liste est rechargée depuis le serveur, seule source
+    // de vérité pour l'ordre (épinglés d'abord) et les canaux visibles.
+    const channelUpdatedEvents = fresh.filter((event) => event.kind === 'chat.channel.updated');
+    if (chatEvents.length === 0 && channelUpdatedEvents.length === 0) return;
 
     // Le badge et la liste des canaux suivent tous les canaux, pas seulement
     // celui qui est ouvert.
@@ -228,6 +344,18 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
 
     if (activeChannelId === null) return;
+
+    // Le fil actif a été quitté / masqué / archivé : ne pas recharger ses
+    // messages, la liste autoritative le retirera de `activeChannel`.
+    const activeChannelRemoved = channelUpdatedEvents.some(
+      (event) =>
+        Number(event.payload?.channelId) === activeChannelId &&
+        (event.payload?.left === true ||
+          event.payload?.hidden === true ||
+          event.payload?.channelArchived === true),
+    );
+    if (activeChannelRemoved) return;
+
     const concernsActive = chatEvents.some(
       (event) => Number(event.payload?.channelId) === activeChannelId,
     );
@@ -312,6 +440,153 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     if (activeChannelId) await loadTail(activeChannelId);
   }, [activeChannelId, loadChannels, loadTail]);
 
+  // Miroir synchrone de `includeArchived` : évite de relancer un chargement
+  // (et un indicateur) quand l'écran réapplique la même valeur.
+  const includeArchivedRef = useRef(false);
+
+  const setIncludeArchived = useCallback((value: boolean) => {
+    if (includeArchivedRef.current === value) return;
+    includeArchivedRef.current = value;
+    setIncludeArchivedState(value);
+    setLoadingChannels(true);
+  }, []);
+
+  /**
+   * Préférences : mise à jour optimiste de `channels[].prefs`, puis remplacement
+   * par la réponse serveur. En cas d'échec, SEULES les préférences du canal
+   * sont restaurées (snapshot pris avant l'écriture) pour ne pas écraser un
+   * rafraîchissement concurrent venu du SSE.
+   */
+  const setChannelPrefs = useCallback(
+    async (channelId: number, patch: ChatChannelPrefsPatch): Promise<ChatChannelPrefs | null> => {
+      const snapshot = channelsRef.current.find((channel) => channel.id === channelId);
+      if (!snapshot) return null;
+
+      setChannels((prev) =>
+        prev.map((channel) =>
+          channel.id === channelId
+            ? { ...channel, prefs: applyPrefsPatch(channel.prefs, patch) }
+            : channel,
+        ),
+      );
+
+      try {
+        const res = await api.chat.setChannelPrefs(channelId, patch);
+        setChannels((prev) =>
+          prev.map((channel) =>
+            channel.id === channelId ? { ...channel, prefs: res.prefs } : channel,
+          ),
+        );
+        setError(null);
+        // Le serveur réordonne (« épinglés d'abord ») et retire un canal
+        // masqué de la liste par défaut : un rechargement silencieux aligne
+        // l'ordre et la visibilité sur l'état autoritatif.
+        void loadChannels(true);
+        return res.prefs;
+      } catch (err) {
+        setChannels((prev) =>
+          prev.map((channel) =>
+            channel.id === channelId ? { ...channel, prefs: snapshot.prefs } : channel,
+          ),
+        );
+        setError(chatActionError(err, 'Mise à jour des préférences impossible'));
+        return null;
+      }
+    },
+    [loadChannels],
+  );
+
+  /**
+   * Quitter un canal. Le serveur décide de la sémantique (`custom` → retrait,
+   * `direct` → masquage) ; on la reflète sans l'inventer. Les canaux
+   * obligatoires sont refusés en 400 `CHANNEL_NOT_LEAVABLE`.
+   */
+  const leaveChannel = useCallback(
+    async (channelId: number): Promise<LeaveChannelResult | null> => {
+      try {
+        const res = await api.chat.leaveChannel(channelId);
+        // Un `custom` n'est plus accessible (membership supprimée) ; un
+        // `direct` masqué disparaît de la liste par défaut mais reste visible
+        // dans la vue « Archivés ».
+        const shouldDrop = res.kind === 'custom' || (res.hidden === true && !includeArchived);
+        if (shouldDrop) {
+          setChannels((prev) => prev.filter((channel) => channel.id !== channelId));
+        }
+        setError(null);
+        // Confirme `left` / `channelArchived` et l'éventuel masquage serveur.
+        void loadChannels(true);
+        window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        return res;
+      } catch (err) {
+        setError(chatActionError(err, 'Impossible de quitter ce canal'));
+        return null;
+      }
+    },
+    [includeArchived, loadChannels],
+  );
+
+  const cancelLeaveRequest = useCallback(
+    async (channelId: number): Promise<ChatCancelLeaveRequestResult | null> => {
+      try {
+        const res = await api.chat.cancelLeaveRequest(channelId);
+        setError(null);
+        return res;
+      } catch (err) {
+        setError(chatActionError(err, 'Annulation de la demande impossible'));
+        return null;
+      }
+    },
+    [],
+  );
+
+  const markChannelUnread = useCallback(
+    async (channelId: number): Promise<ChatMarkUnreadResult | null> => {
+      try {
+        const res = await api.chat.markChannelUnread(channelId);
+        setChannels((prev) =>
+          prev.map((channel) =>
+            channel.id === channelId ? { ...channel, unread: res.unread } : channel,
+          ),
+        );
+        setError(null);
+        window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        return res;
+      } catch (err) {
+        setError(chatActionError(err, 'Marquage non lu impossible'));
+        return null;
+      }
+    },
+    [],
+  );
+
+  const markChannelRead = useCallback(async (channelId: number): Promise<void> => {
+    try {
+      const res = await api.chat.markRead(channelId);
+      setChannels((prev) =>
+        prev.map((channel) =>
+          channel.id === channelId ? { ...channel, unread: res.unread ?? 0 } : channel,
+        ),
+      );
+      setError(null);
+      window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+    } catch (err) {
+      setError(chatActionError(err, 'Marquage lu impossible'));
+    }
+  }, []);
+
+  // Le serveur exclut déjà les canaux en sourdine de `/chat/unread` ; la liste
+  // des canaux, elle, porte encore leur non-lu. Le badge de navigation doit
+  // donc filtrer ici pour ne pas compter deux fois ni réveiller l'utilisateur
+  // sur un canal qu'il a explicitement mis en sourdine.
+  const unreadChannels = useMemo(
+    () => channels.filter((channel) => !channel.prefs.muted && channel.unread > 0),
+    [channels],
+  );
+  const unreadCount = useMemo(
+    () => unreadChannels.reduce((sum, channel) => sum + channel.unread, 0),
+    [unreadChannels],
+  );
+
   const activeChannel = useMemo(
     () => channels.find((channel) => channel.id === activeChannelId) ?? null,
     [channels, activeChannelId],
@@ -328,9 +603,18 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     sending,
     error,
     connected,
+    includeArchived,
+    setIncludeArchived,
+    unreadChannels,
+    unreadCount,
     sendMessage,
     loadOlder,
     refresh,
     clearError: () => setError(null),
+    setChannelPrefs,
+    leaveChannel,
+    cancelLeaveRequest,
+    markChannelUnread,
+    markChannelRead,
   };
 }
