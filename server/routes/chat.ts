@@ -24,6 +24,7 @@ import {
   replaceCustomChannelMembers,
   requestChannelLeave,
   sendMessage,
+  toggleReaction,
   unreadSummary,
   updateCustomChannel,
   upsertChannelPrefs,
@@ -36,6 +37,7 @@ import {
  *   GET  /api/chat/channels                  → canaux accessibles + non-lu
  *   GET  /api/chat/channels/:id/messages     → messages (curseur `before`)
  *   POST /api/chat/channels/:id/messages     → écrire + mentions (rate-limited)
+ *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
  *   POST /api/chat/channels/:id/read         → avancer le curseur
  *   GET  /api/chat/unread                    → total + détail par canal
  *   GET  /api/chat/people                    → personnes joignables en direct
@@ -101,6 +103,17 @@ const chatSendLimiter = createLimiter({
   keyGenerator: cleUtilisateur,
 });
 
+/**
+ * Quota de réactions : même budget que l'écriture (120 / 15 min / IP +
+ * utilisateur). Un toggle est un clic humain, pas une rafale ; le quota ferme
+ * la boucle de script et le double-clic pathologique sans gêner l'usage réel.
+ */
+const chatReactionLimiter = createLimiter({
+  limit: 120,
+  message: 'Trop de réactions envoyées, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
 const sendMessageSchema = z.object({
   body: z.string().trim().min(1, 'Le message ne peut pas être vide').max(2000, 'Le message dépasse 2000 caractères'),
   mentions: z.array(z.number().int().positive()).max(50).optional(),
@@ -108,6 +121,12 @@ const sendMessageSchema = z.object({
 
 const editMessageSchema = z.object({
   body: z.string().trim().min(1, 'Le message ne peut pas être vide').max(2000, 'Le message dépasse 2000 caractères'),
+});
+
+const reactionSchema = z.object({
+  reaction: z.enum(['thumbs_up', 'heart', 'laugh', 'tada', 'eyes', 'check'], {
+    errorMap: () => ({ message: 'Réaction invalide' }),
+  }),
 });
 
 const directSchema = z.object({
@@ -282,6 +301,33 @@ router.delete(
     }
     const message = await deleteMessage(actorOf(req), messageId);
     res.json({ message });
+  }),
+);
+
+/**
+ * Réagir / retirer sa réaction. Le corps est un CODE STABLE, jamais un emoji :
+ * la route refuse l'Unicode arbitraire (400 `invalid_reaction`) et le service
+ * revalide. Le résultat contient l'agrégat complet, pour que l'UI remplace son
+ * état optimiste par la vérité serveur (compteurs des autres inclus).
+ */
+router.post(
+  '/messages/:id/reactions',
+  chatReactionLimiter,
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    const parsed = reactionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_reaction',
+      });
+      return;
+    }
+    res.json(await toggleReaction(actorOf(req), messageId, parsed.data.reaction));
   }),
 );
 

@@ -2764,6 +2764,30 @@ export interface ChatAdminDirectMetadata {
   lastMessageAt: string | null;
 }
 
+export type ChatReactionCode =
+  | 'thumbs_up'
+  | 'heart'
+  | 'laugh'
+  | 'tada'
+  | 'eyes'
+  | 'check';
+
+export interface ChatReaction {
+  reaction: ChatReactionCode;
+  count: number;
+  /** L'utilisateur courant a-t-il posé cette réaction ? */
+  reactedByMe: boolean;
+}
+
+/** Réponse de `POST /api/chat/messages/:id/reactions`. */
+export interface ChatReactionToggleResult {
+  messageId: number;
+  reaction: ChatReactionCode;
+  /** `true` = ajoutée, `false` = retirée. */
+  added: boolean;
+  reactions: ChatReaction[];
+}
+
 export interface ChatMessage {
   id: number;
   channelId: number;
@@ -2778,6 +2802,8 @@ export interface ChatMessage {
   deletedAt: string | null;
   /** Auteur de la suppression (auteur ou admin modérateur). */
   deletedBy: number | null;
+  /** Agrégat des réactions ; vide pour un message supprimé. */
+  reactions: ChatReaction[];
 }
 
 export interface ChatUnreadChannel {
@@ -5799,6 +5825,15 @@ export const api = {
     deleteMessage: (messageId: number) =>
       request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {
         method: 'DELETE',
+      }),
+    /**
+     * Ajoute OU retire la réaction de l'appelant (toggle idempotent). Le code
+     * stable est validé côté serveur ; la réponse porte l'agrégat complet.
+     */
+    toggleReaction: (messageId: number, reaction: ChatReactionCode) =>
+      request<ChatReactionToggleResult>(`/chat/messages/${messageId}/reactions`, {
+        method: 'POST',
+        body: JSON.stringify({ reaction }),
       }),
     markRead: (channelId: number) =>
       request<{ channelId: number; lastReadAt: string; unread: number }>(

@@ -6,6 +6,7 @@ import {
   chatChannelPrefs,
   chatChannels,
   chatLeaveRequests,
+  chatMessageReactions,
   chatMessages,
   chatReads,
   teamMembers,
@@ -106,6 +107,39 @@ export interface ChatChannelRef {
   isArchived: boolean;
 }
 
+/**
+ * Réactions (Lot 2). Le contrat expose des CODES STABLES, jamais l'emoji :
+ * l'interface décide de la représentation, la base et les événements restent
+ * lisibles et filtrables sans Unicode arbitraire. L'ordre ci-dessous est aussi
+ * l'ordre d'affichage des chips.
+ */
+export const CHAT_REACTION_CODES = [
+  'thumbs_up',
+  'heart',
+  'laugh',
+  'tada',
+  'eyes',
+  'check',
+] as const;
+
+export type ChatReactionCode = (typeof CHAT_REACTION_CODES)[number];
+
+/** Agrégat d'une réaction sur un message, pour UN appelant. */
+export interface ChatReactionSummary {
+  reaction: ChatReactionCode;
+  count: number;
+  /** L'appelant a-t-il lui-même posé cette réaction ? */
+  reactedByMe: boolean;
+}
+
+export interface ToggleReactionResult {
+  messageId: number;
+  reaction: ChatReactionCode;
+  /** `true` = réaction ajoutée, `false` = réaction retirée. */
+  added: boolean;
+  reactions: ChatReactionSummary[];
+}
+
 export interface ChatMessageRow {
   id: number;
   channelId: number;
@@ -119,6 +153,8 @@ export interface ChatMessageRow {
   /** Tombstone : le corps n'est plus exposé, la ligne reste. */
   deletedAt: string | null;
   deletedBy: number | null;
+  /** Réactions agrégées ; vide pour un message supprimé. */
+  reactions: ChatReactionSummary[];
 }
 
 /** Personne proposée dans le sélecteur « Nouveau message ». */
@@ -428,6 +464,14 @@ export function normalizeMessageBody(raw: unknown): string {
   return body;
 }
 
+/** Code de réaction fermé : refus explicite de tout autre texte. */
+export function normalizeReaction(raw: unknown): ChatReactionCode {
+  if (typeof raw !== 'string' || !(CHAT_REACTION_CODES as readonly string[]).includes(raw)) {
+    throw new ChatError(400, 'invalid_reaction', 'Réaction invalide');
+  }
+  return raw as ChatReactionCode;
+}
+
 /** Ids de mentions uniques, entiers positifs, bornés. */
 export function normalizeMentions(raw: unknown): number[] {
   if (raw === undefined || raw === null) return [];
@@ -500,18 +544,90 @@ async function assertActiveUserIds(ids: number[]): Promise<void> {
   }
 }
 
-function messageRow(row: {
-  id: number;
-  channelId: number;
-  authorId: number | null;
-  authorName: string | null;
-  body: string;
-  mentions: number[] | null;
-  createdAt: Date | string | null;
-  editedAt?: Date | string | null;
-  deletedAt?: Date | string | null;
-  deletedBy?: number | null;
-}): ChatMessageRow {
+/**
+ * Agrégats de réactions pour un LOT de messages.
+ *
+ * Deux requêtes bornées par la page remplacent une sous-requête corrélée par
+ * message (N+1) : un GROUP BY sur `message_id,reaction` pour les compteurs,
+ * puis les réactions de l'appelant pour `reactedByMe`. L'ordre de sortie suit
+ * `CHAT_REACTION_CODES`, pas l'ordre d'insertion : deux écrans qui reçoivent
+ * les mêmes compteurs affichent les chips dans le même ordre.
+ */
+async function reactionsForMessages(
+  userId: number,
+  messageIds: number[],
+): Promise<Map<number, ChatReactionSummary[]>> {
+  const byMessage = new Map<number, ChatReactionSummary[]>();
+  if (messageIds.length === 0) return byMessage;
+
+  const [counts, mine] = await Promise.all([
+    db
+      .select({
+        messageId: chatMessageReactions.messageId,
+        reaction: chatMessageReactions.reaction,
+        count: sql<number>`COUNT(*)::int`,
+      })
+      .from(chatMessageReactions)
+      .where(inArray(chatMessageReactions.messageId, messageIds))
+      .groupBy(chatMessageReactions.messageId, chatMessageReactions.reaction),
+    db
+      .select({
+        messageId: chatMessageReactions.messageId,
+        reaction: chatMessageReactions.reaction,
+      })
+      .from(chatMessageReactions)
+      .where(
+        and(
+          inArray(chatMessageReactions.messageId, messageIds),
+          eq(chatMessageReactions.userId, userId),
+        ),
+      ),
+  ]);
+
+  const countsByMessage = new Map<number, Map<string, number>>();
+  for (const row of counts) {
+    const reactions = countsByMessage.get(row.messageId) ?? new Map<string, number>();
+    reactions.set(row.reaction, Number(row.count) || 0);
+    countsByMessage.set(row.messageId, reactions);
+  }
+
+  const mineByMessage = new Map<number, Set<string>>();
+  for (const row of mine) {
+    const reactions = mineByMessage.get(row.messageId) ?? new Set<string>();
+    reactions.add(row.reaction);
+    mineByMessage.set(row.messageId, reactions);
+  }
+
+  for (const [messageId, reactions] of countsByMessage) {
+    const mineForMessage = mineByMessage.get(messageId) ?? new Set<string>();
+    byMessage.set(
+      messageId,
+      CHAT_REACTION_CODES.filter((code) => reactions.has(code)).map((code) => ({
+        reaction: code,
+        count: reactions.get(code) ?? 0,
+        reactedByMe: mineForMessage.has(code),
+      })),
+    );
+  }
+
+  return byMessage;
+}
+
+function messageRow(
+  row: {
+    id: number;
+    channelId: number;
+    authorId: number | null;
+    authorName: string | null;
+    body: string;
+    mentions: number[] | null;
+    createdAt: Date | string | null;
+    editedAt?: Date | string | null;
+    deletedAt?: Date | string | null;
+    deletedBy?: number | null;
+  },
+  reactions: ChatReactionSummary[] = [],
+): ChatMessageRow {
   const deletedAt = iso(row.deletedAt);
   return {
     id: row.id,
@@ -526,6 +642,8 @@ function messageRow(row: {
     editedAt: iso(row.editedAt),
     deletedAt,
     deletedBy: row.deletedBy ?? null,
+    // Les réactions d'un tombstone sont masquées comme le corps.
+    reactions: deletedAt ? [] : reactions,
   };
 }
 
@@ -853,7 +971,14 @@ export async function listMessages(
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;
-  const page = rows.slice(0, limit).reverse().map(messageRow);
+  const page = rows.slice(0, limit).reverse().map((row) => messageRow(row));
+  // Les tombstones ne portent pas de réactions visibles : on ne les interroge
+  // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
+  const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
+  const reactionsByMessage = await reactionsForMessages(user.userId, reactionIds);
+  for (const message of page) {
+    message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
+  }
   return { messages: page, hasMore };
 }
 
@@ -1141,6 +1266,94 @@ export async function deleteMessage(
     ...message,
     authorName: await authorNameOf(message.authorId),
   });
+}
+
+/**
+ * TOGGLE D'UNE RÉACTION — idempotent par construction.
+ *
+ * Le triplet (message, utilisateur, réaction) est la clé primaire. Dans une
+ * transaction : INSERT ... ON CONFLICT DO NOTHING ; si aucune ligne n'est
+ * insérée, la réaction existait déjà et le même appel la retire. Deux clics
+ * rapides ne peuvent donc ni créer de doublon ni laisser un demi-état.
+ *
+ * Refus explicites : message supprimé (409 `message_deleted`) et canal archivé
+ * (409 `channel_archived`). L'archivage reste lisible, mais n'accepte aucune
+ * écriture — une réaction en est une.
+ *
+ * L'événement SSE ne transporte que des identifiants et le code stable : jamais
+ * le corps du message, jamais d'octets de pièce jointe. `visibleUserIds` est la
+ * liste des membres réels du canal (deux participants pour un direct).
+ */
+export async function toggleReaction(
+  user: ChatActor,
+  messageId: number,
+  rawReaction: unknown,
+): Promise<ToggleReactionResult> {
+  const reaction = normalizeReaction(rawReaction);
+  const { message, channel } = await loadMessageForUser(user, messageId);
+
+  if (message.deletedAt) {
+    throw new ChatError(409, 'message_deleted', 'Ce message a été supprimé');
+  }
+  if (channel.isArchived) {
+    throw new ChatError(409, 'channel_archived', 'Ce canal est archivé');
+  }
+
+  const added = await db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(chatMessageReactions)
+      .values({ messageId, userId: user.userId, reaction })
+      .onConflictDoNothing({
+        target: [
+          chatMessageReactions.messageId,
+          chatMessageReactions.userId,
+          chatMessageReactions.reaction,
+        ],
+      })
+      .returning({ messageId: chatMessageReactions.messageId });
+
+    if (inserted.length > 0) return true;
+
+    await tx
+      .delete(chatMessageReactions)
+      .where(
+        and(
+          eq(chatMessageReactions.messageId, messageId),
+          eq(chatMessageReactions.userId, user.userId),
+          eq(chatMessageReactions.reaction, reaction),
+        ),
+      );
+    return false;
+  });
+
+  const [reactionsByMessage, members] = await Promise.all([
+    reactionsForMessages(user.userId, [messageId]),
+    channelMembers(channel),
+  ]);
+
+  await emitEvent({
+    kind: 'chat.message.reaction',
+    actor: { userId: user.userId, role: user.role },
+    summary: `Réaction sur un message dans #${channel.slug}`,
+    payload: {
+      channelId: channel.id,
+      messageId,
+      userId: user.userId,
+      reaction,
+      added,
+    },
+    visibleUserIds: members.map((member) => member.id),
+    // Chaque toggle est un fait distinct (ajout puis retrait) : la clé doit
+    // rester unique sous peine de perdre le second événement.
+    dedupeKey: `chat-reaction:${messageId}:${user.userId}:${reaction}:${randomUUID()}`,
+  });
+
+  return {
+    messageId,
+    reaction,
+    added,
+    reactions: reactionsByMessage.get(messageId) ?? [],
+  };
 }
 
 /** Avance le curseur de lecture. Upsert : la première lecture crée la ligne. */

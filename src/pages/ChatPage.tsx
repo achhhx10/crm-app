@@ -406,6 +406,7 @@ export function ChatPage() {
     error,
     connected,
     sendMessage,
+    toggleReaction,
     loadOlder,
     refresh,
     clearError,
@@ -1491,6 +1492,7 @@ export function ChatPage() {
               busyMessageId={busyMessageId}
               onEdit={openEdit}
               onDelete={openDelete}
+              onToggleReaction={toggleReaction}
               onMentionAuthor={mentionAuthor}
               onDirectAuthor={(member) => void directWithAuthor(member)}
               onViewProfile={isAdmin ? viewAuthorProfile : undefined}

@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from 'react';
-import { Loader2, MessageSquare, Pencil, Trash2, UserRound } from 'lucide-react';
-import type { ChatMessage } from '../../lib/api';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lucide-react';
+import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
 import { splitMentions, type MentionCandidate } from './mentions';
@@ -36,6 +36,8 @@ interface MessageListProps {
   busyMessageId?: number | null;
   onEdit?: (message: ChatMessage) => void;
   onDelete?: (message: ChatMessage) => void;
+  /** Toggle d'une réaction ; absent = chips en lecture seule. */
+  onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
   /** Ouvre/crée un fil direct avec l'auteur d'un message. */
   onDirectAuthor?: (member: MentionCandidate) => void;
   /** Insère `@nom` dans le composeur du canal courant. */
@@ -82,6 +84,59 @@ function dayLabel(value: string): string {
 function timeLabel(value: string): string {
   const date = parseDate(value);
   return date ? timeFormatter.format(date) : '—';
+}
+
+/**
+ * Les six réactions autorisées, dans l'ordre d'affichage. L'emoji est une
+ * représentation purement visuelle ; le contrat réseau ne transporte que le
+ * code stable (`thumbs_up`, `heart`, …).
+ */
+export const MESSAGE_REACTIONS: ReadonlyArray<{
+  code: ChatReactionCode;
+  emoji: string;
+  label: string;
+}> = [
+  { code: 'thumbs_up', emoji: '👍', label: 'J’aime' },
+  { code: 'heart', emoji: '❤️', label: 'J’adore' },
+  { code: 'laugh', emoji: '😂', label: 'Drôle' },
+  { code: 'tada', emoji: '🎉', label: 'Bravo' },
+  { code: 'eyes', emoji: '👀', label: 'Je regarde' },
+  { code: 'check', emoji: '✅', label: 'Validé' },
+];
+
+export interface ReactionChip {
+  code: ChatReactionCode;
+  emoji: string;
+  label: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
+/**
+ * Transforme l'agrégat serveur en chips affichables.
+ *
+ * Ordre FIXE (celui de `MESSAGE_REACTIONS`), pas celui du serveur : deux
+ * messages qui portent les mêmes réactions restent visuellement alignés. Les
+ * codes inconnus ou les compteurs nuls sont ignorés — l'UI ne peut pas créer
+ * de chip fantôme si le serveur ajoute un code plus tard.
+ */
+export function buildReactionChips(
+  reactions: ChatReaction[] | null | undefined,
+): ReactionChip[] {
+  const byCode = new Map((reactions ?? []).map((entry) => [entry.reaction, entry]));
+  return MESSAGE_REACTIONS.flatMap((definition) => {
+    const aggregate = byCode.get(definition.code);
+    if (!aggregate || aggregate.count <= 0) return [];
+    return [
+      {
+        code: definition.code,
+        emoji: definition.emoji,
+        label: definition.label,
+        count: aggregate.count,
+        reactedByMe: aggregate.reactedByMe === true,
+      },
+    ];
+  });
 }
 
 function authorLabel(message: ChatMessage, currentUserId?: number | null): string {
@@ -135,6 +190,108 @@ export function buildAuthorMenuItems(args: {
   return items;
 }
 
+/**
+ * Petit sélecteur d'emoji, ancré sous la barre d'actions du message.
+ *
+ * Aucun bouton n'est imbriqué dans un autre : le déclencheur et le panneau
+ * sont FRÈRES dans un conteneur `relative`. Chaque emoji est un bouton
+ * `aria-pressed` (l'utilisateur a-t-il déjà réagi ?), le panneau est un groupe
+ * nommé, Échap referme et rend le focus au déclencheur.
+ */
+function ReactionPicker({
+  messageId,
+  reactions,
+  align,
+  onToggle,
+}: {
+  messageId: number;
+  reactions: ChatReaction[];
+  align: 'start' | 'end';
+  onToggle: (messageId: number, reaction: ChatReactionCode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && rootRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+
+  const close = () => {
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div ref={rootRef} className="relative inline-flex">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-label="Réagir au message"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        title="Réagir"
+        className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground"
+      >
+        <SmilePlus className="h-3 w-3" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div
+          id={popoverId}
+          role="group"
+          aria-label="Choisir une réaction"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }}
+          className={cn(
+            'absolute bottom-full z-30 mb-1 flex items-center gap-0.5 rounded-full border border-border bg-card p-1 text-card-foreground shadow-lg',
+            align === 'end' ? 'right-0' : 'left-0',
+          )}
+        >
+          {MESSAGE_REACTIONS.map((definition) => {
+            const active = reactions.some(
+              (entry) => entry.reaction === definition.code && entry.reactedByMe,
+            );
+            return (
+              <button
+                key={definition.code}
+                type="button"
+                onClick={() => {
+                  onToggle(messageId, definition.code);
+                  close();
+                }}
+                aria-label={`${definition.label} (${definition.emoji})`}
+                aria-pressed={active}
+                title={definition.label}
+                className={cn(
+                  'inline-flex h-8 w-8 items-center justify-center rounded-full text-base leading-none transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  active && 'bg-primary/10 ring-1 ring-primary/30',
+                )}
+              >
+                <span aria-hidden="true">{definition.emoji}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MessageList({
   messages,
   members,
@@ -148,6 +305,7 @@ export function MessageList({
   busyMessageId = null,
   onEdit,
   onDelete,
+  onToggleReaction,
   onDirectAuthor,
   onMentionAuthor,
   onViewProfile,
@@ -275,7 +433,9 @@ export function MessageList({
             const segments = deleted ? [] : splitMentions(message.body, members);
             const canEdit = own && !deleted && Boolean(onEdit);
             const canDelete = (own || canModerate) && !deleted && Boolean(onDelete);
+            const canReact = !deleted && Boolean(onToggleReaction);
             const busy = busyMessageId === message.id;
+            const chips = deleted ? [] : buildReactionChips(message.reactions);
             const authorMember =
               message.authorId !== null
                 ? members.find((member) => member.id === message.authorId) ?? {
@@ -390,13 +550,66 @@ export function MessageList({
                       </p>
                     )}
                   </div>
-                  {(canEdit || canDelete) && (
+                  {chips.length > 0 && (
                     <div
                       className={cn(
-                        'flex items-center gap-1 px-1 text-muted-foreground',
+                        'flex flex-wrap items-center gap-1 px-1 pt-0.5',
                         own && 'justify-end',
                       )}
                     >
+                      {chips.map((chip) => {
+                        const content = (
+                          <>
+                            <span aria-hidden="true">{chip.emoji}</span>
+                            <span className="tabular-nums">{chip.count}</span>
+                          </>
+                        );
+                        const chipClass = cn(
+                          'inline-flex min-h-[24px] items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] leading-none transition-colors',
+                          chip.reactedByMe
+                            ? 'border-primary/40 bg-primary/10 text-primary'
+                            : 'border-border bg-background/80 text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                          onToggleReaction && 'cursor-pointer',
+                        );
+                        return onToggleReaction ? (
+                          <button
+                            key={chip.code}
+                            type="button"
+                            onClick={() => onToggleReaction(message.id, chip.code)}
+                            aria-label={`${chip.label} : ${chip.count} réaction${chip.count > 1 ? 's' : ''}`}
+                            aria-pressed={chip.reactedByMe}
+                            title={`${chip.label} — ${chip.count}`}
+                            className={chipClass}
+                          >
+                            {content}
+                          </button>
+                        ) : (
+                          <span
+                            key={chip.code}
+                            className={chipClass}
+                            aria-label={`${chip.label} : ${chip.count} réaction${chip.count > 1 ? 's' : ''}`}
+                          >
+                            {content}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {(canReact || canEdit || canDelete) && (
+                    <div
+                      className={cn(
+                        'flex items-center gap-1 px-1 text-muted-foreground opacity-80 transition-opacity hover:opacity-100 focus-within:opacity-100',
+                        own && 'justify-end',
+                      )}
+                    >
+                      {canReact && (
+                        <ReactionPicker
+                          messageId={message.id}
+                          reactions={message.reactions ?? []}
+                          align={own ? 'end' : 'start'}
+                          onToggle={onToggleReaction!}
+                        />
+                      )}
                       {canEdit && (
                         <button
                           type="button"

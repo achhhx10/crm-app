@@ -6,7 +6,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
-import { buildAuthorMenuItems } from '../../src/components/chat/MessageList';
+import {
+  MESSAGE_REACTIONS,
+  buildAuthorMenuItems,
+  buildReactionChips,
+} from '../../src/components/chat/MessageList';
 import * as chatHook from '../../src/hooks/useChat';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
@@ -29,6 +33,8 @@ const dialogPrimitiveSource = read('src/components/ui/dialog.tsx');
 const sidebarSource = read('src/components/layout/Sidebar.tsx');
 const headerSource = read('src/components/layout/Header.tsx');
 const composerSource = read('src/components/chat/MessageComposer.tsx');
+const messageListSource = read('src/components/chat/MessageList.tsx');
+const apiSource = read('src/lib/api.ts');
 
 const renderDialog = (error?: string | null) =>
   renderToStaticMarkup(
@@ -456,5 +462,122 @@ describe('C4 — menu du nom d’auteur', () => {
     expect(messageListSource).toContain('<ContextMenu');
     expect(messageListSource).toContain('kebab={false}');
     expect(messageListSource).not.toContain('Copier l’e-mail');
+  });
+});
+
+/**
+ * Lot 2 — réactions. Le harnais n'ouvre pas de navigateur : on teste les
+ * fonctions pures (jeu d'emojis, chips, bascule optimiste) et les contrats de
+ * source (aria, câblage page → liste → hook → API).
+ */
+describe('Lot 2 — réactions dans le fil', () => {
+  const baseMessage = {
+    id: 42,
+    channelId: 1,
+    authorId: 2,
+    authorName: 'Alice',
+    body: 'Coucou',
+    mentions: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    reactions: [],
+  };
+
+  it('expose exactement les six codes et emojis autorisés', () => {
+    expect(MESSAGE_REACTIONS.map((entry) => entry.code)).toEqual([
+      'thumbs_up',
+      'heart',
+      'laugh',
+      'tada',
+      'eyes',
+      'check',
+    ]);
+    expect(MESSAGE_REACTIONS.map((entry) => entry.emoji)).toEqual([
+      '👍',
+      '❤️',
+      '😂',
+      '🎉',
+      '👀',
+      '✅',
+    ]);
+    expect(new Set(MESSAGE_REACTIONS.map((entry) => entry.code)).size).toBe(6);
+  });
+
+  it('buildReactionChips garde l’ordre fixe et ignore codes inconnus / compteurs nuls', () => {
+    const chips = buildReactionChips([
+      { reaction: 'check', count: 2, reactedByMe: false },
+      { reaction: 'thumbs_up', count: 3, reactedByMe: true },
+      { reaction: 'eyes', count: 0, reactedByMe: false },
+      { reaction: 'unknown' as any, count: 9, reactedByMe: true },
+    ]);
+
+    expect(chips.map((chip) => chip.code)).toEqual(['thumbs_up', 'check']);
+    expect(chips[0]).toMatchObject({
+      emoji: '👍',
+      label: 'J’aime',
+      count: 3,
+      reactedByMe: true,
+    });
+    expect(buildReactionChips(undefined)).toEqual([]);
+    expect(buildReactionChips(null)).toEqual([]);
+  });
+
+  it('applyReactionToggle ajoute, incrémente, décrémente et retire', () => {
+    const added = chatHook.applyReactionToggle(baseMessage, 'heart');
+    expect(added.reactions).toEqual([{ reaction: 'heart', count: 1, reactedByMe: true }]);
+
+    const withOthers = {
+      ...baseMessage,
+      reactions: [{ reaction: 'heart', count: 2, reactedByMe: false }],
+    };
+    expect(chatHook.applyReactionToggle(withOthers, 'heart').reactions).toEqual([
+      { reaction: 'heart', count: 3, reactedByMe: true },
+    ]);
+
+    const mine = {
+      ...baseMessage,
+      reactions: [{ reaction: 'heart', count: 2, reactedByMe: true }],
+    };
+    expect(chatHook.applyReactionToggle(mine, 'heart').reactions).toEqual([
+      { reaction: 'heart', count: 1, reactedByMe: false },
+    ]);
+
+    const onlyMine = {
+      ...baseMessage,
+      reactions: [{ reaction: 'heart', count: 1, reactedByMe: true }],
+    };
+    expect(chatHook.applyReactionToggle(onlyMine, 'heart').reactions).toEqual([]);
+  });
+
+  it('branche le sélecteur, les chips et le toggle sans bouton imbriqué', () => {
+    // Sélecteur : icône, libellé, état ARIA et fermeture par Échap.
+    expect(messageListSource).toContain('SmilePlus');
+    expect(messageListSource).toContain('aria-label="Réagir au message"');
+    expect(messageListSource).toContain('aria-haspopup="true"');
+    expect(messageListSource).toContain('aria-pressed={active}');
+    expect(messageListSource).toContain('role="group"');
+    expect(messageListSource).toContain('aria-label="Choisir une réaction"');
+
+    // Chips agrégées sous la bulle : compteur, état personnel et aria-pressed.
+    expect(messageListSource).toContain('buildReactionChips(message.reactions)');
+    expect(messageListSource).toContain('aria-pressed={chip.reactedByMe}');
+    expect(messageListSource).toContain('{chip.count}');
+    expect(messageListSource).not.toMatch(/<button[^>]*>\s*<button/);
+
+    // La barre d'actions reste accessible au focus et au tactile.
+    expect(messageListSource).toContain('focus-within:opacity-100');
+
+    // Page → liste → hook → client API.
+    expect(pageSource).toContain('toggleReaction,');
+    expect(pageSource).toContain('onToggleReaction={toggleReaction}');
+    expect(hookSource).toContain('api.chat.toggleReaction');
+    expect(hookSource).toContain('applyReactionToggle');
+    expect(hookSource).toContain('snapshot.reactions ?? []');
+    expect(hookSource).toContain("event.kind === 'chat.message.reaction'");
+    expect(hookSource).toContain('loadTail(activeChannelId)');
+    expect(apiSource).toContain('toggleReaction: (messageId: number, reaction: ChatReactionCode)');
+    expect(apiSource).toContain('reactions: ChatReaction[]');
   });
 });

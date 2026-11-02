@@ -8,6 +8,7 @@ import {
   type ChatChannelPrefsPatch,
   type ChatMarkUnreadResult,
   type ChatMessage,
+  type ChatReactionCode,
   type LeaveChannelResult,
 } from '../lib/api';
 import { useLiveEvents } from './useLiveEvents';
@@ -40,6 +41,46 @@ export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]):
   for (const message of existing) byId.set(message.id, message);
   for (const message of incoming) byId.set(message.id, message);
   return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Bascule locale d'une réaction, pour l'affichage optimiste.
+ *
+ * Miroir exact du contrat serveur : si `reactedByMe` est vrai, le clic suivant
+ * retire la réaction (compteur -1, chip supprimée à zéro) ; sinon il l'ajoute
+ * (compteur +1, `reactedByMe` vrai). Les réactions des autres ne bougent pas.
+ * Fonction pure exportée : testable sans navigateur.
+ */
+export function applyReactionToggle(message: ChatMessage, reaction: ChatReactionCode): ChatMessage {
+  const current = message.reactions ?? [];
+  const existing = current.find((entry) => entry.reaction === reaction);
+
+  if (existing?.reactedByMe) {
+    const next = current
+      .map((entry) =>
+        entry.reaction === reaction
+          ? { ...entry, count: Math.max(0, entry.count - 1), reactedByMe: false }
+          : entry,
+      )
+      .filter((entry) => entry.count > 0);
+    return { ...message, reactions: next };
+  }
+
+  if (existing) {
+    return {
+      ...message,
+      reactions: current.map((entry) =>
+        entry.reaction === reaction
+          ? { ...entry, count: entry.count + 1, reactedByMe: true }
+          : entry,
+      ),
+    };
+  }
+
+  return {
+    ...message,
+    reactions: [...current, { reaction, count: 1, reactedByMe: true }],
+  };
 }
 
 const PAGE_SIZE = 50;
@@ -77,6 +118,12 @@ export interface UseChatResult {
   /** Somme du non-lu des canaux NON mis en sourdine (badge de navigation). */
   unreadCount: number;
   sendMessage: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
+  /**
+   * Toggle optimiste d'une réaction. En cas d'échec serveur, l'état exact
+   * d'AVANT le clic est restauré pour ce message et `error` est renseigné ;
+   * la promesse se résout toujours (pas d'exception pour l'UI).
+   */
+  toggleReaction: (messageId: number, reaction: ChatReactionCode) => Promise<void>;
   loadOlder: () => Promise<void>;
   refresh: () => Promise<void>;
   clearError: () => void;
@@ -180,10 +227,17 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   // Dernière liste connue : sert de snapshot AVANT une mise à jour optimiste
   // (rollback des préférences) sans dépendre d'un rendu intermédiaire.
   const channelsRef = useRef<ChatChannel[]>([]);
+  // Miroir synchrone du fil : sert de snapshot avant une bascule de réaction
+  // optimiste, sans dépendre du moment où React exécute l'updater.
+  const messagesRef = useRef<ChatMessage[]>([]);
 
   useEffect(() => {
     channelsRef.current = channels;
   }, [channels]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   /**
    * Recharge la liste. `includeArchived` vient de l'état : le passage à la vue
@@ -330,18 +384,47 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     if (fresh.length === 0) return;
     seenRef.current = fresh.reduce((max, event) => Math.max(max, event.id), seenRef.current);
 
-    const chatEvents = fresh.filter((event) => event.kind.startsWith('chat.message'));
+    // `chat.message` = nouveau message ; `updated` / `deleted` = cycle de vie
+    // du même message ; `reaction` = agrégat modifié. Les trois rechargent le
+    // fil actif, seul un VRAI nouveau message avance le curseur de lecture.
+    const newMessageEvents = fresh.filter((event) => event.kind === 'chat.message');
+    const lifecycleEvents = fresh.filter(
+      (event) => event.kind === 'chat.message.updated' || event.kind === 'chat.message.deleted',
+    );
+    /**
+     * Réaction : on recharge la QUEUE autoritative (50 derniers) au lieu
+     * d'appliquer un delta local. Le payload ne porte qu'un événement
+     * (userId/reaction/added) et plusieurs peuvent arriver dans le même lot ;
+     * relire la page évite de dériver sur les compteurs. Limite connue : un
+     * message plus ancien que la queue n'est pas rafraîchi par SSE — la
+     * réaction de l'utilisateur, elle, est déjà corrigée par la réponse HTTP.
+     */
+    const reactionEvents = fresh.filter((event) => event.kind === 'chat.message.reaction');
     // `chat.channel.updated` : préférences (épinglé/sourdine/masqué), départ
     // d'un membership ou archivage d'un canal. Le payload ne porte qu'un
     // diff partiel : la liste est rechargée depuis le serveur, seule source
     // de vérité pour l'ordre (épinglés d'abord) et les canaux visibles.
     const channelUpdatedEvents = fresh.filter((event) => event.kind === 'chat.channel.updated');
-    if (chatEvents.length === 0 && channelUpdatedEvents.length === 0) return;
+    if (
+      newMessageEvents.length === 0 &&
+      lifecycleEvents.length === 0 &&
+      reactionEvents.length === 0 &&
+      channelUpdatedEvents.length === 0
+    ) {
+      return;
+    }
 
     // Le badge et la liste des canaux suivent tous les canaux, pas seulement
-    // celui qui est ouvert.
-    void loadChannels(true);
-    window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+    // celui qui est ouvert. Une réaction seule ne change ni l'aperçu ni le
+    // non-lu : on ne réveille pas le badge de navigation pour elle.
+    if (
+      newMessageEvents.length > 0 ||
+      lifecycleEvents.length > 0 ||
+      channelUpdatedEvents.length > 0
+    ) {
+      void loadChannels(true);
+      window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+    }
 
     if (activeChannelId === null) return;
 
@@ -356,14 +439,15 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     );
     if (activeChannelRemoved) return;
 
-    const concernsActive = chatEvents.some(
+    const messageEvents = [...newMessageEvents, ...lifecycleEvents, ...reactionEvents];
+    const concernsActive = messageEvents.some(
       (event) => Number(event.payload?.channelId) === activeChannelId,
     );
     if (!concernsActive) return;
 
-    // Une édition ou un tombstone ne crée pas de non-lu : le message existait
-    // déjà. Seul un vrai `chat.message` avance le curseur.
-    const hasNewMessage = chatEvents.some((event) => event.kind === 'chat.message');
+    // Une édition, un tombstone ou une réaction ne crée pas de non-lu : le
+    // message existait déjà. Seul un vrai `chat.message` avance le curseur.
+    const hasNewMessage = newMessageEvents.length > 0;
     void loadTail(activeChannelId).catch(() => {
       /* le polling suivant couvre */
     });
@@ -418,6 +502,45 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       }
     },
     [activeChannelId],
+  );
+
+  /**
+   * Réactions : bascule immédiate dans `messages`, puis remplacement par
+   * l'agrégat serveur (qui inclut les réactions des autres). En cas d'échec,
+   * seule la liste `reactions` du message est restaurée depuis le snapshot :
+   * un message édité/supprimé entre-temps garde son état le plus récent.
+   */
+  const toggleReaction = useCallback(
+    async (messageId: number, reaction: ChatReactionCode): Promise<void> => {
+      const snapshot = messagesRef.current.find((message) => message.id === messageId);
+      if (!snapshot) return;
+
+      setMessages((prev) =>
+        prev.map((message) =>
+          message.id === messageId ? applyReactionToggle(message, reaction) : message,
+        ),
+      );
+
+      try {
+        const res = await api.chat.toggleReaction(messageId, reaction);
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.id === messageId ? { ...message, reactions: res.reactions } : message,
+          ),
+        );
+        setError(null);
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.id === messageId
+              ? { ...message, reactions: snapshot.reactions ?? [] }
+              : message,
+          ),
+        );
+        setError(chatActionError(err, 'Réaction impossible'));
+      }
+    },
+    [],
   );
 
   const loadOlder = useCallback(async () => {
@@ -608,6 +731,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     unreadChannels,
     unreadCount,
     sendMessage,
+    toggleReaction,
     loadOlder,
     refresh,
     clearError: () => setError(null),
