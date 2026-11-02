@@ -168,6 +168,44 @@ export const chatReads = pgTable(
 );
 
 /**
+ * Préférences PAR UTILISATEUR et PAR CANAL (V2 Lot 1, migration 0037).
+ *
+ * Trois réglages personnels, indépendants du canal partagé :
+ *   - `pinned_at`   : épinglé en tête de la liste ;
+ *   - `muted_at`    : exclu du badge non-lu et des notifications ;
+ *   - `archived_at` : masqué de la liste de CET utilisateur — c'est le mécanisme
+ *                     de « quitter » un message direct sans supprimer la
+ *                     membership (getOrCreateDirect la recréerait).
+ *
+ * Une ligne par couple (canal, utilisateur), supprimée en cascade. Aucun canal
+ * dérivé (general/team/admin) n'a besoin d'une ligne pour exister : son
+ * périmètre reste calculé à la lecture.
+ */
+export const chatChannelPrefs = pgTable(
+  'chat_channel_prefs',
+  {
+    channelId: integer('channel_id')
+      .notNull()
+      .references(() => chatChannels.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** Non NULL = épinglé (la date sert de tri secondaire entre épinglés). */
+    pinnedAt: timestamp('pinned_at'),
+    /** Non NULL = en sourdine : pas de badge, pas de notification. */
+    mutedAt: timestamp('muted_at'),
+    /** Non NULL = masqué pour cet utilisateur uniquement. */
+    archivedAt: timestamp('archived_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.channelId, table.userId] }),
+    userIdx: index('idx_chat_channel_prefs_user').on(table.userId),
+  }),
+);
+
+/**
  * DEMANDE DE RETRAIT d'un fil custom.
  *
  * L'agent reste membre tant que l'admin créateur du fil n'a pas approuvé. Une

@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-or
 import { db } from '../db/index.js';
 import {
   chatChannelMembers,
+  chatChannelPrefs,
   chatChannels,
   chatLeaveRequests,
   chatMessages,
@@ -53,6 +54,26 @@ export interface ChatMember {
   role: string;
 }
 
+/** Préférences personnelles d'un utilisateur sur un canal. */
+export interface ChatChannelPrefs {
+  pinned: boolean;
+  muted: boolean;
+  archived: boolean;
+  pinnedAt: string | null;
+  mutedAt: string | null;
+  archivedAt: string | null;
+}
+
+/** Préférences au repos : tout est désactivé (aucune ligne en base). */
+const EMPTY_PREFS: ChatChannelPrefs = {
+  pinned: false,
+  muted: false,
+  archived: false,
+  pinnedAt: null,
+  mutedAt: null,
+  archivedAt: null,
+};
+
 export interface ChatChannelRow {
   id: number;
   slug: string;
@@ -67,6 +88,13 @@ export interface ChatChannelRow {
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   members: ChatMember[];
+  /** Réglages personnels (épinglé / sourdine / masqué) de l'utilisateur courant. */
+  prefs: ChatChannelPrefs;
+}
+
+export interface ListChannelsOptions {
+  /** Inclure les canaux masqués ou archivés (par défaut : non). */
+  includeArchived?: boolean;
 }
 
 /** Référence minimale renvoyée après une création/modification. */
@@ -527,7 +555,10 @@ function channelRef(row: {
  * `direct` n'apparaît QUE pour ses deux membres. Un admin non participant ne
  * reçoit donc ni le fil ni son aperçu : il passe par la route de métadonnées.
  */
-export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
+export async function listChannels(
+  user: ChatActor,
+  options: ListChannelsOptions = {},
+): Promise<ChatChannelRow[]> {
   await ensureChannelsFor(user);
   const scope = await scopeOf(user);
 
@@ -536,20 +567,25 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
      WHERE ccm.channel_id = chat_channels.id AND ccm.user_id = ${user.userId}
   )`;
 
-  const access = scope.admin
-    ? and(eq(chatChannels.isArchived, false), or(ne(chatChannels.kind, 'direct'), isExplicitMember))
-    : and(
-        eq(chatChannels.isArchived, false),
-        or(
-          eq(chatChannels.kind, 'general'),
-          scope.teamIds.length > 0
-            ? and(eq(chatChannels.kind, 'team'), inArray(chatChannels.teamId, scope.teamIds))
-            : sql`false`,
-          // Couvre custom ET direct : dans les deux cas, l'appartenance est la
-          // liste explicite. Un agent ne voit jamais le direct d'un collègue.
-          isExplicitMember,
-        ),
+  const kindAccess = scope.admin
+    ? or(ne(chatChannels.kind, 'direct'), isExplicitMember)
+    : or(
+        eq(chatChannels.kind, 'general'),
+        scope.teamIds.length > 0
+          ? and(eq(chatChannels.kind, 'team'), inArray(chatChannels.teamId, scope.teamIds))
+          : sql`false`,
+        // Couvre custom ET direct : dans les deux cas, l'appartenance est la
+        // liste explicite. Un agent ne voit jamais le direct d'un collègue.
+        isExplicitMember,
       );
+
+  const conditions = [kindAccess];
+  // `includeArchived` sert aux vues « archivés » explicites. Par défaut, un
+  // canal globalement archivé OU masqué par l'utilisateur disparaît.
+  if (!options.includeArchived) {
+    conditions.push(eq(chatChannels.isArchived, false));
+    conditions.push(isNull(chatChannelPrefs.archivedAt));
+  }
 
   // La référence à la table extérieure est écrite en dur (`chat_channels.id`),
   // pas interpolée : Drizzle rendrait `${chatChannels.id}` en `"id"` et la
@@ -593,13 +629,27 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
       isArchived: chatChannels.isArchived,
       directKey: chatChannels.directKey,
       createdAt: chatChannels.createdAt,
+      pinnedAt: chatChannelPrefs.pinnedAt,
+      mutedAt: chatChannelPrefs.mutedAt,
+      archivedAt: chatChannelPrefs.archivedAt,
       unread,
       lastMessageAt,
       lastMessagePreview,
     })
     .from(chatChannels)
-    .where(access)
+    // Jointure sur les préférences de l'utilisateur COURANT uniquement : les
+    // réglages d'un collègue ne fuient jamais dans cette liste.
+    .leftJoin(
+      chatChannelPrefs,
+      and(
+        eq(chatChannelPrefs.channelId, chatChannels.id),
+        eq(chatChannelPrefs.userId, user.userId),
+      ),
+    )
+    .where(and(...conditions))
     .orderBy(
+      // Épinglés d'abord, quel que soit leur type (décision produit Lot 1).
+      sql`${chatChannelPrefs.pinnedAt} DESC NULLS LAST`,
       // Général d'abord (point d'entrée), puis les équipes, les canaux de
       // travail, l'admin, et enfin les messages directs (rendus dans leur
       // propre section par l'interface).
@@ -630,7 +680,36 @@ export async function listChannels(user: ChatActor): Promise<ChatChannelRow[]> {
     lastMessageAt: iso(row.lastMessageAt),
     lastMessagePreview: row.lastMessagePreview ?? null,
     members: membersById.get(row.id) ?? [],
+    prefs: prefsFromRow(row),
   }));
+}
+
+/** Projection préférences à partir d'une ligne (jointure ou SELECT direct). */
+function prefsFromRow(row: {
+  pinnedAt?: Date | string | null;
+  mutedAt?: Date | string | null;
+  archivedAt?: Date | string | null;
+}): ChatChannelPrefs {
+  return {
+    pinned: Boolean(row.pinnedAt),
+    muted: Boolean(row.mutedAt),
+    archived: Boolean(row.archivedAt),
+    pinnedAt: iso(row.pinnedAt),
+    mutedAt: iso(row.mutedAt),
+    archivedAt: iso(row.archivedAt),
+  };
+}
+
+/**
+ * Variante explicite de `listChannels` pour les appelants qui veulent les
+ * canaux masqués dans une section « Archivés ». Conserve l'ordre « épinglés
+ * d'abord » et joint toujours les préférences de l'utilisateur courant.
+ */
+export async function listChannelsWithPrefs(
+  user: ChatActor,
+  options: ListChannelsOptions = {},
+): Promise<ChatChannelRow[]> {
+  return listChannels(user, options);
 }
 
 /**
@@ -839,6 +918,24 @@ export async function sendMessage(
       set: { lastReadAt: sql`NOW()` },
     });
 
+  // POLITIQUE DE RÉAPPARITION DES MESSAGES DIRECTS : masquer un DM (`leave`)
+  // pose `chat_channel_prefs.archived_at` sans supprimer la membership. Un
+  // NOUVEAU message dans le fil le fait réapparaître pour TOUS ses membres —
+  // la conversation redevient active, la masquer à nouveau reste possible.
+  // Le même effet est obtenu en rouvrant explicitement le fil via
+  // `getOrCreateDirect` (voir plus bas).
+  if (channel.kind === 'direct') {
+    await db
+      .update(chatChannelPrefs)
+      .set({ archivedAt: null, updatedAt: sql`NOW()` })
+      .where(
+        and(
+          eq(chatChannelPrefs.channelId, channelId),
+          sql`${chatChannelPrefs.archivedAt} IS NOT NULL`,
+        ),
+      );
+  }
+
   const [author] = await db
     .select({ name: users.name })
     .from(users)
@@ -865,7 +962,11 @@ export async function sendMessage(
   });
 
   const preview = messagePreview(body);
+  // Les destinataires en sourdine ne reçoivent AUCUNE notification de mention :
+  // le réglage « muet » couvre le badge ET la cloche.
+  const muted = await mutedUserIds(channelId, mentions);
   for (const mentionedId of mentions) {
+    if (muted.has(mentionedId)) continue;
     await notify({
       userId: mentionedId,
       kind: 'chat.mention',
@@ -1071,12 +1172,17 @@ export interface UnreadSummary {
 /** Total et détail par canal — contrat du badge de navigation. */
 export async function unreadSummary(user: ChatActor): Promise<UnreadSummary> {
   const channels = await listChannels(user);
-  const scoped = channels.map((channel) => ({
-    channelId: channel.id,
-    slug: channel.slug,
-    name: channel.name,
-    unread: channel.unread,
-  }));
+  // Un canal en sourdine ne nourrit JAMAIS le badge : c'est le sens même du
+  // réglage. Il reste visible dans la liste (avec ses messages non lus) pour
+  // que l'utilisateur puisse le consulter à la demande.
+  const scoped = channels
+    .filter((channel) => !channel.prefs.muted)
+    .map((channel) => ({
+      channelId: channel.id,
+      slug: channel.slug,
+      name: channel.name,
+      unread: channel.unread,
+    }));
   return {
     total: scoped.reduce((sum, channel) => sum + channel.unread, 0),
     channels: scoped,
@@ -1156,6 +1262,19 @@ export async function getOrCreateDirect(
       { channelId: channel.id, userId: high },
     ])
     .onConflictDoNothing();
+
+  // Réouverture explicite : si l'appelant avait masqué ce fil via « quitter »,
+  // le geste de rouvrir la conversation le fait revenir immédiatement.
+  await db
+    .update(chatChannelPrefs)
+    .set({ archivedAt: null, updatedAt: sql`NOW()` })
+    .where(
+      and(
+        eq(chatChannelPrefs.channelId, channel.id),
+        eq(chatChannelPrefs.userId, user.userId),
+        sql`${chatChannelPrefs.archivedAt} IS NOT NULL`,
+      ),
+    );
 
   return channelRef(channel);
 }
@@ -1418,8 +1537,393 @@ export async function listDirectMetadata(): Promise<AdminDirectMetadata[]> {
 }
 
 
+// ---------------------------------------------------------------------------
+// V2 Lot 1 — préférences par utilisateur, retrait, non-lu manuel
+// ---------------------------------------------------------------------------
+
+/** Ids, parmi `userIds`, qui ont mis CE canal en sourdine. */
+async function mutedUserIds(channelId: number, userIds: number[]): Promise<Set<number>> {
+  if (userIds.length === 0) return new Set();
+  const rows = await db
+    .select({ userId: chatChannelPrefs.userId })
+    .from(chatChannelPrefs)
+    .where(
+      and(
+        eq(chatChannelPrefs.channelId, channelId),
+        inArray(chatChannelPrefs.userId, userIds),
+        sql`${chatChannelPrefs.mutedAt} IS NOT NULL`,
+      ),
+    );
+  return new Set(rows.map((row) => row.userId));
+}
+
+/** Préférences d'un utilisateur sur un canal (défauts si aucune ligne). */
+export async function getChannelPrefs(
+  userId: number,
+  channelId: number,
+): Promise<ChatChannelPrefs> {
+  const [row] = await db
+    .select({
+      pinnedAt: chatChannelPrefs.pinnedAt,
+      mutedAt: chatChannelPrefs.mutedAt,
+      archivedAt: chatChannelPrefs.archivedAt,
+    })
+    .from(chatChannelPrefs)
+    .where(
+      and(
+        eq(chatChannelPrefs.channelId, channelId),
+        eq(chatChannelPrefs.userId, userId),
+      ),
+    )
+    .limit(1);
+  return row ? prefsFromRow(row) : { ...EMPTY_PREFS };
+}
+
+export interface ChannelPrefsPatch {
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+}
+
+/** Valide un patch de préférences : booléens stricts, au moins une clé. */
+function normalizePrefsPatch(raw: ChannelPrefsPatch): {
+  pinned?: boolean;
+  muted?: boolean;
+  archived?: boolean;
+} {
+  const keys: Array<keyof ChannelPrefsPatch> = ['pinned', 'muted', 'archived'];
+  const patch: { pinned?: boolean; muted?: boolean; archived?: boolean } = {};
+  for (const key of keys) {
+    const value = raw?.[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') {
+      throw new ChatError(400, 'invalid_prefs', 'Chaque préférence doit être un booléen');
+    }
+    patch[key] = value;
+  }
+  if (patch.pinned === undefined && patch.muted === undefined && patch.archived === undefined) {
+    throw new ChatError(400, 'empty_patch', 'Aucune préférence demandée');
+  }
+  return patch;
+}
+
+/**
+ * Écrit les préférences personnelles sur un canal.
+ *
+ * `true` pose l'horodatage courant, `false` le remet à NULL. On ne peut régler
+ * que des canaux auxquels on a accès : `getChannelForUser` applique 403/404
+ * avant toute écriture. Réglages strictement personnels : aucune ligne n'est
+ * partagée entre utilisateurs.
+ */
+export async function upsertChannelPrefs(
+  user: ChatActor,
+  channelId: number,
+  raw: ChannelPrefsPatch,
+): Promise<ChatChannelPrefs> {
+  const channel = await getChannelForUser(user, channelId);
+  const patch = normalizePrefsPatch(raw);
+
+  const set: Record<string, unknown> = { updatedAt: sql`NOW()` };
+  const insert: Record<string, unknown> = { channelId, userId: user.userId };
+  if (patch.pinned !== undefined) insert.pinnedAt = patch.pinned ? sql`NOW()` : null;
+  if (patch.muted !== undefined) insert.mutedAt = patch.muted ? sql`NOW()` : null;
+  if (patch.archived !== undefined) insert.archivedAt = patch.archived ? sql`NOW()` : null;
+  Object.assign(set, {
+    ...(patch.pinned !== undefined ? { pinnedAt: insert.pinnedAt } : {}),
+    ...(patch.muted !== undefined ? { mutedAt: insert.mutedAt } : {}),
+    ...(patch.archived !== undefined ? { archivedAt: insert.archivedAt } : {}),
+  });
+
+  await db
+    .insert(chatChannelPrefs)
+    .values(insert as typeof chatChannelPrefs.$inferInsert)
+    .onConflictDoUpdate({
+      target: [chatChannelPrefs.channelId, chatChannelPrefs.userId],
+      set,
+    });
+
+  await emitChannelUpdated(user, channel, {
+    prefs: {
+      pinned: patch.pinned ?? null,
+      muted: patch.muted ?? null,
+      archived: patch.archived ?? null,
+    },
+  });
+
+  return getChannelPrefs(user.userId, channelId);
+}
+
+/** Diffuse un rafraîchissement de canal aux SEULES personnes qui le voient. */
+async function emitChannelUpdated(
+  user: ChatActor,
+  channel: { id: number; slug: string; name: string; kind: string; teamId: number | null },
+  payload: Record<string, unknown>,
+  dedupeSuffix = '',
+): Promise<void> {
+  const members = await channelMembers(channel);
+  const visibleUserIds = members.map((member) => member.id);
+  // Sécurité : pour un direct, `channelMembers` ne renvoie que les deux
+  // participants ; aucun admin non participant ne reçoit cet événement.
+  await emitEvent({
+    kind: 'chat.channel.updated',
+    actor: { userId: user.userId, role: user.role },
+    summary: `Canal #${channel.slug} mis à jour`,
+    payload: { channelId: channel.id, kind: channel.kind, ...payload },
+    visibleUserIds,
+    dedupeKey: `chat-channel:${channel.id}:${Date.now()}:${dedupeSuffix}`,
+  });
+}
+
+export interface LeaveChannelResult {
+  channelId: number;
+  kind: ChatChannelKind;
+  left: boolean;
+  /** Message direct : `true` si le fil a été masqué pour cet utilisateur. */
+  hidden?: boolean;
+  /**
+   * Message direct : le fil réapparaît à la prochaine activité (nouveau
+   * message) ou lors d'une réouverture explicite (`POST /api/chat/direct`).
+   */
+  resurfacePolicy?: 'new_message_or_reopen';
+  /** Canal custom : `true` si ce départ a archivé le canal (dernier membre). */
+  channelArchived?: boolean;
+}
+
+/**
+ * Quitter un canal — sémantique par type.
+ *
+ *   - `custom` : la membership explicite est supprimée immédiatement. Si elle
+ *     était la dernière, le canal est archivé, audité et les admins sont
+ *     notifiés (l'historique reste conservé) ;
+ *   - `direct` : on ne supprime JAMAIS la membership (`getOrCreateDirect` la
+ *     recréerait au prochain envoi). On masque le fil pour soi via
+ *     `archived_at` ; un nouveau message ou une réouverture le fait revenir ;
+ *   - `general` / `team` / `admin` : non quittables. Code stable
+ *     `CHANNEL_NOT_LEAVABLE`, avec la suggestion de mettre en sourdine ou de
+ *     masquer le canal à la place.
+ */
+export async function leaveChannel(
+  user: ChatActor,
+  channelId: number,
+): Promise<LeaveChannelResult> {
+  const channel = await getChannelForUser(user, channelId);
+
+  if (channel.kind === 'general' || channel.kind === 'team' || channel.kind === 'admin') {
+    throw new ChatError(
+      400,
+      'CHANNEL_NOT_LEAVABLE',
+      'Ce canal est obligatoire. Utilisez « Mettre en sourdine » ou « Masquer » pour ne plus le suivre.',
+    );
+  }
+
+  if (channel.kind === 'direct') {
+    const [prefs] = await db
+      .insert(chatChannelPrefs)
+      .values({
+        channelId,
+        userId: user.userId,
+        archivedAt: sql`NOW()`,
+      })
+      .onConflictDoUpdate({
+        target: [chatChannelPrefs.channelId, chatChannelPrefs.userId],
+        set: { archivedAt: sql`NOW()`, updatedAt: sql`NOW()` },
+      })
+      .returning({
+        pinnedAt: chatChannelPrefs.pinnedAt,
+        mutedAt: chatChannelPrefs.mutedAt,
+        archivedAt: chatChannelPrefs.archivedAt,
+      });
+
+    await audit({
+      entity: 'chat_channel',
+      entityId: channelId,
+      action: 'hide',
+      actorUserId: user.userId,
+      after: { archivedAt: iso(prefs?.archivedAt) },
+    });
+
+    await emitChannelUpdated(user, channel, { left: true, hidden: true }, `leave:${user.userId}`);
+
+    return {
+      channelId,
+      kind: 'direct',
+      left: true,
+      hidden: true,
+      resurfacePolicy: 'new_message_or_reopen',
+    };
+  }
+
+  // custom : retrait de la membership explicite, puis archivage si dernier.
+  const outcome = await db.transaction(async (tx) => {
+    const deleted = await tx
+      .delete(chatChannelMembers)
+      .where(
+        and(
+          eq(chatChannelMembers.channelId, channelId),
+          eq(chatChannelMembers.userId, user.userId),
+        ),
+      )
+      .returning({ userId: chatChannelMembers.userId });
+
+    if (deleted.length === 0) {
+      throw new ChatError(409, 'not_member', 'Vous n’êtes pas membre explicite de ce canal');
+    }
+
+    const remaining = await tx
+      .select({ userId: chatChannelMembers.userId })
+      .from(chatChannelMembers)
+      .where(eq(chatChannelMembers.channelId, channelId));
+
+    let archived = false;
+    if (remaining.length === 0) {
+      await tx
+        .update(chatChannels)
+        .set({ isArchived: true })
+        .where(eq(chatChannels.id, channelId));
+      archived = true;
+    }
+    return { archived };
+  });
+
+  await audit({
+    entity: 'chat_channel',
+    entityId: channelId,
+    action: outcome.archived ? 'leave_last_member' : 'leave',
+    actorUserId: user.userId,
+    after: { left: true, channelArchived: outcome.archived },
+  });
+
+  if (outcome.archived) {
+    const admins = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(isNull(users.disabledAt), eq(users.role, 'admin')));
+    for (const admin of admins) {
+      await notify({
+        userId: admin.id,
+        kind: 'chat.channel_archived',
+        title: `Canal archivé — #${channel.name}`,
+        body: 'Le dernier membre a quitté ce canal personnalisé : il a été archivé et reste restaurable.',
+        link: '/chat',
+        dedupeKey: `chat-channel-archived:${channelId}`,
+      });
+    }
+  }
+
+  await emitChannelUpdated(
+    user,
+    channel,
+    { left: true, channelArchived: outcome.archived },
+    `leave:${user.userId}`,
+  );
+
+  return {
+    channelId,
+    kind: 'custom',
+    left: true,
+    channelArchived: outcome.archived,
+  };
+}
+
+/**
+ * Marque un canal comme non lu pour l'utilisateur.
+ *
+ * On recule `chat_reads.last_read_at` à 1 ms AVANT le dernier message : le
+ * calcul habituel (`created_at > last_read_at`) renvoie alors au moins ce
+ * dernier message. Aucun compteur stocké, aucune divergence possible avec le
+ * badge calculé par `listChannels`.
+ */
+export async function markChannelUnread(
+  user: ChatActor,
+  channelId: number,
+): Promise<{ channelId: number; lastReadAt: string; unread: number }> {
+  await getChannelForUser(user, channelId);
+
+  const [latest] = await db
+    .select({ createdAt: chatMessages.createdAt })
+    .from(chatMessages)
+    .where(eq(chatMessages.channelId, channelId))
+    .orderBy(desc(chatMessages.id))
+    .limit(1);
+  if (!latest) {
+    throw new ChatError(409, 'no_messages', 'Ce canal ne contient aucun message');
+  }
+
+  // Horloge de la BASE, jamais une date JS : le curseur et les messages restent
+  // comparables même si le fuseau du process diffère de celui de PostgreSQL.
+  const beforeLatest = sql`(
+    SELECT m.created_at - INTERVAL '1 millisecond'
+      FROM chat_messages m
+     WHERE m.channel_id = ${channelId}
+     ORDER BY m.id DESC
+     LIMIT 1
+  )`;
+
+  const [row] = await db
+    .insert(chatReads)
+    .values({
+      channelId,
+      userId: user.userId,
+      lastReadAt: beforeLatest,
+    })
+    .onConflictDoUpdate({
+      target: [chatReads.channelId, chatReads.userId],
+      set: { lastReadAt: beforeLatest },
+    })
+    .returning({ lastReadAt: chatReads.lastReadAt });
+
+  const lastReadAt = iso(row?.lastReadAt) ?? new Date().toISOString();
+  const [count] = await db
+    .select({ unread: sql<number>`COUNT(*)::int` })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.channelId, channelId),
+        sql`(${chatMessages.authorId} IS NULL OR ${chatMessages.authorId} <> ${user.userId})`,
+        sql`${chatMessages.createdAt} > ${beforeLatest}`,
+      ),
+    );
+
+  return { channelId, lastReadAt, unread: Number(count?.unread ?? 0) };
+}
+
+/**
+ * Annule SA propre demande de retrait legacy encore pending (0035).
+ *
+ * La demande n'a jamais été décidée : on la supprime au lieu d'inventer un
+ * statut `cancelled` (la contrainte CHECK n'autorise que pending/approved/
+ * rejected). Les demandes déjà décidées ne sont pas concernées.
+ */
+export async function cancelLeaveRequest(
+  user: ChatActor,
+  channelId: number,
+): Promise<{ channelId: number; cancelled: boolean }> {
+  await getChannelForUser(user, channelId);
+  const deleted = await db
+    .delete(chatLeaveRequests)
+    .where(
+      and(
+        eq(chatLeaveRequests.channelId, channelId),
+        eq(chatLeaveRequests.userId, user.userId),
+        eq(chatLeaveRequests.status, 'pending'),
+      ),
+    )
+    .returning({ id: chatLeaveRequests.id });
+  if (deleted.length === 0) {
+    throw new ChatError(404, 'leave_request_not_found', 'Aucune demande de retrait en attente');
+  }
+  await audit({
+    entity: 'chat_channel',
+    entityId: channelId,
+    action: 'leave_request_cancelled',
+    actorUserId: user.userId,
+    after: { requestId: deleted[0].id },
+  });
+  return { channelId, cancelled: true };
+}
+
 /* ------------------------------------------------------------------ *
- * Demandes de retrait d'un fil custom
+ * Demandes de retrait d'un fil custom (legacy, 0035)
  * ------------------------------------------------------------------ */
 
 export interface ChatLeaveRequestView {

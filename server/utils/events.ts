@@ -57,7 +57,11 @@ export type EventKind =
   // V2.3 — cycle de vie : édition et tombstone. Même contrat de
   // rafraîchissement, la charge utile ne contient jamais le corps.
   | 'chat.message.updated'
-  | 'chat.message.deleted';
+  | 'chat.message.deleted'
+  // V2 Lot 1 — préférences / retrait / masquage d'un canal. Diffusé aux SEULS
+  // membres réellement autorisés (`visibleUserIds`), jamais aux admins qui ne
+  // voient pas un message direct.
+  | 'chat.channel.updated';
 
 export interface ActivityEvent {
   id: number;

@@ -6,11 +6,13 @@ import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import {
   ChatError,
+  cancelLeaveRequest,
   createCustomChannel,
   decideLeaveRequest,
   deleteMessage,
   editMessage,
   getOrCreateDirect,
+  leaveChannel,
   listArchivedCustomChannels,
   listChannels,
   listLeaveRequests,
@@ -18,11 +20,13 @@ import {
   listMessages,
   listPeople,
   markChannelRead,
+  markChannelUnread,
   replaceCustomChannelMembers,
   requestChannelLeave,
   sendMessage,
   unreadSummary,
   updateCustomChannel,
+  upsertChannelPrefs,
   type ChatActor,
 } from '../services/chat.js';
 
@@ -135,10 +139,40 @@ const replaceMembersSchema = z.object({
   memberIds: memberIdsSchema,
 });
 
+/**
+ * Préférences personnelles. Les trois clés sont optionnelles mais un corps
+ * vide est refusé : PATCH doit modifier quelque chose. Les booléens sont
+ * stricts (pas de coercition de `"true"`), le service revalide.
+ */
+const prefsSchema = z
+  .object({
+    pinned: z.boolean().optional(),
+    muted: z.boolean().optional(),
+    archived: z.boolean().optional(),
+  })
+  .refine(
+    (value) => value.pinned !== undefined || value.muted !== undefined || value.archived !== undefined,
+    { message: 'Aucune préférence demandée' },
+  );
+
+const listChannelsQuerySchema = z.object({
+  includeArchived: z
+    .enum(['true', 'false', '1', '0'])
+    .optional()
+    .transform((value) => value === 'true' || value === '1'),
+});
+
 router.get(
   '/channels',
   handle(async (req, res) => {
-    const channels = await listChannels(actorOf(req));
+    const parsed = listChannelsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Paramètre includeArchived invalide', code: 'invalid_query' });
+      return;
+    }
+    const channels = await listChannels(actorOf(req), {
+      includeArchived: parsed.data.includeArchived ?? false,
+    });
     res.json({ channels });
   }),
 );
@@ -260,6 +294,63 @@ router.post(
       return;
     }
     res.json(await markChannelRead(actorOf(req), channelId));
+  }),
+);
+
+router.post(
+  '/channels/:id/unread',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    res.json(await markChannelUnread(actorOf(req), channelId));
+  }),
+);
+
+router.patch(
+  '/channels/:id/prefs',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = prefsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_prefs',
+      });
+      return;
+    }
+    const prefs = await upsertChannelPrefs(actorOf(req), channelId, parsed.data);
+    res.json({ prefs });
+  }),
+);
+
+router.post(
+  '/channels/:id/leave',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    res.json(await leaveChannel(actorOf(req), channelId));
+  }),
+);
+
+router.delete(
+  '/channels/:id/leave-request',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    res.json(await cancelLeaveRequest(actorOf(req), channelId));
   }),
 );
 
