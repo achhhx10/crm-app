@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -125,6 +125,119 @@ async function createCustomChannel(name: string, memberIds: number[]): Promise<n
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   return created.body.channel.id as number;
+}
+
+// Signatures binaires minimales : le serveur décide du format par magic bytes,
+// jamais par le Content-Type ni l'extension fournis par le client.
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.from([0x00, 0x00, 0x00, 0x0d]),
+  Buffer.from('fake-png-payload'),
+]);
+const JPEG = Buffer.concat([
+  Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+  Buffer.from('fake-jpeg-payload'),
+]);
+const WEBP = Buffer.concat([
+  Buffer.from('RIFF', 'ascii'),
+  Buffer.from([0x10, 0x00, 0x00, 0x00]),
+  Buffer.from('WEBP', 'ascii'),
+  Buffer.from('fake-webp-payload'),
+]);
+const GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00])]);
+const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+const HTML = Buffer.from('<!doctype html><script>alert(1)</script>');
+
+function postMessage(token: string, channelId: number, payload: Record<string, unknown>) {
+  return auth(request(app).post(`/api/chat/channels/${channelId}/messages`), token).send(payload);
+}
+
+async function postMessageOk(
+  token: string,
+  channelId: number,
+  payload: Record<string, unknown>,
+) {
+  const res = await postMessage(token, channelId, payload);
+  expect(res.status, JSON.stringify(res.body)).toBe(201);
+  return res.body.message as {
+    id: number;
+    channelId: number;
+    parentMessageId: number | null;
+    body: string;
+    replyCount: number;
+    lastReplyAt: string | null;
+    reactions: Array<{ reaction: string; count: number; reactedByMe: boolean }>;
+    attachments: Array<{ id: number; filename: string; mime: string; size: number }>;
+  };
+}
+
+function channelMessages(token: string, channelId: number, query = '?limit=100') {
+  return auth(
+    request(app).get(`/api/chat/channels/${channelId}/messages${query}`),
+    token,
+  );
+}
+
+async function channelMessagesOk(token: string, channelId: number, query = '?limit=100') {
+  const res = await channelMessages(token, channelId, query);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.messages as Array<{
+    id: number;
+    parentMessageId: number | null;
+    body: string;
+    deletedAt: string | null;
+    replyCount: number;
+    lastReplyAt: string | null;
+    reactions: Array<{ reaction: string; count: number; reactedByMe: boolean }>;
+    attachments: Array<{ id: number; filename: string; mime: string; size: number }>;
+  }>;
+}
+
+function threadOf(token: string, messageId: number, query = '') {
+  return auth(request(app).get(`/api/chat/messages/${messageId}/replies${query}`), token);
+}
+
+function postReaction(token: string, messageId: number, reaction: unknown) {
+  return auth(
+    request(app).post(`/api/chat/messages/${messageId}/reactions`),
+    token,
+  ).send({ reaction });
+}
+
+function uploadImage(
+  token: string,
+  channelId: number,
+  data: Buffer,
+  filename = 'image.png',
+  contentType = 'image/png',
+) {
+  return auth(
+    request(app).post(`/api/chat/channels/${channelId}/attachments`),
+    token,
+  ).attach('file', data, { filename, contentType });
+}
+
+async function uploadImageOk(
+  token: string,
+  channelId: number,
+  data: Buffer,
+  filename?: string,
+  contentType?: string,
+) {
+  const res = await uploadImage(token, channelId, data, filename, contentType);
+  expect(res.status, JSON.stringify(res.body)).toBe(201);
+  return res.body.attachment as {
+    id: number;
+    filename: string;
+    mime: string;
+    size: number;
+  };
+}
+
+async function unreadTotal(token: string): Promise<number> {
+  const res = await auth(request(app).get('/api/chat/unread'), token);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body.total as number;
 }
 
 
@@ -322,7 +435,9 @@ describe('P2.1 chat — mentions et corps validés côté serveur', () => {
       aliceToken,
     ).send({ body: '   ' });
     expect(blank.status).toBe(400);
-    expect(blank.body.code).toBe('invalid_body');
+    // Depuis le Lot 2, un corps vide est un `body_required` : il n'est accepté
+    // qu'avec au moins une pièce jointe (voir les cas pièces jointes ci-dessous).
+    expect(blank.body.code).toBe('body_required');
 
     const tooLong = await auth(
       request(app).post(`/api/chat/channels/${teamAChannelId}/messages`),
@@ -828,3 +943,796 @@ describe('Chat Lot 1 — préférences et retrait', () => {
   });
 });
 
+
+/**
+ * Lot 2 — RÉACTIONS, FILS ET PIÈCES JOINTES.
+ *
+ * Chaque cas crée ses propres comptes et canaux : aucune dépendance à l'ordre
+ * des tests, aucun compteur de non-lu partagé avec les parcours précédents.
+ * Le harnais exerce l'application Express réelle sur une base PGlite migrée.
+ */
+describe('Chat Lot 2 — réactions', () => {
+  it('bascule une réaction et agrège les compteurs par utilisateur', async () => {
+    const alice = await createUser('Réaction Alice');
+    const bob = await createUser('Réaction Bob');
+    const carol = await createUser('Réaction Carol');
+    const channelId = await createCustomChannel('Réactions toggle', [
+      alice.id,
+      bob.id,
+      carol.id,
+    ]);
+
+    const message = await postMessageOk(alice.token, channelId, {
+      body: 'Message à réactions',
+    });
+
+    const added = await postReaction(bob.token, message.id, 'heart');
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    expect(added.body).toMatchObject({
+      messageId: message.id,
+      reaction: 'heart',
+      added: true,
+    });
+    expect(added.body.reactions).toEqual([
+      { reaction: 'heart', count: 1, reactedByMe: true },
+    ]);
+
+    const second = await postReaction(carol.token, message.id, 'heart');
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    expect(second.body.reactions).toEqual([
+      { reaction: 'heart', count: 2, reactedByMe: true },
+    ]);
+
+    // `reactedByMe` est propre à chaque appelant, jamais global.
+    const asAlice = await channelMessagesOk(alice.token, channelId);
+    expect(asAlice.find((entry) => entry.id === message.id)!.reactions).toEqual([
+      { reaction: 'heart', count: 2, reactedByMe: false },
+    ]);
+
+    // Rejouer le même triplet retire la réaction : le toggle est idempotent.
+    const removed = await postReaction(bob.token, message.id, 'heart');
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.added).toBe(false);
+    expect(removed.body.reactions).toEqual([
+      { reaction: 'heart', count: 1, reactedByMe: false },
+    ]);
+
+    const readded = await postReaction(bob.token, message.id, 'heart');
+    expect(readded.status, JSON.stringify(readded.body)).toBe(200);
+    expect(readded.body.added).toBe(true);
+
+    // L'ordre des chips suit l'ordre canonique, pas l'ordre d'insertion.
+    const several = await postReaction(bob.token, message.id, 'thumbs_up');
+    expect(several.status, JSON.stringify(several.body)).toBe(200);
+    expect(several.body.reactions).toEqual([
+      { reaction: 'thumbs_up', count: 1, reactedByMe: true },
+      { reaction: 'heart', count: 2, reactedByMe: true },
+    ]);
+  });
+
+  it('refuse un code inconnu, un emoji brut ou un corps absent (400 invalid_reaction)', async () => {
+    const alice = await createUser('Réaction Invalide');
+    const channelId = await createCustomChannel('Réactions invalides', [alice.id]);
+    const message = await postMessageOk(alice.token, channelId, {
+      body: 'Aucune réaction ne doit être écrite',
+    });
+
+    for (const reaction of ['love', '❤️', 42, null]) {
+      const res = await postReaction(alice.token, message.id, reaction);
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+      expect(res.body.code).toBe('invalid_reaction');
+    }
+
+    const missing = await auth(
+      request(app).post(`/api/chat/messages/${message.id}/reactions`),
+      alice.token,
+    ).send({});
+    expect(missing.status).toBe(400);
+    expect(missing.body.code).toBe('invalid_reaction');
+
+    const rows = await db
+      .select({ messageId: schema.chatMessageReactions.messageId })
+      .from(schema.chatMessageReactions)
+      .where(eq(schema.chatMessageReactions.messageId, message.id));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('refuse un message supprimé (409) et un canal archivé (409)', async () => {
+    const alice = await createUser('Réaction Refus Alice');
+    const bob = await createUser('Réaction Refus Bob');
+    const channelId = await createCustomChannel('Réactions refus', [alice.id, bob.id]);
+
+    const deletedMessage = await postMessageOk(alice.token, channelId, {
+      body: 'Message bientôt supprimé',
+    });
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${deletedMessage.id}`),
+      alice.token,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+
+    const onDeleted = await postReaction(bob.token, deletedMessage.id, 'heart');
+    expect(onDeleted.status).toBe(409);
+    expect(onDeleted.body.code).toBe('message_deleted');
+
+    const archivedChannelId = await createCustomChannel('Réactions archivées', [
+      alice.id,
+      bob.id,
+    ]);
+    const archivedMessage = await postMessageOk(alice.token, archivedChannelId, {
+      body: 'Message avant archivage',
+    });
+    const archived = await auth(
+      request(app).patch(`/api/admin/chat/channels/${archivedChannelId}`),
+      adminToken,
+    ).send({ archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+
+    const onArchived = await postReaction(bob.token, archivedMessage.id, 'laugh');
+    expect(onArchived.status).toBe(409);
+    expect(onArchived.body.code).toBe('channel_archived');
+  });
+
+  it('applique le périmètre du canal et diffuse un événement sans corps', async () => {
+    const alice = await createUser('Réaction SSE Alice');
+    const bob = await createUser('Réaction SSE Bob');
+    const outsider = await createUser('Réaction SSE Outsider');
+    const channelId = await createCustomChannel('Réactions SSE', [alice.id, bob.id]);
+    const message = await postMessageOk(alice.token, channelId, {
+      body: 'Réaction temps réel',
+    });
+
+    const forbidden = await postReaction(outsider.token, message.id, 'eyes');
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    const unknown = await postReaction(alice.token, 9_999_999, 'eyes');
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('message_not_found');
+
+    const badId = await auth(
+      request(app).post('/api/chat/messages/abc/reactions'),
+      alice.token,
+    ).send({ reaction: 'eyes' });
+    expect(badId.status).toBe(400);
+    expect(badId.body.code).toBe('invalid_message_id');
+
+    const added = await postReaction(bob.token, message.id, 'tada');
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+
+    const [event] = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.reaction'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(event).toBeTruthy();
+    expect(event.actorUserId).toBe(bob.id);
+    expect(event.payload).toMatchObject({
+      channelId,
+      messageId: message.id,
+      userId: bob.id,
+      reaction: 'tada',
+      added: true,
+    });
+    expect(event.payload).not.toHaveProperty('body');
+    expect(event.payload).not.toHaveProperty('data');
+    expect(event.visibleUserIds).toEqual(
+      expect.arrayContaining([alice.id, bob.id, adminId]),
+    );
+    expect(event.visibleUserIds).not.toContain(outsider.id);
+
+    // Le retrait est un fait distinct : pas de déduplication qui l'absorbe.
+    const removed = await postReaction(bob.token, message.id, 'tada');
+    expect(removed.status).toBe(200);
+    expect(removed.body.added).toBe(false);
+    const [second] = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.reaction'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(second.id).toBeGreaterThan(event.id);
+    expect(second.payload).toMatchObject({ added: false, reaction: 'tada' });
+  });
+});
+
+describe('Chat Lot 2 — fils de discussion', () => {
+  it('ne liste que les racines et agrège replyCount / lastReplyAt', async () => {
+    const alice = await createUser('Fil Racine Alice');
+    const bob = await createUser('Fil Racine Bob');
+    const channelId = await createCustomChannel('Fil racines', [alice.id, bob.id]);
+
+    const rootA = await postMessageOk(alice.token, channelId, { body: 'Racine A' });
+    const rootB = await postMessageOk(bob.token, channelId, { body: 'Racine B' });
+    const reply1 = await postMessageOk(bob.token, channelId, {
+      body: 'Réponse A1',
+      parentMessageId: rootA.id,
+    });
+    const reply2 = await postMessageOk(alice.token, channelId, {
+      body: 'Réponse A2',
+      parentMessageId: rootA.id,
+    });
+
+    expect(rootA.parentMessageId).toBeNull();
+    expect(reply1.parentMessageId).toBe(rootA.id);
+    expect(reply1.replyCount).toBe(0);
+    expect(reply1.lastReplyAt).toBeNull();
+
+    const roots = await channelMessagesOk(alice.token, channelId);
+    const ids = roots.map((message) => message.id);
+    expect(ids).toContain(rootA.id);
+    expect(ids).toContain(rootB.id);
+    expect(ids).not.toContain(reply1.id);
+    expect(ids).not.toContain(reply2.id);
+
+    const rootRow = roots.find((message) => message.id === rootA.id)!;
+    expect(rootRow.parentMessageId).toBeNull();
+    expect(rootRow.replyCount).toBe(2);
+    expect(rootRow.lastReplyAt).toBeTruthy();
+
+    const cleanRoot = roots.find((message) => message.id === rootB.id)!;
+    expect(cleanRoot.replyCount).toBe(0);
+    expect(cleanRoot.lastReplyAt).toBeNull();
+  });
+
+  it('pagine les réponses par curseur before, ordre croissant sans trou', async () => {
+    const alice = await createUser('Fil Pagination Alice');
+    const bob = await createUser('Fil Pagination Bob');
+    const channelId = await createCustomChannel('Fil pagination', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelId, {
+      body: 'Racine pagination',
+    });
+
+    for (let index = 1; index <= 7; index += 1) {
+      await postMessageOk(index % 2 === 0 ? alice.token : bob.token, channelId, {
+        body: `Réponse ${index}`,
+        parentMessageId: root.id,
+      });
+    }
+
+    const first = await threadOf(alice.token, root.id, '?limit=5');
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body.root.id).toBe(root.id);
+    expect(first.body.root.replyCount).toBe(7);
+    expect(first.body.replies).toHaveLength(5);
+    expect(first.body.hasMore).toBe(true);
+    const firstIds = first.body.replies.map((reply: { id: number }) => reply.id);
+    expect(firstIds).toEqual([...firstIds].sort((left: number, right: number) => left - right));
+    expect(
+      first.body.replies.every(
+        (reply: { parentMessageId: number }) => reply.parentMessageId === root.id,
+      ),
+    ).toBe(true);
+
+    const second = await threadOf(
+      alice.token,
+      root.id,
+      `?limit=5&before=${firstIds[0]}`,
+    );
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    expect(second.body.replies).toHaveLength(2);
+    expect(second.body.hasMore).toBe(false);
+    const overlap = new Set<number>(firstIds);
+    for (const reply of second.body.replies) expect(overlap.has(reply.id)).toBe(false);
+
+    const invalid = await threadOf(alice.token, root.id, '?limit=0');
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('invalid_query');
+  });
+
+  it('refuse un parent d’un autre canal et une réponse à une réponse', async () => {
+    const alice = await createUser('Fil Refus Alice');
+    const bob = await createUser('Fil Refus Bob');
+    const channelA = await createCustomChannel('Fil canal A', [alice.id, bob.id]);
+    const channelB = await createCustomChannel('Fil canal B', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelA, { body: 'Racine canal A' });
+
+    const cross = await postMessage(alice.token, channelB, {
+      body: 'Réponse hors canal',
+      parentMessageId: root.id,
+    });
+    expect(cross.status, JSON.stringify(cross.body)).toBe(400);
+    expect(cross.body.code).toBe('invalid_parent');
+    expect(await channelMessagesOk(alice.token, channelB)).toEqual([]);
+
+    const reply = await postMessageOk(bob.token, channelA, {
+      body: 'Réponse de premier niveau',
+      parentMessageId: root.id,
+    });
+    const nested = await postMessage(alice.token, channelA, {
+      body: 'Réponse imbriquée',
+      parentMessageId: reply.id,
+    });
+    expect(nested.status, JSON.stringify(nested.body)).toBe(409);
+    expect(nested.body.code).toBe('invalid_parent_level');
+
+    const opened = await threadOf(alice.token, reply.id);
+    expect(opened.status).toBe(400);
+    expect(opened.body.code).toBe('invalid_parent_level');
+  });
+
+  it('refuse de répondre à une racine supprimée mais laisse lire le fil', async () => {
+    const alice = await createUser('Fil Supprimé Alice');
+    const bob = await createUser('Fil Supprimé Bob');
+    const channelId = await createCustomChannel('Fil supprimé', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelId, {
+      body: 'Racine supprimée',
+    });
+    const reply = await postMessageOk(bob.token, channelId, {
+      body: 'Réponse avant suppression',
+      parentMessageId: root.id,
+    });
+
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${root.id}`),
+      alice.token,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+
+    const refused = await postMessage(bob.token, channelId, {
+      body: 'Réponse après suppression',
+      parentMessageId: root.id,
+    });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    expect(refused.body.code).toBe('parent_deleted');
+
+    const opened = await threadOf(alice.token, root.id);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(opened.body.root.deletedAt).toBeTruthy();
+    expect(opened.body.root.body).toBe('');
+    expect(opened.body.replies.map((entry: { id: number }) => entry.id)).toContain(reply.id);
+  });
+
+  it('protège le fil d’un canal privé et refuse un parent archivé', async () => {
+    const alice = await createUser('Fil Privé Alice');
+    const bob = await createUser('Fil Privé Bob');
+    const outsider = await createUser('Fil Privé Outsider');
+    const channelId = await createCustomChannel('Fil privé', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelId, { body: 'Racine privée' });
+
+    const forbiddenRead = await threadOf(outsider.token, root.id);
+    expect(forbiddenRead.status).toBe(403);
+    expect(forbiddenRead.body.code).toBe('channel_forbidden');
+
+    const forbiddenWrite = await postMessage(outsider.token, channelId, {
+      body: 'Je ne suis pas membre',
+      parentMessageId: root.id,
+    });
+    expect(forbiddenWrite.status).toBe(403);
+
+    const missing = await threadOf(alice.token, 9_999_999);
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe('message_not_found');
+
+    const badId = await threadOf(alice.token, Number.NaN);
+    expect(badId.status).toBe(400);
+
+    const archivedChannelId = await createCustomChannel('Fil archivé', [
+      alice.id,
+      bob.id,
+    ]);
+    const archivedRoot = await postMessageOk(alice.token, archivedChannelId, {
+      body: 'Racine avant archivage',
+    });
+    const archived = await auth(
+      request(app).patch(`/api/admin/chat/channels/${archivedChannelId}`),
+      adminToken,
+    ).send({ archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+
+    const refused = await postMessage(bob.token, archivedChannelId, {
+      body: 'Réponse impossible',
+      parentMessageId: archivedRoot.id,
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('channel_archived');
+
+    const readable = await threadOf(bob.token, archivedRoot.id);
+    expect(readable.status, JSON.stringify(readable.body)).toBe(200);
+  });
+
+  it('diffuse parentMessageId et compte les réponses dans le non-lu du canal', async () => {
+    const alice = await createUser('Fil SSE Alice');
+    const bob = await createUser('Fil SSE Bob');
+    const outsider = await createUser('Fil SSE Outsider');
+    const channelId = await createCustomChannel('Fil SSE', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelId, { body: 'Racine événement' });
+
+    const before = await unreadTotal(alice.token);
+    const reply = await postMessageOk(bob.token, channelId, {
+      body: 'Réponse événement',
+      parentMessageId: root.id,
+    });
+    expect(await unreadTotal(alice.token)).toBe(before + 1);
+
+    // Lire le fil ne remet PAS le canal à zéro : le non-lu reste au niveau du
+    // canal, il n'existe pas de curseur par fil.
+    const opened = await threadOf(alice.token, root.id);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(await unreadTotal(alice.token)).toBe(before + 1);
+
+    const read = await auth(
+      request(app).post(`/api/chat/channels/${channelId}/read`),
+      alice.token,
+    );
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(await unreadTotal(alice.token)).toBe(before);
+
+    const [event] = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(event).toBeTruthy();
+    expect(event.payload).toMatchObject({
+      channelId,
+      messageId: reply.id,
+      authorId: bob.id,
+      parentMessageId: root.id,
+    });
+    expect(event.payload).not.toHaveProperty('body');
+    expect(event.visibleUserIds).toEqual(
+      expect.arrayContaining([alice.id, bob.id, adminId]),
+    );
+    expect(event.visibleUserIds).not.toContain(outsider.id);
+
+    const roots = await channelMessagesOk(alice.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.replyCount).toBe(1);
+    expect(roots.find((message) => message.id === root.id)!.lastReplyAt).toBeTruthy();
+  });
+});
+
+describe('Chat Lot 2 — pièces jointes images', () => {
+  it('accepte PNG, JPEG et WebP par signature et ne renvoie que les métadonnées', async () => {
+    const alice = await createUser('PJ Format Alice');
+    const bob = await createUser('PJ Format Bob');
+    const channelId = await createCustomChannel('PJ formats', [alice.id, bob.id]);
+
+    const png = await uploadImageOk(alice.token, channelId, PNG, 'capture.png');
+    expect(png).toEqual({
+      id: expect.any(Number),
+      filename: 'capture.png',
+      mime: 'image/png',
+      size: PNG.length,
+    });
+    expect(png).not.toHaveProperty('data');
+
+    const jpeg = await uploadImageOk(alice.token, channelId, JPEG, 'photo.jpg');
+    expect(jpeg.mime).toBe('image/jpeg');
+    const webp = await uploadImageOk(alice.token, channelId, WEBP, 'image.webp');
+    expect(webp.mime).toBe('image/webp');
+
+    const rows = await db
+      .select({ data: schema.chatAttachments.data, mime: schema.chatAttachments.mime })
+      .from(schema.chatAttachments)
+      .where(eq(schema.chatAttachments.id, png.id));
+    expect(rows).toHaveLength(1);
+    expect(Buffer.from(rows[0].data).equals(PNG)).toBe(true);
+    expect(rows[0].mime).toBe('image/png');
+
+    // Le client peut mentir sur le type/extension : seuls les octets comptent.
+    const spoofed = await uploadImage(alice.token, channelId, PNG, 'attaque.html', 'text/html');
+    expect(spoofed.status, JSON.stringify(spoofed.body)).toBe(201);
+    expect(spoofed.body.attachment.mime).toBe('image/png');
+  });
+
+  it('refuse GIF, SVG et HTML (415), plus de 2 Mio (413) et un fichier vide (400)', async () => {
+    const alice = await createUser('PJ Refus Alice');
+    const channelId = await createCustomChannel('PJ refus', [alice.id]);
+
+    for (const payload of [GIF, SVG, HTML]) {
+      const res = await uploadImage(alice.token, channelId, payload, 'faux.png', 'image/png');
+      expect(res.status, JSON.stringify(res.body)).toBe(415);
+      expect(res.body.code).toBe('unsupported_attachment_type');
+    }
+
+    const tooBig = Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]);
+    const big = await uploadImage(alice.token, channelId, tooBig, 'enorme.png');
+    expect(big.status).toBe(413);
+    expect(big.body.code).toBe('attachment_too_large');
+
+    const empty = await uploadImage(alice.token, channelId, Buffer.alloc(0), 'vide.png');
+    expect(empty.status).toBe(400);
+    expect(empty.body.code).toBe('invalid_attachment');
+
+    const rows = await db
+      .select({ id: schema.chatAttachments.id })
+      .from(schema.chatAttachments)
+      .where(eq(schema.chatAttachments.channelId, channelId));
+    expect(rows).toHaveLength(0);
+  });
+
+  it('rattache 1 à 3 images et refuse un quatrième identifiant (400 too_many_attachments)', async () => {
+    const alice = await createUser('PJ Lot Alice');
+    const channelId = await createCustomChannel('PJ lot', [alice.id]);
+
+    const first = await uploadImageOk(alice.token, channelId, PNG, 'un.png');
+    const second = await uploadImageOk(alice.token, channelId, JPEG, 'deux.jpg');
+    const third = await uploadImageOk(alice.token, channelId, WEBP, 'trois.webp');
+
+    const sent = await postMessage(alice.token, channelId, {
+      body: 'Trois images',
+      attachmentIds: [first.id, second.id, third.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    expect(sent.body.message.attachments).toEqual([
+      { id: first.id, filename: 'un.png', mime: 'image/png', size: first.size },
+      { id: second.id, filename: 'deux.jpg', mime: 'image/jpeg', size: second.size },
+      { id: third.id, filename: 'trois.webp', mime: 'image/webp', size: third.size },
+    ]);
+
+    const ids: number[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      ids.push(
+        (await uploadImageOk(alice.token, channelId, PNG, `plein-${index}.png`)).id,
+      );
+    }
+    const tooMany = await postMessage(alice.token, channelId, {
+      body: 'Trop d’images',
+      attachmentIds: ids,
+    });
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.code).toBe('too_many_attachments');
+  });
+
+  it('accepte un message image seule et refuse un corps vide sans image', async () => {
+    const alice = await createUser('PJ Vide Alice');
+    const bob = await createUser('PJ Vide Bob');
+    const channelId = await createCustomChannel('PJ vide', [alice.id, bob.id]);
+
+    const empty = await postMessage(alice.token, channelId, {});
+    expect(empty.status).toBe(400);
+    expect(empty.body.code).toBe('body_required');
+
+    const blank = await postMessage(alice.token, channelId, { body: '   ' });
+    expect(blank.status).toBe(400);
+    expect(blank.body.code).toBe('body_required');
+
+    const attachment = await uploadImageOk(alice.token, channelId, PNG, 'seule.png');
+    const sent = await postMessage(alice.token, channelId, {
+      attachmentIds: [attachment.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    expect(sent.body.message.body).toBe('');
+    expect(sent.body.message.attachments).toEqual([
+      { id: attachment.id, filename: 'seule.png', mime: 'image/png', size: PNG.length },
+    ]);
+
+    // L'aperçu de canal ne doit pas être vide pour une image seule.
+    const channels = await channelsOf(bob.token);
+    expect(channels.find((channel) => channel.id === channelId)?.lastMessagePreview).toBe(
+      'Pièce jointe',
+    );
+  });
+
+  it('ne transporte que id/filename/mime/size dans la liste des messages', async () => {
+    const alice = await createUser('PJ Liste Alice');
+    const channelId = await createCustomChannel('PJ liste', [alice.id]);
+    const attachment = await uploadImageOk(alice.token, channelId, PNG, 'liste.png');
+    const sent = await postMessage(alice.token, channelId, {
+      attachmentIds: [attachment.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const page = await channelMessages(alice.token, channelId);
+    expect(page.status, JSON.stringify(page.body)).toBe(200);
+    const found = page.body.messages.find(
+      (message: { id: number }) => message.id === sent.body.message.id,
+    );
+    expect(found.attachments).toEqual([
+      { id: attachment.id, filename: 'liste.png', mime: 'image/png', size: PNG.length },
+    ]);
+    expect(JSON.stringify(page.body)).not.toContain('"data"');
+  });
+
+  it('sert les octets avec les en-têtes de sécurité et le bon périmètre', async () => {
+    const alice = await createUser('PJ Lecture Alice');
+    const bob = await createUser('PJ Lecture Bob');
+    const outsider = await createUser('PJ Lecture Outsider');
+    const channelId = await createCustomChannel('PJ lecture', [alice.id, bob.id]);
+    const attachment = await uploadImageOk(alice.token, channelId, PNG, 'servie.png');
+    const sent = await postMessage(alice.token, channelId, {
+      attachmentIds: [attachment.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const served = await auth(
+      request(app).get(`/api/chat/attachments/${attachment.id}`),
+      bob.token,
+    );
+    expect(served.status, JSON.stringify(served.body)).toBe(200);
+    expect(served.headers['content-type']).toContain('image/png');
+    expect(served.headers['content-length']).toBe(String(PNG.length));
+    expect(served.headers['x-content-type-options']).toBe('nosniff');
+    expect(served.headers['content-security-policy']).toBe("default-src 'none'");
+    expect(served.headers['cache-control']).toBe('private, no-store');
+    expect(served.headers['content-disposition']).toContain('inline');
+    expect(served.headers['content-disposition']).toContain('servie.png');
+    expect(Buffer.from(served.body).equals(PNG)).toBe(true);
+
+    const forbidden = await auth(
+      request(app).get(`/api/chat/attachments/${attachment.id}`),
+      outsider.token,
+    );
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    const anonymous = await request(app).get(`/api/chat/attachments/${attachment.id}`);
+    expect(anonymous.status).toBe(401);
+
+    const unknown = await auth(
+      request(app).get('/api/chat/attachments/999999'),
+      alice.token,
+    );
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('attachment_not_found');
+  });
+
+  it('réserve un upload non rattaché à son uploader (404 pour les autres)', async () => {
+    const alice = await createUser('PJ Orpheline Alice');
+    const bob = await createUser('PJ Orpheline Bob');
+    const channelId = await createCustomChannel('PJ orpheline', [alice.id, bob.id]);
+    const orphan = await uploadImageOk(alice.token, channelId, PNG, 'orpheline.png');
+
+    const owner = await auth(
+      request(app).get(`/api/chat/attachments/${orphan.id}`),
+      alice.token,
+    );
+    expect(owner.status).toBe(200);
+
+    const stranger = await auth(
+      request(app).get(`/api/chat/attachments/${orphan.id}`),
+      bob.token,
+    );
+    expect(stranger.status).toBe(404);
+    expect(stranger.body.code).toBe('attachment_not_found');
+
+    const admin = await auth(
+      request(app).get(`/api/chat/attachments/${orphan.id}`),
+      adminToken,
+    );
+    expect(admin.status).toBe(404);
+  });
+
+  it('refuse un rattachement d’un autre canal, d’un autre uploader ou déjà lié', async () => {
+    const alice = await createUser('PJ Lien Alice');
+    const bob = await createUser('PJ Lien Bob');
+    const channelA = await createCustomChannel('PJ lien A', [alice.id, bob.id]);
+    const channelB = await createCustomChannel('PJ lien B', [alice.id, bob.id]);
+
+    const aliceAttachment = await uploadImageOk(alice.token, channelA, PNG, 'a-alice.png');
+    const stolen = await postMessage(bob.token, channelA, {
+      body: 'Vol de pièce jointe',
+      attachmentIds: [aliceAttachment.id],
+    });
+    expect(stolen.status).toBe(403);
+    expect(stolen.body.code).toBe('attachment_forbidden');
+
+    const crossChannel = await postMessage(alice.token, channelB, {
+      body: 'Mauvais canal',
+      attachmentIds: [aliceAttachment.id],
+    });
+    expect(crossChannel.status).toBe(400);
+    expect(crossChannel.body.code).toBe('invalid_attachment');
+
+    const unknown = await postMessage(alice.token, channelA, {
+      body: 'Fantôme',
+      attachmentIds: [999_999],
+    });
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('attachment_not_found');
+
+    const linked = await postMessage(alice.token, channelA, {
+      body: 'Premier lien',
+      attachmentIds: [aliceAttachment.id],
+    });
+    expect(linked.status, JSON.stringify(linked.body)).toBe(201);
+
+    const replay = await postMessage(alice.token, channelA, {
+      body: 'Deuxième lien',
+      attachmentIds: [aliceAttachment.id],
+    });
+    expect(replay.status).toBe(400);
+    expect(replay.body.code).toBe('invalid_attachment');
+  });
+
+  it('purge les octets et les réactions au tombstone', async () => {
+    const alice = await createUser('PJ Tombstone Alice');
+    const bob = await createUser('PJ Tombstone Bob');
+    const channelId = await createCustomChannel('PJ tombstone', [alice.id, bob.id]);
+    const attachment = await uploadImageOk(alice.token, channelId, PNG, 'a-supprimer.png');
+    const sent = await postMessage(alice.token, channelId, {
+      attachmentIds: [attachment.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    const messageId = sent.body.message.id as number;
+
+    const reacted = await postReaction(bob.token, messageId, 'heart');
+    expect(reacted.status, JSON.stringify(reacted.body)).toBe(200);
+
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${messageId}`),
+      alice.token,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+    expect(deleted.body.message.attachments).toEqual([]);
+
+    const attachmentRows = await db
+      .select({ id: schema.chatAttachments.id })
+      .from(schema.chatAttachments)
+      .where(eq(schema.chatAttachments.messageId, messageId));
+    expect(attachmentRows).toHaveLength(0);
+    const reactionRows = await db
+      .select({ messageId: schema.chatMessageReactions.messageId })
+      .from(schema.chatMessageReactions)
+      .where(eq(schema.chatMessageReactions.messageId, messageId));
+    expect(reactionRows).toHaveLength(0);
+
+    const served = await auth(
+      request(app).get(`/api/chat/attachments/${attachment.id}`),
+      alice.token,
+    );
+    expect(served.status).toBe(404);
+
+    const replay = await auth(
+      request(app).delete(`/api/chat/messages/${messageId}`),
+      alice.token,
+    );
+    expect(replay.status).toBe(200);
+  });
+
+  it('rattache une image à une réponse de fil et l’expose dans le fil', async () => {
+    const alice = await createUser('PJ Fil Alice');
+    const bob = await createUser('PJ Fil Bob');
+    const channelId = await createCustomChannel('PJ fil', [alice.id, bob.id]);
+    const root = await postMessageOk(alice.token, channelId, { body: 'Racine du fil PJ' });
+    const attachment = await uploadImageOk(alice.token, channelId, PNG, 'reponse.png');
+
+    const reply = await postMessage(alice.token, channelId, {
+      body: '',
+      parentMessageId: root.id,
+      attachmentIds: [attachment.id],
+    });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(201);
+    expect(reply.body.message.parentMessageId).toBe(root.id);
+    expect(reply.body.message.attachments).toHaveLength(1);
+
+    const opened = await threadOf(bob.token, root.id);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    expect(opened.body.replies[0].attachments).toEqual([
+      { id: attachment.id, filename: 'reponse.png', mime: 'image/png', size: PNG.length },
+    ]);
+    expect(JSON.stringify(opened.body)).not.toContain('"data"');
+
+    const roots = await channelMessagesOk(bob.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.replyCount).toBe(1);
+  });
+
+  it('refuse l’upload hors canal (403) et sur un canal archivé (409)', async () => {
+    const alice = await createUser('PJ Accès Alice');
+    const outsider = await createUser('PJ Accès Outsider');
+    const channelId = await createCustomChannel('PJ accès', [alice.id]);
+
+    const forbidden = await uploadImage(outsider.token, channelId, PNG);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    const anonymous = await request(app)
+      .post(`/api/chat/channels/${channelId}/attachments`)
+      .attach('file', PNG, { filename: 'a.png', contentType: 'image/png' });
+    expect(anonymous.status).toBe(401);
+
+    const archivedChannelId = await createCustomChannel('PJ archivé', [alice.id]);
+    const archived = await auth(
+      request(app).patch(`/api/admin/chat/channels/${archivedChannelId}`),
+      adminToken,
+    ).send({ archived: true });
+    expect(archived.status, JSON.stringify(archived.body)).toBe(200);
+
+    const refused = await uploadImage(alice.token, archivedChannelId, PNG);
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('channel_archived');
+  });
+});

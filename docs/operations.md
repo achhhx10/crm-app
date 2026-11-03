@@ -728,3 +728,224 @@ npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
 - Un canal custom archivé par le départ de son dernier membre n'est pas
   supprimé : le restaurer avant de le réutiliser, ou en créer un nouveau.
 
+
+---
+
+## 21. Lot 2 chat — réactions, fils et pièces jointes
+
+Le Lot 2 ajoute trois capacités au chat sans modifier les messages existants :
+des **réactions** (codes stables), des **fils à un seul niveau** et des
+**pièces jointes images** stockées dans PostgreSQL. Aucune URL publique, aucun
+stockage externe, aucun octet dans les événements SSE.
+
+### 21.1 Migration 0038
+
+`0038_chat_lot2.sql` est additive et idempotente. Elle crée :
+
+| Objet | Détail |
+|---|---|
+| `chat_message_reactions` | PK `(message_id, user_id, reaction)` ; `ON DELETE CASCADE` vers le message et l'utilisateur ; contrainte de code `thumbs_up`, `heart`, `laugh`, `tada`, `eyes`, `check` ; index `idx_chat_message_reactions_message` |
+| `chat_attachments` | `data BYTEA`, `size` borné `1..2097152` (2 Mio), `mime` limité à `image/jpeg`, `image/png`, `image/webp` ; `message_id` **nullable** (upload orphelin avant envoi) ; index `idx_chat_attachments_message` et `idx_chat_attachments_channel_message` |
+| `chat_messages.parent_message_id` | auto-référence `ON DELETE CASCADE`, contrainte `parent_message_id <> id`, index partiel `idx_chat_messages_roots` (racines d'un canal) et index `idx_chat_messages_parent` |
+
+La contrainte `chat_messages_body_check` de 0018 est **remplacée** : un message
+actif peut avoir un corps vide **s'il porte au moins une pièce jointe**. La
+règle métier reste appliquée par le service (`body` non vide **ou**
+`attachmentIds` non vide) ; la base conserve la borne haute de 2 000 caractères
+et l'invariant tombstone (message supprimé = corps vide).
+
+État du dépôt après 0038 : **39 migrations**, **79 tables**. La migration est
+appliquée au démarrage par `dbReady` ou via `npm run migrate`.
+
+### 21.2 Réactions
+
+- **Codes stables uniquement** : `thumbs_up`, `heart`, `laugh`, `tada`, `eyes`,
+  `check`. La route refuse un emoji brut ou un code inconnu en
+  `400 invalid_reaction` ; le service revalide.
+- **Toggle idempotent** : `POST /api/chat/messages/:id/reactions` avec
+  `{reaction}`. Le triplet `(message, utilisateur, réaction)` est la clé
+  primaire : `INSERT ... ON CONFLICT DO NOTHING`, puis `DELETE` si la ligne
+  existait déjà. Le même appel ajoute puis retire, sans doublon ni demi-état.
+- **Agrégation** : la réponse contient `{messageId, reaction, added, reactions}`
+  où `reactions` est la liste complète `{reaction, count, reactedByMe}`.
+  `reactedByMe` est **propre à l'appelant**. `GET .../messages` et
+  `GET .../replies` renvoient le même agrégat pour chaque message de la page
+  (deux requêtes bornées, pas de N+1). L'ordre des chips suit l'ordre canonique
+  ci-dessus, pas l'ordre d'insertion.
+- **Refus** : message supprimé `409 message_deleted` ; canal archivé
+  `409 channel_archived` ; hors périmètre `403 channel_forbidden` ; message
+  inconnu `404 message_not_found` ; identifiant non numérique
+  `400 invalid_message_id`.
+- **Quota** : 120 réactions / 15 min / (IP + utilisateur), comme l'écriture.
+- **SSE** : événement `chat.message.reaction` avec le payload
+  `{channelId, messageId, userId, reaction, added}`. Il ne contient **jamais**
+  le corps du message ni des octets. `visibleUserIds` est la liste réelle des
+  membres du canal (strictement les deux participants pour un `direct`).
+- **Interface** : bouton `Réagir au message` (icône `SmilePlus`) → popover de
+  six boutons avec `aria-pressed` ; chips sous la bulle avec compteur et
+  `aria-pressed`. L'UI applique un toggle optimiste puis remplace l'état par la
+  réponse serveur ; en cas d'échec, seules les réactions sont restaurées.
+
+### 21.3 Fils de discussion (un seul niveau)
+
+- Une réponse pointe vers un **message racine du même canal**, non supprimé.
+  `POST /api/chat/channels/:id/messages` accepte `parentMessageId`.
+- **La liste du canal ne contient que les racines** (`parentMessageId IS NULL`) ;
+  chaque racine porte `replyCount` et `lastReplyAt`, agrégés par page.
+- **Pagination du fil** : `GET /api/chat/messages/:rootId/replies?limit&before`.
+  La première page est la **queue** du fil (les `limit` réponses les plus
+  récentes, remises en ordre croissant) ; `before` charge les plus anciennes.
+  `hasMore` indique s'il reste des réponses avant la première de la page.
+  Limite par défaut 50, maximum 100.
+- **Refus** : parent d'un autre canal `400 invalid_parent` ; réponse à une
+  réponse `409 invalid_parent_level` ; ouverture d'un fil depuis une réponse
+  `400 invalid_parent_level` ; racine supprimée `409 parent_deleted` ; parent
+  inconnu `404 parent_not_found` ; canal archivé `409 channel_archived` (la
+  lecture du fil reste autorisée) ; hors périmètre `403 channel_forbidden`.
+- **Non-lu au niveau du canal** : une réponse compte dans le non-lu du canal
+  (elle est un message comme un autre). Il n'existe **pas** de curseur de
+  lecture par fil : ouvrir un fil ne remet pas le compteur à zéro, seul
+  `POST /api/chat/channels/:id/read` le fait. `replyCount` et `lastReplyAt`
+  restent visibles sur la racine.
+- **SSE** : une réponse est un `chat.message` normal dont le payload porte
+  `parentMessageId`. Le client route l'événement vers le fil ouvert ; un
+  message racine ne pollue jamais la liste des réponses.
+- **Interface** : action `Répondre dans un fil` sous une racine, panneau
+  `ThreadPanel` (`aria-label="Fil de discussion"`) avec le message d'origine
+  et un composeur `Répondre dans le fil…`. Lien profond
+  `/chat?thread=<rootId>` : le panneau ne s'ouvre que si la racine est déjà
+  dans la page chargée (un fil ancien n'est pas deviné). Les réponses ne
+  proposent jamais « répondre dans un fil » (un seul niveau).
+
+### 21.4 Pièces jointes images
+
+- **Stockage** : les octets vivent dans `chat_attachments.data` (`BYTEA`) en
+  PostgreSQL. **Aucun stockage externe** (S3, disque local, `UPLOAD_DIR`) n'est
+  utilisé pour le chat. Le corps JSON reste limité à 1 Mo ; l'image passe par
+  un multipart `memoryStorage`, donc aucun fichier temporaire ne touche le
+  disque.
+- **Limites** : 2 Mio maximum par image (multer + service + contrainte SQL),
+  1 à 3 images par message, formats **JPEG, PNG, WebP** uniquement.
+- **Signature binaire** : le format est décidé par les magic bytes, jamais par
+  le `Content-Type` ni l'extension du client. GIF, SVG, HTML et tout autre
+  format sont refusés en `415 unsupported_attachment_type`, même déguisés en
+  PNG. Nom nettoyé (basename, caractères de contrôle retirés, 120 caractères
+  max, repli `image.<ext>`).
+- **Cycle de vie** : `POST /api/chat/channels/:id/attachments` crée une ligne
+  `message_id = NULL` (upload orphelin), lisible **par son seul uploader**.
+  `POST .../messages` avec `attachmentIds` rattache 1 à 3 pièces dans la même
+  transaction que le message : tout ou rien. Un upload non rattaché n'est
+  jamais visible par les autres membres.
+- **Message image seule** : un corps vide est accepté **uniquement** avec au
+  moins une pièce jointe. Sans pièce jointe : `400 body_required`. L'aperçu du
+  canal affiche `Pièce jointe` au lieu d'une ligne vide.
+- **Listes** : `GET .../messages` et `GET .../replies` ne transportent que
+  `{id, filename, mime, size}` ; la colonne `data` n'est jamais sélectionnée.
+- **Service authentifié** : `GET /api/chat/attachments/:id`. Accès revérifié à
+  chaque lecture (uploader seul tant que non rattaché, puis périmètre du canal).
+  En-têtes : `Content-Type` issu de la signature, `Content-Length`,
+  `Content-Disposition: inline` + `filename*` UTF-8, `X-Content-Type-Options:
+  nosniff`, `Content-Security-Policy: default-src 'none'`, `Cache-Control:
+  private, no-store`. **Aucune URL publique, aucun `express.static`** : le
+  front récupère un blob via `fetch` avec le jeton (une balise `<img src>`
+  n'enverrait pas l'en-tête `Authorization`).
+- **Tombstone** : supprimer un message supprime **physiquement** ses lignes
+  `chat_attachments` et `chat_message_reactions`, puis vide corps et mentions.
+  Les octets ne survivent pas à la suppression ; la route de service renvoie
+  `404` et rejouer la suppression reste idempotent.
+- **Refus de rattachement** : upload d'un autre utilisateur
+  `403 attachment_forbidden` ; pièce d'un autre canal ou déjà liée
+  `400 invalid_attachment` ; identifiant inconnu `404 attachment_not_found` ;
+  plus de trois `400 too_many_attachments` ; upload sur canal archivé
+  `409 channel_archived` ; image trop lourde `413 attachment_too_large`.
+
+### 21.5 Stockage, sauvegarde et taille de la base
+
+- Chaque image consomme jusqu'à **2 Mio logiques** dans PostgreSQL (les BYTEA
+  volumineux sont TOASTés, mais restent dans le dump et dans la taille de la
+  base). Un message peut porter 3 images, soit jusqu'à 6 Mio logiques.
+- Le script `npm run backup:db` exporte **toutes les tables USER du schéma
+  public** sauf `rep_presence` : `chat_attachments` et ses octets sont donc
+  sauvegardés et restaurables avec le reste du chat. Les dumps grossissent
+  d'autant ; vérifier l'espace du volume `BACKUP_ROOT` et la durée de
+  restauration.
+- **Uploads orphelins** : un fichier uploadé puis jamais rattaché
+  (`message_id IS NULL`) reste en base. Il n'existe **aucune purge automatique**
+  aujourd'hui. C'est un risque de croissance silencieuse ; le nettoyage est
+  manuel et doit rester exceptionnel (voir §21.8), une tâche de rétention
+  dédiée est un chantier futur. Ne pas supprimer de lignes en SQL sans
+  sauvegarde et sans vérifier qu'elles ne sont pas rattachées.
+- Surveillance utile :
+
+```sql
+-- Volume logique et nombre d'images
+SELECT COUNT(*) AS attachments,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments;
+
+-- Taille réelle de la table et de son TOAST
+SELECT pg_size_pretty(pg_total_relation_size('chat_attachments')) AS table_size;
+
+-- Uploads orphelins (candidats à un nettoyage manuel/futur)
+SELECT COUNT(*) AS orphans
+  FROM chat_attachments
+ WHERE message_id IS NULL;
+```
+
+Un orphelin est légitime le temps de la composition d'un message ; ne le
+considérer comme un déchet qu'après un délai d'exploitation (par exemple 24 h).
+
+### 21.6 Points d'entrée interface
+
+| Fonction | Point d'entrée |
+|---|---|
+| Réagir | Bouton `Réagir au message` (`SmilePlus`) sur la bulle ; popover de six réactions `aria-pressed` |
+| Voir les réactions | Chips sous la bulle, compteur, `aria-pressed` ; ordre canonique fixe |
+| Répondre | Action `Répondre dans un fil` sous une racine ; panneau `ThreadPanel` ; composeur dédié |
+| Lien profond de fil | `/chat?thread=<rootId>` depuis le compteur de réponses |
+| Joindre | Trombone `Joindre une image` (JPEG/PNG/WebP, 2 Mio max) ; aperçus, progression, retrait, réessai |
+| Voir une image | `AttachmentPreview` : blob authentifié, ouverture dans un nouvel onglet, téléchargement |
+
+### 21.7 Limites et codes d'erreur
+
+| Code | Statut | Sens |
+|---|---|---|
+| `invalid_reaction` | 400 | Code absent ou hors des six codes autorisés |
+| `invalid_parent` | 400 | Parent d'un autre canal ou identifiant invalide |
+| `invalid_parent_level` | 409 / 400 | Réponse à une réponse (409) ; ouverture d'un fil depuis une réponse (400) |
+| `parent_deleted` | 409 | Réponse à une racine supprimée |
+| `channel_archived` | 409 | Écriture, réaction ou upload sur un canal archivé |
+| `message_deleted` | 409 | Réaction sur un message supprimé |
+| `body_required` | 400 | Corps vide sans pièce jointe |
+| `invalid_body` | 400 | Corps trop long ou type non textuel |
+| `invalid_attachment` | 400 | Fichier vide/invalide, pièce d'un autre canal ou déjà liée |
+| `too_many_attachments` | 400 | Plus de trois pièces dans `attachmentIds` |
+| `attachment_too_large` | 413 | Image > 2 Mio |
+| `unsupported_attachment_type` | 415 | Signature binaire hors JPEG/PNG/WebP |
+| `attachment_forbidden` | 403 | Pièce appartenant à un autre uploader |
+| `attachment_not_found` | 404 | Pièce inconnue, orpheline d'un autre, ou déjà purgée |
+| `invalid_query` | 400 | Pagination de messages/fil invalide (`limit`, `before`) |
+| `invalid_message_id` | 400 | Identifiant de message non numérique |
+
+### 21.8 Tests, rollback et nettoyage
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+```
+
+- Les parcours E2E créent des comptes et des canaux uniques par cas : ils sont
+  rejouables sans nettoyage préalable.
+- **Rollback** : pas de `down`. Restaurer une sauvegarde (§8) ou publier une
+  migration additive compensatoire. Supprimer `chat_attachments` ferait perdre
+  les images ; supprimer `chat_message_reactions` ferait perdre les réactions ;
+  supprimer `parent_message_id` transformerait les réponses en messages racines
+  (et fausserait les compteurs de fil). Aucune de ces opérations ne doit être
+  improvisée en production.
+- **Nettoyage d'orphelins** : manuel et exceptionnel. Identifier les lignes
+  `message_id IS NULL` assez anciennes, vérifier leur nombre, sauvegarder, puis
+  supprimer uniquement ces lignes. Aucune route ni worker ne le fait
+  automatiquement à ce jour ; ne pas créer de purge implicite dans une
+  migration.

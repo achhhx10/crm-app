@@ -315,9 +315,12 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    en go-live sans cette étape.
 5. **E-mails silencieux** : sans `SMTP_HOST`, l'outbox reste `pending` et
    l'application semble saine. Vérifier `/api/admin/outbox`.
-6. **Backups partiels** : le script de sauvegarde historique ne couvre que
-   certaines tables (voir `docs/runbook-admin.md` §9). Les snapshots Railway
-   restent la protection de référence.
+6. **Sauvegardes et images chat** : `npm run backup:db` couvre toutes les
+   tables USER du schéma public sauf `rep_presence`, **y compris
+   `chat_attachments` et ses octets** (voir §13). Les dumps et restaurations
+   grossissent donc avec les images ; surveiller l'espace de `BACKUP_ROOT` et
+   la durée de restauration. Les snapshots Railway restent la protection de
+   référence.
 7. **`/api/health` dépend de la base** : c'est voulu (un déploiement ne doit pas
    être déclaré sain sans base), mais une panne DB rend le healthcheck Railway
    rouge. Utiliser `/api/health/live` pour distinguer « process mort » de
@@ -332,3 +335,69 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
     l'exploitation, mais certaines sections précèdent ce durcissement
     (notamment le repli `JWT_SECRET` et l'ancien `railway.json`). Ce document-ci
     fait foi pour le déploiement.
+
+## 13. Pièces jointes chat — stockage PostgreSQL (`bytea`)
+
+Le chat du Lot 2 accepte des images JPEG, PNG et WebP. **Aucun stockage objet
+n'est utilisé** : les octets vivent dans PostgreSQL, colonne
+`chat_attachments.data` (`BYTEA`). Le choix est assumé pour ce MVP mono-instance
+et évite une dépendance S3/CDN, une URL publique et une politique de cycle de
+vie séparée.
+
+| Point | Règle |
+|---|---|
+| Stockage | `chat_attachments.data BYTEA`, dans la base `DATABASE_URL` |
+| Stockage externe | **Aucun** : pas de S3, pas de disque local, pas de `UPLOAD_DIR` pour le chat. `UPLOAD_DIR` reste réservé aux imports |
+| Taille par image | **2 Mio maximum** (multer + service + contrainte SQL `size BETWEEN 1 AND 2097152`) |
+| Images par message | **3 maximum** ; 1 à 3 identifiants rattachés dans la transaction du message |
+| Formats | JPEG, PNG, WebP, décidés par **magic bytes** ; GIF/SVG/HTML refusés en 415 |
+| Upload | `memoryStorage` : aucun fichier temporaire sur le disque de l'API |
+| Lecture | `GET /api/chat/attachments/:id`, authentifiée, avec contrôle du canal à chaque requête |
+| URL publique | **Aucune**. Le front charge un blob avec le jeton (`fetch` + `URL.createObjectURL`) |
+
+### 13.1 Impact base, sauvegardes et mémoire
+
+- Une image de 2 Mio ajoute jusqu'à 2 Mio **logiques** à la base ; PostgreSQL
+  TOASTe les grandes valeurs, mais `pg_dump`, les snapshots Railway et les
+  restaurations transportent les octets. Trois images par message peuvent donc
+  représenter jusqu'à 6 Mio logiques par message.
+- Le script `npm run backup:db` couvre **toutes les tables USER** du schéma
+  public sauf `rep_presence` : `chat_attachments` est inclus, octets compris.
+  Vérifier l'espace de `BACKUP_ROOT` et le temps de restauration avant de
+  généraliser les images.
+- Les snapshots PostgreSQL Railway restent la protection de référence ; le
+  script de sauvegarde est le repli portable. Aucune sauvegarde ne doit être
+  stockée sur le disque de l'API.
+- L'upload passe par la mémoire du process : `2 Mio × uploads simultanés` de
+  RAM temporaire. À une réplique et un usage interne, la limite reste faible ;
+  ne pas augmenter 2 Mio sans revoir ce calcul.
+- Un upload jamais rattaché (`message_id IS NULL`) reste en base : **aucune
+  purge automatique n'existe aujourd'hui**. Surveiller les orphelins et la
+  taille de la base ; le nettoyage est manuel et documenté dans
+  `docs/operations.md` §21.5 et `docs/runbook-admin.md` §4.5.
+
+### 13.2 Surveillance de la taille
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('chat_attachments')) AS chat_attachments_size;
+SELECT COUNT(*) AS images,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments;
+SELECT COUNT(*) AS orphans FROM chat_attachments WHERE message_id IS NULL;
+```
+
+À surveiller dans le cockpit / les métriques Railway : taille totale de la base,
+croissance hebdomadaire, espace du volume de sauvegarde, durée du dump. Une
+croissance anormale sans activité chat est le symptôme d'orphelins ou d'un
+usage détourné de l'upload.
+
+### 13.3 Checklist go-live complémentaire
+
+- [ ] `pg_total_relation_size('chat_attachments')` connu et enregistré comme
+      référence avant mise en service.
+- [ ] Sauvegarde `npm run backup:db` exécutée **après** la migration 0038 et
+      restauration testée sur une base de recette (les octets doivent revenir).
+- [ ] Alerte de taille de base / volume de backup définie.
+- [ ] Aucune URL publique d'image ni règle `express.static` ajoutée au passage.
+- [ ] Retirer le proxy TCP public PostgreSQL après les migrations (§8) : le
+      service d'images passe par l'API, pas par la base exposée.

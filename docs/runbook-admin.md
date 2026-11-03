@@ -361,20 +361,27 @@ Script unique : `scripts/backup-postgres.mjs` (Node ESM, dépendance `pg`).
 
 ### 4.1 Portée réelle du backup — à lire avant toute catastrophe
 
-`TABLES = ['referrals', 'deals', 'calls', 'contacts', 'users']`.
+La couverture n'est plus une liste figée de 5 tables : `scripts/backup-postgres.mjs`
+lit le catalogue PostgreSQL et exporte **toutes les tables `USER` du schéma
+public**, avec **une seule exclusion documentée** : `rep_presence` (état de
+présence éphémère, laissé intact par la restauration). Les tables de chat sont
+donc incluses, y compris :
 
-**Seules ces 5 tables sont exportées et restaurées.** Ne sont *pas* dans le
-backup : `activity_events`, `notifications`, `email_outbox`, `alerts`,
-`alert_rules`, `briefs`, `brief_acks`, `admin_requests`, `audit_log`,
-`contact_notes`, `contact_stage_history`, `meetings`, `rep_presence`,
-`rep_targets`, `stage_probabilities`, `scripts`, `quote_links`, `quote_views`.
+- `chat_channels`, `chat_channel_members`, `chat_channel_prefs`,
+  `chat_messages`, `chat_reads` ;
+- `chat_message_reactions` (réactions) ;
+- **`chat_attachments` — les octets des images (`data BYTEA`) sont dans le
+  dump**. Une sauvegarde contient donc les images du chat, pas seulement leurs
+  métadonnées.
 
-Autrement dit : **le journal d'audit, les alertes, la boucle de communication et
-l'historique d'activité ne sont pas restaurables par cet outil.** Une reprise
-après incident les perd. `[A VERIFIER]` — il faut décider si c'est acceptable ;
-sinon, compléter `TABLES` et l'ordre de restauration (`[...TABLES].reverse()` est
-utilisé pour l'insertion, les enfants d'abord dans l'export, les parents d'abord
-à la restauration).
+Conséquences pratiques :
+
+- les dumps sont plus volumineux qu'avant le Lot 2 chat ; vérifier l'espace de
+  `BACKUP_ROOT` et la durée de `restore` avant de planifier une fenêtre ;
+- ne pas stocker les dumps sur le disque de l'API (ils sont dans `backups/`,
+  exclu de git et de Railway) : les copier sur un support externe ;
+- `backup:check` contrôle la couverture et les checksums, mais **ne remplace
+  pas** un test de restauration sur une base de recette.
 
 ### 4.2 Variables
 
@@ -401,7 +408,8 @@ explicites sont `check`, `prune` et `restore`.
 # MODE A — dump (comportement par défaut), puis prune automatique
 npm run backup:db                       # = npm run backup
 DATABASE_PUBLIC_URL=postgresql://… npm run backup:db
-# écrit backups/pg-<timestamp ISO>/ : schema.json, <table>.json x5, manifest.json
+# écrit backups/pg-<timestamp ISO>/ : schema.json, un <table>.json par table USER
+# (sauf rep_presence), manifest.json
 # manifest.json contient le nombre de lignes par table + un SHA-256 par fichier
 # schema.json = toutes les colonnes du schéma public (pour détecter la dérive)
 
@@ -425,7 +433,8 @@ npm run restore:db                       # sans argument = la plus récente (tri
 > **Règle absolue : restaurer d'abord dans une base de RECETTE, jamais en
 > production.** Le script ne demande aucune confirmation et ne refuse aucune
 > cible : `check` affiche la cible, rien d'autre ne protège. Une restauration
-> réelle **supprime** puis réécrit les 5 tables de la base visée.
+> réelle **supprime** puis réécrit toutes les tables USER sauvegardées de la
+> base visée, y compris `chat_attachments` (donc les images du chat).
 
 1. **Cible** : viser une base de recette.
    ```bash
@@ -443,10 +452,10 @@ npm run restore:db                       # sans argument = la plus récente (tri
      par `--allow-drift`, à n'utiliser que sciemment.
    Il affiche ensuite la cible exacte et n'écrit rien. `exit 1` si problème.
 2. **Restaurer** dans la recette, sans `--dry-run`.
-   Le script ouvre une transaction, puis, dans l'ordre inverse
-   (`users` → `contacts` → `calls` → `deals` → `referrals`), fait
-   `DELETE FROM "table"` puis réinsère ligne à ligne. En cas d'erreur :
-   `ROLLBACK` et « la base est intacte ».
+   Le script ouvre une transaction, puis, dans l'**ordre topologique des clés
+   étrangères** (parents avant enfants), fait `DELETE FROM "table"` puis
+   réinsère ligne à ligne. `rep_presence` est laissée intacte, comme documenté
+   dans le manifeste. En cas d'erreur : `ROLLBACK` et « la base est intacte ».
 3. **Séquences** : après le `COMMIT`, le script ramène chaque séquence au
    `MAX(id)` de sa table (`setval`). Cette étape est **hors transaction** : si
    elle échoue, le script le dit explicitement et sort en 1, parce que les
@@ -458,6 +467,33 @@ npm run restore:db                       # sans argument = la plus récente (tri
 
 > Les sauvegardes Railway natives (plugin Postgres) restent recommandables en
 > complément : ce script est le repli portable, exécutable à la demande.
+
+### 4.5 Pièces jointes chat, orphelins et taille de la base
+
+- Les images du chat sont dans PostgreSQL (`chat_attachments.data BYTEA`), pas
+  sur un disque ni dans un stockage objet. **Le backup les inclut** ; une
+  restauration les ramène avec les messages.
+- Un upload jamais rattaché à un message (`message_id IS NULL`) est un
+  **orphelin**. Aucune purge automatique n'existe aujourd'hui : le nettoyage
+  est **manuel et futur**. Ne pas supprimer de lignes en SQL sans sauvegarde
+  fraîche et sans avoir vérifié `message_id IS NULL`.
+- Surveiller la taille et les orphelins avant qu'ils ne deviennent un incident :
+
+```sql
+SELECT pg_size_pretty(pg_total_relation_size('chat_attachments')) AS table_size;
+SELECT COUNT(*) AS images,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments;
+SELECT COUNT(*) AS orphans FROM chat_attachments WHERE message_id IS NULL;
+```
+
+- Une image pèse jusqu'à 2 Mio ; un message peut en porter 3. Une croissance
+  anormale sans activité chat doit faire suspecter des orphelins ou un usage
+  détourné. Vérifier aussi l'espace du volume `BACKUP_ROOT` : chaque dump
+  embarque les octets.
+- Le tombstone d'un message supprime **physiquement** ses pièces jointes et ses
+  réactions : ne pas « nettoyer » un message en SQL, passer par
+  `DELETE /api/chat/messages/:id` (audité, cohérent avec les événements SSE).
 
 ---
 
@@ -816,7 +852,7 @@ l'environnement Railway, et `npm run start` est correct.
 | # | Point | Nature |
 | --- | --- | --- |
 | 1 | **6 gates visuels incalculables** — `puppeteer` absent de `package.json`, `package-lock.json` et `node_modules`. Correctif : `npm i -D puppeteer`, puis remplacer les 6 chemins absolus codés en dur par `puppeteer.executablePath()`. | Bloquant, connu |
-| 2 | **Backup limité à 5 tables** (`referrals`, `deals`, `calls`, `contacts`, `users`). `audit_log`, `alerts`, `activity_events`, `notifications`, `briefs`/`brief_acks`, `admin_requests` ne sont ni exportés ni restaurables. | Décision produit à arbitrer |
+| 2 | **Pièces jointes chat dans la base** : `chat_attachments` (octets BYTEA, 2 Mio max/image) est incluse dans le backup, ce qui alourdit dumps et restaurations. Les **uploads orphelins** (`message_id IS NULL`) n'ont **aucune purge automatique** : surveillance manuelle de la taille et du nombre d'orphelins, nettoyage futur. Voir §4.5 et `docs/operations.md` §21.5. | Risque de croissance, à surveiller |
 | 3 | **`smoke.mjs` vise la production par défaut.** Lancer `npm run smoke` sans `API_URL` exécute ~90 requêtes authentifiées sur l'environnement de production. Toujours poser `API_URL` explicitement. | Risque d'exploitation |
 | 4 | **Aucune route d'escalade d'alerte** dans le code (uniquement `ack`). La procédure « acquitter puis escalader » de §2.1 s'arrête donc à « Ouvrir la fiche ». | À arbitrer |
 | 5 | **Aucun endpoint « briefs non acquittés »** : `GET /api/briefs` ne renvoie qu'un `acked` (booléen, pour l'appelant) et un `ackedBy` (compte). | Confort d'exploitation |

@@ -24,7 +24,9 @@ server/db/
 │   ├── scripts.ts           # scripts d'appel
 │   ├── qa.ts                # réserve vide pour les futures tables qualité
 │   ├── chat.ts              # chat_channels, chat_channel_members,
-│   │                        #   chat_messages, chat_reads
+│   │                        #   chat_channel_prefs, chat_messages,
+│   │                        #   chat_message_reactions, chat_attachments,
+│   │                        #   chat_reads
 │   ├── imports.ts           # import_jobs
 │   └── training.ts          # domaine formation (contenu, parcours, certification)
 └── migrations/
@@ -58,7 +60,16 @@ server/db/
     ├── 0026_manager_scopes.sql # départements, pays, rôle manager
     ├── 0027_module_statuses.sql # production active, commissions désactivées
     ├── 0028_training_v2_schema.sql # socle Formation V2 (additif, program_id nullable)
-    └── 0029_training_v2_seed_legacy.sql # backfill crm-n1, NOT NULL, unicité par programme
+    ├── 0029_training_v2_seed_legacy.sql # backfill crm-n1, NOT NULL, unicité par programme
+    ├── 0030_payment_rejection_reason.sql # motif de rejet d'un encaissement
+    ├── 0031_payment_reversals.sql # annulations d'encaissement
+    ├── 0032_prospecting_sessions.sql # sessions de prospection
+    ├── 0033_prospecting_session_skips.sql # prospects ignorés en session
+    ├── 0034_contact_channels.sql # canaux d'acquisition des prospects
+    ├── 0035_chat_leave_requests.sql # demandes de retrait legacy
+    ├── 0036_recruitment.sql # domaine recrutement
+    ├── 0037_chat_user_prefs.sql # préférences chat par utilisateur et canal
+    └── 0038_chat_lot2.sql     # réactions, fils à un niveau, pièces jointes
 ```
 
 `server/db/schema.ts` reste l'import public historique. Tous les imports
@@ -223,7 +234,7 @@ Les tables sont réparties par domaine, sans duplication :
 | `queue` | `email_outbox` |
 | `scripts` | `scripts` |
 | `qa` | *(réserve vide)* |
-| `chat` | `chat_channels`, `chat_channel_members`, `chat_messages`, `chat_reads` |
+| `chat` | `chat_channels`, `chat_channel_members`, `chat_channel_prefs`, `chat_messages`, `chat_message_reactions`, `chat_attachments`, `chat_reads` |
 | `imports` | `import_jobs` |
 | `training` | `training_modules`, `training_lessons`, `training_quizzes`, `training_questions`, `training_lesson_progress`, `training_module_progress`, `training_attempts`, `training_roleplays`, `training_certifications` |
 | `candidates` | `candidate_tests`, `contact_cooldowns` |
@@ -378,6 +389,58 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
+### 7.5 Migrations 0030 à 0038 (paiements, prospection, recrutement et chat Lot 2)
+
+| Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
+| --- | --- | --- | --- | --- |
+| `0030_payment_rejection_reason` | motif de rejet d'un encaissement | `payments.rejection_reason` | oui : colonne nullable | `ALTER TABLE` court |
+| `0031_payment_reversals` | contre-passation d'un encaissement vérifié | contrainte `payments_amount_check` remplacée par `amount <> 0` (montants négatifs autorisés) | oui : `DROP CONSTRAINT IF EXISTS` puis `ADD`, aucune ligne modifiée | métadonnées seulement |
+| `0032_prospecting_sessions` | sessions de prospection | table `prospecting_sessions` | oui : `CREATE TABLE/INDEX IF NOT EXISTS` | création de table |
+| `0033_prospecting_session_skips` | fiches écartées pendant une session | `prospecting_sessions.skipped_contacts` (JSONB `DEFAULT '[]'`) | oui : colonne `NOT NULL DEFAULT`, backfill implicite PostgreSQL 11+ | `ALTER TABLE` court |
+| `0034_contact_channels` | coordonnées secondaires d'un prospect | table `contact_channels` (`contact_id`, `kind`, `value`, index contact) | oui : table neuve, `CREATE TABLE/INDEX IF NOT EXISTS` | création de table |
+| `0035_chat_leave_requests` | demandes de retrait legacy | table `chat_leave_requests` | oui : table neuve, index partiel `pending` | création de table |
+| `0036_recruitment` | domaine recrutement | tables `recruitment_candidates`, `recruitment_tokens` et index | oui : `CREATE TABLE/INDEX IF NOT EXISTS` | création de tables |
+| `0037_chat_user_prefs` | épingler / sourdine / masquage par utilisateur | table `chat_channel_prefs` (PK `channel_id,user_id`, `pinned_at`, `muted_at`, `archived_at`, index `user_id`) | oui : table neuve, colonnes nullables, aucune réécriture de `chat_channels` | création de table |
+| `0038_chat_lot2` | réactions, fils à un niveau, pièces jointes images | `chat_message_reactions` ; `chat_attachments` ; `chat_messages.parent_message_id` ; contrainte `chat_messages_body_check` recréée ; index racines/parent | oui : tables neuves, colonne nullable, `DROP CONSTRAINT IF EXISTS` avant `ADD`, index `IF NOT EXISTS` | création de tables + métadonnées ; aucun balayage des messages |
+
+Points de conception à retenir :
+
+- **Compteurs de référence.** Après `0038`, le dépôt compte **39 migrations**
+  et **79 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
+  et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
+- **0038 — réactions.** `chat_message_reactions` a pour clé primaire
+  `(message_id, user_id, reaction)`, ce qui rend le toggle naturellement
+  idempotent (`ON CONFLICT DO NOTHING`, puis `DELETE` si aucune ligne n'a été
+  insérée). Un index `(message_id)` sert l'agrégation par page. Un utilisateur
+  peut poser plusieurs codes différents sur le même message, mais pas deux fois
+  le même.
+- **0038 — fils.** `chat_messages.parent_message_id` est nullable et
+  auto-référencé `ON DELETE CASCADE`. La base n'impose que
+  `parent_message_id <> id` : **le service garantit le niveau unique** (le
+  parent doit être une racine du même canal, non supprimée). Cette souplesse
+  évite une contrainte récursive coûteuse et laisse la porte ouverte à un futur
+  modèle multi-niveaux, sans changer le schéma.
+- **0038 — pièces jointes.** Les octets vivent dans `chat_attachments.data`
+  (`BYTEA`, 1 octet à 2 Mio), le MIME est contraint à `image/jpeg`,
+  `image/png`, `image/webp`. `message_id` est **nullable** pour l'upload avant
+  envoi : la ligne est orpheline et lisible par son seul uploader jusqu'au
+  rattachement transactionnel. Les listes ne sélectionnent jamais `data`.
+  Supprimer un message supprime physiquement ses pièces jointes et réactions.
+  **Aucune purge automatique des uploads orphelins n'existe** : c'est un risque
+  de croissance de la base, documenté en `docs/operations.md` §21.5.
+- **0038 — contrainte de corps.** `chat_messages_body_check` est supprimée par
+  son nom exact puis recréée : `deleted_at IS NOT NULL` impose un corps vide
+  (tombstone), `deleted_at IS NULL` autorise 0 à 2 000 caractères. Le service
+  reste seul juge de la règle « corps OU pièce jointe » ; la base garantit la
+  borne haute et l'invariant tombstone.
+- **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
+  script `npm run backup:db` l'inclut, octets compris. La taille des dumps et
+  des restaurations augmente avec les images (voir `docs/deployment.md` §13).
+- **Rollback.** Pas de `down`. `0038` ne détruit aucune donnée historique :
+  restaurer une sauvegarde ou publier une migration compensatoire. Supprimer
+  `parent_message_id` transformerait les réponses en racines et fausserait les
+  compteurs de fil ; ne pas l'improviser en production.
+
 ## 8. Tests et limites de la machine
 
 Le projet n'exige **aucun service externe** pour ses tests : les tests DB
@@ -393,7 +456,7 @@ npm run test:watch
 
 Couverture actuelle :
 
-- `tests/unit/schema.test.ts` : les **71 tables** sont exportées, réparties dans
+- `tests/unit/schema.test.ts` : les **79 tables** sont exportées, réparties dans
   un seul module, et `schema.ts` réexporte exactement le barrel.
 - `tests/unit/migrations.test.ts` : découverte, ordre, checksum normalisé.
 - `tests/db/migrations.pglite.test.ts` : baseline complète sur une base vide,
@@ -405,7 +468,19 @@ Couverture actuelle :
   (0017), édition/tombstone des messages (0018), villes canoniques et alias
   (0019), tests candidats et cooldowns (0020), modules D20/D21 (0021),
   cooldown 30 jours (0022), production (0023), catalogue (0024), paiements
-  (0025), scopes manager (0026), puis statuts finaux (0027).
+  (0025), scopes manager (0026), statuts finaux (0027), puis paiements
+  rejetés/annulés (0030/0031), sessions de prospection (0032/0033), canaux de
+  contact (0034), demandes de retrait chat (0035), recrutement (0036),
+  préférences chat (0037) et réactions/fils/pièces jointes (0038).
+- `tests/chat/chat.reactions.test.ts` : toggle idempotent, agrégats
+  multi-utilisateurs, `reactedByMe` par appelant, refus 400/403/404/409 et
+  événement `chat.message.reaction` sans corps.
+- `tests/chat/chat.threads.test.ts` : racines seules, `replyCount`/`lastReplyAt`,
+  pagination des réponses, refus multi-niveaux/cross-canal/supprimé/archivé et
+  `parentMessageId` dans l'événement.
+- `tests/chat/chat.attachments.test.ts` : magic bytes, limites 2 Mio / 3
+  images, upload orphelin, rattachement transactionnel, métadonnées seules,
+  service authentifié avec en-têtes, tombstone et réponse avec pièce jointe.
 - `tests/db/training-v2.migration.test.ts` : `0028` (tables/colonnes V2) et
   `0029` (programme `crm-n1`, backfill, `NOT NULL`, unicité par programme,
   rejeu idempotent) sur PGlite vide.
