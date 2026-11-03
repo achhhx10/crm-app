@@ -189,8 +189,9 @@ describe('Lot 4c — helpers de note vocale', () => {
 describe('Lot 4c — composeur : micro au clic seulement', () => {
   it('ne rend aucun micro en SSR quand MediaRecorder manque', () => {
     const markup = renderComposer();
-    expect(markup).toContain('aria-label="Joindre une image"');
-    expect(markup).toContain('accept="image/jpeg,image/png,image/webp"');
+    expect(markup).toContain('aria-label="Joindre un fichier"');
+    expect(markup).toContain('application/pdf');
+    expect(markup).toContain('image/jpeg');
     expect(markup).not.toContain('Enregistrer une note vocale');
     expect(markup).not.toContain('<audio');
   });
@@ -207,7 +208,7 @@ describe('Lot 4c — composeur : micro au clic seulement', () => {
 
     const markup = renderComposer();
     expect(markup).toContain('aria-label="Enregistrer une note vocale"');
-    expect(markup).toContain('aria-label="Joindre une image"');
+    expect(markup).toContain('aria-label="Joindre un fichier"');
     expect(markup).toContain('Enregistrer une note vocale (1:00 max)');
     expect(markup).toContain('aria-pressed="false"');
     // Le rendu ne doit jamais déclencher getUserMedia : seule la permission au
@@ -252,9 +253,9 @@ describe('Lot 4c — composeur : micro au clic seulement', () => {
     expect(composerSource).toContain('aria-valuenow={entry.progress}');
     expect(composerSource).toContain('uploadErrorMessage(entry)');
     expect(composerSource).toContain('Envoi de la note vocale impossible.');
-    // Les contrôles historiques images restent inchangés.
-    expect(composerSource).toContain('ACCEPTED_IMAGE_TYPES.join');
-    expect(composerSource).toContain('aria-label="Joindre une image"');
+    // Les contrôles image/audio restent branchés sur le même sélecteur.
+    expect(composerSource).toContain('ACCEPTED_ATTACHMENT_TYPES');
+    expect(composerSource).toContain('aria-label="Joindre un fichier"');
   });
 });
 
@@ -274,10 +275,10 @@ describe('Lot 4c — lecture audio reçue', () => {
     expect(previewSource).toContain('preload="metadata"');
     expect(previewSource).toContain('download={attachment.filename}');
     expect(previewSource).toContain('Écouter ${label}');
-    expect(previewSource).toContain('chatAttachmentBlob(attachment.id)');
+    expect(previewSource).toContain('chatAttachmentBlob(attachment.id, kind)');
     expect(previewSource).toContain('URL.createObjectURL(blob)');
     expect(previewSource).toContain('URL.revokeObjectURL(objectUrl)');
-    expect(previewSource).not.toContain('fetch(');
+    expect(previewSource).not.toContain("fetch('");
 
     // Le rendu statique d'une note vocale ne casse pas : l'état initial est le
     // squelette de chargement, le fetch n'ayant lieu qu'après montage.

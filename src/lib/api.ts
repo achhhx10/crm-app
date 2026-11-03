@@ -2916,6 +2916,13 @@ export interface ChatAttachment {
   filename: string;
   mime: ChatAttachmentMime;
   size: number;
+  /**
+   * Type métier décidé par le serveur (Lot 4d) : une archive ZIP contenant un
+   * DOCX est servie en `application/zip` mais reste un « fichier ». Optionnel
+   * pour rester compatible avec les réponses antérieures et les fixtures : le
+   * client retombe alors sur le MIME.
+   */
+  kind?: ChatAttachmentKind;
 }
 
 /**
@@ -3168,8 +3175,20 @@ export interface ChatThreadReadResult {
   threadUnread: number;
 }
 
-/** Taille maximale acceptée par l'API d'upload (2 Mio). */
-export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
+/**
+ * Bornes de l'upload chat (miroir du contrat serveur Lot 4d).
+ *
+ * Trois types métier, deux plafonds : images et notes vocales restent à 2 Mio,
+ * les documents (PDF/ZIP, dont docx/xlsx qui sont des archives ZIP) montent à
+ * 10 Mio. Le serveur reste seul juge : il re-sniffe les octets et applique le
+ * quota glissant de 50 Mio / 24 h.
+ */
+export const CHAT_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+export const CHAT_FILE_MAX_BYTES = 10 * 1024 * 1024;
+/** Ancien nom du plafond image/audio, conservé pour les appelants existants. */
+export const CHAT_ATTACHMENT_MAX_BYTES = CHAT_IMAGE_MAX_BYTES;
+/** Plafond dur de l'upload : aucun type ne dépasse la borne documentaire. */
+export const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = CHAT_FILE_MAX_BYTES;
 /** Nombre maximal de pièces jointes par message. */
 export const CHAT_ATTACHMENT_MAX = 3;
 /** Formats images (Lot 2) — le serveur revalide par signature binaire. */
@@ -3177,21 +3196,57 @@ export const CHAT_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] a
 /** Notes vocales (Lot 4c) — conteneurs produits par MediaRecorder. */
 export const CHAT_AUDIO_MIME_TYPES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const;
 /**
- * Ancien nom du contrat image, conservé pour le composeur et ses tests : les
- * notes vocales passent par un chemin d'upload distinct côté UI (W2).
+ * Documents (Lot 4d). DOCX et XLSX sont des archives ZIP : le serveur les
+ * reconnaît par leur signature `PK` et les stocke sous `application/zip` en
+ * conservant le nom d'origine. Ces deux MIME restent donc acceptés côté
+ * sélecteur de fichiers, même s'ils ne sont jamais renvoyés par l'API.
  */
-export const CHAT_ATTACHMENT_MIME_TYPES = CHAT_IMAGE_MIME_TYPES;
+export const CHAT_FILE_MIME_TYPES = ['application/pdf', 'application/zip'] as const;
+export const CHAT_FILE_EXTRA_MIME_TYPES = [
+  'application/x-zip-compressed',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+] as const;
+/** Contrat complet accepté par l'upload (images + audio + documents). */
+export const CHAT_ATTACHMENT_MIME_TYPES = [
+  ...CHAT_IMAGE_MIME_TYPES,
+  ...CHAT_AUDIO_MIME_TYPES,
+  ...CHAT_FILE_MIME_TYPES,
+] as const;
+export const CHAT_ATTACHMENT_KINDS = ['image', 'audio', 'file'] as const;
 export type ChatImageMime = (typeof CHAT_IMAGE_MIME_TYPES)[number];
 export type ChatAudioMime = (typeof CHAT_AUDIO_MIME_TYPES)[number];
-export type ChatAttachmentMime = ChatImageMime | ChatAudioMime;
+export type ChatFileMime = (typeof CHAT_FILE_MIME_TYPES)[number];
+export type ChatAttachmentMime = ChatImageMime | ChatAudioMime | ChatFileMime;
+export type ChatAttachmentKind = (typeof CHAT_ATTACHMENT_KINDS)[number];
 
 /**
- * Envoie UNE image (multipart, champ `file`) avec progression.
+ * Délai de téléchargement des documents.
  *
- * Réutilise `uploadWithProgress` : quota global, refresh du jeton, 401/429 et
- * erreurs réseau sont normalisés comme le reste du client. Le `Content-Type`
- * du fichier n'est jamais envoyé au serveur comme preuve : il re-sniffe les
- * octets et peut répondre 415.
+ * 15 s suffit pour les en-têtes d'un objet S3, mais un PDF/ZIP de 10 Mio sur
+ * une connexion mobile lente peut légitimement dépasser : le client laisse
+ * alors plus de temps avant d'abandonner. Les images/audio gardent
+ * `REQUEST_TIMEOUT` (2 Mio, aperçu immédiat).
+ */
+export const CHAT_FILE_DOWNLOAD_TIMEOUT = { ms: 60_000 };
+
+/** Type d'aperçu d'une pièce jointe, déduit du MIME (pur, SSR-safe). */
+export function chatAttachmentKindForMime(
+  mime: string | null | undefined,
+): ChatAttachmentKind {
+  const normalized = (mime ?? '').toLowerCase();
+  if (normalized.startsWith('image/')) return 'image';
+  if (normalized.startsWith('audio/')) return 'audio';
+  return 'file';
+}
+
+/**
+ * Envoie UNE pièce jointe (multipart, champ `file`) avec progression.
+ *
+ * Images 2 Mio, audio 2 Mio, PDF/ZIP 10 Mio : la validation locale du
+ * composeur donne un retour immédiat, mais le serveur reste seul juge du type
+ * réel (sniffing binaire), de la taille et du quota. Le `Content-Type` déclaré
+ * n'est jamais une preuve.
  */
 export async function uploadChatAttachment(
   channelId: number,
@@ -3205,7 +3260,7 @@ export async function uploadChatAttachment(
   const result = await uploadWithProgress<{ attachment: ChatAttachment }>(
     `/chat/channels/${channelId}/attachments`,
     formData,
-    { onProgress, fallbackMessage: "Envoi de l'image impossible" },
+    { onProgress, fallbackMessage: "Envoi de la pièce jointe impossible" },
   );
   return result.attachment;
 }
@@ -3216,22 +3271,30 @@ export async function uploadChatAttachment(
  * Un `<img src="/api/chat/attachments/…">` ne porte pas l'en-tête
  * Authorization et casserait derrière Vercel → Railway. L'appelant crée ensuite
  * un object URL et le révoque au démontage.
+ *
+ * `kind` allonge le délai pour les documents : un PDF de 10 Mio n'a pas le
+ * même profil qu'un aperçu d'image de 2 Mio. Pour un fichier, l'appelant ne
+ * déclenche ce fetch qu'au clic (jamais au montage).
  */
-export async function chatAttachmentBlob(attachmentId: number): Promise<Blob> {
+export async function chatAttachmentBlob(
+  attachmentId: number,
+  kind: ChatAttachmentKind = 'image',
+): Promise<Blob> {
   const limitedFor = rateLimitRemainingSeconds();
   if (limitedFor > 0) throw localRateLimitApiError(limitedFor);
 
   await refreshTokenIfNeeded();
   const token = getToken();
+  const timeout = kind === 'file' ? CHAT_FILE_DOWNLOAD_TIMEOUT.ms : REQUEST_TIMEOUT.ms;
 
   let res: Response;
   try {
     res = await fetch(`${API_BASE}/chat/attachments/${attachmentId}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT.ms),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch (error) {
-    if (isAbortError(error)) throw new ApiTimeoutError(REQUEST_TIMEOUT.ms);
+    if (isAbortError(error)) throw new ApiTimeoutError(timeout);
     throw new ApiNetworkError();
   }
 
@@ -3259,6 +3322,71 @@ export async function chatAttachmentBlob(attachmentId: number): Promise<Blob> {
     throw new Error("Réponse inattendue : l'API n'a pas été atteinte (VITE_API_URL absent ?).");
   }
   return res.blob();
+}
+
+/**
+ * Traduit les refus du stockage de pièces jointes en messages actionnables.
+ *
+ * Les codes sont stables (S2) ; le texte serveur peut évoluer sans casser
+ * l'écran. Utilisé par le composeur (échec d'upload) et l'aperçu (échec de
+ * téléchargement), y compris quand `uploadAttachment` renvoie `null`.
+ */
+export function chatAttachmentErrorMessage(
+  err: unknown,
+  fallback = 'Pièce jointe indisponible. Réessayez.',
+): string {
+  if (err instanceof ApiError) {
+    switch (err.code) {
+      case 'attachment_quota_exceeded': {
+        const retry = err.retryAfter ? ` Réessayez dans ${err.retryAfter} s.` : '';
+        return `Quota de pièces jointes atteint (50 Mio sur 24 h).${retry}`;
+      }
+      case 'attachment_storage_unavailable':
+        return 'Le stockage des pièces jointes est momentanément indisponible. Réessayez dans un instant.';
+      case 'attachment_not_found':
+        return 'Cette pièce jointe n’existe plus.';
+      case 'attachment_forbidden':
+        return 'Cette pièce jointe appartient à un autre utilisateur.';
+      case 'attachment_too_large':
+        return 'Pièce jointe trop volumineuse : 10 Mio maximum.';
+      case 'unsupported_attachment_type':
+        return 'Format non supporté : PDF, ZIP, DOCX ou XLSX uniquement pour un document.';
+      default:
+        return err.message || fallback;
+    }
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/**
+ * Télécharge une pièce jointe « fichier » au clic.
+ *
+ * Aucun octet n'est chargé avant l'appel : un PDF de 10 Mio ne doit pas être
+ * aspiré au montage de la conversation. L'anchor est créé à la volée (pas de
+ * `href` public, donc pas de fuite de jeton) et l'object URL est révoqué après
+ * le démarrage du téléchargement.
+ */
+export async function downloadChatAttachment(
+  attachment: Pick<ChatAttachment, 'id' | 'filename'> &
+    Partial<Pick<ChatAttachment, 'mime' | 'kind'>>,
+): Promise<void> {
+  const kind = attachment.kind ?? chatAttachmentKindForMime(attachment.mime);
+  const blob = await chatAttachmentBlob(attachment.id, kind);
+  const url = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = attachment.filename || 'piece-jointe';
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  } finally {
+    // Le clic est asynchrone côté navigateur : révoquer immédiatement peut
+    // annuler le téléchargement sur certains moteurs.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -6303,11 +6431,12 @@ export const api = {
         { method: 'DELETE' },
       );
     },
-    /** Upload multipart d'une image (2 Mio max, JPEG/PNG/WebP par signature). */
+    /** Upload multipart d'une pièce jointe (images/audio 2 Mio, PDF/ZIP 10 Mio). */
     uploadAttachment: (channelId: number, file: File, onProgress?: (percent: number) => void) =>
       uploadChatAttachment(channelId, file, onProgress),
     /** Octets authentifiés d'une pièce jointe, pour un object URL local. */
-    attachmentBlob: (attachmentId: number) => chatAttachmentBlob(attachmentId),
+    attachmentBlob: (attachmentId: number, kind?: ChatAttachmentKind) =>
+      chatAttachmentBlob(attachmentId, kind),
     /**
      * Réponses d'un fil. `before` = id de la plus ancienne réponse déjà
      * affichée ; sans curseur, le serveur renvoie la queue du fil.

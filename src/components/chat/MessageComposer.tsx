@@ -1,12 +1,32 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, Check, Loader2, Mic, Paperclip, Send, Square, X } from 'lucide-react';
+import {
+  AtSign,
+  Check,
+  File as FileIcon,
+  FileArchive,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  Mic,
+  Paperclip,
+  RotateCw,
+  Send,
+  Square,
+  X,
+} from 'lucide-react';
 import {
   CHAT_ATTACHMENT_MAX,
-  CHAT_ATTACHMENT_MAX_BYTES,
-  CHAT_ATTACHMENT_MIME_TYPES,
+  CHAT_AUDIO_MIME_TYPES,
+  CHAT_FILE_EXTRA_MIME_TYPES,
+  CHAT_FILE_MAX_BYTES,
+  CHAT_FILE_MIME_TYPES,
+  CHAT_IMAGE_MAX_BYTES,
+  CHAT_IMAGE_MIME_TYPES,
+  chatAttachmentErrorMessage,
   type ChatAttachment,
 } from '../../lib/api';
 import { cn } from '../../lib/utils';
+import { attachmentFileIconKind, formatAttachmentSize } from './AttachmentPreview';
 import {
   applyMention,
   extractMentionIds,
@@ -45,8 +65,39 @@ const MENTION_LIST_ID = 'chat-mention-options';
 
 /** Bornes exposées aux tests et au rendu : miroir exact du contrat serveur. */
 export const MAX_ATTACHMENTS = CHAT_ATTACHMENT_MAX;
-export const MAX_ATTACHMENT_BYTES = CHAT_ATTACHMENT_MAX_BYTES;
-export const ACCEPTED_IMAGE_TYPES = CHAT_ATTACHMENT_MIME_TYPES;
+/** Ancien nom du plafond image/audio (2 Mio), conservé pour les appelants. */
+export const MAX_ATTACHMENT_BYTES = CHAT_IMAGE_MAX_BYTES;
+export const MAX_IMAGE_BYTES = CHAT_IMAGE_MAX_BYTES;
+export const MAX_FILE_BYTES = CHAT_FILE_MAX_BYTES;
+export const ACCEPTED_IMAGE_TYPES = CHAT_IMAGE_MIME_TYPES;
+/**
+ * MIME documentaires acceptés par le sélecteur. DOCX/XLSX sont des archives
+ * ZIP : le serveur les stocke sous `application/zip` après sniffing, mais le
+ * navigateur a besoin de leur MIME/extension pour les proposer.
+ */
+export const ACCEPTED_FILE_TYPES = [
+  ...CHAT_FILE_MIME_TYPES,
+  ...CHAT_FILE_EXTRA_MIME_TYPES,
+] as const;
+export const ACCEPTED_ATTACHMENT_TYPES = [
+  ...CHAT_IMAGE_MIME_TYPES,
+  ...CHAT_AUDIO_MIME_TYPES,
+  ...ACCEPTED_FILE_TYPES,
+] as const;
+/** Extensions doublées dans l'`accept` : certains OS ignorent les MIME longs. */
+export const ACCEPTED_ATTACHMENT_EXTENSIONS = [
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.webm',
+  '.mp4',
+  '.ogg',
+  '.pdf',
+  '.zip',
+  '.docx',
+  '.xlsx',
+] as const;
 
 /**
  * Le brouillon serveur ne remplace le textarea que tant que l'utilisateur n'a
@@ -57,12 +108,61 @@ export function shouldApplyInitialBody(dirty: boolean): boolean {
   return !dirty;
 }
 
+export type ChatComposerAttachmentKind = 'image' | 'audio' | 'file';
+
 const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
+const AUDIO_EXTENSIONS = /\.(webm|mp4|m4a|ogg|opus)$/i;
+const FILE_EXTENSIONS = /\.(pdf|zip|docx|xlsx)$/i;
+
+const DOCX_MIME =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const XLSX_MIME =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/**
+ * Type métier du fichier choisi, avant tout réseau.
+ *
+ * Le MIME déclaré suffit dans l'immense majorité des cas ; quand le navigateur
+ * ne sait pas (chaîne vide ou `application/octet-stream`, fréquent pour les
+ * archives), l'extension tranche. Le serveur re-sniffe ensuite les octets.
+ */
+export function detectChatAttachmentKind(file: {
+  name: string;
+  type: string;
+}): ChatComposerAttachmentKind | null {
+  const declared = (file.type || '').toLowerCase();
+  if ((CHAT_IMAGE_MIME_TYPES as readonly string[]).includes(declared)) return 'image';
+  if (
+    (CHAT_AUDIO_MIME_TYPES as readonly string[]).includes(declared) ||
+    declared === 'audio/x-m4a'
+  ) {
+    return 'audio';
+  }
+  if (
+    declared === 'application/pdf' ||
+    declared === 'application/zip' ||
+    declared === 'application/x-zip-compressed' ||
+    declared === DOCX_MIME ||
+    declared === XLSX_MIME
+  ) {
+    return 'file';
+  }
+  if (declared === '' || declared === 'application/octet-stream') {
+    if (IMAGE_EXTENSIONS.test(file.name)) return 'image';
+    if (AUDIO_EXTENSIONS.test(file.name)) return 'audio';
+    if (FILE_EXTENSIONS.test(file.name)) return 'file';
+  }
+  return null;
+}
+
+/** Icône de chip pour un document : pdf, zip, docx, xlsx ou générique. */
+export const chatFileIconKind = attachmentFileIconKind;
 
 /**
  * Validation LOCALE (rapide, avant réseau) : taille et type déclaré/extension.
- * Elle ne remplace pas le sniffing serveur par signature binaire — un fichier
- * GIF renommé `.png` passera ici puis sera refusé en 415.
+ * Elle applique la bonne borne selon le type — 2 Mio image/audio, 10 Mio
+ * document — mais ne remplace pas le sniffing serveur par signature binaire :
+ * un GIF renommé `.png` passera ici puis sera refusé en 415.
  */
 export function validateChatAttachment(file: {
   name: string;
@@ -70,12 +170,19 @@ export function validateChatAttachment(file: {
   size: number;
 }): string | null {
   if (file.size <= 0) return 'Fichier vide.';
-  if (file.size > MAX_ATTACHMENT_BYTES) return 'Image trop volumineuse : 2 Mio maximum.';
-  const declared = (file.type || '').toLowerCase();
-  const allowed =
-    (ACCEPTED_IMAGE_TYPES as readonly string[]).includes(declared) ||
-    (declared === '' && IMAGE_EXTENSIONS.test(file.name));
-  if (!allowed) return 'Format non supporté : JPEG, PNG ou WebP uniquement.';
+  const kind = detectChatAttachmentKind(file);
+  if (!kind) {
+    return 'Format non supporté : images (JPEG, PNG, WebP), audio (WebM, MP4, OGG), PDF, ZIP, DOCX ou XLSX.';
+  }
+  if (kind === 'file') {
+    if (file.size > MAX_FILE_BYTES) return 'Fichier trop volumineux : 10 Mio maximum.';
+    return null;
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    return kind === 'audio'
+      ? 'Note vocale trop volumineuse : 2 Mio maximum.'
+      : 'Image trop volumineuse : 2 Mio maximum.';
+  }
   return null;
 }
 
@@ -86,19 +193,36 @@ export interface ChatComposerContextValue {
   ) => Promise<ChatAttachment | null>;
 }
 
+/** Icône du chip document, choisie par extension (aucun accès DOM). */
+function ChatFileChipIcon({ filename, className }: { filename: string; className?: string }) {
+  const iconKind = chatFileIconKind(filename);
+  const Icon =
+    iconKind === 'zip'
+      ? FileArchive
+      : iconKind === 'xlsx'
+        ? FileSpreadsheet
+        : iconKind === 'pdf'
+          ? FileText
+          : iconKind === 'docx'
+            ? FileText
+            : FileIcon;
+  return <Icon className={className} aria-hidden="true" />;
+}
+
 /** Fourni par `ChatPage` pour le canal actif — partagé avec le panneau de fil. */
 export const ChatComposerContext = React.createContext<ChatComposerContextValue | null>(null);
 
 interface PendingAttachment {
   key: string;
   file: File;
-  previewUrl: string;
+  /** Object URL local, uniquement pour les aperçus image/audio. */
+  previewUrl?: string;
   progress: number;
   status: 'uploading' | 'ready' | 'error';
   attachment?: ChatAttachment;
   error?: string;
-  /** Une note vocale et une image n'ont ni le même aperçu ni les mêmes erreurs. */
-  kind: 'image' | 'audio';
+  /** Une note vocale, une image et un document n'ont pas le même rendu. */
+  kind: ChatComposerAttachmentKind;
   /** Durée annoncée au moment de l'arrêt (secondes), uniquement pour l'audio. */
   durationSeconds?: number;
 }
@@ -230,7 +354,7 @@ export function MessageComposer({
       mediaRecorderRef.current = null;
       stopMediaStream();
       for (const entry of attachmentsRef.current) {
-        URL.revokeObjectURL(entry.previewUrl);
+        if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       }
     };
   }, []);
@@ -322,7 +446,7 @@ export function MessageComposer({
 
   const removeAttachment = (key: string) => {
     const target = attachmentsRef.current.find((entry) => entry.key === key);
-    if (target) URL.revokeObjectURL(target.previewUrl);
+    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
     updateAttachments((current) => current.filter((entry) => entry.key !== key));
     setAttachmentError(null);
   };
@@ -330,7 +454,9 @@ export function MessageComposer({
   const uploadErrorMessage = (entry: PendingAttachment) =>
     entry.kind === 'audio'
       ? 'Envoi de la note vocale impossible.'
-      : 'Envoi de l’image impossible.';
+      : entry.kind === 'file'
+        ? 'Envoi du fichier impossible.'
+        : 'Envoi de l’image impossible.';
 
   const startUpload = async (entry: PendingAttachment) => {
     const upload = composerContext?.uploadAttachment;
@@ -361,15 +487,31 @@ export function MessageComposer({
             : item,
         ),
       );
-    } catch {
+    } catch (error) {
       updateAttachments((current) =>
         current.map((item) =>
           item.key === entry.key
-            ? { ...item, status: 'error', error: uploadErrorMessage(entry) }
+            ? { ...item, status: 'error', error: chatAttachmentErrorMessage(error, uploadErrorMessage(entry)) }
             : item,
         ),
       );
     }
+  };
+
+  /**
+   * Relance un envoi en échec SANS recréer la pièce jointe : l'utilisateur
+   * garde le même fichier, le même aperçu et le même compteur de 3.
+   */
+  const retryUpload = (entry: PendingAttachment) => {
+    if (entry.status !== 'error') return;
+    const retry: PendingAttachment = {
+      ...entry,
+      status: 'uploading',
+      progress: 0,
+      error: undefined,
+    };
+    updateAttachments((current) => current.map((item) => (item.key === entry.key ? retry : item)));
+    void startUpload(retry);
   };
 
   /** Timers d'enregistrement : arrêt idempotent, comme les pistes du flux. */
@@ -574,14 +716,21 @@ export function MessageComposer({
         setAttachmentError(`${file.name} : ${validation}`);
         continue;
       }
+      const kind = detectChatAttachmentKind(file);
+      if (!kind) {
+        setAttachmentError(`${file.name} : format non supporté.`);
+        continue;
+      }
       const key = `attachment-${++attachmentKeyRef.current}`;
       entries.push({
         key,
         file,
-        previewUrl: URL.createObjectURL(file),
+        // Un document n'a pas d'aperçu : inutile de charger 10 Mio en mémoire
+        // pour un object URL qui ne serait jamais affiché.
+        previewUrl: kind === 'file' ? undefined : URL.createObjectURL(file),
         progress: 0,
         status: 'uploading',
-        kind: 'image',
+        kind,
       });
     }
     if (entries.length === 0) return;
@@ -594,7 +743,7 @@ export function MessageComposer({
 
   const clearAttachments = () => {
     for (const entry of attachmentsRef.current) {
-      URL.revokeObjectURL(entry.previewUrl);
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
     }
     updateAttachments(() => []);
     setAttachmentError(null);
@@ -719,10 +868,57 @@ export function MessageComposer({
               key={entry.key}
               className={cn(
                 'relative overflow-hidden rounded-xl border bg-background',
-                entry.kind === 'audio' ? 'w-56' : 'w-24',
+                entry.kind === 'file' ? 'w-64 max-w-full' : entry.kind === 'audio' ? 'w-56' : 'w-24',
               )}
             >
-              {entry.kind === 'audio' ? (
+              {entry.kind === 'file' ? (
+                <div className="flex w-full items-start gap-2 py-2 pl-2 pr-8">
+                  <span
+                    className={cn(
+                      'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg',
+                      entry.status === 'error'
+                        ? 'bg-destructive/10 text-destructive'
+                        : 'bg-primary/10 text-primary',
+                    )}
+                  >
+                    <ChatFileChipIcon filename={entry.file.name} className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1 text-[10px] leading-tight">
+                    <p className="truncate font-medium" title={entry.file.name}>
+                      {entry.file.name}
+                    </p>
+                    <p className="tabular-nums text-muted-foreground">
+                      {formatAttachmentSize(entry.file.size)}
+                    </p>
+                    {entry.status === 'uploading' ? (
+                      <p className="flex items-center gap-1 text-muted-foreground" aria-live="polite">
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        {entry.progress}%
+                      </p>
+                    ) : entry.status === 'ready' ? (
+                      <p className="flex items-center gap-1 text-primary">
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        Prêt
+                      </p>
+                    ) : (
+                      <div className="flex items-center gap-1">
+                        <p className="text-destructive" title={entry.error}>
+                          Échec
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => retryUpload(entry)}
+                          aria-label={`Réessayer l’envoi de ${entry.file.name}`}
+                          title="Réessayer"
+                          className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <RotateCw className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : entry.kind === 'audio' ? (
                 <audio
                   src={entry.previewUrl}
                   controls
@@ -747,31 +943,44 @@ export function MessageComposer({
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-              <div className="px-1.5 py-1 text-[10px] leading-tight">
-                <p className="truncate" title={entry.file.name}>
-                  {entry.file.name}
-                </p>
-                {entry.kind === 'audio' && entry.durationSeconds ? (
-                  <p className="tabular-nums text-muted-foreground">
-                    {formatVoiceDuration(entry.durationSeconds)}
+              {entry.kind !== 'file' && (
+                <div className="px-1.5 py-1 text-[10px] leading-tight">
+                  <p className="truncate" title={entry.file.name}>
+                    {entry.file.name}
                   </p>
-                ) : null}
-                {entry.status === 'uploading' ? (
-                  <p className="flex items-center gap-1 text-muted-foreground" aria-live="polite">
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    {entry.progress}%
-                  </p>
-                ) : entry.status === 'ready' ? (
-                  <p className="flex items-center gap-1 text-primary">
-                    <Check className="h-3 w-3" aria-hidden="true" />
-                    Prête
-                  </p>
-                ) : (
-                  <p className="text-destructive" title={entry.error}>
-                    Échec
-                  </p>
-                )}
-              </div>
+                  {entry.kind === 'audio' && entry.durationSeconds ? (
+                    <p className="tabular-nums text-muted-foreground">
+                      {formatVoiceDuration(entry.durationSeconds)}
+                    </p>
+                  ) : null}
+                  {entry.status === 'uploading' ? (
+                    <p className="flex items-center gap-1 text-muted-foreground" aria-live="polite">
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      {entry.progress}%
+                    </p>
+                  ) : entry.status === 'ready' ? (
+                    <p className="flex items-center gap-1 text-primary">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      Prête
+                    </p>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <p className="text-destructive" title={entry.error}>
+                        Échec
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => retryUpload(entry)}
+                        aria-label={`Réessayer l’envoi de ${entry.file.name}`}
+                        title="Réessayer"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <RotateCw className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               {entry.status === 'uploading' && (
                 <div
                   role="progressbar"
@@ -796,7 +1005,7 @@ export function MessageComposer({
         <p role="alert" className="mb-2 px-1 text-[11px] text-destructive">
           {attachmentError ??
             attachments.find((entry) => entry.status === 'error')?.error ??
-            'Envoi de l’image impossible.'}
+            'Envoi de la pièce jointe impossible.'}
         </p>
       )}
 
@@ -836,18 +1045,21 @@ export function MessageComposer({
             <input
               ref={fileInputRef}
               type="file"
-              accept={ACCEPTED_IMAGE_TYPES.join(',')}
+              accept={[
+                ...ACCEPTED_ATTACHMENT_TYPES,
+                ...ACCEPTED_ATTACHMENT_EXTENSIONS,
+              ].join(',')}
               multiple
               className="hidden"
-              aria-label="Choisir des images à joindre"
+              aria-label="Choisir des fichiers à joindre"
               onChange={(event) => addFiles(event.target.files)}
             />
             <button
               type="button"
               onClick={openAttachmentPicker}
               disabled={disabled || busy}
-              aria-label="Joindre une image"
-              title="Joindre une image (JPEG, PNG, WebP — 2 Mio max)"
+              aria-label="Joindre un fichier"
+              title="Joindre un fichier (images, audio, PDF, ZIP, DOCX, XLSX — 2 Mio image/audio, 10 Mio document)"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             >
               <Paperclip className="h-4 w-4" aria-hidden="true" />

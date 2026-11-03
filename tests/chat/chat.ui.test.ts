@@ -18,15 +18,27 @@ import {
   threadUnreadLabel,
 } from '../../src/components/chat/MessageList';
 import {
+  ACCEPTED_ATTACHMENT_EXTENSIONS,
+  ACCEPTED_ATTACHMENT_TYPES,
+  ACCEPTED_FILE_TYPES,
   ACCEPTED_IMAGE_TYPES,
   ChatComposerContext,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
   MessageComposer,
+  chatFileIconKind,
+  detectChatAttachmentKind,
   shouldApplyInitialBody,
   validateChatAttachment,
 } from '../../src/components/chat/MessageComposer';
-import { AttachmentPreview, formatAttachmentSize } from '../../src/components/chat/AttachmentPreview';
+import {
+  AttachmentPreview,
+  attachmentFileIconKind,
+  attachmentPreviewKindFor,
+  formatAttachmentSize,
+} from '../../src/components/chat/AttachmentPreview';
 import {
   ChatSearchResults,
   buildChatSearchSnippet,
@@ -61,7 +73,14 @@ import {
   typingLabel,
 } from '../../src/hooks/useChat';
 import { DRAFT_DEBOUNCE_MS, chatDraftKey } from '../../src/hooks/useChatDraft';
-import { ApiError } from '../../src/lib/api';
+import {
+  ApiError,
+  CHAT_FILE_DOWNLOAD_TIMEOUT,
+  CHAT_FILE_MAX_BYTES,
+  CHAT_FILE_MIME_TYPES,
+  CHAT_IMAGE_MAX_BYTES,
+  chatAttachmentErrorMessage,
+} from '../../src/lib/api';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
 /**
@@ -950,34 +969,105 @@ describe('Lot 2 — composeur de pièces jointes', () => {
       ),
     );
 
-  it('expose les bornes serveur et valide taille / type avant réseau', () => {
+  it('expose les bornes serveur par type et valide taille / type avant réseau', () => {
     expect(MAX_ATTACHMENTS).toBe(3);
     expect(MAX_ATTACHMENT_BYTES).toBe(2 * 1024 * 1024);
+    expect(MAX_IMAGE_BYTES).toBe(2 * 1024 * 1024);
+    expect(MAX_FILE_BYTES).toBe(10 * 1024 * 1024);
+    expect(CHAT_IMAGE_MAX_BYTES).toBe(MAX_IMAGE_BYTES);
+    expect(CHAT_FILE_MAX_BYTES).toBe(MAX_FILE_BYTES);
+    expect([...CHAT_FILE_MIME_TYPES]).toEqual(['application/pdf', 'application/zip']);
     expect([...ACCEPTED_IMAGE_TYPES]).toEqual(['image/jpeg', 'image/png', 'image/webp']);
 
+    // Images : borne 2 Mio, MIME ou extension quand le navigateur ne sait pas.
     expect(validateChatAttachment({ name: 'a.png', type: 'image/png', size: 1024 })).toBeNull();
     expect(
       validateChatAttachment({ name: 'a.webp', type: '', size: 1024 }),
     ).toBeNull();
     expect(validateChatAttachment({ name: 'a.gif', type: 'image/gif', size: 10 })).toContain(
-      'JPEG, PNG ou WebP',
+      'Format non supporté',
     );
     expect(
       validateChatAttachment({ name: 'a.png', type: 'image/png', size: MAX_ATTACHMENT_BYTES + 1 }),
-    ).toContain('2 Mio');
-    expect(validateChatAttachment({ name: 'a.png', type: 'image/png', size: 0 })).toContain(
-      'vide',
-    );
+    ).toContain('Image trop volumineuse');
+    expect(
+      validateChatAttachment({ name: 'a.png', type: 'image/png', size: 0 }),
+    ).toContain('vide');
+
+    // Documents : borne 10 Mio, PDF/ZIP/DOCX/XLSX.
+    expect(
+      validateChatAttachment({ name: 'contrat.pdf', type: 'application/pdf', size: MAX_FILE_BYTES }),
+    ).toBeNull();
+    expect(
+      validateChatAttachment({
+        name: 'contrat.pdf',
+        type: 'application/pdf',
+        size: MAX_FILE_BYTES + 1,
+      }),
+    ).toContain('10 Mio');
+    expect(
+      validateChatAttachment({ name: 'archive.zip', type: '', size: 5 * 1024 * 1024 }),
+    ).toBeNull();
+    expect(
+      validateChatAttachment({
+        name: 'offre.docx',
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        size: 1024,
+      }),
+    ).toBeNull();
+    expect(
+      validateChatAttachment({
+        name: 'tarifs.xlsx',
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        size: 1024,
+      }),
+    ).toBeNull();
+
+    // Audio : même borne que les images, erreur dédiée.
+    expect(
+      validateChatAttachment({ name: 'note.webm', type: 'audio/webm', size: MAX_IMAGE_BYTES + 1 }),
+    ).toContain('Note vocale trop volumineuse');
   });
 
-  it('rend le trombone, l’input caché et les limites seulement avec un contexte', () => {
+  it('classe chaque fichier en type métier, avec l’icône de chip associée', () => {
+    expect(detectChatAttachmentKind({ name: 'a.png', type: 'image/png' })).toBe('image');
+    expect(detectChatAttachmentKind({ name: 'a.webp', type: '' })).toBe('image');
+    expect(detectChatAttachmentKind({ name: 'note.webm', type: 'audio/webm' })).toBe('audio');
+    expect(detectChatAttachmentKind({ name: 'note.ogg', type: '' })).toBe('audio');
+    expect(detectChatAttachmentKind({ name: 'contrat.pdf', type: 'application/pdf' })).toBe('file');
+    expect(detectChatAttachmentKind({ name: 'archive.zip', type: '' })).toBe('file');
+    expect(detectChatAttachmentKind({ name: 'offre.docx', type: '' })).toBe('file');
+    expect(detectChatAttachmentKind({ name: 'tarifs.xlsx', type: '' })).toBe('file');
+    expect(detectChatAttachmentKind({ name: 'a.gif', type: 'image/gif' })).toBeNull();
+    expect(detectChatAttachmentKind({ name: 'a.exe', type: 'application/octet-stream' })).toBeNull();
+
+    expect(chatFileIconKind('contrat.pdf')).toBe('pdf');
+    expect(chatFileIconKind('archive.ZIP')).toBe('zip');
+    expect(chatFileIconKind('offre.docx')).toBe('docx');
+    expect(chatFileIconKind('tarifs.xlsx')).toBe('xlsx');
+    expect(chatFileIconKind('scan.bin')).toBe('file');
+    expect(attachmentFileIconKind('contrat.pdf')).toBe('pdf');
+  });
+
+  it('rend le trombone, l’input caché et tous les formats seulement avec un contexte', () => {
     const markup = renderComposer();
-    expect(markup).toContain('aria-label="Joindre une image"');
+    expect(markup).toContain('aria-label="Joindre un fichier"');
     expect(markup).toContain('type="file"');
-    expect(markup).toContain('accept="image/jpeg,image/png,image/webp"');
     expect(markup).toContain('multiple');
-    expect(markup).toContain('aria-label="Choisir des images à joindre"');
+    expect(markup).toContain('image/jpeg');
+    expect(markup).toContain('audio/webm');
+    expect(markup).toContain('application/pdf');
+    expect(markup).toContain('application/zip');
+    expect(markup).toContain('wordprocessingml.document');
+    expect(markup).toContain('spreadsheetml.sheet');
+    expect(markup).toContain('.docx');
+    expect(markup).toContain('.xlsx');
+    expect(markup).toContain('aria-label="Choisir des fichiers à joindre"');
     expect(markup).not.toContain('role="progressbar"');
+    // Le libellé ne promet plus seulement une image : un PDF de 10 Mio passe.
+    expect(markup).not.toContain('aria-label="Joindre une image"');
+    expect(ACCEPTED_ATTACHMENT_TYPES).toContain('application/pdf');
+    expect(ACCEPTED_ATTACHMENT_EXTENSIONS).toContain('.pdf');
 
     // Sans provider (thread rendu isolé), aucun trombone : le composant ne
     // devine jamais le canal.
@@ -993,9 +1083,11 @@ describe('Lot 2 — composeur de pièces jointes', () => {
     expect(standalone).not.toContain('type="file"');
   });
 
-  it('verrouille aperçu local, progression et révocation des object URLs', () => {
+  it('verrouille aperçu local, progression, retry et révocation des object URLs', () => {
     expect(composerSource).toContain('URL.createObjectURL(file)');
     expect(composerSource).toContain('URL.revokeObjectURL(entry.previewUrl)');
+    expect(composerSource).toContain("previewUrl: kind === 'file' ? undefined : URL.createObjectURL(file)");
+    expect(composerSource).toContain('entry.previewUrl) URL.revokeObjectURL');
     expect(composerSource).toContain('role="progressbar"');
     expect(composerSource).toContain('aria-valuenow={entry.progress}');
     expect(composerSource).toContain('aria-valuemin={0}');
@@ -1010,9 +1102,25 @@ describe('Lot 2 — composeur de pièces jointes', () => {
     expect(composerSource).toContain('sending || submitting || uploading');
     // L'aperçu reste local (object URL) : aucun octet dans le DTO.
     expect(composerSource).toContain('src={entry.previewUrl}');
+    // Un échec se relance sans recréer le fichier ; le retrait reste possible.
+    expect(composerSource).toContain('retryUpload');
+    expect(composerSource).toContain('Réessayer l’envoi de');
   });
 
-  it('prévisualise les images reçues par fetch authentifié, pas par URL publique', () => {
+  it('rend un chip de fichier avec nom, taille et téléchargement seulement au clic', () => {
+    expect(composerSource).toContain("entry.kind === 'file'");
+    expect(composerSource).toContain('formatAttachmentSize(entry.file.size)');
+    expect(composerSource).toContain('ChatFileChipIcon');
+    expect(composerSource).toContain('Envoi du fichier impossible.');
+    expect(composerSource).toContain("kind === 'file' ? undefined : URL.createObjectURL(file)");
+
+    // Sans état préexistant, aucun chip fichier n'est rendu au SSR : on
+    // verrouille le contrat de source, faute de DOM pour simuler un clic.
+    const markup = renderComposer();
+    expect(markup).not.toContain('data-attachment-kind="file"');
+  });
+
+  it('prévisualise les images par fetch authentifié, sans URL publique', () => {
     expect(apiSource).toContain('export async function uploadChatAttachment');
     expect(apiSource).toContain('export async function chatAttachmentBlob');
     expect(apiSource).toContain("formData.append('file', file, file.name)");
@@ -1024,7 +1132,7 @@ describe('Lot 2 — composeur de pièces jointes', () => {
     expect(apiSource).toContain('attachments: ChatAttachment[]');
     expect(apiSource).not.toContain('/api/chat/attachments/${attachmentId}');
 
-    expect(attachmentPreviewSource).toContain('chatAttachmentBlob(attachment.id)');
+    expect(attachmentPreviewSource).toContain('chatAttachmentBlob(attachment.id, kind)');
     expect(attachmentPreviewSource).toContain('URL.createObjectURL(blob)');
     expect(attachmentPreviewSource).toContain('URL.revokeObjectURL(objectUrl)');
     expect(attachmentPreviewSource).toContain('target="_blank"');
@@ -1033,6 +1141,78 @@ describe('Lot 2 — composeur de pièces jointes', () => {
     expect(attachmentPreviewSource).toContain('Aperçu indisponible');
     expect(attachmentPreviewSource).toContain('aria-busy="true"');
     expect(attachmentPreviewSource).not.toContain('fetch(');
+  });
+
+  it('télécharge un document au clic, sans aspirer 10 Mio au montage', () => {
+    expect(apiSource).toContain('export const CHAT_IMAGE_MAX_BYTES = 2 * 1024 * 1024;');
+    expect(apiSource).toContain('export const CHAT_FILE_MAX_BYTES = 10 * 1024 * 1024;');
+    expect(apiSource).toContain("export const CHAT_FILE_MIME_TYPES = ['application/pdf', 'application/zip']");
+    expect(apiSource).toContain('export async function downloadChatAttachment');
+    expect(apiSource).toContain('export const CHAT_FILE_DOWNLOAD_TIMEOUT');
+    expect(apiSource).toContain("kind === 'file' ? CHAT_FILE_DOWNLOAD_TIMEOUT.ms : REQUEST_TIMEOUT.ms");
+    expect(apiSource).toContain('anchor.download = attachment.filename');
+    expect(apiSource).toContain('URL.revokeObjectURL(url)');
+
+    // Le composant branche le fetch seulement après le clic pour un fichier.
+    expect(attachmentPreviewSource).toContain("if (kind === 'file')");
+    expect(attachmentPreviewSource).toContain('downloadChatAttachment({');
+    expect(attachmentPreviewSource).toContain('await downloadChatAttachment');
+    expect(attachmentPreviewSource).toContain('Téléchargement…');
+    expect(attachmentPreviewSource).toContain('aria-busy={downloading}');
+    expect(attachmentPreviewSource).toContain('aria-live="polite"');
+    expect(attachmentPreviewSource).toContain('chatAttachmentErrorMessage(error');
+
+    const fileMarkup = renderToStaticMarkup(
+      React.createElement(AttachmentPreview, {
+        attachment: {
+          id: 7,
+          filename: 'contrat.pdf',
+          mime: 'application/pdf',
+          size: 9 * 1024 * 1024,
+          kind: 'file',
+        },
+      }),
+    );
+    expect(fileMarkup).toContain('data-attachment-kind="file"');
+    expect(fileMarkup).toContain('contrat.pdf');
+    expect(fileMarkup).toContain('9,0 Mo');
+    expect(fileMarkup).toContain('aria-label="Télécharger contrat.pdf"');
+    expect(fileMarkup).toContain('Télécharger');
+    // Aucun aperçu média, aucun object URL avant le clic.
+    expect(fileMarkup).not.toContain('<audio');
+    expect(fileMarkup).not.toContain('<img');
+    expect(fileMarkup).not.toContain('blob:');
+  });
+
+  it('mappe les refus de quota et de stockage en messages actionnables', () => {
+    expect(
+      chatAttachmentErrorMessage(
+        new ApiError(429, 'Quota', { code: 'attachment_quota_exceeded' }, 60),
+      ),
+    ).toContain('Quota de pièces jointes atteint');
+    expect(
+      chatAttachmentErrorMessage(
+        new ApiError(429, 'Quota', { code: 'attachment_quota_exceeded' }, 60),
+      ),
+    ).toContain('60 s');
+    expect(
+      chatAttachmentErrorMessage(
+        new ApiError(503, 'Stockage', { code: 'attachment_storage_unavailable' }),
+      ),
+    ).toContain('momentanément indisponible');
+    expect(
+      chatAttachmentErrorMessage(new ApiError(404, 'Absente', { code: 'attachment_not_found' })),
+    ).toContain('n’existe plus');
+    expect(chatAttachmentErrorMessage(new ApiError(415, 'Format', { code: 'unsupported_attachment_type' }))).toContain(
+      'Format non supporté',
+    );
+    expect(chatAttachmentErrorMessage(new Error('boom'), 'Repli')).toBe('boom');
+    expect(chatAttachmentErrorMessage(null, 'Repli')).toBe('Repli');
+    // Les codes sont bien ceux du serveur S2.
+    expect(apiSource).toContain("case 'attachment_quota_exceeded'");
+    expect(apiSource).toContain("case 'attachment_storage_unavailable'");
+    expect(apiSource).toContain("case 'attachment_not_found'");
+    expect(CHAT_FILE_DOWNLOAD_TIMEOUT.ms).toBeGreaterThan(15_000);
   });
 
   it('branche les métadonnées dans la liste sans jamais transporter data', () => {
