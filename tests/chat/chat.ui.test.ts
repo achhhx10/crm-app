@@ -22,6 +22,13 @@ import {
   validateChatAttachment,
 } from '../../src/components/chat/MessageComposer';
 import { AttachmentPreview, formatAttachmentSize } from '../../src/components/chat/AttachmentPreview';
+import {
+  ChatSearchResults,
+  buildChatSearchSnippet,
+  chatSearchAuthorLabel,
+  chatSearchChannelLabel,
+  highlightChatSearchSnippet,
+} from '../../src/components/chat/ChatSearchPanel';
 import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
 import * as chatHook from '../../src/hooks/useChat';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
@@ -48,6 +55,7 @@ const composerSource = read('src/components/chat/MessageComposer.tsx');
 const messageListSource = read('src/components/chat/MessageList.tsx');
 const threadPanelSource = read('src/components/chat/ThreadPanel.tsx');
 const attachmentPreviewSource = read('src/components/chat/AttachmentPreview.tsx');
+const searchPanelSource = read('src/components/chat/ChatSearchPanel.tsx');
 const apiSource = read('src/lib/api.ts');
 
 const renderDialog = (error?: string | null) =>
@@ -920,6 +928,134 @@ describe('Lot 2 — composeur de pièces jointes', () => {
     expect(formatAttachmentSize(2 * 1024 * 1024)).toBe('2,0 Mo');
     expect(chatHook.chatMessagePreview('')).toBe('Pièce jointe');
     expect(chatHook.chatMessagePreview('  Bonjour  ')).toBe('Bonjour');
+  });
+});
+
+/**
+ * Recherche chat — toujours sans jsdom : helpers purs, rendu statique de la
+ * partie présentationnelle et contrat de source pour le panneau.
+ */
+describe('Recherche chat — panneau et aperçu', () => {
+  const searchRoot = {
+    id: 11,
+    channelId: 1,
+    channelSlug: 'general',
+    channelName: 'Général',
+    channelKind: 'general' as const,
+    authorId: 2,
+    authorName: 'Alice Alpha',
+    body: 'Le dossier aiguille est prêt pour la revue.',
+    createdAt: '2026-11-03T10:15:00.000Z',
+    parentMessageId: null,
+    isReply: false,
+    rootMessageId: 11,
+  };
+  const searchReply = {
+    ...searchRoot,
+    id: 12,
+    authorId: 3,
+    authorName: 'Bob Alpha',
+    body: 'Réponse aiguille dans le fil.',
+    parentMessageId: 11,
+    isReply: true,
+  };
+
+  const renderSearch = (props: Record<string, unknown>) =>
+    renderToStaticMarkup(
+      React.createElement(
+        ChatSearchResults,
+        {
+          status: 'ready',
+          results: [],
+          hasMore: false,
+          loadingMore: false,
+          error: null,
+          query: 'aiguille',
+          onSelect: () => {},
+          onRetry: () => {},
+          onLoadMore: () => {},
+          ...props,
+        } as any,
+      ),
+    );
+
+  it('tronque autour du premier mot et borne les ellipses', () => {
+    const body = `${'x'.repeat(200)} aiguille ${'y'.repeat(200)}`;
+    const snippet = buildChatSearchSnippet(body, 'aiguille', 80);
+
+    expect(snippet.startsWith('…')).toBe(true);
+    expect(snippet.endsWith('…')).toBe(true);
+    expect(snippet).toContain('aiguille');
+    expect(snippet.length).toBeLessThanOrEqual(82);
+    expect(buildChatSearchSnippet('Texte court', 'court')).toBe('Texte court');
+  });
+
+  it('découpe le surlignage en segments React, sans injecter de HTML', () => {
+    const source = 'a <script> aiguille</script>';
+    const segments = highlightChatSearchSnippet(source, 'aiguille');
+
+    expect(segments.map((segment) => segment.text).join('')).toBe(source);
+    expect(segments).toContainEqual({ text: 'aiguille', match: true });
+    expect(segments.filter((segment) => segment.match)).toHaveLength(1);
+    expect(highlightChatSearchSnippet('', 'aiguille')).toEqual([{ text: '', match: false }]);
+  });
+
+  it('nomme le canal et l’auteur, y compris un compte supprimé', () => {
+    expect(chatSearchChannelLabel(searchRoot)).toBe('# Général');
+    expect(
+      chatSearchChannelLabel({
+        channelKind: 'direct',
+        channelName: 'Alice Alpha et Bob Alpha',
+      }),
+    ).toBe('Direct · Alice Alpha et Bob Alpha');
+    expect(chatSearchAuthorLabel(searchRoot)).toBe('Alice Alpha');
+    expect(chatSearchAuthorLabel({ authorName: null })).toBe('Compte supprimé');
+  });
+
+  it('rend les états vide, chargement et erreur', () => {
+    expect(renderSearch({ status: 'idle' })).toContain('Saisissez au moins 2 caractères');
+    expect(renderSearch({ status: 'loading' })).toContain('Recherche en cours');
+    const failed = renderSearch({ status: 'error', error: 'Le serveur ne répond pas.' });
+    expect(failed).toContain('role="alert"');
+    expect(failed).toContain('Le serveur ne répond pas.');
+    expect(failed).toContain('Réessayer');
+  });
+
+  it('rend les résultats avec canal, auteur, extrait surligné et badge de réponse', () => {
+    const markup = renderSearch({
+      results: [searchReply, searchRoot],
+      hasMore: true,
+    });
+
+    expect(markup).toContain('aria-label="Résultats de la recherche"');
+    expect(markup).toContain('# Général');
+    expect(markup).toContain('Alice Alpha');
+    expect(markup).toContain('Bob Alpha');
+    expect(markup).toContain('<mark');
+    expect(markup).toContain('Réponse');
+    expect(markup).toContain('Charger les résultats plus anciens');
+  });
+
+  it('câble le bouton, le debounce et l’ouverture du fil dans la page', () => {
+    expect(pageSource).toContain('aria-label="Rechercher dans les messages"');
+    expect(pageSource).toContain('<ChatSearchPanel');
+    expect(pageSource).toContain('onSelect={handleSearchSelect}');
+    expect(pageSource).toContain('selectChannel(result.channelId)');
+    expect(pageSource).toContain('openThread(result.rootMessageId)');
+    expect(pageSource).toContain("next.set('thread', String(result.rootMessageId))");
+    expect(pageSource).toContain('setSearchOpen(false)');
+
+    expect(searchPanelSource).toContain('createDebouncedTask');
+    expect(searchPanelSource).toContain('SEARCH_DEBOUNCE_MS');
+    expect(searchPanelSource).toContain('shouldSearch');
+    expect(searchPanelSource).toContain('api.chat.search');
+    expect(searchPanelSource).toContain('<Dialog');
+    expect(searchPanelSource).toContain('onClose={onClose}');
+    expect(searchPanelSource).toContain('aria-label="Fermer la recherche"');
+    expect(searchPanelSource).not.toContain('dangerouslySetInnerHTML');
+
+    expect(apiSource).toContain('export interface ChatSearchResult');
+    expect(apiSource).toContain('search: (params: { q: string');
   });
 });
 

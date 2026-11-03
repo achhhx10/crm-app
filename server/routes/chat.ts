@@ -37,11 +37,13 @@ import {
   upsertChannelPrefs,
   type ChatActor,
 } from '../services/chat.js';
+import { searchChatMessages } from '../services/chatSearch.js';
 
 /**
  * API du chat interne (P2.1, étendu V2 Lot 4).
  *
  *   GET  /api/chat/channels                  → canaux accessibles + non-lu
+ *   GET  /api/chat/search                    → recherche transverse (périmètre utilisateur)
  *   GET  /api/chat/channels/:id/messages     → messages racines (curseur `before`)
  *   POST /api/chat/channels/:id/messages     → écrire + mentions + parent de fil
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
@@ -121,6 +123,17 @@ const chatSendLimiter = createLimiter({
 const chatReactionLimiter = createLimiter({
   limit: 120,
   message: 'Trop de réactions envoyées, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
+ * Recherche : 120 requêtes / 15 min / (IP + utilisateur). Une frappe lente
+ * déclenche au plus une requête par pause ; 120 borne une boucle automatisée
+ * sans gêner un utilisateur qui cherche plusieurs termes à la suite.
+ */
+const chatSearchLimiter = createLimiter({
+  limit: 120,
+  message: 'Trop de recherches, veuillez réessayer dans 15 minutes',
   keyGenerator: cleUtilisateur,
 });
 
@@ -218,6 +231,19 @@ const messagesQuerySchema = z.object({
   limit: z.coerce.number().int().positive().max(100).optional(),
 });
 
+/**
+ * Recherche transverse. Le corps du message n'apparaît JAMAIS dans un log :
+ * seuls `q`, `before` et `limit` sont validés puis passés au service.
+ */
+const searchQuerySchema = z.object({
+  q: z.string().trim().min(2, 'La recherche doit contenir au moins 2 caractères').max(
+    100,
+    'La recherche dépasse 100 caractères',
+  ),
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().positive().max(50).optional(),
+});
+
 const memberIdsSchema = z.array(z.number().int().positive()).max(200);
 
 const createChannelSchema = z.object({
@@ -273,6 +299,27 @@ router.get(
       includeArchived: parsed.data.includeArchived ?? false,
     });
     res.json({ channels });
+  }),
+);
+
+/**
+ * Recherche dans les messages accessibles. Le périmètre vient du service
+ * (`listChannels`), jamais d'un identifiant de canal fourni par le client.
+ * `q` est obligatoire et borné ; le motif LIKE est échappé côté service.
+ */
+router.get(
+  '/search',
+  chatSearchLimiter,
+  handle(async (req, res) => {
+    const parsed = searchQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_query',
+      });
+      return;
+    }
+    res.json(await searchChatMessages(actorOf(req), parsed.data));
   }),
 );
 

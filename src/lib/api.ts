@@ -2839,6 +2839,32 @@ export interface ChatMessagesPage {
   hasMore: boolean;
 }
 
+/**
+ * Résultat de `GET /api/chat/search`. Le serveur n'a déjà renvoyé que des
+ * canaux accessibles : l'écran n'a aucun filtre d'autorisation à refaire.
+ */
+export interface ChatSearchResult {
+  id: number;
+  channelId: number;
+  channelSlug: string;
+  channelName: string;
+  channelKind: ChatChannelKind;
+  authorId: number | null;
+  authorName: string | null;
+  body: string;
+  createdAt: string;
+  parentMessageId: number | null;
+  /** Une réponse de fil ; `rootMessageId` porte alors la racine. */
+  isReply: boolean;
+  /** Id de la racine : la réponse elle-même pour un message racine. */
+  rootMessageId: number;
+}
+
+export interface ChatSearchPage {
+  results: ChatSearchResult[];
+  hasMore: boolean;
+}
+
 /** Réponse de `GET /api/chat/messages/:id/replies`. */
 export interface ChatMessageRepliesPage {
   /** Le message racine, même s'il a été supprimé entre-temps (tombstone). */
@@ -5893,6 +5919,18 @@ export const api = {
       }
       const s = q.toString();
       return request<{ channels: ChatChannel[] }>(`/chat/channels${s ? `?${s}` : ''}`);
+    },
+    /**
+     * Recherche dans les messages des canaux accessibles. `before` pagine vers
+     * les résultats plus anciens (id décroissant) ; le serveur applique le
+     * périmètre et échappe les jokers LIKE.
+     */
+    search: (params: { q: string; before?: number; limit?: number }) => {
+      const q = new URLSearchParams();
+      q.set('q', params.q);
+      if (typeof params.before === 'number' && params.before > 0) q.set('before', String(params.before));
+      if (typeof params.limit === 'number' && params.limit > 0) q.set('limit', String(params.limit));
+      return request<ChatSearchPage>(`/chat/search?${q.toString()}`);
     },
     /**
      * Personnes actives avec qui ouvrir un message direct. Le serveur exclut

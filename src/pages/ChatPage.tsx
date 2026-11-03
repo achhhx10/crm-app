@@ -17,6 +17,7 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Search,
   Shield,
   UserMinus,
   Users,
@@ -27,6 +28,7 @@ import {
 import { MessageComposer, ChatComposerContext } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
 import { ThreadPanel } from '../components/chat/ThreadPanel';
+import { ChatSearchPanel } from '../components/chat/ChatSearchPanel';
 import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
@@ -43,6 +45,7 @@ import {
   type ChatChannelRef,
   type ChatMessage,
   type ChatPerson,
+  type ChatSearchResult,
 } from '../lib/api';
 import { cn } from '../lib/utils';
 
@@ -395,6 +398,10 @@ export function ChatPage() {
   // dans l'URL mais hors périmètre ne doit pas déclencher une requête de
   // messages avant qu'on sache qu'il est autorisé.
   const [activeChannelId, setActiveChannelId] = useState<number | null>(null);
+  // Un résultat de recherche peut viser un canal archivé ou masqué, absent de
+  // la liste tant que la vue « archivés » n'est pas chargée. On le sélectionne
+  // quand même au lieu de retomber sur le premier canal visible.
+  const [forcedChannelId, setForcedChannelId] = useState<number | null>(null);
   // Mobile uniquement : la liste, le fil du canal et le panneau de fil ne sont
   // jamais affichés ensemble.
   const [mobileView, setMobileView] = useState<'list' | 'thread' | 'thread-panel'>(
@@ -446,6 +453,8 @@ export function ChatPage() {
   );
   const [busyAction, setBusyAction] = useState(false);
 
+  const [searchOpen, setSearchOpen] = useState(false);
+
   const [people, setPeople] = useState<ChatPerson[]>([]);
   const [peopleLoading, setPeopleLoading] = useState(false);
   const [newDirectOpen, setNewDirectOpen] = useState(false);
@@ -490,7 +499,8 @@ export function ChatPage() {
     if (loadingChannels || channels.length === 0) return;
     const visible = channels.filter((channel) => !channel.prefs.archived && !channel.isArchived);
     const nextId =
-      requestedId && channels.some((channel) => channel.id === requestedId)
+      requestedId &&
+      (channels.some((channel) => channel.id === requestedId) || requestedId === forcedChannelId)
         ? requestedId
         : (visible[0] ?? channels[0]).id;
     setActiveChannelId(nextId);
@@ -498,9 +508,10 @@ export function ChatPage() {
     const next = new URLSearchParams(searchParams);
     next.set('channel', String(nextId));
     setSearchParams(next, { replace: true });
-  }, [channels, loadingChannels, requestedId, searchParams, setSearchParams]);
+  }, [channels, forcedChannelId, loadingChannels, requestedId, searchParams, setSearchParams]);
 
   const selectChannel = (channelId: number) => {
+    setForcedChannelId(null);
     closeThread();
     setActiveChannelId(channelId);
     setMobileView('thread');
@@ -510,6 +521,30 @@ export function ChatPage() {
     // rouvrir un fil homonyme par hasard.
     next.delete('thread');
     setSearchParams(next);
+  };
+
+  /**
+   * Clic sur un résultat de recherche : le canal devient actif. Une réponse
+   * ouvre en plus son fil ; `openThread` charge la racine côté serveur, donc
+   * elle n'a pas besoin d'être déjà présente dans la page de messages. L'URL
+   * porte `channel` + `thread` pour que le lien reste partageable.
+   */
+  const handleSearchSelect = (result: ChatSearchResult) => {
+    setSearchOpen(false);
+    const knownChannel = channels.some((channel) => channel.id === result.channelId);
+    selectChannel(result.channelId);
+    setForcedChannelId(result.channelId);
+    // Canal archivé / masqué : la liste par défaut ne le contient pas encore.
+    if (!knownChannel) setIncludeArchived(true);
+    if (!result.isReply) return;
+
+    deepLinkThreadRef.current = result.rootMessageId;
+    setMobileView('thread-panel');
+    const next = new URLSearchParams(searchParams);
+    next.set('channel', String(result.channelId));
+    next.set('thread', String(result.rootMessageId));
+    setSearchParams(next);
+    void openThread(result.rootMessageId);
   };
 
   /** Ouvre le fil d'une racine et reflète l'état dans l'URL (partageable). */
@@ -1510,6 +1545,18 @@ export function ChatPage() {
               )}
               <button
                 type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label="Rechercher dans les messages"
+                title="Rechercher dans les messages"
+                className={cn(
+                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
+              >
+                <Search className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
                 onClick={() => void refresh()}
                 aria-label="Actualiser la conversation"
                 title="Actualiser"
@@ -2181,6 +2228,12 @@ export function ChatPage() {
           )}
         </ChatDialog>
       )}
+
+      <ChatSearchPanel
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelect={handleSearchSelect}
+      />
     </div>
   );
 }
