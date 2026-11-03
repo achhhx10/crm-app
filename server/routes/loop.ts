@@ -24,6 +24,10 @@ import {
   unreadBriefCount,
 } from '../services/briefs.js';
 import { BRIEF_PRIORITIES } from '../services/briefCards.js';
+import {
+  PASSWORD_RESET_TEMPLATE,
+  REDACTED_PASSWORD_RESET_BODY,
+} from '../services/passwordReset.js';
 
 /**
  * Boucle de communication (cahier des charges §5, P3) :
@@ -438,7 +442,21 @@ router.post('/admin/digest/send', authMiddleware, requireRole('admin'), digestSe
 router.get('/admin/outbox', authMiddleware, requireRole('admin'), async (_req: AuthRequest, res: Response) => {
   try {
     const rows = await db.select().from(emailOutbox).orderBy(desc(emailOutbox.createdAt)).limit(20);
-    res.json({ outbox: rows });
+
+    // Les e-mails de réinitialisation contiennent le lien complet, donc un
+    // jeton utilisable une seule fois. Les renvoyer tels quels à la console
+    // admin permettrait à un administrateur — ou à une session admin volée —
+    // de réinitialiser le mot de passe de n'importe qui sans accès à la boîte
+    // du destinataire. On masque donc le corps ET la clé de déduplication (qui
+    // porte l'empreinte du jeton) : l'écran garde la trace de l'envoi, sans le
+    // secret rejouable.
+    const outbox = rows.map((row) => (
+      row.template === PASSWORD_RESET_TEMPLATE
+        ? { ...row, bodyHtml: REDACTED_PASSWORD_RESET_BODY, dedupeKey: null }
+        : row
+    ));
+
+    res.json({ outbox });
   } catch (error) {
     console.error('Outbox list error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
