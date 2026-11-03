@@ -474,9 +474,13 @@ npm run restore:db                       # sans argument = la plus récente (tri
   sur un disque ni dans un stockage objet. **Le backup les inclut** ; une
   restauration les ramène avec les messages.
 - Un upload jamais rattaché à un message (`message_id IS NULL`) est un
-  **orphelin**. Aucune purge automatique n'existe aujourd'hui : le nettoyage
-  est **manuel et futur**. Ne pas supprimer de lignes en SQL sans sauvegarde
-  fraîche et sans avoir vérifié `message_id IS NULL`.
+  **orphelin**. Il est **purgé automatiquement** au-delà de **24 h** par le tick
+  de maintenance du chat (toutes les ~6 h) : lots de 200, 10 lots maximum par
+  tick, et le `DELETE` revalide `message_id IS NULL` — un upload rattaché entre
+  le `SELECT` et le `DELETE` est donc conservé. Le nettoyage manuel n'est qu'un
+  **repli / diagnostic** (par exemple si le worker est arrêté) : ne pas
+  supprimer de lignes en SQL sans sauvegarde fraîche et sans avoir vérifié
+  `message_id IS NULL`.
 - Surveiller la taille et les orphelins avant qu'ils ne deviennent un incident :
 
 ```sql
@@ -486,6 +490,11 @@ SELECT COUNT(*) AS images,
   FROM chat_attachments;
 SELECT COUNT(*) AS orphans FROM chat_attachments WHERE message_id IS NULL;
 ```
+
+- Ce comptage sert désormais au **diagnostic** : un stock d'orphelins bas et
+  stable est attendu. S'il monte alors que le worker tourne, vérifier les logs
+  du tick de maintenance (purge en échec, seuil, verrou) avant toute action
+  manuelle.
 
 - Une image pèse jusqu'à 2 Mio ; un message peut en porter 3. Une croissance
   anormale sans activité chat doit faire suspecter des orphelins ou un usage
@@ -852,7 +861,7 @@ l'environnement Railway, et `npm run start` est correct.
 | # | Point | Nature |
 | --- | --- | --- |
 | 1 | **6 gates visuels incalculables** — `puppeteer` absent de `package.json`, `package-lock.json` et `node_modules`. Correctif : `npm i -D puppeteer`, puis remplacer les 6 chemins absolus codés en dur par `puppeteer.executablePath()`. | Bloquant, connu |
-| 2 | **Pièces jointes chat dans la base** : `chat_attachments` (octets BYTEA, 2 Mio max/image) est incluse dans le backup, ce qui alourdit dumps et restaurations. Les **uploads orphelins** (`message_id IS NULL`) n'ont **aucune purge automatique** : surveillance manuelle de la taille et du nombre d'orphelins, nettoyage futur. Voir §4.5 et `docs/operations.md` §21.5. | Risque de croissance, à surveiller |
+| 2 | **Pièces jointes chat dans la base** : `chat_attachments` (octets BYTEA, 2 Mio max/image) est incluse dans le backup, ce qui alourdit dumps et restaurations. Les **uploads orphelins** (`message_id IS NULL`) sont **purgés automatiquement** après **24 h** par le tick de maintenance du chat (~6 h, lots de 200 × 10, `DELETE` conditionnel revalidant `message_id IS NULL`) ; le nettoyage manuel n'est qu'un **repli / diagnostic**. Voir §4.5 et `docs/operations.md` §21.5. | Risque de croissance résiduel (backup), à surveiller |
 | 3 | **`smoke.mjs` vise la production par défaut.** Lancer `npm run smoke` sans `API_URL` exécute ~90 requêtes authentifiées sur l'environnement de production. Toujours poser `API_URL` explicitement. | Risque d'exploitation |
 | 4 | **Aucune route d'escalade d'alerte** dans le code (uniquement `ack`). La procédure « acquitter puis escalader » de §2.1 s'arrête donc à « Ouvrir la fiche ». | À arbitrer |
 | 5 | **Aucun endpoint « briefs non acquittés »** : `GET /api/briefs` ne renvoie qu'un `acked` (booléen, pour l'appelant) et un `ackedBy` (compte). | Confort d'exploitation |
