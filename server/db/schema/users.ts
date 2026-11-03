@@ -109,6 +109,15 @@ export const users = pgTable('users', {
    * et il est audité comme les autres décisions de compte.
    */
   canClose: boolean('can_close').default(false).notNull(),
+  /**
+   * NOTIFICATION CHAT GLOBALE (Lot 4b, migration 0041).
+   *
+   * `all` (défaut) | `mentions` | `none`, contrôlé aussi par la contrainte SQL.
+   * S'applique aux canaux sans préférence explicite ;
+   * `chat_channel_prefs.notify_level_explicit` marque les choix personnels qui
+   * ne doivent jamais être écrasés par ce défaut.
+   */
+  chatNotifyDefault: text('chat_notify_default').default('all').notNull(),
   createdAt: timestamp('created_at').defaultNow(),
 });
 

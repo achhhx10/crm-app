@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 41 migrations : un run complet prend ~48-50 s sur une base neuve.
+// PGlite + 42 migrations : un run complet prend ~48-50 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -78,6 +78,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       'contact_preferences', 'contact_saved_views', 'prospecting_sessions', 'contact_channels', 'chat_leave_requests',
       'chat_channel_prefs', 'chat_drafts',
       'chat_thread_reads', 'chat_message_bookmarks', 'chat_channel_pins',
+      'chat_message_reports',
     ]) {
       expect(tables, `table manquante : ${table}`).toContain(table);
     }
@@ -94,7 +95,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
     );
     expect(userColumns.rows.map((row) => row.column_name)).toEqual(
-      expect.arrayContaining(['team_id', 'token_version', 'can_close']),
+      expect.arrayContaining(['team_id', 'token_version', 'can_close', 'chat_notify_default']),
     );
 
     // V2.3 — la certification n'est plus binaire : capacités JSON contrôlées.
@@ -145,6 +146,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       'created_at',
       'muted_at',
       'notify_level',
+      'notify_level_explicit',
       'pinned_at',
       'updated_at',
       'user_id',
@@ -477,7 +479,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     await runMigrations(db, { lock: false });
 
     const tables = Object.values(schema).filter((value) => isTable(value));
-    expect(tables.length).toBe(83);
+    expect(tables.length).toBe(84);
 
     for (const table of tables) {
       const tableName = getTableName(table as never);
@@ -520,13 +522,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0016_brief_sections',
       '0017_partial_certification',
       '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a',
+      '0041_chat_lot4b',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(41);
+    expect(count.rows[0].count).toBe(42);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(41).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(42).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -549,6 +552,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses',
       '0028_training_v2_schema',
       '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a',
+      '0041_chat_lot4b',
     ]);
   });
 
@@ -581,7 +585,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -617,7 +621,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -1503,6 +1507,277 @@ describe('Lot 4a — fondations messagerie (0040)', { timeout: MIGRATION_TIMEOUT
       'SELECT COUNT(*)::int AS count FROM chat_channel_pins',
     );
     expect(remainingAfter.rows[0].count).toBe(remainingBefore.rows[0].count);
+  });
+});
+
+describe('Lot 4b — fondations messagerie (0041)', { timeout: MIGRATION_TIMEOUT }, () => {
+  it('crée les signalements, la préférence globale et le marqueur explicite', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    // -----------------------------------------------------------------------
+    // chat_message_reports : colonnes exactes et clé primaire.
+    // -----------------------------------------------------------------------
+    const reportColumns = await db.query<{ column_name: string }>(
+      `SELECT column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'chat_message_reports'`,
+    );
+    expect(reportColumns.rows.map((row) => row.column_name).sort()).toEqual([
+      'created_at',
+      'id',
+      'message_id',
+      'note',
+      'reason',
+      'reporter_id',
+      'resolution_note',
+      'resolved_at',
+      'resolved_by',
+      'status',
+    ]);
+
+    const reportPk = await db.query<{ def: string }>(
+      "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chat_message_reports_pkey'",
+    );
+    expect(reportPk.rows[0]?.def).toContain('PRIMARY KEY (id)');
+
+    // Clés étrangères : cascade sur le message, SET NULL sur les comptes.
+    const reportFks = await db.query<{ conname: string; def: string }>(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'chat_message_reports'::regclass AND contype = 'f'`,
+    );
+    const fkByName = new Map(reportFks.rows.map((row) => [row.conname, row.def]));
+    expect(fkByName.get('chat_message_reports_message_id_fkey')).toContain(
+      'REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(fkByName.get('chat_message_reports_reporter_id_fkey')).toContain(
+      'REFERENCES users(id) ON DELETE SET NULL',
+    );
+    expect(fkByName.get('chat_message_reports_resolved_by_fkey')).toContain(
+      'REFERENCES users(id) ON DELETE SET NULL',
+    );
+
+    // Contraintes de vocabulaire et bornes des notes.
+    const reportChecks = await db.query<{ conname: string; def: string }>(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'chat_message_reports'::regclass AND contype = 'c'`,
+    );
+    const checkByName = new Map(reportChecks.rows.map((row) => [row.conname, row.def]));
+    expect(checkByName.get('chat_message_reports_reason_check')).toContain("'harassment'");
+    expect(checkByName.get('chat_message_reports_reason_check')).toContain("'offensive'");
+    expect(checkByName.get('chat_message_reports_status_check')).toContain("'dismissed'");
+    expect(checkByName.get('chat_message_reports_note_check')).toContain('500');
+    expect(checkByName.get('chat_message_reports_resolution_note_check')).toContain('500');
+
+    // Index : unicité pending partielle, file de modération, message.
+    const reportIndexes = await db.query<{ indexname: string; indexdef: string }>(
+      `SELECT indexname, indexdef
+         FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'chat_message_reports'`,
+    );
+    const indexByName = new Map(reportIndexes.rows.map((row) => [row.indexname, row.indexdef]));
+    expect(indexByName.get('chat_message_reports_one_pending_uq')).toContain('UNIQUE');
+    expect(indexByName.get('chat_message_reports_one_pending_uq')).toContain(
+      '(reporter_id, message_id)',
+    );
+    expect(indexByName.get('chat_message_reports_one_pending_uq')).toContain(
+      "status = 'pending'",
+    );
+    expect(indexByName.get('idx_chat_message_reports_status_created')).toContain(
+      '(status, created_at)',
+    );
+    expect(indexByName.get('idx_chat_message_reports_message')).toContain('(message_id)');
+
+    // -----------------------------------------------------------------------
+    // users.chat_notify_default : défaut 'all', contrainte fermée.
+    // -----------------------------------------------------------------------
+    const notifyDefault = await db.query<{
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT data_type, is_nullable, column_default
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'users'
+          AND column_name = 'chat_notify_default'`,
+    );
+    expect(notifyDefault.rows).toHaveLength(1);
+    expect(notifyDefault.rows[0].data_type).toBe('text');
+    expect(notifyDefault.rows[0].is_nullable).toBe('NO');
+    expect(notifyDefault.rows[0].column_default).toContain("'all'");
+
+    const userCheck = await db.query<{ def: string }>(
+      "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'users_chat_notify_default_check'",
+    );
+    expect(userCheck.rows[0]?.def).toContain('chat_notify_default');
+    expect(userCheck.rows[0]?.def).toContain("'mentions'");
+    expect(userCheck.rows[0]?.def).toContain("'none'");
+
+    // -----------------------------------------------------------------------
+    // chat_channel_prefs.notify_level_explicit : booléen FALSE par défaut.
+    // -----------------------------------------------------------------------
+    const explicitColumn = await db.query<{
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT data_type, is_nullable, column_default
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'chat_channel_prefs'
+          AND column_name = 'notify_level_explicit'`,
+    );
+    expect(explicitColumn.rows).toHaveLength(1);
+    expect(explicitColumn.rows[0].data_type).toBe('boolean');
+    expect(explicitColumn.rows[0].is_nullable).toBe('NO');
+    expect(explicitColumn.rows[0].column_default).toContain('false');
+
+    // -----------------------------------------------------------------------
+    // Comportement : défauts de compte, backfill, unicité pending, cascades.
+    // -----------------------------------------------------------------------
+    const userA = await db.query<{ id: number; chat_notify_default: string }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('Lot4b A', 'lot4b-a@test.ch', 'x', 'agent')
+       RETURNING id, chat_notify_default`,
+    );
+    const userB = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('Lot4b B', 'lot4b-b@test.ch', 'x', 'agent')
+       RETURNING id`,
+    );
+    const userC = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('Lot4b C', 'lot4b-c@test.ch', 'x', 'agent')
+       RETURNING id`,
+    );
+    expect(userA.rows[0].chat_notify_default).toBe('all');
+    await expect(
+      db.query(`UPDATE users SET chat_notify_default = 'sometimes' WHERE id = $1`, [
+        userC.rows[0].id,
+      ]),
+    ).rejects.toThrow(/users_chat_notify_default_check/);
+
+    // Lignes historiques : sourdine → TRUE, choix non-défaut → TRUE, défaut → FALSE.
+    await db.query(
+      `INSERT INTO chat_channel_prefs (channel_id, user_id, notify_level, muted_at)
+       VALUES
+         (1, $1, 'all', NOW()),
+         (1, $2, 'mentions', NULL),
+         (1, $3, 'all', NULL)`,
+      [userA.rows[0].id, userB.rows[0].id, userC.rows[0].id],
+    );
+
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0041_chat_lot4b',
+    );
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+
+    const explicitFlags = await db.query<{ user_id: number; notify_level_explicit: boolean }>(
+      'SELECT user_id, notify_level_explicit FROM chat_channel_prefs ORDER BY user_id',
+    );
+    expect(explicitFlags.rows).toEqual([
+      { user_id: userA.rows[0].id, notify_level_explicit: true },
+      { user_id: userB.rows[0].id, notify_level_explicit: true },
+      { user_id: userC.rows[0].id, notify_level_explicit: false },
+    ]);
+
+    const message = await db.query<{ id: number }>(
+      "INSERT INTO chat_messages (channel_id, author_id, body) VALUES (1, $1, 'Message signalé') RETURNING id",
+      [userA.rows[0].id],
+    );
+    const messageId = message.rows[0].id;
+
+    // Un seul signalement pending par (signalant, message).
+    const firstReport = await db.query<{ id: number; status: string }>(
+      `INSERT INTO chat_message_reports (message_id, reporter_id, reason, note)
+       VALUES ($1, $2, 'spam', 'Publicité répétée')
+       RETURNING id, status`,
+      [messageId, userA.rows[0].id],
+    );
+    expect(firstReport.rows[0].status).toBe('pending');
+    await expect(
+      db.query(
+        `INSERT INTO chat_message_reports (message_id, reporter_id, reason)
+         VALUES ($1, $2, 'spam')`,
+        [messageId, userA.rows[0].id],
+      ),
+    ).rejects.toThrow(/chat_message_reports_one_pending_uq/);
+
+    // Un autre signalant peut ouvrir son propre signalement pending.
+    const secondReport = await db.query<{ id: number }>(
+      `INSERT INTO chat_message_reports (message_id, reporter_id, reason)
+       VALUES ($1, $2, 'harassment') RETURNING id`,
+      [messageId, userB.rows[0].id],
+    );
+
+    // Motifs, statuts et notes restent bornés par la base.
+    await expect(
+      db.query(
+        `INSERT INTO chat_message_reports (message_id, reporter_id, reason)
+         VALUES ($1, $2, 'insult')`,
+        [messageId, userC.rows[0].id],
+      ),
+    ).rejects.toThrow(/chat_message_reports_reason_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_message_reports (message_id, reporter_id, reason, note)
+         VALUES ($1, $2, 'other', $3)`,
+        [messageId, userC.rows[0].id, 'x'.repeat(501)],
+      ),
+    ).rejects.toThrow(/chat_message_reports_note_check/);
+    await expect(
+      db.query(`UPDATE chat_message_reports SET status = 'open' WHERE id = $1`, [
+        secondReport.rows[0].id,
+      ]),
+    ).rejects.toThrow(/chat_message_reports_status_check/);
+    await expect(
+      db.query(`UPDATE chat_message_reports SET resolution_note = $2 WHERE id = $1`, [
+        secondReport.rows[0].id,
+        'x'.repeat(501),
+      ]),
+    ).rejects.toThrow(/chat_message_reports_resolution_note_check/);
+
+    // Résoudre le premier signalement libère la contrainte pending.
+    await db.query(
+      `UPDATE chat_message_reports
+          SET status = 'resolved', resolved_by = $2, resolved_at = NOW(),
+              resolution_note = 'Traité par un admin'
+        WHERE id = $1`,
+      [firstReport.rows[0].id, userC.rows[0].id],
+    );
+    await db.query(
+      `INSERT INTO chat_message_reports (message_id, reporter_id, reason)
+       VALUES ($1, $2, 'offensive')`,
+      [messageId, userA.rows[0].id],
+    );
+
+    // Purger un signalant laisse le signalement, avec reporter_id NULL.
+    await db.query('DELETE FROM users WHERE id = $1', [userB.rows[0].id]);
+    const orphanedReport = await db.query<{ reporter_id: number | null }>(
+      'SELECT reporter_id FROM chat_message_reports WHERE id = $1',
+      [secondReport.rows[0].id],
+    );
+    expect(orphanedReport.rows[0].reporter_id).toBeNull();
+
+    // Supprimer le message emporte tous ses signalements.
+    await db.query('DELETE FROM chat_messages WHERE id = $1', [messageId]);
+    const remainingReports = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM chat_message_reports',
+    );
+    expect(remainingReports.rows[0].count).toBe(0);
+
+    // Rejouer 0041 sur une base déjà migrée et peuplée est idempotent : les
+    // compteurs et les marqueurs explicites ne bougent pas.
+    const flagsBefore = await db.query<{ user_id: number; notify_level_explicit: boolean }>(
+      'SELECT user_id, notify_level_explicit FROM chat_channel_prefs ORDER BY user_id',
+    );
+    await db.exec?.(migration!.sql);
+    const flagsAfter = await db.query<{ user_id: number; notify_level_explicit: boolean }>(
+      'SELECT user_id, notify_level_explicit FROM chat_channel_prefs ORDER BY user_id',
+    );
+    expect(flagsAfter.rows).toEqual(flagsBefore.rows);
   });
 });
 

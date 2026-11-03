@@ -50,7 +50,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 83 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 3–4a) via schema.ts', () => {
+  it('conserve les 84 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 3–4b) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -81,6 +81,7 @@ describe('schéma modulaire', () => {
         'chat_leave_requests',
         'chat_message_bookmarks',
         'chat_message_reactions',
+        'chat_message_reports',
         'chat_messages',
         'chat_reads',
         'chat_thread_reads',
@@ -304,7 +305,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(83);
+    expect(seen.size).toBe(84);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -339,6 +340,8 @@ describe('schéma modulaire', () => {
     expect(seen.get('chat_thread_reads')).toBe('chat');
     expect(seen.get('chat_message_bookmarks')).toBe('chat');
     expect(seen.get('chat_channel_pins')).toBe('chat');
+    // Lot 4b : les signalements restent dans le module chat.
+    expect(seen.get('chat_message_reports')).toBe('chat');
     // Lot 2 : réactions et pièces jointes restent dans le module chat.
     expect(seen.get('chat_message_reactions')).toBe('chat');
     expect(seen.get('chat_attachments')).toBe('chat');
@@ -491,6 +494,65 @@ describe('schéma modulaire', () => {
     expect(pins.messageId.notNull).toBe(true);
     expect(pins.pinnedBy.notNull).toBe(false);
     expect(pins.pinnedAt.notNull).toBe(true);
+  });
+
+  it('expose les signalements et les préférences de notification du chat (Lot 4b)', () => {
+    // Signalements : id technique, motif fermé, statut de modération.
+    const reports = getTableColumns(chatModule.chatMessageReports);
+    expect(Object.keys(reports).sort()).toEqual([
+      'createdAt',
+      'id',
+      'messageId',
+      'note',
+      'reason',
+      'reporterId',
+      'resolutionNote',
+      'resolvedAt',
+      'resolvedBy',
+      'status',
+    ]);
+    expect(reports.id.primary).toBe(true);
+    expect(reports.messageId.notNull).toBe(true);
+    expect(reports.messageId.columnType).toBe('PgInteger');
+    // Un compte purgé ne doit ni effacer le signalement ni la décision.
+    expect(reports.reporterId.notNull).toBe(false);
+    expect(reports.resolvedBy.notNull).toBe(false);
+    expect(reports.reason.columnType).toBe('PgText');
+    expect(reports.reason.notNull).toBe(true);
+    expect(reports.note.notNull).toBe(false);
+    expect(reports.status.columnType).toBe('PgText');
+    expect(reports.status.notNull).toBe(true);
+    expect(reports.status.default).toBe('pending');
+    expect(reports.resolvedAt.notNull).toBe(false);
+    expect(reports.resolutionNote.notNull).toBe(false);
+    expect(reports.createdAt.notNull).toBe(true);
+
+    // L'unicité « un seul pending par (signalant, message) » est partielle.
+    const config = getTableConfig(chatModule.chatMessageReports);
+    const indexNames = config.indexes.map((entry) => entry.config.name);
+    expect(indexNames).toEqual(
+      expect.arrayContaining([
+        'chat_message_reports_one_pending_uq',
+        'idx_chat_message_reports_status_created',
+        'idx_chat_message_reports_message',
+      ]),
+    );
+    const onePending = config.indexes.find(
+      (entry) => entry.config.name === 'chat_message_reports_one_pending_uq',
+    );
+    expect(onePending?.config.unique).toBe(true);
+
+    // Préférence globale du compte : NOT NULL DEFAULT 'all'.
+    const userColumns = getTableColumns(usersModule.users);
+    expect(userColumns.chatNotifyDefault.columnType).toBe('PgText');
+    expect(userColumns.chatNotifyDefault.notNull).toBe(true);
+    expect(userColumns.chatNotifyDefault.default).toBe('all');
+
+    // Marqueur explicite par canal : FALSE par défaut (héritage global).
+    const prefs = getTableColumns(chatModule.chatChannelPrefs);
+    expect(prefs.notifyLevelExplicit.columnType).toBe('PgBoolean');
+    expect(prefs.notifyLevelExplicit.notNull).toBe(true);
+    expect(prefs.notifyLevelExplicit.default).toBe(false);
   });
 
   it('expose le domaine formation (contenu, parcours, certification)', () => {

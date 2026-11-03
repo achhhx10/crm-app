@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     const statements = last!.sql
       .split('\n')
@@ -472,7 +472,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0039_chat_lot3');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     // Une seule déclaration, immédiatement après 0038.
     const versions = migrations.map((item) => item.version);
@@ -549,7 +549,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0040_chat_lot4a');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(41);
+    expect(migrations).toHaveLength(42);
 
     // Une seule déclaration, immédiatement après 0039.
     const versions = migrations.map((item) => item.version);
@@ -607,6 +607,80 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).toContain('ON chat_messages (author_id, id DESC)');
     expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_created');
     expect(statements).toContain('ON chat_messages (channel_id, created_at)');
+
+    // Additif et idempotent : aucun objet supprimé, aucune donnée effacée,
+    // aucun CONCURRENTLY (le runner exécute chaque fichier en transaction).
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0041_chat_lot4b ajoute signalements, préférence globale et marqueur explicite', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0041_chat_lot4b');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(42);
+
+    // Une seule déclaration, immédiatement après 0040.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0041_chat_lot4b')).toHaveLength(1);
+    expect(versions.indexOf('0041_chat_lot4b')).toBe(versions.indexOf('0040_chat_lot4a') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Signalements : table neuve, deux FK SET NULL et une cascade sur le message.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_message_reports');
+    expect(statements).toContain('id SERIAL PRIMARY KEY');
+    expect(statements).toContain(
+      'message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('reporter_id INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    expect(statements).toContain('reason TEXT NOT NULL');
+    expect(statements).toContain('note TEXT');
+    expect(statements).toContain("status TEXT NOT NULL DEFAULT 'pending'");
+    expect(statements).toContain('resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    expect(statements).toContain('resolved_at TIMESTAMP');
+    expect(statements).toContain('resolution_note TEXT');
+    expect(statements).toContain('created_at TIMESTAMP NOT NULL DEFAULT NOW()');
+
+    // Vocabulaires fermés et bornes des notes.
+    expect(statements).toContain('chat_message_reports_reason_check');
+    expect(statements).toContain("'spam', 'harassment', 'offensive', 'other'");
+    expect(statements).toContain('chat_message_reports_status_check');
+    expect(statements).toContain("'pending', 'resolved', 'dismissed'");
+    expect(statements).toContain('chat_message_reports_note_check');
+    expect(statements).toContain('chat_message_reports_resolution_note_check');
+    expect(statements.match(/char_length\([a-z_]+\) <= 500/g)).toHaveLength(2);
+
+    // Unicité partielle pending, file de modération, agrégation par message.
+    expect(statements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS chat_message_reports_one_pending_uq',
+    );
+    expect(statements).toContain('ON chat_message_reports (reporter_id, message_id)');
+    expect(statements).toContain("WHERE status = 'pending'");
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_message_reports_status_created');
+    expect(statements).toContain('ON chat_message_reports (status, created_at)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_message_reports_message');
+    expect(statements).toContain('ON chat_message_reports (message_id)');
+
+    // Préférence globale : NOT NULL DEFAULT 'all', contrainte idempotente.
+    expect(statements).toContain(
+      "ALTER TABLE users\n  ADD COLUMN IF NOT EXISTS chat_notify_default TEXT NOT NULL DEFAULT 'all'",
+    );
+    expect(statements).toContain('users_chat_notify_default_check');
+    expect(statements).toContain("chat_notify_default IN ('all', 'mentions', 'none')");
+
+    // Marqueur explicite : booléen NOT NULL, backfill des lignes personnalisées.
+    expect(statements).toContain(
+      'ADD COLUMN IF NOT EXISTS notify_level_explicit BOOLEAN NOT NULL DEFAULT FALSE',
+    );
+    expect(statements).toMatch(
+      /UPDATE chat_channel_prefs[\s\S]*SET notify_level_explicit = TRUE[\s\S]*WHERE notify_level <> 'all'[\s\S]*OR muted_at IS NOT NULL/,
+    );
 
     // Additif et idempotent : aucun objet supprimé, aucune donnée effacée,
     // aucun CONCURRENTLY (le runner exécute chaque fichier en transaction).

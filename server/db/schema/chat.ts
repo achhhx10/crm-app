@@ -374,6 +374,13 @@ export const chatChannelPrefs = pgTable(
      * Vocabulaire fermé, contrôlé aussi par la contrainte SQL.
      */
     notifyLevel: text('notify_level').notNull().default('all'),
+    /**
+     * TRUE = `notify_level` a été choisi explicitement par l'utilisateur
+     * (Lot 4b, migration 0041). FALSE = ligne héritée du défaut historique ;
+     * elle pourra suivre `users.chat_notify_default` sans écraser un choix
+     * personnel.
+     */
+    notifyLevelExplicit: boolean('notify_level_explicit').notNull().default(false),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
@@ -509,5 +516,74 @@ export const chatChannelPins = pgTable(
       sql`${table.pinnedAt} DESC`,
     ),
     messageIdx: index('idx_chat_channel_pins_message').on(table.messageId),
+  }),
+);
+
+/** Motif fermé d'un signalement de message (Lot 4b, migration 0041). */
+export type ChatReportReason = 'spam' | 'harassment' | 'offensive' | 'other';
+
+/** Statut de modération d'un signalement (Lot 4b, migration 0041). */
+export type ChatReportStatus = 'pending' | 'resolved' | 'dismissed';
+
+/**
+ * Signalements de messages (Lot 4b, migration 0041).
+ *
+ * Un utilisateur signale un message avec un motif fermé. `reporter_id` est
+ * nullable `ON DELETE SET NULL` : purger un compte ne doit pas effacer la
+ * preuve du signalement. `resolved_by` suit la même règle pour conserver la
+ * décision datée même si le modérateur est purgé. La clé primaire est un id
+ * technique : un même utilisateur peut signaler plusieurs messages, mais un
+ * index UNIQUE PARTIEL `(reporter_id, message_id) WHERE status = 'pending'`
+ * interdit deux signalements simultanément en attente sur le même message. Le
+ * prédicat partiel autorise un nouvel envoi après `resolved` ou `dismissed`.
+ */
+export const chatMessageReports = pgTable(
+  'chat_message_reports',
+  {
+    id: serial('id').primaryKey(),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: 'cascade' }),
+    /** NULL = compte du signalant purgé, le signalement reste. */
+    reporterId: integer('reporter_id').references(() => users.id, { onDelete: 'set null' }),
+    reason: text('reason').notNull(),
+    /** Note libre du signalant, NULL ou 1..500 caractères. */
+    note: text('note'),
+    status: text('status').notNull().default('pending'),
+    /** NULL = modérateur purgé, la décision et sa date restent. */
+    resolvedBy: integer('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    resolvedAt: timestamp('resolved_at'),
+    /** Note de résolution, NULL ou 1..500 caractères. */
+    resolutionNote: text('resolution_note'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    // Au plus un signalement pending par (signalant, message).
+    onePending: uniqueIndex('chat_message_reports_one_pending_uq')
+      .on(table.reporterId, table.messageId)
+      .where(sql`status = 'pending'`),
+    // File de modération : statut puis ancienneté.
+    statusCreatedIdx: index('idx_chat_message_reports_status_created').on(
+      table.status,
+      table.createdAt,
+    ),
+    // Agrégation par message et purge en cascade.
+    messageIdx: index('idx_chat_message_reports_message').on(table.messageId),
+    reasonCheck: check(
+      'chat_message_reports_reason_check',
+      sql`${table.reason} IN ('spam', 'harassment', 'offensive', 'other')`,
+    ),
+    noteCheck: check(
+      'chat_message_reports_note_check',
+      sql`${table.note} IS NULL OR char_length(${table.note}) <= 500`,
+    ),
+    statusCheck: check(
+      'chat_message_reports_status_check',
+      sql`${table.status} IN ('pending', 'resolved', 'dismissed')`,
+    ),
+    resolutionNoteCheck: check(
+      'chat_message_reports_resolution_note_check',
+      sql`${table.resolutionNote} IS NULL OR char_length(${table.resolutionNote}) <= 500`,
+    ),
   }),
 );
