@@ -2914,7 +2914,7 @@ export interface ChatReactionToggleResult {
 export interface ChatAttachment {
   id: number;
   filename: string;
-  mime: 'image/jpeg' | 'image/png' | 'image/webp';
+  mime: ChatAttachmentMime;
   size: number;
 }
 
@@ -2955,8 +2955,17 @@ export interface ChatMessage {
   threadUnread: number;
   /** Agrégat des réactions ; vide pour un message supprimé. */
   reactions: ChatReaction[];
-  /** Métadonnées des images ; vide pour un message supprimé. */
+  /** Métadonnées des images ou notes vocales ; vide pour un message supprimé. */
   attachments: ChatAttachment[];
+  /**
+   * Provenance d'un TRANSFERT (Lot 4c). Absent/null = message saisi dans ce
+   * canal. Les pièces jointes de la source ne sont jamais copiées.
+   * Optionnels pour rester compatibles avec les réponses d'un serveur antérieur
+   * et les fixtures de test ; le serveur actuel envoie toujours la valeur.
+   */
+  forwardedFromMessageId?: number | null;
+  forwardedFromAuthorId?: number | null;
+  forwardedFromAuthorName?: string | null;
   /**
    * L'appelant a-t-il un signet personnel sur ce message (Lot 4a) ?
    * Optionnel pour rester compatible avec les réponses d'un serveur antérieur
@@ -3163,8 +3172,18 @@ export interface ChatThreadReadResult {
 export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
 /** Nombre maximal de pièces jointes par message. */
 export const CHAT_ATTACHMENT_MAX = 3;
-/** Types réellement acceptés : le serveur revalide par signature binaire. */
-export const CHAT_ATTACHMENT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+/** Formats images (Lot 2) — le serveur revalide par signature binaire. */
+export const CHAT_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+/** Notes vocales (Lot 4c) — conteneurs produits par MediaRecorder. */
+export const CHAT_AUDIO_MIME_TYPES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const;
+/**
+ * Ancien nom du contrat image, conservé pour le composeur et ses tests : les
+ * notes vocales passent par un chemin d'upload distinct côté UI (W2).
+ */
+export const CHAT_ATTACHMENT_MIME_TYPES = CHAT_IMAGE_MIME_TYPES;
+export type ChatImageMime = (typeof CHAT_IMAGE_MIME_TYPES)[number];
+export type ChatAudioMime = (typeof CHAT_AUDIO_MIME_TYPES)[number];
+export type ChatAttachmentMime = ChatImageMime | ChatAudioMime;
 
 /**
  * Envoie UNE image (multipart, champ `file`) avec progression.
@@ -6336,6 +6355,19 @@ export const api = {
           reason: data.reason,
           ...(data.note ? { note: data.note } : {}),
         }),
+      }),
+    /**
+     * Transfère le CORPS d'un message vers 1 à 5 canaux (Lot 4c).
+     *
+     * Aucune pièce jointe n'est copiée, aucune mention n'est reprise, aucune
+     * notification n'est créée. Le serveur valide l'accès au canal source puis
+     * à TOUS les canaux cibles avant d'écrire ; la réponse contient une copie
+     * par canal, dans l'ordre demandé.
+     */
+    forwardMessage: (messageId: number, channelIds: number[]) =>
+      request<{ messages: ChatMessage[] }>(`/chat/messages/${messageId}/forward`, {
+        method: 'POST',
+        body: JSON.stringify({ channelIds }),
       }),
     /**
      * Ajoute OU retire le signet personnel (toggle idempotent). Aucune

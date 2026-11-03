@@ -167,6 +167,21 @@ export const chatMessages = pgTable(
     deletedAt: timestamp('deleted_at'),
     /** Auteur de la suppression (l'auteur ou un admin modérateur). */
     deletedBy: integer('deleted_by').references(() => users.id, { onDelete: 'set null' }),
+    /**
+     * Message d'origine d'un TRANSFERT (Lot 4c, migration 0042). NULL = message
+     * saisi dans ce canal. AUTO-RÉFÉRENCE `ON DELETE SET NULL` : supprimer la
+     * source ne doit pas emporter les copies déjà transférées, seulement leur
+     * provenance. Les pièces jointes ne sont jamais copiées par un transfert.
+     */
+    forwardedFromMessageId: integer('forwarded_from_message_id').references(
+      (): AnyPgColumn => chatMessages.id,
+      { onDelete: 'set null' },
+    ),
+    /** Auteur du message d'origine ; NULL = compte purgé ou message local. */
+    forwardedFromAuthorId: integer('forwarded_from_author_id').references(
+      (): AnyPgColumn => users.id,
+      { onDelete: 'set null' },
+    ),
   },
   (table) => ({
     // Tri de lecture principal : derniers messages d'un canal, sans tri fichier.
@@ -179,6 +194,11 @@ export const chatMessages = pgTable(
       .on(table.channelId, table.id)
       .where(sql`${table.parentMessageId} IS NULL`),
     parentIdx: index('idx_chat_messages_parent').on(table.parentMessageId, table.id),
+    // Lot 4c — traçabilité des transferts. Index PARTIEL : la très grande
+    // majorité des messages n'est pas transférée, le NULL ne coûte rien.
+    forwardedIdx: index('idx_chat_messages_forwarded_from_message')
+      .on(table.forwardedFromMessageId)
+      .where(sql`${table.forwardedFromMessageId} IS NOT NULL`),
     parentCheck: check(
       'chat_messages_parent_message_check',
       sql`${table.parentMessageId} IS NULL OR ${table.parentMessageId} <> ${table.id}`,
@@ -256,7 +276,7 @@ export const chatAttachments = pgTable(
     ),
     mimeCheck: check(
       'chat_attachments_mime_check',
-      sql`${table.mime} IN ('image/jpeg', 'image/png', 'image/webp')`,
+      sql`${table.mime} IN ('image/jpeg', 'image/png', 'image/webp', 'audio/webm', 'audio/mp4', 'audio/ogg')`,
     ),
   }),
 );
@@ -569,6 +589,10 @@ export const chatMessageReports = pgTable(
     ),
     // Agrégation par message et purge en cascade.
     messageIdx: index('idx_chat_message_reports_message').on(table.messageId),
+    // Lot 4c — rétention : seules les décisions traitées portent `resolved_at`.
+    resolvedIdx: index('idx_chat_message_reports_status_resolved')
+      .on(table.status, table.resolvedAt)
+      .where(sql`${table.status} IN ('resolved', 'dismissed')`),
     reasonCheck: check(
       'chat_message_reports_reason_check',
       sql`${table.reason} IN ('spam', 'harassment', 'offensive', 'other')`,

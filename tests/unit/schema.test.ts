@@ -555,6 +555,47 @@ describe('schéma modulaire', () => {
     expect(prefs.notifyLevelExplicit.default).toBe(false);
   });
 
+  it('expose la provenance de transfert et les notes vocales du chat (Lot 4c)', () => {
+    // Provenance : deux colonnes nullables (source supprimée → SET NULL).
+    const messages = getTableColumns(chatModule.chatMessages);
+    expect(Object.keys(messages).sort()).toEqual(
+      expect.arrayContaining(['forwardedFromMessageId', 'forwardedFromAuthorId']),
+    );
+    expect(messages.forwardedFromMessageId.columnType).toBe('PgInteger');
+    expect(messages.forwardedFromMessageId.notNull).toBe(false);
+    expect(messages.forwardedFromAuthorId.columnType).toBe('PgInteger');
+    expect(messages.forwardedFromAuthorId.notNull).toBe(false);
+
+    // Index partiel de traçabilité : présent et bien partiel.
+    const messageIndexes = getTableConfig(chatModule.chatMessages).indexes;
+    const forwardedIndex = messageIndexes.find(
+      (entry) => entry.config.name === 'idx_chat_messages_forwarded_from_message',
+    );
+    expect(forwardedIndex).toBeDefined();
+    expect(forwardedIndex?.config.where).toBeDefined();
+
+    // Contrainte MIME : le schéma Drizzle doit refléter l'audio de 0042,
+    // sinon `drizzle-kit` proposerait de retirer la contrainte migrée.
+    const attachmentChecks = getTableConfig(chatModule.chatAttachments).checks.map(
+      (entry) => entry.name,
+    );
+    expect(attachmentChecks).toContain('chat_attachments_mime_check');
+
+    // Rétention des signalements traités : index partiel déclaré.
+    const reportIndexes = getTableConfig(chatModule.chatMessageReports).indexes;
+    const retentionIndex = reportIndexes.find(
+      (entry) => entry.config.name === 'idx_chat_message_reports_status_resolved',
+    );
+    expect(retentionIndex).toBeDefined();
+    expect(retentionIndex?.config.where).toBeDefined();
+
+    // Aucune table ajoutée : le Lot 4c reste additif (84 → 84).
+    const names = Object.values(modularSchema)
+      .filter((value) => isTable(value))
+      .map((table) => getTableName(table as never));
+    expect(names).toHaveLength(84);
+  });
+
   it('expose le domaine formation (contenu, parcours, certification)', () => {
     const names = Object.values(trainingModule)
       .filter((value) => isTable(value))

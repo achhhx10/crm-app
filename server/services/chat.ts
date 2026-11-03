@@ -174,8 +174,18 @@ export interface ToggleReactionResult {
  */
 export const CHAT_ATTACHMENT_MAX = 3;
 export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
-export const CHAT_ATTACHMENT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
-export type ChatAttachmentMime = (typeof CHAT_ATTACHMENT_MIME_TYPES)[number];
+/** Formats images reconnus par signature binaire (Lot 2). */
+export const CHAT_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+/** Notes vocales (Lot 4c) : conteneurs produits par MediaRecorder. */
+export const CHAT_AUDIO_MIME_TYPES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const;
+/** Contrat complet accepté par l'upload (images + audio). */
+export const CHAT_ATTACHMENT_MIME_TYPES = [
+  ...CHAT_IMAGE_MIME_TYPES,
+  ...CHAT_AUDIO_MIME_TYPES,
+] as const;
+export type ChatImageMime = (typeof CHAT_IMAGE_MIME_TYPES)[number];
+export type ChatAudioMime = (typeof CHAT_AUDIO_MIME_TYPES)[number];
+export type ChatAttachmentMime = ChatImageMime | ChatAudioMime;
 
 export interface ChatAttachmentMeta {
   id: number;
@@ -227,6 +237,16 @@ export interface ChatMessageRow {
   /** Métadonnées des pièces jointes ; jamais les octets. */
   attachments: ChatAttachmentMeta[];
   /**
+   * Message d'origine d'un transfert (Lot 4c). NULL = message saisi ici.
+   * Les pièces jointes de la source ne sont jamais copiées : seul le corps
+   * circule, et l'interface affiche « Transféré » avec l'auteur d'origine.
+   */
+  forwardedFromMessageId: number | null;
+  /** Auteur du message d'origine ; NULL = compte purgé ou message local. */
+  forwardedFromAuthorId: number | null;
+  /** Nom de l'auteur d'origine, résolu par lot (jamais d'exposition d'email). */
+  forwardedFromAuthorName: string | null;
+  /**
    * L'appelant a-t-il posé un signet personnel sur ce message (Lot 4a) ?
    * Donnée strictement personnelle : elle est calculée pour l'utilisateur de
    * la requête, jamais agrégée ni exposée aux autres membres.
@@ -271,8 +291,11 @@ const MESSAGE_LIMIT_DEFAULT = 50;
 const MESSAGE_LIMIT_MAX = 100;
 const NAME_MAX = 80;
 const MEMBERS_MAX = 200;
+/** Un transfert cible au plus 5 canaux, dédupliqués (Lot 4c). */
+const FORWARD_TARGETS_MAX = 5;
 
 export const CHAT_BODY_MAX = BODY_MAX;
+export const CHAT_FORWARD_MAX_TARGETS = FORWARD_TARGETS_MAX;
 
 /** Le canal général est semé par la migration ; on le recrée au besoin. */
 const GENERAL_SLUG = 'general';
@@ -616,7 +639,7 @@ export function normalizeAttachmentIds(raw: unknown): number[] {
  * l'extension fournis par le client (tous deux falsifiables). GIF, SVG, HTML
  * et tout autre format tombent donc en 415 même s'ils se déclarent PNG.
  */
-export function sniffImageMime(data: Buffer): ChatAttachmentMime | null {
+export function sniffImageMime(data: Buffer): ChatImageMime | null {
   if (!Buffer.isBuffer(data)) return null;
   if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
     return 'image/jpeg';
@@ -644,19 +667,59 @@ export function sniffImageMime(data: Buffer): ChatAttachmentMime | null {
   return null;
 }
 
+/**
+ * Détection d'une NOTE VOCALE par signature binaire (Lot 4c), jamais par le
+ * `Content-Type` ni l'extension :
+ *   - WebM / Matroska : en-tête EBML `1A 45 DF A3` ;
+ *   - MP4 (M4A/AAC) : boîte `ftyp` aux octets 4..8 ;
+ *   - OGG / Opus : magic `OggS` aux octets 0..4.
+ *
+ * Le conteneur ne dit pas si la piste est audio ou vidéo ; le produit
+ * n'accepte que les enregistrements produits par le composeur (60 s max côté
+ * client, 2 Mio côté serveur). Un MP4 vidéo renommé reste borné par la taille.
+ */
+export function sniffAudioMime(data: Buffer): ChatAudioMime | null {
+  if (!Buffer.isBuffer(data)) return null;
+  if (
+    data.length >= 4 &&
+    data[0] === 0x1a &&
+    data[1] === 0x45 &&
+    data[2] === 0xdf &&
+    data[3] === 0xa3
+  ) {
+    return 'audio/webm';
+  }
+  if (data.length >= 8 && data.toString('ascii', 4, 8) === 'ftyp') {
+    return 'audio/mp4';
+  }
+  if (data.length >= 4 && data.toString('ascii', 0, 4) === 'OggS') {
+    return 'audio/ogg';
+  }
+  return null;
+}
+
+/** Signature combinée de l'upload : image d'abord, puis note vocale. */
+export function sniffAttachmentMime(data: Buffer): ChatAttachmentMime | null {
+  return sniffImageMime(data) ?? sniffAudioMime(data);
+}
+
 const ATTACHMENT_EXTENSION: Record<ChatAttachmentMime, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
+  'audio/webm': 'webm',
+  'audio/mp4': 'm4a',
+  'audio/ogg': 'ogg',
 };
 
 /**
  * Nom de fichier sûr pour un en-tête `Content-Disposition` et l'affichage :
  * basename seul (aucun séparateur de chemin), caractères de contrôle retirés,
- * 120 caractères maximum, repli `image.<ext>` si le nom est vide ou ambigu.
+ * 120 caractères maximum, repli `image.<ext>`/`audio.<ext>` si le nom est vide
+ * ou ambigu. Les notes vocales reçoivent un repli `audio.*` explicite.
  */
 export function sanitizeAttachmentFilename(raw: unknown, mime: ChatAttachmentMime): string {
-  const fallback = `image.${ATTACHMENT_EXTENSION[mime]}`;
+  const fallback = `${mime.startsWith('audio/') ? 'audio' : 'image'}.${ATTACHMENT_EXTENSION[mime]}`;
   if (typeof raw !== 'string') return fallback;
   const basename = raw.replace(/\\/g, '/').split('/').pop() ?? '';
   const cleaned = basename
@@ -682,6 +745,44 @@ export function normalizeParentMessageId(raw: unknown): number | null {
     throw new ChatError(400, 'invalid_parent', 'Message parent invalide');
   }
   return n;
+}
+
+/**
+ * Canaux cibles d'un TRANSFERT (Lot 4c) : 1 à 5 identifiants, dédupliqués.
+ *
+ * Une liste vide est un 400 explicite (`invalid_forward_targets`) et un
+ * dépassement a son propre code (`too_many_forward_targets`) pour que
+ * l'interface l'explique sans parser le message. Les doublons sont fusionnés
+ * AVANT la validation d'accès : transférer deux fois vers le même canal ne
+ * crée jamais deux copies.
+ */
+export function normalizeForwardTargets(raw: unknown): number[] {
+  if (!Array.isArray(raw)) {
+    throw new ChatError(
+      400,
+      'invalid_forward_targets',
+      'Les canaux cibles doivent être une liste d’identifiants',
+    );
+  }
+  const ids = new Set<number>();
+  for (const value of raw) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new ChatError(400, 'invalid_forward_targets', 'Identifiant de canal invalide');
+    }
+    ids.add(n);
+  }
+  if (ids.size === 0) {
+    throw new ChatError(400, 'invalid_forward_targets', 'Choisissez au moins un canal cible');
+  }
+  if (ids.size > FORWARD_TARGETS_MAX) {
+    throw new ChatError(
+      400,
+      'too_many_forward_targets',
+      `Trop de canaux cibles (${FORWARD_TARGETS_MAX} maximum par transfert)`,
+    );
+  }
+  return [...ids];
 }
 
 /** Nom d'un canal custom : une ligne, bornée, jamais vide. */
@@ -867,6 +968,32 @@ async function bookmarkedMessageIds(
   return new Set(rows.map((row) => row.messageId));
 }
 
+/**
+ * Noms des auteurs d'origine des messages TRANSFÉRÉS d'une page (Lot 4c).
+ *
+ * Une seule requête `users` pour toute la page : le DTO expose
+ * `forwardedFromAuthorName` sans créer de N+1. La colonne ne transporte que le
+ * nom, jamais l'email ni le mot de passe.
+ */
+async function forwardedAuthorNames(
+  rows: Array<{ forwardedFromAuthorId?: number | null }>,
+): Promise<Map<number, string>> {
+  const ids = [
+    ...new Set(
+      rows
+        .map((row) => row.forwardedFromAuthorId)
+        .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0),
+    ),
+  ];
+  if (ids.length === 0) return new Map();
+
+  const authors = await db
+    .select({ id: users.id, name: users.name })
+    .from(users)
+    .where(inArray(users.id, ids));
+  return new Map(authors.map((author) => [author.id, author.name]));
+}
+
 function messageRow(
   row: {
     id: number;
@@ -880,6 +1007,9 @@ function messageRow(
     deletedAt?: Date | string | null;
     deletedBy?: number | null;
     parentMessageId?: number | null;
+    forwardedFromMessageId?: number | null;
+    forwardedFromAuthorId?: number | null;
+    forwardedFromAuthorName?: string | null;
   },
   reactions: ChatReactionSummary[] = [],
   thread: {
@@ -911,6 +1041,11 @@ function messageRow(
     // Les réactions d'un tombstone sont masquées comme le corps.
     reactions: deletedAt ? [] : reactions,
     attachments: deletedAt ? [] : attachments,
+    // La provenance survit au tombstone (ce n'est pas le corps), mais l'UI
+    // masque le contenu d'un message supprimé comme aujourd'hui.
+    forwardedFromMessageId: row.forwardedFromMessageId ?? null,
+    forwardedFromAuthorId: row.forwardedFromAuthorId ?? null,
+    forwardedFromAuthorName: row.forwardedFromAuthorName ?? null,
     bookmarked,
   };
 }
@@ -1410,6 +1545,8 @@ export async function listMessages(
       deletedAt: chatMessages.deletedAt,
       deletedBy: chatMessages.deletedBy,
       parentMessageId: chatMessages.parentMessageId,
+      forwardedFromMessageId: chatMessages.forwardedFromMessageId,
+      forwardedFromAuthorId: chatMessages.forwardedFromAuthorId,
     })
     .from(chatMessages)
     .leftJoin(users, eq(chatMessages.authorId, users.id))
@@ -1423,14 +1560,21 @@ export async function listMessages(
   // Les tombstones ne portent pas de réactions visibles : on ne les interroge
   // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
   const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
-  const [reactionsByMessage, threadSummaries, attachmentsByMessage, threadUnreadByRoot, bookmarkedIds] =
-    await Promise.all([
-      reactionsForMessages(user.userId, reactionIds),
-      threadSummariesForRoots(page.map((message) => message.id)),
-      attachmentsForMessages(page.map((message) => message.id)),
-      threadUnreadForRoots(user.userId, channelId, page.map((message) => message.id)),
-      bookmarkedMessageIds(user.userId, page.map((message) => message.id)),
-    ]);
+  const [
+    reactionsByMessage,
+    threadSummaries,
+    attachmentsByMessage,
+    threadUnreadByRoot,
+    bookmarkedIds,
+    forwardedNames,
+  ] = await Promise.all([
+    reactionsForMessages(user.userId, reactionIds),
+    threadSummariesForRoots(page.map((message) => message.id)),
+    attachmentsForMessages(page.map((message) => message.id)),
+    threadUnreadForRoots(user.userId, channelId, page.map((message) => message.id)),
+    bookmarkedMessageIds(user.userId, page.map((message) => message.id)),
+    forwardedAuthorNames(pageRows),
+  ]);
   for (const message of page) {
     const thread = threadSummaries.get(message.id);
     if (thread) {
@@ -1441,6 +1585,9 @@ export async function listMessages(
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
     message.bookmarked = bookmarkedIds.has(message.id);
+    message.forwardedFromAuthorName = message.forwardedFromAuthorId
+      ? (forwardedNames.get(message.forwardedFromAuthorId) ?? null)
+      : null;
   }
   return { messages: page, hasMore };
 }
@@ -1477,6 +1624,8 @@ export async function listReplies(
       deletedAt: chatMessages.deletedAt,
       deletedBy: chatMessages.deletedBy,
       parentMessageId: chatMessages.parentMessageId,
+      forwardedFromMessageId: chatMessages.forwardedFromMessageId,
+      forwardedFromAuthorId: chatMessages.forwardedFromAuthorId,
     })
     .from(chatMessages)
     .leftJoin(users, eq(chatMessages.authorId, users.id))
@@ -1524,6 +1673,8 @@ export async function listReplies(
       deletedAt: chatMessages.deletedAt,
       deletedBy: chatMessages.deletedBy,
       parentMessageId: chatMessages.parentMessageId,
+      forwardedFromMessageId: chatMessages.forwardedFromMessageId,
+      forwardedFromAuthorId: chatMessages.forwardedFromAuthorId,
     })
     .from(chatMessages)
     .leftJoin(users, eq(chatMessages.authorId, users.id))
@@ -1538,23 +1689,38 @@ export async function listReplies(
     ...page.filter((message) => message.deletedAt === null).map((message) => message.id),
     ...(rootDeleted ? [] : [rootRow.id]),
   ];
-  const [reactionsByMessage, thread, attachmentsByMessage, threadUnreadByRoot, bookmarkedIds] =
-    await Promise.all([
-      reactionsForMessages(user.userId, reactionIds),
-      threadSummariesForRoots([rootMessageId]),
-      attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
-      threadUnreadForRoots(user.userId, rootRow.channelId, [rootMessageId]),
-      bookmarkedMessageIds(user.userId, [...page.map((message) => message.id), rootRow.id]),
-    ]);
+  const [
+    reactionsByMessage,
+    thread,
+    attachmentsByMessage,
+    threadUnreadByRoot,
+    bookmarkedIds,
+    forwardedNames,
+  ] = await Promise.all([
+    reactionsForMessages(user.userId, reactionIds),
+    threadSummariesForRoots([rootMessageId]),
+    attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
+    threadUnreadForRoots(user.userId, rootRow.channelId, [rootMessageId]),
+    bookmarkedMessageIds(user.userId, [...page.map((message) => message.id), rootRow.id]),
+    forwardedAuthorNames([rootRow, ...rows]),
+  ]);
   for (const message of page) {
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
     message.bookmarked = bookmarkedIds.has(message.id);
+    message.forwardedFromAuthorName = message.forwardedFromAuthorId
+      ? (forwardedNames.get(message.forwardedFromAuthorId) ?? null)
+      : null;
   }
 
   const summary = thread.get(rootMessageId);
   const root = messageRow(
-    rootRow,
+    {
+      ...rootRow,
+      forwardedFromAuthorName: rootRow.forwardedFromAuthorId
+        ? (forwardedNames.get(rootRow.forwardedFromAuthorId) ?? null)
+        : null,
+    },
     rootDeleted ? [] : (reactionsByMessage.get(rootRow.id) ?? []),
     {
       replyCount: summary?.replyCount,
@@ -1596,16 +1762,16 @@ export async function createAttachment(
     throw new ChatError(
       413,
       'attachment_too_large',
-      `Image trop volumineuse (${CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)} Mio maximum)`,
+      `Pièce jointe trop volumineuse (${CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)} Mio maximum)`,
     );
   }
 
-  const mime = sniffImageMime(buffer);
+  const mime = sniffAttachmentMime(buffer);
   if (!mime) {
     throw new ChatError(
       415,
       'unsupported_attachment_type',
-      'Format non supporté : JPEG, PNG ou WebP uniquement',
+      'Format non supporté : JPEG, PNG, WebP, WebM, MP4 ou OGG uniquement',
     );
   }
 
@@ -1971,6 +2137,216 @@ export async function sendMessage(
   );
 }
 
+/** Entrée du transfert : les canaux cibles, 1 à 5, dédupliqués. */
+export interface ForwardMessageInput {
+  channelIds?: number[];
+}
+
+/**
+ * TRANSFÉRER UN MESSAGE (Lot 4c) — corps seul, un à cinq canaux.
+ *
+ * Le contrat est volontairement restrictif :
+ *   - SEUL le corps circule : ni pièces jointes, ni mentions, ni fil parent,
+ *     ni réactions. La copie est un message racine (`parent_message_id = NULL`)
+ *     avec `mentions = []` ;
+ *   - la provenance (`forwarded_from_*`) est posée sur CHAQUE copie, jamais
+ *     le canal source (un message direct ne doit pas révéler son canal) ;
+ *   - un message supprimé ne se transfère pas (409 `message_deleted`) et un
+ *     corps vide (message image/audio seul) est refusé (400
+ *     `forward_empty_body`) : il n'y a rien à copier ;
+ *   - l'accès au canal SOURCE est vérifié AVANT la lecture du corps ; les
+ *     canaux cibles sont TOUS validés (accès + non archivés) avant la moindre
+ *     écriture, sinon un transfert partiel serait possible ;
+ *   - les copies sont insérées dans UNE transaction : soit tous les canaux
+ *     reçoivent le message, soit aucun ;
+ *   - re-transférer une copie est autorisé : la provenance pointe alors vers
+ *     la copie source, pas vers le message d'origine lointain.
+ *
+ * Aucune notification n'est créée : un transfert est une action de l'acteur,
+ * pas une mention. Chaque canal reçoit un `chat.message` visible des SEULS
+ * membres réels (deux participants pour un direct), sans le corps.
+ */
+export async function forwardMessage(
+  user: ChatActor,
+  sourceMessageId: number,
+  input: ForwardMessageInput = {},
+): Promise<ChatMessageRow[]> {
+  const sourceId = Number(sourceMessageId);
+  if (!Number.isInteger(sourceId) || sourceId <= 0) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+
+  // 1. Métadonnées seulement : le corps n'est PAS sélectionné avant l'accès.
+  const [source] = await db
+    .select({
+      id: chatMessages.id,
+      channelId: chatMessages.channelId,
+      authorId: chatMessages.authorId,
+      deletedAt: chatMessages.deletedAt,
+    })
+    .from(chatMessages)
+    .where(eq(chatMessages.id, sourceId))
+    .limit(1);
+
+  if (!source) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+
+  // 2. ACCÈS AU CANAL SOURCE AVANT TOUTE LECTURE DE CORPS — invariant.
+  await getChannelForUser(user, source.channelId);
+
+  if (source.deletedAt) {
+    throw new ChatError(409, 'message_deleted', 'Ce message a été supprimé');
+  }
+
+  // 3. Corps seul, après autorisation. Un message sans texte (pièce jointe
+  //    uniquement) n'a rien à transférer dans ce contrat.
+  const [sourceBody] = await db
+    .select({ body: chatMessages.body, deletedAt: chatMessages.deletedAt })
+    .from(chatMessages)
+    .where(eq(chatMessages.id, sourceId))
+    .limit(1);
+  if (!sourceBody) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+  // Course avec une suppression entre les deux lectures : le tombstone gagne.
+  if (sourceBody.deletedAt) {
+    throw new ChatError(409, 'message_deleted', 'Ce message a été supprimé');
+  }
+  const body = sourceBody.body.trim();
+  if (body.length === 0) {
+    throw new ChatError(
+      400,
+      'forward_empty_body',
+      'Ce message ne contient pas de texte à transférer',
+    );
+  }
+
+  // 4. Cibles normalisées et TOUTES validées avant la transaction.
+  const targetIds = normalizeForwardTargets(input.channelIds);
+  const targetChannels = await Promise.all(
+    targetIds.map((channelId) => getChannelForUser(user, channelId)),
+  );
+  const archived = targetChannels.find((channel) => channel.isArchived);
+  if (archived) {
+    throw new ChatError(409, 'channel_archived', 'Un canal cible est archivé et ne reçoit plus de messages');
+  }
+
+  // 5. Insertion atomique de toutes les copies. `mentions = []` et parent NULL
+  //    sont explicites : un transfert ne mentionne personne et n'ouvre pas de
+  //    fil. Aucune pièce jointe n'est copiée.
+  const inserted = await db.transaction(async (tx) =>
+    tx
+      .insert(chatMessages)
+      .values(
+        targetChannels.map((channel) => ({
+          channelId: channel.id,
+          authorId: user.userId,
+          body,
+          mentions: [] as number[],
+          parentMessageId: null,
+          forwardedFromMessageId: sourceId,
+          forwardedFromAuthorId: source.authorId,
+        })),
+      )
+      .returning(),
+  );
+
+  const byChannel = new Map(inserted.map((message) => [message.channelId, message]));
+
+  // 6. Curseur de l'auteur avancé sur CHAQUE cible, comme après un envoi.
+  await db
+    .insert(chatReads)
+    .values(
+      targetChannels.map((channel) => ({
+        channelId: channel.id,
+        userId: user.userId,
+        lastReadAt: sql`NOW()`,
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [chatReads.channelId, chatReads.userId],
+      set: { lastReadAt: sql`NOW()` },
+    });
+
+  // 7. Un direct masqué réapparaît pour ses deux membres (même politique que
+  //    `sendMessage`), sans recréer la membership.
+  const directTargetIds = targetChannels
+    .filter((channel) => channel.kind === 'direct')
+    .map((channel) => channel.id);
+  if (directTargetIds.length > 0) {
+    await db
+      .update(chatChannelPrefs)
+      .set({ archivedAt: null, updatedAt: sql`NOW()` })
+      .where(
+        and(
+          inArray(chatChannelPrefs.channelId, directTargetIds),
+          sql`${chatChannelPrefs.archivedAt} IS NOT NULL`,
+        ),
+      );
+  }
+
+  const [actor] = await db
+    .select({ name: users.name })
+    .from(users)
+    .where(eq(users.id, user.userId))
+    .limit(1);
+  const actorName = actor?.name ?? null;
+  const sourceAuthorName = await authorNameOf(source.authorId);
+
+  const results: ChatMessageRow[] = [];
+  for (const channel of targetChannels) {
+    const copy = byChannel.get(channel.id);
+    if (!copy) {
+      // La transaction a réussi mais une ligne manque : incohérence impossible
+      // à ignorer. On refuse plutôt que de renvoyer un DTO partiel.
+      throw new ChatError(500, 'forward_failed', 'Le transfert n’a pas pu être finalisé');
+    }
+
+    // Audit PAR CIBLE, sans corps : uniquement ids et provenance.
+    await audit({
+      entity: 'chat_message',
+      entityId: copy.id,
+      action: 'forward',
+      actorUserId: user.userId,
+      before: { sourceMessageId: sourceId },
+      after: {
+        channelId: channel.id,
+        forwardedFromMessageId: sourceId,
+        forwardedFromAuthorId: source.authorId,
+      },
+    });
+
+    const members = await channelMembers(channel);
+    await emitEvent({
+      kind: 'chat.message',
+      actor: { userId: user.userId, role: user.role },
+      summary: `${actorName ?? 'Un collègue'} a transféré un message dans #${channel.slug}`,
+      payload: {
+        channelId: channel.id,
+        messageId: copy.id,
+        authorId: user.userId,
+        mentions: [],
+        parentMessageId: null,
+        forwardedFromMessageId: sourceId,
+        forwardedFromAuthorId: source.authorId,
+      },
+      visibleUserIds: members.map((member) => member.id),
+      dedupeKey: `chat-message:${copy.id}`,
+    });
+
+    results.push(
+      messageRow({
+        ...copy,
+        authorName: actorName,
+        forwardedFromAuthorName: sourceAuthorName,
+      }),
+    );
+  }
+
+  return results;
+}
+
 async function loadMessageForUser(user: ChatActor, messageId: number) {
   const [message] = await db
     .select()
@@ -2051,10 +2427,14 @@ export async function editMessage(
 
   const attachmentsByMessage = await attachmentsForMessages([messageId]);
   const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
+  const forwardedNames = await forwardedAuthorNames([updated]);
   return messageRow(
     {
       ...updated,
       authorName: await authorNameOf(updated.authorId),
+      forwardedFromAuthorName: updated.forwardedFromAuthorId
+        ? (forwardedNames.get(updated.forwardedFromAuthorId) ?? null)
+        : null,
     },
     [],
     {},
@@ -2133,10 +2513,14 @@ export async function deleteMessage(
     });
 
     const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
+    const forwardedNames = await forwardedAuthorNames([updated]);
     return messageRow(
       {
         ...updated,
         authorName: await authorNameOf(updated.authorId),
+        forwardedFromAuthorName: updated.forwardedFromAuthorId
+          ? (forwardedNames.get(updated.forwardedFromAuthorId) ?? null)
+          : null,
       },
       [],
       {},
@@ -2155,10 +2539,14 @@ export async function deleteMessage(
   });
 
   const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
+  const forwardedNames = await forwardedAuthorNames([message]);
   return messageRow(
     {
       ...message,
       authorName: await authorNameOf(message.authorId),
+      forwardedFromAuthorName: message.forwardedFromAuthorId
+        ? (forwardedNames.get(message.forwardedFromAuthorId) ?? null)
+        : null,
     },
     [],
     {},
