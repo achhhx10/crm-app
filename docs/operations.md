@@ -754,7 +754,7 @@ règle métier reste appliquée par le service (`body` non vide **ou**
 `attachmentIds` non vide) ; la base conserve la borne haute de 2 000 caractères
 et l'invariant tombstone (message supprimé = corps vide).
 
-État du dépôt après 0040 : **41 migrations**, **83 tables**. La migration est
+État du dépôt après `0041` : **42 migrations**, **84 tables**. La migration est
 appliquée au démarrage par `dbReady` ou via `npm run migrate`.
 
 ### 21.2 Réactions
@@ -974,7 +974,7 @@ externe, aucun corps de message ou brouillon dans les événements SSE.
 | Index trigramme | `idx_chat_messages_body_trgm` GIN sur `chat_messages(body) WHERE deleted_at IS NULL`, créé **uniquement si `pg_trgm` existe** (PGlite/CI minimale passent sans extension) |
 | Index orphelins | `idx_chat_attachments_orphans (created_at) WHERE message_id IS NULL` pour la purge |
 
-État du dépôt : **41 migrations**, **83 tables** (après `0040`). La migration
+État du dépôt : **42 migrations**, **84 tables** (après `0041`). La migration
 est appliquée au démarrage par `dbReady` ou via `npm run migrate`. Aucun
 historique n'est réécrit ; un rejeu est sans effet.
 
@@ -1175,7 +1175,7 @@ EXISTS`). Elle crée :
 | `chat_channel_pins` | PK `(channel_id, message_id)` ; `pinned_by` `ON DELETE SET NULL` (purger un compte ne retire pas l'épingle) ; index `(channel_id, pinned_at DESC)` et `(message_id)` |
 | Index de recherche | `idx_chat_messages_author_id_desc (author_id, id DESC)` et `idx_chat_messages_channel_created (channel_id, created_at)` |
 
-État du dépôt après `0040` : **41 migrations**, **83 tables**. Un rejeu est
+État du dépôt après `0041` : **42 migrations**, **84 tables**. Un rejeu est
 sans effet ; aucun message, brouillon ou réaction n'est réécrit.
 
 ### 23.2 Curseurs de lecture par fil
@@ -1329,3 +1329,182 @@ SELECT COUNT(*) AS stale_drafts
 
 Un stock qui ne baisse pas après plusieurs ticks indique un worker arrêté ou
 une base indisponible, visible dans les logs `[chat]`.
+
+---
+
+## 24. Lot 4b chat — signalements, modération et notification globale
+
+Le Lot 4b ajoute une **file de signalements de messages**, des **décisions de
+modération** (résolution, rejet, tombstone) et une **préférence de notification
+chat globale** par compte. La migration `0041` reste strictement additive :
+aucun message, canal, brouillon ni préférence existante n'est réécrit.
+
+### 24.1 Migration 0041
+
+`0041_chat_lot4b.sql` est additive et idempotente (`CREATE TABLE/INDEX IF NOT
+EXISTS`, `ADD COLUMN IF NOT EXISTS`). Elle crée :
+
+| Objet | Détail |
+|---|---|
+| `chat_message_reports` | `id` serial PK ; `message_id` FK `chat_messages` `ON DELETE CASCADE` ; `reporter_id` et `resolved_by` FK `users` `ON DELETE SET NULL` ; `reason` fermé (`spam`, `harassment`, `offensive`, `other`) ; `note` ≤ 500 ; `status` (`pending` par défaut, `resolved`, `dismissed`) ; `resolved_at`, `resolution_note` ≤ 500, `created_at` |
+| Index signalements | UNIQUE partiel `chat_message_reports_one_pending_uq (reporter_id, message_id) WHERE status = 'pending'` ; `idx_chat_message_reports_status_created (status, created_at)` ; `idx_chat_message_reports_message (message_id)` |
+| `users.chat_notify_default` | `TEXT NOT NULL DEFAULT 'all'`, contrainte `all \| mentions \| none` |
+| `chat_channel_prefs.notify_level_explicit` | `BOOLEAN NOT NULL DEFAULT FALSE` ; backfill `TRUE` pour les lignes déjà personnalisées (`notify_level <> 'all'` ou `muted_at IS NOT NULL`) |
+
+État du dépôt après `0041` : **42 migrations**, **84 tables**. Rejouer la
+migration sur une base déjà migrée est strictement sans effet.
+
+### 24.2 Signaler un message
+
+- **Route** : `POST /api/chat/messages/:id/report` avec `{ reason, note? }`.
+  `reason` vaut `spam`, `harassment`, `offensive` ou `other` ; `note` est
+  optionnelle (500 caractères maximum).
+- **Réponse** : `201 { report: { id, messageId, status: 'pending', createdAt } }`.
+- **Refus** : `400 invalid_report` (motif ou note), `400 invalid_message_id`,
+  `404 message_not_found`, `403 channel_forbidden`, `400 cannot_report_own`,
+  `409 message_deleted`, `409 already_reported`.
+- **Quota** : **10 signalements / 15 min / (IP + utilisateur)**. Toute tentative
+  compte, y compris un doublon `already_reported`.
+- **Minimisation** : le service ne lit que `id`, `channel_id`, `author_id` et
+  `deleted_at` du message. Le corps et les mentions ne sont **jamais** chargés
+  pour créer un signalement. L'audit `create` ne contient ni note ni corps :
+  uniquement `reportId`, `messageId`, `channelId`, `reason` et `status`.
+- La modale de signalement n'affiche pas le corps du message ciblé : elle
+  confirme la cible et collecte le motif et la note.
+
+### 24.3 File et décisions de modération
+
+- **File** : `GET /api/admin/chat/reports?status=pending&cursor=<opaque>&limit=25`.
+  `status` accepte `pending` (défaut), `resolved`, `dismissed` ou `all` ;
+  `limit` vaut 25 par défaut, 100 maximum. La pagination est un keyset
+  `created_at DESC, id DESC` ; `counts` porte toujours les trois statuts,
+  indépendamment de l'onglet courant.
+- **Console** : `/admin/moderation` (entrée de navigation « Modération »).
+  Le filtre par motif est appliqué **côté client** aux pages chargées : la route
+  serveur n'expose pas de paramètre `reason`.
+- **Décisions** :
+  - `POST /api/admin/chat/reports/:id/resolve` ;
+  - `POST /api/admin/chat/reports/:id/dismiss` ;
+  - `POST /api/admin/chat/reports/:id/tombstone`.
+  Les trois acceptent `{ resolutionNote? }` (500 caractères maximum).
+- `resolve` et `dismiss` ne touchent **pas** au message : ils changent seulement
+  le statut du signalement. La décision est prise sous
+  `SELECT ... FOR UPDATE` ; un second appel renvoie `409 already_decided`, et un
+  identifiant inconnu `404 report_not_found`. Les routes sont réservées aux
+  admins : un agent reçoit `403` avec le message générique de politique
+  d'accès (`requireRole('admin')`), sans détail sur la file.
+- `tombstone` est **indépendant** de `DELETE /api/chat/messages/:id` : il ne
+  passe pas par la garde d'accès du canal, ce qui permet à un admin non
+  participant de modérer un DM signalé. Il supprime les pièces jointes, les
+  réactions et les épingles du message, efface `body` et `mentions`, pose
+  `deleted_at`/`deleted_by`, puis passe le signalement à `resolved`. Sans note
+  fournie, la note de résolution vaut
+  « Message supprimé par la modération ».
+- **Audit** : `chat_message_report` (`create`, `resolve`, `dismiss`) et
+  `chat_message` (`delete`, `after.source = 'report'`) ne contiennent que des
+  identifiants, des statuts et la provenance. Ni corps, ni mentions, ni note de
+  signalement, ni note de résolution ne sont recopiés dans le journal.
+
+### 24.4 Confidentialité des signalements directs
+
+- La création d'un signalement ne charge **jamais** le corps du message, même
+  pour un canal direct.
+- La file admin ne sélectionne aucun corps. Les aperçus sont chargés dans une
+  **seconde requête**, uniquement pour les messages actifs dont le canal n'est
+  pas `direct`. `messagePreview` est donc toujours `null` pour un DM ou un
+  message supprimé ; `messageDeleted` suffit à l'interface.
+- Une ligne de signalement direct **n'est pas liée** au message : la console ne
+  fabrique ni lien ni ancre de fil pour un DM et affiche
+  « Conversation privée — contenu non consultable ». Ne pas déduire un lien à
+  partir de `messageId` pour contourner cette règle.
+- Le tombstone émet `chat.message.deleted` avec `visibleUserIds` limité aux
+  **membres réels** du canal (`channelMembers`). Pour un direct, ce sont
+  strictement les deux participants : l'admin modérateur non participant n'est
+  pas dans cette liste. La charge utile ne contient que
+  `channelId`, `messageId`, `authorId`, `deletedBy`, `source` et `reportId` —
+  jamais le corps.
+- Ne pas lire `chat_messages.body` en SQL pour « vérifier » un signalement
+  direct : la file de modération et l'audit sont conçus pour ne pas exposer ce
+  contenu, et les journaux de support ne doivent pas le recopier.
+
+### 24.5 Notification globale et priorité du canal
+
+- `users.chat_notify_default` vaut `all` (défaut historique), `mentions` ou
+  `none`. La valeur est exposée par `GET /api/auth/me` et `POST /api/auth/login`
+  (`chatNotifyDefault`).
+- `PUT /api/me/preferences` avec `{ chatNotifyDefault }` met à jour **le seul
+  compte appelant**. Le schéma est strict : valeur hors enum, corps vide ou
+  champ inconnu (par exemple `userId`) renvoie `400 invalid_preferences`.
+- Le niveau **effectif** d'un canal est calculé par utilisateur :
+  1. une ligne `chat_channel_prefs` avec `notify_level_explicit = TRUE` fait
+     foi ;
+  2. sinon, y compris sans ligne, le défaut global
+     `users.chat_notify_default` s'applique.
+- Un `PATCH /api/chat/channels/:id/prefs` qui contient `notifyLevel` **ou**
+  l'alias legacy `muted` pose `notify_level_explicit = TRUE`. Un PATCH purement
+  `pinned` ou `archived` laisse le marqueur à `FALSE` : le canal continue de
+  suivre le défaut global. L'alias `muted` reste accepté : `true` vaut `none`,
+  `false` vaut `all` ; envoyer `notifyLevel` et `muted` ensemble est refusé en
+  `400 invalid_prefs`.
+- `none` coupe le badge non-lu et les notifications de mention ; le canal reste
+  visible avec son compteur. `mentions` conserve le badge : seules les
+  notifications sont restreintes. **Aujourd'hui, seules les notifications de
+  mention existent** : `all` et `mentions` produisent donc le même résultat
+  pour la cloche. Toute future notification de message devra lire le niveau
+  effectif.
+- L'écran Paramètres enregistre le défaut global via `/me/preferences` et
+  rappelle que le choix explicite d'un canal est prioritaire.
+
+### 24.6 Limites, rétention et rollback
+
+| Limite | Valeur |
+|---|---|
+| Motifs de signalement | `spam`, `harassment`, `offensive`, `other` |
+| Note de signalement / de résolution | 500 caractères maximum |
+| Création de signalement | 10 / 15 min / (IP + utilisateur) |
+| File admin | 25 par page par défaut, 100 maximum |
+| Décision | une seule par signalement (`409 already_decided`) |
+
+- **Rétention** : aucun job ne purge les signalements ni les tombstones. Un
+  signalement disparaît avec son message (`ON DELETE CASCADE`) ; purger un
+  compte met `reporter_id`/`resolved_by` à `NULL` mais conserve l'historique.
+  La rétention des tombstones reste PENDING (§12) : ne pas supprimer de lignes
+  en SQL pour « nettoyer ».
+- **Rollback** : pas de `down`. `0041` ne détruit aucune donnée ; restaurer une
+  sauvegarde (§8) ou publier une migration additive compensatoire. Revenir à
+  l'application précédente laisse la table et les colonnes additives inertes.
+- Ne pas supprimer un signalement pour vider la file : le résoudre ou le
+  rejeter préserve la trace de modération.
+
+### 24.7 Tests et exploitation
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+- Couverture Lot 4b : `tests/chat/chat.reports.test.ts` (création, doublon,
+  permissions, quota, file, DM sans corps, resolve/dismiss/tombstone, audits),
+  `tests/chat/chat.prefs.global.test.ts` (repli global, priorité explicite,
+  alias `muted`, validation `/me/preferences`),
+  `tests/ui/moderation-page.test.ts` (console admin, DM non lié),
+  `tests/settings/settings.global-notify.test.ts` (écran Paramètres) et
+  `tests/e2e/chat.spec.ts` (parcours API Lot 4b).
+- Suivi de la file :
+
+```sql
+SELECT status, COUNT(*) AS total
+  FROM chat_message_reports
+ GROUP BY status;
+
+SELECT COUNT(*) AS explicit_prefs
+  FROM chat_channel_prefs
+ WHERE notify_level_explicit = TRUE;
+```
+
+Une file `pending` qui ne baisse pas après plusieurs décisions indique un
+admin qui n'a pas traité les lignes ou une erreur d'écriture, visible dans les
+logs `[chat]` et `audit_log`.

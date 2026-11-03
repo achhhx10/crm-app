@@ -2598,3 +2598,530 @@ describe('Chat Lot 4a — purge des brouillons', () => {
     expect(remaining).toEqual([{ body: 'Brouillon récent' }]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Lot 4b — signalements, modération et notification globale
+// ---------------------------------------------------------------------------
+
+const reportMessage = (
+  token: string,
+  messageId: number,
+  payload: Record<string, unknown> = {},
+) =>
+  auth(request(app).post(`/api/chat/messages/${messageId}/report`), token).send(payload);
+
+const adminReports = (query = '?status=all&limit=100') =>
+  auth(request(app).get(`/api/admin/chat/reports${query}`), adminToken);
+
+const decideReport = (
+  reportId: number,
+  action: 'resolve' | 'dismiss' | 'tombstone',
+  payload: Record<string, unknown> = {},
+) =>
+  auth(
+    request(app).post(`/api/admin/chat/reports/${reportId}/${action}`),
+    adminToken,
+  ).send(payload);
+
+const setGlobalNotify = (token: string, value: unknown) =>
+  auth(request(app).put('/api/me/preferences'), token).send({ chatNotifyDefault: value });
+
+async function unreadChannelIds(token: string): Promise<number[]> {
+  const res = await auth(request(app).get('/api/chat/unread'), token);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return (res.body.channels as Array<{ channelId: number }>).map((entry) => entry.channelId);
+}
+
+async function mentionNotifications(token: string): Promise<any[]> {
+  const res = await auth(request(app).get('/api/notifications?unread=1'), token);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return (res.body.notifications as Array<{ kind: string }>).filter(
+    (item) => item.kind === 'chat.mention',
+  );
+}
+
+describe('Chat Lot 4b — création et validations de signalement', () => {
+  it('valide motif, note, permissions, propre message, suppression et doublon', async () => {
+    const alice = await createUser('L4b Report Alice');
+    const bob = await createUser('L4b Report Bob');
+    const outsider = await createUser('L4b Report Outsider');
+    const channelId = await createCustomChannel('L4b signalements', [alice.id, bob.id]);
+    const message = await postMessageOk(alice.token, channelId, {
+      body: 'Message signalable Lot 4b',
+    });
+
+    const invalidReason = await reportMessage(bob.token, message.id, { reason: 'abuse' });
+    expect(invalidReason.status, JSON.stringify(invalidReason.body)).toBe(400);
+    expect(invalidReason.body.code).toBe('invalid_report');
+
+    const invalidNote = await reportMessage(bob.token, message.id, {
+      reason: 'spam',
+      note: 'x'.repeat(501),
+    });
+    expect(invalidNote.status, JSON.stringify(invalidNote.body)).toBe(400);
+    expect(invalidNote.body.code).toBe('invalid_report');
+
+    const invalidId = await auth(
+      request(app).post('/api/chat/messages/not-a-number/report'),
+      bob.token,
+    ).send({ reason: 'spam' });
+    expect(invalidId.status, JSON.stringify(invalidId.body)).toBe(400);
+    expect(invalidId.body.code).toBe('invalid_message_id');
+
+    const own = await reportMessage(alice.token, message.id, { reason: 'other' });
+    expect(own.status, JSON.stringify(own.body)).toBe(400);
+    expect(own.body.code).toBe('cannot_report_own');
+
+    const doomed = await postMessageOk(alice.token, channelId, {
+      body: 'Message déjà supprimé',
+    });
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${doomed.id}`),
+      alice.token,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+    const deletedReport = await reportMessage(bob.token, doomed.id, { reason: 'offensive' });
+    expect(deletedReport.status, JSON.stringify(deletedReport.body)).toBe(409);
+    expect(deletedReport.body.code).toBe('message_deleted');
+
+    const first = await reportMessage(bob.token, message.id, {
+      reason: 'spam',
+      note: 'Note privée du signalant',
+    });
+    expect(first.status, JSON.stringify(first.body)).toBe(201);
+    expect(first.body.report).toMatchObject({
+      messageId: message.id,
+      status: 'pending',
+    });
+    expect(JSON.stringify(first.body)).not.toContain('Message signalable Lot 4b');
+
+    const duplicate = await reportMessage(bob.token, message.id, { reason: 'spam' });
+    expect(duplicate.status, JSON.stringify(duplicate.body)).toBe(409);
+    expect(duplicate.body.code).toBe('already_reported');
+
+    const forbidden = await reportMessage(outsider.token, message.id, { reason: 'spam' });
+    expect(forbidden.status, JSON.stringify(forbidden.body)).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    const missing = await reportMessage(bob.token, 99_999_999, { reason: 'spam' });
+    expect(missing.status, JSON.stringify(missing.body)).toBe(404);
+    expect(missing.body.code).toBe('message_not_found');
+  });
+});
+
+describe('Chat Lot 4b — confidentialité des DM et modération', () => {
+  it('ne divulgue aucun corps de DM dans la file et permet un tombstone admin', async () => {
+    const alice = await createUser('L4b DM Alice');
+    const bob = await createUser('L4b DM Bob');
+    const direct = await auth(request(app).post('/api/chat/direct'), alice.token).send({
+      userId: bob.id,
+    });
+    expect(direct.status, JSON.stringify(direct.body)).toBe(201);
+    const dmChannelId = direct.body.channel.id as number;
+
+    const secret = `SECRET-DM-LOT4B-${Date.now()}`;
+    const dmMessage = await postMessageOk(bob.token, dmChannelId, {
+      body: `${secret} contenu privé`,
+    });
+    const created = await reportMessage(alice.token, dmMessage.id, {
+      reason: 'harassment',
+      note: 'Signalement direct',
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+
+    const page = await adminReports();
+    expect(page.status, JSON.stringify(page.body)).toBe(200);
+    const item = (page.body.reports as any[]).find(
+      (entry) => entry.id === created.body.report.id,
+    );
+    expect(item).toBeTruthy();
+    expect(item).toMatchObject({
+      messageId: dmMessage.id,
+      status: 'pending',
+      messageDeleted: false,
+      messagePreview: null,
+    });
+    expect(item.channel).toMatchObject({ id: dmChannelId, kind: 'direct' });
+    expect(JSON.stringify(item)).not.toContain(secret);
+
+    // L'admin non participant ne peut pas ouvrir le direct : la file ne doit
+    // donc jamais lui livrer le corps, même par un aperçu.
+    const adminRead = await channelMessages(adminToken, dmChannelId);
+    expect(adminRead.status, JSON.stringify(adminRead.body)).toBe(403);
+    expect(adminRead.body.code).toBe('channel_forbidden');
+
+    const tombstone = await decideReport(created.body.report.id, 'tombstone', {
+      resolutionNote: 'DM modéré',
+    });
+    expect(tombstone.status, JSON.stringify(tombstone.body)).toBe(200);
+    expect(tombstone.body.message).toMatchObject({
+      id: dmMessage.id,
+      channelId: dmChannelId,
+    });
+    expect(JSON.stringify(tombstone.body)).not.toContain(secret);
+
+    const deletedEvents = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.deleted'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(30);
+    const event = deletedEvents.find(
+      (row: any) => row.payload?.messageId === dmMessage.id,
+    );
+    expect(event).toBeTruthy();
+    expect(event!.payload).toMatchObject({
+      channelId: dmChannelId,
+      messageId: dmMessage.id,
+      authorId: bob.id,
+      source: 'report',
+    });
+    expect(JSON.stringify(event!.payload)).not.toContain(secret);
+    expect(event!.visibleUserIds).toEqual(expect.arrayContaining([alice.id, bob.id]));
+    expect(event!.visibleUserIds).not.toContain(adminId);
+
+    const [messageAudit] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message'),
+          eq(schema.auditLog.entityId, dmMessage.id),
+          eq(schema.auditLog.action, 'delete'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(messageAudit).toBeTruthy();
+    expect(messageAudit.after).toMatchObject({
+      source: 'report',
+      channelId: dmChannelId,
+      authorId: bob.id,
+    });
+    expect(JSON.stringify(messageAudit)).not.toContain(secret);
+    expect((messageAudit.after as Record<string, unknown>).body).toBeUndefined();
+
+    const after = await channelMessagesOk(bob.token, dmChannelId);
+    const tombstoned = after.find((entry) => entry.id === dmMessage.id)!;
+    expect(tombstoned.body).toBe('');
+    expect(tombstoned.deletedAt).toBeTruthy();
+
+    const afterPage = await adminReports();
+    const afterItem = (afterPage.body.reports as any[]).find(
+      (entry) => entry.id === created.body.report.id,
+    );
+    expect(afterItem).toMatchObject({
+      status: 'resolved',
+      messageDeleted: true,
+      messagePreview: null,
+    });
+  });
+});
+
+describe('Chat Lot 4b — décisions de modération et audit sans corps', () => {
+  it('résout, rejette et tombe des signalements, avec audit et SSE minimaux', async () => {
+    const stamp = Date.now();
+    const alice = await createUser('L4b Mod Alice');
+    const bob = await createUser('L4b Mod Bob');
+    const outsider = await createUser('L4b Mod Outsider');
+    const channelId = await createCustomChannel('L4b modération', [alice.id, bob.id]);
+
+    const secret1 = `SECRET-MOD-1-${stamp}`;
+    const secret2 = `SECRET-MOD-2-${stamp}`;
+    const secret3 = `SECRET-MOD-3-${stamp}`;
+    const message1 = await postMessageOk(alice.token, channelId, { body: secret1 });
+    const message2 = await postMessageOk(alice.token, channelId, { body: secret2 });
+    const message3 = await postMessageOk(alice.token, channelId, { body: secret3 });
+
+    const report1 = await reportMessage(bob.token, message1.id, {
+      reason: 'spam',
+      note: `NOTE-SIGNALEMENT-${stamp}`,
+    });
+    const report2 = await reportMessage(bob.token, message2.id, { reason: 'offensive' });
+    const report3 = await reportMessage(bob.token, message3.id, {
+      reason: 'harassment',
+      note: `NOTE-TOMBSTONE-${stamp}`,
+    });
+    expect([report1.status, report2.status, report3.status]).toEqual([201, 201, 201]);
+
+    const nonAdmin = await auth(
+      request(app).get('/api/admin/chat/reports'),
+      alice.token,
+    );
+    expect(nonAdmin.status, JSON.stringify(nonAdmin.body)).toBe(403);
+    // Refus du routeur `requireRole('admin')` : pas de `code`, seulement le
+    // message générique de politique d'accès.
+    expect(nonAdmin.body.error).toContain('Accès interdit');
+
+    const resolved = await decideReport(report1.body.report.id, 'resolve', {
+      resolutionNote: `NOTE-RESOLUTION-${stamp}`,
+    });
+    expect(resolved.status, JSON.stringify(resolved.body)).toBe(200);
+    expect(resolved.body.report).toMatchObject({
+      id: report1.body.report.id,
+      messageId: message1.id,
+      status: 'resolved',
+      resolvedBy: adminId,
+      resolutionNote: `NOTE-RESOLUTION-${stamp}`,
+    });
+    expect(JSON.stringify(resolved.body)).not.toContain(secret1);
+
+    const replay = await decideReport(report1.body.report.id, 'resolve');
+    expect(replay.status, JSON.stringify(replay.body)).toBe(409);
+    expect(replay.body.code).toBe('already_decided');
+
+    const dismissed = await decideReport(report2.body.report.id, 'dismiss', {
+      resolutionNote: 'Bruit de fond',
+    });
+    expect(dismissed.status, JSON.stringify(dismissed.body)).toBe(200);
+    expect(dismissed.body.report).toMatchObject({
+      status: 'dismissed',
+      resolvedBy: adminId,
+    });
+
+    const tombstone = await decideReport(report3.body.report.id, 'tombstone');
+    expect(tombstone.status, JSON.stringify(tombstone.body)).toBe(200);
+    expect(tombstone.body.report).toMatchObject({
+      status: 'resolved',
+      messageId: message3.id,
+      resolvedBy: adminId,
+      resolutionNote: 'Message supprimé par la modération',
+    });
+    expect(JSON.stringify(tombstone.body)).not.toContain(secret3);
+
+    const messages = await channelMessagesOk(bob.token, channelId);
+    expect(messages.find((entry) => entry.id === message1.id)!.body).toBe(secret1);
+    expect(messages.find((entry) => entry.id === message2.id)!.body).toBe(secret2);
+    const tombstoned = messages.find((entry) => entry.id === message3.id)!;
+    expect(tombstoned.body).toBe('');
+    expect(tombstoned.deletedAt).toBeTruthy();
+
+    const [createAudit] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message_report'),
+          eq(schema.auditLog.entityId, report1.body.report.id),
+          eq(schema.auditLog.action, 'create'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(createAudit).toBeTruthy();
+    expect(createAudit.after).toMatchObject({
+      messageId: message1.id,
+      channelId,
+      reason: 'spam',
+      status: 'pending',
+    });
+    expect(JSON.stringify(createAudit)).not.toContain(secret1);
+    expect(JSON.stringify(createAudit)).not.toContain(`NOTE-SIGNALEMENT-${stamp}`);
+
+    const [resolveAudit] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message_report'),
+          eq(schema.auditLog.entityId, report1.body.report.id),
+          eq(schema.auditLog.action, 'resolve'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(resolveAudit).toBeTruthy();
+    expect(resolveAudit.after).toMatchObject({
+      status: 'resolved',
+      resolvedBy: adminId,
+      messageId: message1.id,
+    });
+    expect(JSON.stringify(resolveAudit)).not.toContain(secret1);
+    expect(JSON.stringify(resolveAudit)).not.toContain(`NOTE-RESOLUTION-${stamp}`);
+
+    const [deleteAudit] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message'),
+          eq(schema.auditLog.entityId, message3.id),
+          eq(schema.auditLog.action, 'delete'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(deleteAudit).toBeTruthy();
+    expect(deleteAudit.after).toMatchObject({
+      source: 'report',
+      reportId: report3.body.report.id,
+      channelId,
+      authorId: alice.id,
+    });
+    expect(JSON.stringify(deleteAudit)).not.toContain(secret3);
+    expect((deleteAudit.after as Record<string, unknown>).body).toBeUndefined();
+
+    const deletedEvents = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message.deleted'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(30);
+    const event = deletedEvents.find(
+      (row: any) => row.payload?.messageId === message3.id,
+    );
+    expect(event).toBeTruthy();
+    expect(event!.payload).toMatchObject({
+      source: 'report',
+      reportId: report3.body.report.id,
+      channelId,
+    });
+    expect(JSON.stringify(event!.payload)).not.toContain(secret3);
+    expect(event!.visibleUserIds).toEqual(expect.arrayContaining([alice.id, bob.id]));
+    expect(event!.visibleUserIds).not.toContain(outsider.id);
+  });
+});
+
+describe('Chat Lot 4b — notification globale et préférences', () => {
+  it('applique le défaut global puis le choix explicite du canal', async () => {
+    const user = await createUser('L4b Notify Default');
+    const channelId = await createCustomChannel('L4b défaut global', [user.id]);
+
+    const me = await auth(request(app).get('/api/auth/me'), user.token);
+    expect(me.status, JSON.stringify(me.body)).toBe(200);
+    expect(me.body.chatNotifyDefault).toBe('all');
+
+    const none = await setGlobalNotify(user.token, 'none');
+    expect(none.status, JSON.stringify(none.body)).toBe(200);
+    expect(none.body).toMatchObject({ id: user.id, chatNotifyDefault: 'none' });
+    const meNone = await auth(request(app).get('/api/auth/me'), user.token);
+    expect(meNone.body.chatNotifyDefault).toBe('none');
+
+    let channel = (await channelsOf(user.token)).find((entry) => entry.id === channelId)!;
+    expect((channel.prefs as any).notifyLevel).toBe('none');
+    expect(channel.prefs.muted).toBe(true);
+
+    await postMessageOk(adminToken, channelId, {
+      body: 'Message ignoré par le défaut global',
+    });
+    expect(await unreadChannelIds(user.token)).not.toContain(channelId);
+    channel = (await channelsOf(user.token)).find((entry) => entry.id === channelId)!;
+    expect(channel.unread).toBeGreaterThanOrEqual(1);
+
+    // Le choix explicite `all` du canal prime sur le défaut global `none`.
+    const explicitAll = await setChannelPrefs(user.token, channelId, {
+      notifyLevel: 'all',
+    });
+    expect(explicitAll.status, JSON.stringify(explicitAll.body)).toBe(200);
+    expect(explicitAll.body.prefs).toMatchObject({ notifyLevel: 'all', muted: false });
+    expect(await unreadChannelIds(user.token)).toContain(channelId);
+
+    // Inversement, `none` explicite prime sur un défaut global `all`.
+    const all = await setGlobalNotify(user.token, 'all');
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    const explicitNone = await setChannelPrefs(user.token, channelId, {
+      notifyLevel: 'none',
+    });
+    expect(explicitNone.status, JSON.stringify(explicitNone.body)).toBe(200);
+    expect(explicitNone.body.prefs).toMatchObject({ notifyLevel: 'none', muted: true });
+    expect(await unreadChannelIds(user.token)).not.toContain(channelId);
+  });
+
+  it('ne fige pas le niveau quand seul pinned change', async () => {
+    const user = await createUser('L4b Notify Pinned');
+    const channelId = await createCustomChannel('L4b pin global', [user.id]);
+
+    await setGlobalNotify(user.token, 'none');
+    const pinned = await setChannelPrefs(user.token, channelId, { pinned: true });
+    expect(pinned.status, JSON.stringify(pinned.body)).toBe(200);
+    expect(pinned.body.prefs).toMatchObject({
+      pinned: true,
+      notifyLevel: 'none',
+      muted: true,
+    });
+
+    await setGlobalNotify(user.token, 'mentions');
+    const channel = (await channelsOf(user.token)).find((entry) => entry.id === channelId)!;
+    expect((channel.prefs as any).notifyLevel).toBe('mentions');
+    expect(channel.prefs.muted).toBe(false);
+  });
+
+  it('ne notifie que les mentions autorisées par le niveau effectif', async () => {
+    const alice = await createUser('L4b Notif Alice');
+    const bob = await createUser('L4b Notif Bob');
+    const channelId = await createCustomChannel('L4b notifications', [alice.id, bob.id]);
+
+    await setGlobalNotify(bob.token, 'none');
+    await postMessageOk(alice.token, channelId, {
+      body: '@Bob première mention silencieuse',
+      mentions: [bob.id],
+    });
+    expect(await mentionNotifications(bob.token)).toHaveLength(0);
+
+    const explicit = await setChannelPrefs(bob.token, channelId, {
+      notifyLevel: 'mentions',
+    });
+    expect(explicit.status, JSON.stringify(explicit.body)).toBe(200);
+    await postMessageOk(alice.token, channelId, {
+      body: '@Bob mention autorisée',
+      mentions: [bob.id],
+    });
+    expect(await mentionNotifications(bob.token)).toHaveLength(1);
+
+    await setGlobalNotify(bob.token, 'all');
+    await setChannelPrefs(bob.token, channelId, { notifyLevel: 'none' });
+    await postMessageOk(alice.token, channelId, {
+      body: '@Bob mention coupée par le canal',
+      mentions: [bob.id],
+    });
+    expect(await mentionNotifications(bob.token)).toHaveLength(1);
+  });
+
+  it('valide strictement PUT /api/me/preferences et expose les trois valeurs', async () => {
+    const user = await createUser('L4b Notify Validation');
+
+    for (const body of [
+      {},
+      { chatNotifyDefault: 'daily' },
+      { chatNotifyDefault: null },
+      { chatNotifyDefault: 3 },
+      { chatNotifyDefault: 'all', userId: adminId },
+    ]) {
+      const res = await auth(request(app).put('/api/me/preferences'), user.token).send(body);
+      expect(res.status, `corps ${JSON.stringify(body)}`).toBe(400);
+      expect(res.body.code, `corps ${JSON.stringify(body)}`).toBe('invalid_preferences');
+    }
+
+    const me = await auth(request(app).get('/api/auth/me'), user.token);
+    expect(me.body.chatNotifyDefault).toBe('all');
+
+    for (const level of ['none', 'mentions', 'all'] as const) {
+      const res = await setGlobalNotify(user.token, level);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toMatchObject({ id: user.id, chatNotifyDefault: level });
+      const after = await auth(request(app).get('/api/auth/me'), user.token);
+      expect(after.body.chatNotifyDefault).toBe(level);
+    }
+  });
+});
+
+describe('Chat Lot 4b — quota de signalements', () => {
+  it('bloque au 11e signalement en 15 minutes (IP + utilisateur)', async () => {
+    const user = await createUser('L4b Quota');
+    const channelId = await createCustomChannel('L4b quota', [user.id]);
+    const message = await postMessageOk(adminToken, channelId, {
+      body: 'Cible du quota Lot 4b',
+    });
+
+    for (let index = 0; index < 10; index += 1) {
+      const res = await reportMessage(user.token, message.id, { reason: 'spam' });
+      // Le premier crée, les suivants sont des doublons : les deux comptent.
+      expect([201, 409], `appel ${index} : ${JSON.stringify(res.body)}`).toContain(res.status);
+    }
+
+    const limited = await reportMessage(user.token, message.id, { reason: 'spam' });
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({ code: 'rate_limited', scope: 'route' });
+    expect(limited.body.retryAfter).toBeGreaterThan(0);
+  });
+});
