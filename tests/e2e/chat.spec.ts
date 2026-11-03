@@ -6,9 +6,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import {
+  purgeOrphanChatAttachments,
   purgeStaleChatDrafts,
   purgeStaleChatReports,
 } from '../../server/services/chatMaintenance.js';
+import { resetChatStorage, type ChatStorage } from '../../server/services/chatStorage.js';
 import { hashPassword } from '../../server/utils/password.js';
 
 /**
@@ -151,6 +153,8 @@ const WEBP = Buffer.concat([
 const GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x00])]);
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
 const HTML = Buffer.from('<!doctype html><script>alert(1)</script>');
+const PDF = Buffer.concat([Buffer.from('%PDF-1.7\n', 'ascii'), Buffer.from('fake-pdf-payload')]);
+const ZIP = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('fake-zip-payload')]);
 
 function postMessage(token: string, channelId: number, payload: Record<string, unknown>) {
   return auth(request(app).post(`/api/chat/channels/${channelId}/messages`), token).send(payload);
@@ -1402,6 +1406,7 @@ describe('Chat Lot 2 — pièces jointes images', () => {
       filename: 'capture.png',
       mime: 'image/png',
       size: PNG.length,
+      kind: 'image',
     });
     expect(png).not.toHaveProperty('data');
 
@@ -1464,9 +1469,9 @@ describe('Chat Lot 2 — pièces jointes images', () => {
     });
     expect(sent.status, JSON.stringify(sent.body)).toBe(201);
     expect(sent.body.message.attachments).toEqual([
-      { id: first.id, filename: 'un.png', mime: 'image/png', size: first.size },
-      { id: second.id, filename: 'deux.jpg', mime: 'image/jpeg', size: second.size },
-      { id: third.id, filename: 'trois.webp', mime: 'image/webp', size: third.size },
+      { id: first.id, filename: 'un.png', mime: 'image/png', size: first.size, kind: 'image' },
+      { id: second.id, filename: 'deux.jpg', mime: 'image/jpeg', size: second.size, kind: 'image' },
+      { id: third.id, filename: 'trois.webp', mime: 'image/webp', size: third.size, kind: 'image' },
     ]);
 
     const ids: number[] = [];
@@ -1503,7 +1508,7 @@ describe('Chat Lot 2 — pièces jointes images', () => {
     expect(sent.status, JSON.stringify(sent.body)).toBe(201);
     expect(sent.body.message.body).toBe('');
     expect(sent.body.message.attachments).toEqual([
-      { id: attachment.id, filename: 'seule.png', mime: 'image/png', size: PNG.length },
+      { id: attachment.id, filename: 'seule.png', mime: 'image/png', size: PNG.length, kind: 'image' },
     ]);
 
     // L'aperçu de canal ne doit pas être vide pour une image seule.
@@ -1513,7 +1518,7 @@ describe('Chat Lot 2 — pièces jointes images', () => {
     );
   });
 
-  it('ne transporte que id/filename/mime/size dans la liste des messages', async () => {
+  it('ne transporte que les métadonnées de pièce jointe, jamais data', async () => {
     const alice = await createUser('PJ Liste Alice');
     const channelId = await createCustomChannel('PJ liste', [alice.id]);
     const attachment = await uploadImageOk(alice.token, channelId, PNG, 'liste.png');
@@ -1528,7 +1533,7 @@ describe('Chat Lot 2 — pièces jointes images', () => {
       (message: { id: number }) => message.id === sent.body.message.id,
     );
     expect(found.attachments).toEqual([
-      { id: attachment.id, filename: 'liste.png', mime: 'image/png', size: PNG.length },
+      { id: attachment.id, filename: 'liste.png', mime: 'image/png', size: PNG.length, kind: 'image' },
     ]);
     expect(JSON.stringify(page.body)).not.toContain('"data"');
   });
@@ -1708,7 +1713,7 @@ describe('Chat Lot 2 — pièces jointes images', () => {
     const opened = await threadOf(bob.token, root.id);
     expect(opened.status, JSON.stringify(opened.body)).toBe(200);
     expect(opened.body.replies[0].attachments).toEqual([
-      { id: attachment.id, filename: 'reponse.png', mime: 'image/png', size: PNG.length },
+      { id: attachment.id, filename: 'reponse.png', mime: 'image/png', size: PNG.length, kind: 'image' },
     ]);
     expect(JSON.stringify(opened.body)).not.toContain('"data"');
 
@@ -3347,7 +3352,7 @@ describe('Chat Lot 4c — notes vocales', () => {
     });
     expect(sent.status, JSON.stringify(sent.body)).toBe(201);
     expect(sent.body.message.attachments).toEqual([
-      { id: webm.id, filename: 'note-vocale.webm', mime: 'audio/webm', size: WEBM_AUDIO.length },
+      { id: webm.id, filename: 'note-vocale.webm', mime: 'audio/webm', size: WEBM_AUDIO.length, kind: 'audio' },
     ]);
 
     const served = await auth(
@@ -3437,5 +3442,334 @@ describe('Chat Lot 4c — rétention des signalements traités', () => {
       { messageId: recentResolvedMessage.id, status: 'resolved' },
       { messageId: oldPendingMessage.id, status: 'pending' },
     ]);
+  });
+});
+
+describe('Chat Lot 4d — documents, bornes et quota', () => {
+  it('accepte PDF/ZIP par signature, les sert en téléchargement et refuse HTML/SVG', async () => {
+    const alice = await createUser('L4d Doc Alice');
+    const bob = await createUser('L4d Doc Bob');
+    const channelId = await createCustomChannel('L4d documents', [alice.id, bob.id]);
+
+    const pdf = await uploadImageOk(
+      alice.token,
+      channelId,
+      PDF,
+      'contrat.pdf',
+      'application/pdf',
+    );
+    expect(pdf).toMatchObject({
+      filename: 'contrat.pdf',
+      mime: 'application/pdf',
+      size: PDF.length,
+      kind: 'file',
+    });
+
+    const zip = await uploadImageOk(
+      alice.token,
+      channelId,
+      ZIP,
+      'archive.zip',
+      'application/zip',
+    );
+    expect(zip).toMatchObject({ mime: 'application/zip', kind: 'file' });
+
+    const sent = await postMessage(alice.token, channelId, {
+      attachmentIds: [pdf.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+
+    const served = await auth(
+      request(app).get(`/api/chat/attachments/${pdf.id}`),
+      bob.token,
+    );
+    expect(served.status, JSON.stringify(served.body)).toBe(200);
+    expect(served.headers['content-type']).toContain('application/pdf');
+    expect(served.headers['content-length']).toBe(String(PDF.length));
+    expect(served.headers['content-disposition']).toContain('attachment');
+    expect(served.headers['content-disposition']).toContain('contrat.pdf');
+    expect(served.headers['x-content-type-options']).toBe('nosniff');
+    expect(served.headers['content-security-policy']).toBe("default-src 'none'");
+    expect(served.headers['cache-control']).toBe('private, no-store');
+    expect(Buffer.from(served.body).equals(PDF)).toBe(true);
+
+    // HTML et SVG déguisés en PDF : le sniff binaire gagne, refus 415.
+    for (const payload of [HTML, SVG]) {
+      const refused = await uploadImage(
+        alice.token,
+        channelId,
+        payload,
+        'faux.pdf',
+        'application/pdf',
+      );
+      expect(refused.status, JSON.stringify(refused.body)).toBe(415);
+      expect(refused.body.code).toBe('unsupported_attachment_type');
+    }
+  });
+
+  it('applique 2 Mio aux images/audio et 10 Mio aux documents', async () => {
+    const alice = await createUser('L4d Bornes Alice');
+    const channelId = await createCustomChannel('L4d bornes', [alice.id]);
+
+    const bigImage = await uploadImage(
+      alice.token,
+      channelId,
+      Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]),
+      'enorme.png',
+    );
+    expect(bigImage.status).toBe(413);
+    expect(bigImage.body.code).toBe('attachment_too_large');
+
+    const bigAudio = await uploadImage(
+      alice.token,
+      channelId,
+      Buffer.concat([WEBM_AUDIO, Buffer.alloc(2 * 1024 * 1024)]),
+      'longue.webm',
+    );
+    expect(bigAudio.status).toBe(413);
+    expect(bigAudio.body.code).toBe('attachment_too_large');
+
+    // Un PDF juste sous 10 Mio passe ; au-delà, le plafond dur de multer refuse.
+    const exactDocument = Buffer.alloc(10 * 1024 * 1024 - 1, 0x20);
+    exactDocument.write('%PDF-1.7\n', 0, 'ascii');
+    const exact = await uploadImageOk(
+      alice.token,
+      channelId,
+      exactDocument,
+      'gros.pdf',
+      'application/pdf',
+    );
+    expect(exact.size).toBe(exactDocument.length);
+    expect(exact.kind).toBe('file');
+
+    const tooBig = await uploadImage(
+      alice.token,
+      channelId,
+      Buffer.concat([exactDocument, Buffer.alloc(2)]),
+      'trop-gros.pdf',
+      'application/pdf',
+    );
+    expect(tooBig.status).toBe(413);
+    expect(tooBig.body.code).toBe('attachment_too_large');
+  });
+
+  it('refuse au-delà du quota glissant avec 429 et Retry-After', async () => {
+    const alice = await createUser('L4d Quota Alice');
+    const channelId = await createCustomChannel('L4d quota', [alice.id]);
+
+    vi.stubEnv('CHAT_ATTACHMENT_QUOTA_BYTES', String(PNG.length));
+    vi.stubEnv('CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS', '24');
+    try {
+      const first = await uploadImageOk(alice.token, channelId, PNG, 'quota-ok.png');
+      expect(first.size).toBe(PNG.length);
+
+      const blocked = await uploadImage(alice.token, channelId, PNG, 'quota-refus.png');
+      expect(blocked.status, JSON.stringify(blocked.body)).toBe(429);
+      expect(blocked.body.code).toBe('attachment_quota_exceeded');
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+
+      const rows = await db
+        .select({ id: schema.chatAttachments.id })
+        .from(schema.chatAttachments)
+        .where(eq(schema.chatAttachments.uploaderId, alice.id));
+      expect(rows).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('replie les nouveaux uploads sur la base quand S3 est incomplet', async () => {
+    const alice = await createUser('L4d Repli Alice');
+    const channelId = await createCustomChannel('L4d repli', [alice.id]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    vi.stubEnv('CHAT_STORAGE_DRIVER', 's3');
+    vi.stubEnv('CHAT_S3_ENDPOINT', '');
+    vi.stubEnv('CHAT_S3_BUCKET', '');
+    vi.stubEnv('CHAT_S3_ACCESS_KEY_ID', '');
+    vi.stubEnv('CHAT_S3_SECRET_ACCESS_KEY', '');
+    resetChatStorage();
+    try {
+      const pdf = await uploadImageOk(
+        alice.token,
+        channelId,
+        PDF,
+        'repli.pdf',
+        'application/pdf',
+      );
+      const [row] = await db
+        .select({
+          storageDriver: schema.chatAttachments.storageDriver,
+          storageKey: schema.chatAttachments.storageKey,
+          data: schema.chatAttachments.data,
+        })
+        .from(schema.chatAttachments)
+        .where(eq(schema.chatAttachments.id, pdf.id));
+
+      expect(row.storageDriver).toBe('db');
+      expect(row.storageKey).toBeNull();
+      expect(Buffer.from(row.data).equals(PDF)).toBe(true);
+      expect(warn.mock.calls.some((call) => String(call[0]).includes('repli'))).toBe(true);
+    } finally {
+      resetChatStorage();
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
+  });
+});
+
+describe('Chat Lot 4d — purge des objets et cascade', () => {
+  it('supprime l’objet S3 d’un orphelin purgé (stockage injecté)', async () => {
+    const alice = await createUser('L4d Orphelin Alice');
+    const channelId = await createCustomChannel('L4d orphelin', [alice.id]);
+    const key = `chat/${channelId}/orphelin-e2e.pdf`;
+    const [orphan] = await db
+      .insert(schema.chatAttachments)
+      .values({
+        channelId,
+        messageId: null,
+        uploaderId: alice.id,
+        filename: 'orphelin.pdf',
+        mime: 'application/pdf',
+        storageDriver: 's3',
+        storageKey: key,
+        sha256: null,
+        kind: 'file',
+        size: PDF.length,
+        data: null,
+        createdAt: new Date(Date.now() - 48 * 3_600_000),
+      })
+      .returning({ id: schema.chatAttachments.id });
+
+    const deletedKeys: string[] = [];
+    const storage = {
+      driver: 's3',
+      put: async () => {
+        throw new Error('put non attendu');
+      },
+      get: async () => {
+        throw new Error('get non attendu');
+      },
+      delete: async (row: { storageKey: string | null }) => {
+        if (row.storageKey) deletedKeys.push(row.storageKey);
+      },
+    } as unknown as ChatStorage;
+
+    const result = await purgeOrphanChatAttachments({
+      hours: 24,
+      batch: 50,
+      maxBatches: 5,
+      storage,
+    });
+    expect(result.deleted).toBeGreaterThanOrEqual(1);
+    expect(result.objectsDeleted).toBeGreaterThanOrEqual(1);
+    expect(deletedKeys).toContain(key);
+
+    const remaining = await db
+      .select({ id: schema.chatAttachments.id })
+      .from(schema.chatAttachments)
+      .where(eq(schema.chatAttachments.id, orphan.id));
+    expect(remaining).toEqual([]);
+  });
+
+  it('supprime l’objet S3 d’un compte purgé, avant le CASCADE des lignes', async () => {
+    const target = await createUser('L4d Cascade Cible');
+    const channelId = await createCustomChannel('L4d cascade', [target.id]);
+
+    const originalFetch = globalThis.fetch;
+    const objects = new Map<string, Buffer>();
+    const deletedKeys: string[] = [];
+    const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const bucketPrefix = 'https://r2.e2e.test/crm-e2e/';
+      if (!request.url.startsWith(bucketPrefix)) {
+        return originalFetch(input, init);
+      }
+      const key = decodeURIComponent(request.url.slice(bucketPrefix.length).split('?')[0] ?? '');
+      if (request.method === 'PUT') {
+        objects.set(key, Buffer.from(await request.arrayBuffer()));
+        return new Response(null, { status: 200 });
+      }
+      if (request.method === 'GET') {
+        const body = objects.get(key);
+        return body
+          ? new Response(body, { status: 200 })
+          : new Response(null, { status: 404 });
+      }
+      if (request.method === 'DELETE') {
+        deletedKeys.push(key);
+        objects.delete(key);
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 405 });
+    };
+
+    vi.stubEnv('CHAT_STORAGE_DRIVER', 's3');
+    vi.stubEnv('CHAT_S3_ENDPOINT', 'https://r2.e2e.test');
+    vi.stubEnv('CHAT_S3_BUCKET', 'crm-e2e');
+    vi.stubEnv('CHAT_S3_REGION', 'auto');
+    vi.stubEnv('CHAT_S3_ACCESS_KEY_ID', 'test-key-id');
+    vi.stubEnv('CHAT_S3_SECRET_ACCESS_KEY', 'test-secret');
+    vi.stubEnv('CHAT_S3_FORCE_PATH_STYLE', 'true');
+    vi.stubEnv('CHAT_S3_PREFIX', 'chat');
+    vi.stubGlobal('fetch', fakeFetch);
+    resetChatStorage();
+    try {
+      const pdf = await uploadImageOk(
+        target.token,
+        channelId,
+        PDF,
+        'cascade.pdf',
+        'application/pdf',
+      );
+      const [row] = await db
+        .select({
+          storageDriver: schema.chatAttachments.storageDriver,
+          storageKey: schema.chatAttachments.storageKey,
+          data: schema.chatAttachments.data,
+        })
+        .from(schema.chatAttachments)
+        .where(eq(schema.chatAttachments.id, pdf.id));
+
+      expect(row.storageDriver).toBe('s3');
+      expect(row.storageKey).toMatch(new RegExp(`^chat/${channelId}/[0-9a-f-]{36}$`));
+      expect(row.data).toBeNull();
+      expect(objects.get(row.storageKey as string)).toEqual(PDF);
+
+      // Le service route bien par la ligne S3 (flux signé, pas d'URL publique).
+      const served = await auth(
+        request(app).get(`/api/chat/attachments/${pdf.id}`),
+        target.token,
+      );
+      expect(served.status, JSON.stringify(served.body)).toBe(200);
+      expect(served.headers['content-disposition']).toContain('attachment');
+      expect(Buffer.from(served.body).equals(PDF)).toBe(true);
+
+      const purged = await auth(
+        request(app).post(`/api/auth/users/${target.id}/purge`),
+        adminToken,
+      ).send({ confirm: true, confirmName: target.name });
+      expect(purged.status, JSON.stringify(purged.body)).toBe(200);
+
+      // L'objet a été supprimé APRÈS le commit, à partir d'une clé collectée
+      // avant le CASCADE ; la ligne et l'utilisateur ont disparu.
+      expect(deletedKeys).toContain(row.storageKey);
+      expect(objects.has(row.storageKey as string)).toBe(false);
+
+      const remainingRows = await db
+        .select({ id: schema.chatAttachments.id })
+        .from(schema.chatAttachments)
+        .where(eq(schema.chatAttachments.uploaderId, target.id));
+      expect(remainingRows).toEqual([]);
+      const remainingUser = await db
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(eq(schema.users.id, target.id));
+      expect(remainingUser).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      resetChatStorage();
+    }
   });
 });

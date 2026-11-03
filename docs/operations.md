@@ -82,7 +82,7 @@ requête par campagne ou par job.
 
 ## 3. Workers
 
-Trois balayages sont démarrés par `startServer()` via
+Quatre balayages sont démarrés par `startServer()` via
 `server/workers/index.ts` :
 
 | Worker | Intervalle | Rôle |
@@ -90,6 +90,7 @@ Trois balayages sont démarrés par `startServer()` via
 | `expiry` | 60 s | libère les `queue_claims` expirés et remet les fiches en `pending` |
 | `cadence` | 60 s | remet en file les relances dues et signale les SLA de rappel dépassés |
 | `import` | 2 s | reprend les imports interrompus puis traite au plus un job |
+| `chatMaintenance` | 6 h | purge les brouillons inactifs (30 j), les pièces jointes orphelines (24 h, objet S3 inclus) et les signalements traités (365 j) |
 
 Les jobs historiques (outbox e-mail, rappels de rendez-vous, digest) restent
 dans `server/index.ts` : un tick de 60 s avec des gardes de 5 minutes.
@@ -823,9 +824,12 @@ appliquée au démarrage par `dbReady` ou via `npm run migrate`.
   PostgreSQL. **Aucun stockage externe** (S3, disque local, `UPLOAD_DIR`) n'est
   utilisé pour le chat. Le corps JSON reste limité à 1 Mo ; l'image passe par
   un multipart `memoryStorage`, donc aucun fichier temporaire ne touche le
-  disque.
+  disque. **Lot 4d :** ce paragraphe décrit le driver `db`, qui reste le défaut ;
+  le driver `s3` optionnel, les documents PDF/ZIP et le quota sont décrits
+  en **§26**.
 - **Limites** : 2 Mio maximum par image (multer + service + contrainte SQL),
-  1 à 3 images par message, formats **JPEG, PNG, WebP** uniquement.
+  1 à 3 images par message, formats **JPEG, PNG, WebP** uniquement. Le Lot 4d
+  étend l'audio à 2 Mio et les documents à 10 Mio (§26.1).
 - **Signature binaire** : le format est décidé par les magic bytes, jamais par
   le `Content-Type` ni l'extension du client. GIF, SVG, HTML et tout autre
   format sont refusés en `415 unsupported_attachment_type`, même déguisés en
@@ -840,7 +844,8 @@ appliquée au démarrage par `dbReady` ou via `npm run migrate`.
   moins une pièce jointe. Sans pièce jointe : `400 body_required`. L'aperçu du
   canal affiche `Pièce jointe` au lieu d'une ligne vide.
 - **Listes** : `GET .../messages` et `GET .../replies` ne transportent que
-  `{id, filename, mime, size}` ; la colonne `data` n'est jamais sélectionnée.
+  `{id, filename, mime, size, kind}` ; la colonne `data` n'est jamais
+  sélectionnée.
 - **Service authentifié** : `GET /api/chat/attachments/:id`. Accès revérifié à
   chaque lecture (uploader seul tant que non rattaché, puis périmètre du canal).
   En-têtes : `Content-Type` issu de la signature, `Content-Length`,
@@ -865,18 +870,21 @@ appliquée au démarrage par `dbReady` ou via `npm run migrate`.
   volumineux sont TOASTés, mais restent dans le dump et dans la taille de la
   base). Un message peut porter 3 images, soit jusqu'à 6 Mio logiques.
 - Le script `npm run backup:db` exporte **toutes les tables USER du schéma
-  public** sauf `rep_presence` : `chat_attachments` et ses octets sont donc
-  sauvegardés et restaurables avec le reste du chat. Les dumps grossissent
-  d'autant ; vérifier l'espace du volume `BACKUP_ROOT` et la durée de
-  restauration.
+  public** sauf `rep_presence` : en driver `db`, `chat_attachments` et ses
+  octets sont donc sauvegardés et restaurables avec le reste du chat. En driver
+  `s3`, seules les **métadonnées** sont dans le dump ; le bucket doit être
+  sauvegardé séparément (§26.6). Vérifier l'espace du volume `BACKUP_ROOT` et la
+  durée de restauration.
 - **Uploads orphelins** : un fichier uploadé puis jamais rattaché
-  (`message_id IS NULL`) reste en base. Depuis le Lot 3, une **purge
-  automatique** supprime les orphelins de plus de 24 h toutes les 6 h, par lots
-  bornés, sans toucher aux pièces rattachées (voir §22.7). Le délai de 24 h est
-  volontaire : un orphelin récent est une composition en cours, pas un déchet.
-  La purge est journalisée et ne remonte jamais d'erreur à l'utilisateur. Ne pas
-  supprimer de lignes en SQL sans sauvegarde et sans vérifier qu'elles ne sont
-  pas rattachées.
+  (`message_id IS NULL`) reste en base (et, en driver `s3`, dans le bucket).
+  Depuis le Lot 3, une **purge automatique** supprime les orphelins de plus de
+  24 h toutes les 6 h, par lots bornés, sans toucher aux pièces rattachées
+  (voir §22.7). Depuis le Lot 4d, l'objet S3 est supprimé après le `DELETE` SQL
+  (best-effort) et la purge d'un compte collecte les clés avant le CASCADE
+  (§26.5). Le délai de 24 h est volontaire : un orphelin récent est une
+  composition en cours, pas un déchet. La purge est journalisée et ne remonte
+  jamais d'erreur à l'utilisateur. Ne pas supprimer de lignes en SQL sans
+  sauvegarde et sans vérifier qu'elles ne sont pas rattachées.
 - Surveillance utile :
 
 ```sql
@@ -1076,15 +1084,18 @@ historique n'est réécrit ; un rejeu est sans effet.
   message_id IS NULL RETURNING size`. Une pièce rattachée entre le SELECT et le
   DELETE **survit** ; aucun risque de course avec l'envoi.
 - **Boucle** : au plus **10 lots** par tick, soit 2 000 lignes. Résultat
-  `{deleted, bytes, batches}` ; un lot incomplet arrête la boucle.
+  `{deleted, bytes, batches, objectsDeleted, objectErrors}` ; un lot incomplet
+  arrête la boucle. Depuis le Lot 4d, les objets S3 correspondants sont supprimés
+  **après** le `DELETE` SQL, en best-effort (§26.5).
 - **Planification** : intégrée au registre `startQueueWorker` / `stopQueueWorker`,
   cadence **6 h**, premier tick au démarrage (sauf `runImmediately: false`).
   Aucun champ ajouté à `/api/health`, à l'observabilité ou à la page Santé ;
   l'état est disponible via `chatMaintenanceStatus()` pour les tests.
 - **Sécurité d'exploitation** : le seuil de 24 h protège les uploads en cours ;
   la purge ne touche ni les pièces rattachées, ni les messages, ni les réactions.
-  Elle **ne lève jamais** : erreur loggée `[chat]`, résultat partiel retourné,
-  worker suivant inchangé. Un tick lent ne s'empile pas.
+  Elle supprime les objets S3 des seules lignes orphelines retirées. Elle **ne
+  lève jamais** : erreur loggée `[chat]`, résultat partiel retourné, worker
+  suivant inchangé. Un tick lent ne s'empile pas.
 - **Vérification manuelle** :
 
 ```sql
@@ -1701,3 +1712,196 @@ SELECT COUNT(*) AS due_for_purge
  WHERE status IN ('resolved', 'dismissed')
    AND resolved_at < NOW() - INTERVAL '365 days';
 ```
+
+## 26. Lot 4d chat — stockage S3, documents, quota et cascade
+
+Le Lot 4d rend le stockage des pièces jointes **déplaçable** hors PostgreSQL
+(bucket privé compatible S3/R2), ajoute les **documents PDF/ZIP**, un **quota**
+par uploader et un nettoyage complet des objets lors des purges. La migration
+`0043` est additive : aucune table nouvelle, aucune ligne réécrite.
+
+### 26.1 Migration 0043
+
+`0043_chat_lot4d.sql` est additive et idempotente (`ADD COLUMN IF NOT EXISTS`,
+`DROP CONSTRAINT IF EXISTS` avant `ADD`, index `IF NOT EXISTS`). Elle ajoute à
+`chat_attachments` :
+
+| Objet | Détail |
+|---|---|
+| `storage_driver` | `TEXT NOT NULL DEFAULT 'db'`, contraint à `db` ou `s3` |
+| `storage_key` | clé de l'objet S3 ; `NULL` pour une ligne `db` ; index UNIQUE partiel (`WHERE storage_key IS NOT NULL`) |
+| `sha256` | empreinte hexadécimale minuscule des octets ; `NULL` pour l'historique |
+| `kind` | `image`, `audio` ou `file`, backfillé depuis `mime` |
+| `data` | devient **nullable** : obligatoire en `db`, `NULL` en `s3` |
+| Contraintes | taille image/audio 1..2 Mio, fichier 1..10 Mio ; MIME élargi à `application/pdf` et `application/zip` ; cohérence driver/data/clé et format SHA-256 |
+
+État du dépôt après `0043` : **44 migrations**, **84 tables** (la migration
+n'ajoute aucune table). Rejouer `0043` sur une base déjà migrée est sans effet.
+Le détail du DDL figure dans `docs/migrations.md`.
+
+### 26.2 Drivers et configuration
+
+| Driver | Sélection | Octets | Lecture/suppression |
+|---|---|---|---|
+| `db` (défaut) | `CHAT_STORAGE_DRIVER=db` ou absente | `chat_attachments.data` | ligne SQL |
+| `s3` | `CHAT_STORAGE_DRIVER=s3` + `CHAT_S3_*` | bucket privé | requête signée côté serveur |
+
+- **Routage par ligne** : la lecture et la suppression utilisent le
+  `storage_driver` de la ligne, pas la configuration courante. Une bascule de
+  driver n'invalide donc pas les pièces existantes.
+- **Repli des nouveaux uploads** : si `s3` est demandé sans
+  `CHAT_S3_ENDPOINT`, `CHAT_S3_BUCKET`, `CHAT_S3_ACCESS_KEY_ID` ou
+  `CHAT_S3_SECRET_ACCESS_KEY`, un avertissement `[chatStorage]` est émis au
+  premier usage et les nouveaux uploads vont en base. Aucune bascule inverse
+  n'est faite en cas de panne S3 : une ligne `s3` sans octets en base remonte
+  `503 attachment_storage_unavailable`.
+- **Aucune URL publique** : bucket privé, aucune ACL publique, aucune URL
+  présignée. Le serveur signe `PUT`/`GET`/`DELETE` avec aws4fetch.
+- Variables : `CHAT_S3_ENDPOINT`, `CHAT_S3_BUCKET`, `CHAT_S3_REGION` (`auto`),
+  `CHAT_S3_ACCESS_KEY_ID`, `CHAT_S3_SECRET_ACCESS_KEY`,
+  `CHAT_S3_SESSION_TOKEN` (optionnel), `CHAT_S3_FORCE_PATH_STYLE` (`true`),
+  `CHAT_S3_PREFIX` (`chat`). Modèle sans secret : `.env.example`.
+- R2 : bucket privé, token limité au bucket, endpoint
+  `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, `REGION=auto`,
+  `FORCE_PATH_STYLE=true`. AWS classique : région réelle et path-style `false`
+  si virtual-hosted. MinIO : path-style `true`.
+
+### 26.3 Formats, bornes et quota
+
+| Type | Formats (signature binaire) | Borne |
+|---|---|---|
+| Image | JPEG, PNG, WebP | 2 Mio |
+| Audio | WebM, MP4/M4A, OGG | 2 Mio |
+| Document | PDF (`%PDF-`), ZIP (`PK\x03\x04`, `PK\x05\x06`, `PK\x07\x08`) | 10 Mio |
+
+- **Signature seule** : le `Content-Type` et l'extension du client ne décident
+  jamais du format. GIF, SVG, HTML, XML et exécutables sont refusés en **415
+  `unsupported_attachment_type`**.
+- **Multer** applique un plafond dur de 10 Mio (`memoryStorage`, un fichier) ;
+  le service revalide la signature et la borne du type réel (413
+  `attachment_too_large`). Un fichier vide est refusé en 400
+  `invalid_attachment`.
+- **Quota** : 50 Mio glissants sur 24 h par uploader, tous canaux/types
+  confondus (`CHAT_ATTACHMENT_QUOTA_BYTES=52428800`,
+  `CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS=24`). Les orphelins comptent jusqu'à leur
+  purge. Dépassement : **429 `attachment_quota_exceeded`** + `Retry-After`.
+  Le comptage et l'insertion sont sérialisés par un verrou sur la ligne
+  `users` ; un upload concurrent ne peut pas dépasser le quota.
+- **Pièces par message** : 3 maximum, rattachées dans la transaction du
+  message. Une image/audio seule est autorisée ; un corps vide sans pièce
+  jointe reste `400 body_required`.
+
+### 26.4 Service et en-têtes de sécurité
+
+`GET /api/chat/attachments/:id` vérifie l'authentification et l'accès au canal
+à chaque requête (uploader seul tant que `message_id IS NULL`). La réponse porte
+toujours :
+
+- `Content-Type` issu de la signature, `Content-Length` ;
+- `Content-Disposition: inline` pour image/audio, **`attachment`** pour un
+  document, avec `filename*` UTF-8 ;
+- `X-Content-Type-Options: nosniff` ;
+- `Content-Security-Policy: default-src 'none'` ;
+- `Cache-Control: private, no-store`.
+
+En S3, le flux signé est **piped** vers la réponse : aucune URL présignée, aucun
+`express.static`. Une panne S3 en lecture renvoie 503 (ou 404 si l'objet a
+disparu), jamais un repli base silencieux.
+
+### 26.5 Purge, tombstone et suppression de compte
+
+- **Orphelins** : `purgeOrphanChatAttachments({hours = 24, batch = 200,
+  maxBatches = 10})` supprime les lignes `message_id IS NULL` créées avant le
+  seuil, puis les objets S3 correspondants **après** le `DELETE` SQL. Une panne
+  S3 est loggée/comptée (`objectsDeleted`, `objectErrors`) sans annuler la
+  purge. Tick toutes les 6 h via `runChatMaintenance`.
+- **Tombstone** : supprimer un message supprime les lignes `chat_attachments`
+  et les objets S3 associés en best-effort, puis vide corps/mentions.
+- **Purge d'un compte** (`POST /api/auth/users/:id/purge`) : les clés S3 des
+  pièces dont l'utilisateur est uploader sont lues **dans la transaction avant
+  `DELETE users`**, car le CASCADE efface les lignes sans toucher au bucket.
+  Après commit, les objets sont supprimés en best-effort ; un échec est
+  journalisé avec un code, **sans clé ni contenu**, et ne change pas la
+  réponse. Le CASCADE base reste inchangé pour les autres tables.
+- **Aucune suppression SQL directe** : supprimer une ligne `chat_attachments`
+  sans passer par le service laisse un objet orphelin (à retrouver via §26.7).
+
+### 26.6 Sauvegarde : dump base + bucket
+
+- Driver `db` : `npm run backup:db` inclut `chat_attachments` **octets
+  compris** ; le dump est autosuffisant.
+- Driver `s3` : le dump ne contient que les **métadonnées** (`storage_key`,
+  taille, MIME, SHA-256). Le bucket doit être sauvegardé séparément.
+- **Activer le versioning** R2/S3 et définir une rétention couvrant la fenêtre
+  de restauration. Un export/réplication du bucket est recommandé pour un
+  incident de compte ou de région.
+- Une restauration base seule sans bucket donne des lignes pointant vers des
+  objets absents : lecture 404/503. Lancer la réconciliation (§26.7) **avant**
+  d'ouvrir l'application.
+- Ne jamais stocker de sauvegarde du bucket sur le disque de l'API.
+
+### 26.7 Réconciliation base ↔ bucket
+
+```bash
+node scripts/reconcile-chat-storage.mjs              # dry-run (défaut)
+node scripts/reconcile-chat-storage.mjs --json       # sortie machine
+node scripts/reconcile-chat-storage.mjs --delete     # supprime les orphelins
+```
+
+Le script :
+
+1. lit `chat_attachments.storage_key` (driver `s3`) dans PostgreSQL ;
+2. liste `CHAT_S3_PREFIX/` par `ListObjectsV2` paginé (aws4fetch) ;
+3. rapporte les **missing** (clé en base, objet absent) et les **orphans**
+   (objet sans ligne) ;
+4. ne supprime rien sans `--delete`, et `--delete` ne supprime **que** les
+   orphelins (jamais une ligne manquante).
+
+Codes de sortie : **0** cohérent, **1** configuration/connexion/S3 en échec,
+**2** anomalies restantes (ou orphelins en dry-run). Aucun secret n'est affiché.
+À exécuter après chaque restauration et périodiquement (CI ou cron).
+
+### 26.8 Déploiement, rollback et surveillance
+
+- **Activation S3** : créer le bucket privé + versioning, poser les variables,
+  redémarrer l'API, vérifier un upload PDF/ZIP (`storage_driver='s3'`,
+  `data IS NULL`, clé `chat/<channelId>/<uuid>`), puis un téléchargement.
+- **Rollback** : pas de `migrate down`. `0043` est additive ; restaurer une
+  sauvegarde ou publier une migration compensatoire. Repasser
+  `CHAT_STORAGE_DRIVER=db` ne casse pas les lignes `s3` : elles restent lues
+  tant que les variables `CHAT_S3_*` sont présentes. Ne pas les retirer avant
+  d'avoir servi/migré ces lignes. Un binaire antérieur au Lot 4d ne sait pas
+  lire une ligne `s3`.
+- **Surveillance** :
+
+```sql
+SELECT storage_driver, COUNT(*) AS attachments,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments
+ GROUP BY storage_driver;
+
+SELECT COUNT(*) AS orphans
+  FROM chat_attachments
+ WHERE message_id IS NULL
+   AND created_at < NOW() - INTERVAL '24 hours';
+```
+
+Surveiller aussi l'espace et le nombre d'objets du bucket, les 429
+`attachment_quota_exceeded`, les logs `[chat]` de suppression d'objet et le
+résultat de la réconciliation (`missing`/`orphans`).
+
+### 26.9 Tests
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+Couverture Lot 4d : `tests/chat/chat.storage.test.ts` (drivers, config, URL
+path-style, client injecté, panne 503, repli db),
+`tests/chat/chat.attachments.test.ts` (PDF/ZIP, 10 Mio, quota, S3 au
+tombstone), `tests/chat/chat.maintenance.test.ts` (objet S3 d'orphelin) et
+`tests/e2e/chat.spec.ts` (documents, en-têtes, quota, cascade de compte).

@@ -42,8 +42,8 @@ import type { CadenceConfig } from '../services/calls.js';
  *   - cadence des relances + SLA de rappel (P1.2) ;
  *   - import asynchrone par lots, avec reprise après redémarrage (P4.1) ;
  *   - purge des brouillons inactifs (30 j), des pièces jointes de chat
- *     orphelines (24 h) et des signalements traités (365 j après décision),
- *     toutes les 6 h.
+ *     orphelines (24 h, objet S3 inclus) et des signalements traités (365 j
+ *     après décision), toutes les 6 h.
  *
  * `startQueueWorker`/`stopQueueWorker` démarrent et arrêtent TOUS les timers :
  * `server/index.ts` n'a qu'un seul import à gérer et l'arrêt reste symétrique.
@@ -113,6 +113,13 @@ export async function runChatMaintenance(
     if (attachments.deleted > 0) {
       logger(
         `[chat] purge orphelins : ${attachments.deleted} pièce(s) jointe(s), ${attachments.bytes} octet(s)`,
+      );
+    }
+    // Les objets S3 sont supprimés APRÈS les lignes. Une panne de bucket ne
+    // bloque pas la purge, mais doit rester visible pour la réconciliation.
+    if (attachments.objectErrors > 0) {
+      logger(
+        `[chat] purge orphelins : ${attachments.objectErrors} objet(s) S3 non supprimé(s)`,
       );
     }
     if (drafts.deleted > 0) {

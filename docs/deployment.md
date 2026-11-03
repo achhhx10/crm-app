@@ -69,10 +69,25 @@ celle qui est testée et documentée ici.
 | `SMTP_USER` / `SMTP_PASS` | Non | — | Authentification SMTP. Sans `SMTP_USER`, aucune authentification n'est envoyée. |
 | `SMTP_FROM` | Non | `SMTP_USER`, sinon `crm@localhost` | Expéditeur. Un `@localhost` dégrade SPF/DMARC. |
 | `EVENT_BUS` | Non | mémoire | `pg` active le bus inter-instance. À ne pas utiliser avec plusieurs répliques sans arbitrage : le mode mémoire est la cible mono-instance. |
+| `CHAT_STORAGE_DRIVER` | Non | `db` | Support des **nouveaux** uploads de pièces jointes chat : `db` (octets en base) ou `s3` (bucket privé). Si `s3` est demandé sans endpoint/bucket/identifiants, avertissement au premier usage puis repli sur `db` pour les nouveaux uploads ; les lignes existantes restent lues selon leur `storage_driver`. |
+| `CHAT_S3_ENDPOINT` | Si `s3` | — | Endpoint compatible S3 : `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` (R2), `https://s3.eu-central-1.amazonaws.com` (AWS) ou URL MinIO. |
+| `CHAT_S3_BUCKET` | Si `s3` | — | Bucket **privé**. Aucun domaine public, aucune ACL publique, aucune URL présignée. |
+| `CHAT_S3_REGION` | Non | `auto` | `auto` pour R2 ; région réelle (`eu-central-1`, etc.) pour AWS. |
+| `CHAT_S3_ACCESS_KEY_ID` / `CHAT_S3_SECRET_ACCESS_KEY` | Si `s3` | — | Identifiants d'un token limité aux objets du bucket. Ne jamais les journaliser ni les coller dans un ticket. |
+| `CHAT_S3_SESSION_TOKEN` | Non | — | Identifiants temporaires STS uniquement. |
+| `CHAT_S3_FORCE_PATH_STYLE` | Non | `true` | `true` pour R2/MinIO (`endpoint/bucket/key`) ; `false` pour un bucket AWS virtual-hosted. |
+| `CHAT_S3_PREFIX` | Non | `chat` | Racine des clés (`<prefix>/<channelId>/<uuid>`). La changer n'oriente pas les lignes existantes : elles gardent leur clé complète. |
+| `CHAT_ATTACHMENT_QUOTA_BYTES` | Non | `52428800` | Quota glissant d'uploads par utilisateur, tous canaux/types confondus (50 Mio par défaut). |
+| `CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS` | Non | `24` | Fenêtre du quota en heures. Le refus est un `429` avec `Retry-After`. |
 | `TRAINING_GATE_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates de formation legacy. |
 | `TRAINING_GATE_V2_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates Formation V2. |
 | `MIGRATE_ALLOW_REMOTE` | Non | — | `1` uniquement pour la commande de release `npm run migrate` vers une base Railway (le CLI refuse tout hôte non local sans ce garde-fou). |
 | `RAILWAY_ENVIRONMENT`, `DATABASE_PUBLIC_URL`, `BACKUP_DATABASE_URL`, `BACKUP_ROOT`, `BACKUP_KEEP`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | Non | — | Réservées aux scripts de sauvegarde/restauration, pas à l'API. |
+
+Un modèle **sans secret** est versionné à la racine : `.env.example`. Il liste
+`DATABASE_URL`, `CHAT_STORAGE_DRIVER`, les variables `CHAT_S3_*` et les deux
+bornes de quota. Copier ce fichier vers `.env` en local, puis remplacer les
+valeurs ; en production, saisir les secrets dans le dashboard Railway.
 
 ### 3.2 Frontend Vercel
 
@@ -315,12 +330,12 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    en go-live sans cette étape.
 5. **E-mails silencieux** : sans `SMTP_HOST`, l'outbox reste `pending` et
    l'application semble saine. Vérifier `/api/admin/outbox`.
-6. **Sauvegardes et images chat** : `npm run backup:db` couvre toutes les
-   tables USER du schéma public sauf `rep_presence`, **y compris
-   `chat_attachments` et ses octets** (voir §13). Les dumps et restaurations
-   grossissent donc avec les images ; surveiller l'espace de `BACKUP_ROOT` et
-   la durée de restauration. Les snapshots Railway restent la protection de
-   référence.
+6. **Sauvegardes et pièces jointes chat** : en mode `db`, `npm run backup:db`
+   couvre `chat_attachments` **octets compris** (voir §13.5). En mode `s3`, le
+   dump ne contient que les **métadonnées** ; le bucket doit être sauvegardé
+   séparément (versioning + export/réplication). Une base restaurée sans le
+   bucket donne des pièces illisibles (`404`/`503`). Les snapshots Railway
+   restent la protection de référence pour la base.
 7. **`/api/health` dépend de la base** : c'est voulu (un déploiement ne doit pas
    être déclaré sain sans base), mais une panne DB rend le healthcheck Railway
    rouge. Utiliser `/api/health/live` pour distinguer « process mort » de
@@ -336,68 +351,206 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
     (notamment le repli `JWT_SECRET` et l'ancien `railway.json`). Ce document-ci
     fait foi pour le déploiement.
 
-## 13. Pièces jointes chat — stockage PostgreSQL (`bytea`)
+## 13. Pièces jointes chat — base par défaut, S3/R2 optionnel
 
-Le chat du Lot 2 accepte des images JPEG, PNG et WebP. **Aucun stockage objet
-n'est utilisé** : les octets vivent dans PostgreSQL, colonne
-`chat_attachments.data` (`BYTEA`). Le choix est assumé pour ce MVP mono-instance
-et évite une dépendance S3/CDN, une URL publique et une politique de cycle de
-vie séparée.
+Depuis le **Lot 4d** (migration `0043_chat_lot4d.sql`), le chat accepte trois
+familles de pièces jointes :
 
-| Point | Règle |
-|---|---|
-| Stockage | `chat_attachments.data BYTEA`, dans la base `DATABASE_URL` |
-| Stockage externe | **Aucun** : pas de S3, pas de disque local, pas de `UPLOAD_DIR` pour le chat. `UPLOAD_DIR` reste réservé aux imports |
-| Taille par image | **2 Mio maximum** (multer + service + contrainte SQL `size BETWEEN 1 AND 2097152`) |
-| Images par message | **3 maximum** ; 1 à 3 identifiants rattachés dans la transaction du message |
-| Formats | JPEG, PNG, WebP, décidés par **magic bytes** ; GIF/SVG/HTML refusés en 415 |
-| Upload | `memoryStorage` : aucun fichier temporaire sur le disque de l'API |
-| Lecture | `GET /api/chat/attachments/:id`, authentifiée, avec contrôle du canal à chaque requête |
-| URL publique | **Aucune**. Le front charge un blob avec le jeton (`fetch` + `URL.createObjectURL`) |
+| Famille | Formats décidés par signature | Taille maximale |
+|---|---|---|
+| Image | JPEG, PNG, WebP | **2 Mio** |
+| Audio (note vocale) | WebM, MP4/M4A, OGG | **2 Mio** |
+| Document | PDF (`%PDF-`), ZIP (`PK\x03\x04`, `PK\x05\x06`, `PK\x07\x08`) | **10 Mio** |
 
-### 13.1 Impact base, sauvegardes et mémoire
+GIF, SVG, HTML, XML, exécutables et tout autre format sont refusés en **415
+`unsupported_attachment_type`**, même si le `Content-Type` ou l'extension
+prétendent le contraire. Le nom est nettoyé (basename, contrôles retirés,
+120 caractères max). Un message porte **1 à 3 pièces jointes**.
 
-- Une image de 2 Mio ajoute jusqu'à 2 Mio **logiques** à la base ; PostgreSQL
-  TOASTe les grandes valeurs, mais `pg_dump`, les snapshots Railway et les
-  restaurations transportent les octets. Trois images par message peuvent donc
-  représenter jusqu'à 6 Mio logiques par message.
-- Le script `npm run backup:db` couvre **toutes les tables USER** du schéma
-  public sauf `rep_presence` : `chat_attachments` est inclus, octets compris.
-  Vérifier l'espace de `BACKUP_ROOT` et le temps de restauration avant de
-  généraliser les images.
-- Les snapshots PostgreSQL Railway restent la protection de référence ; le
-  script de sauvegarde est le repli portable. Aucune sauvegarde ne doit être
-  stockée sur le disque de l'API.
-- L'upload passe par la mémoire du process : `2 Mio × uploads simultanés` de
-  RAM temporaire. À une réplique et un usage interne, la limite reste faible ;
-  ne pas augmenter 2 Mio sans revoir ce calcul.
-- Un upload jamais rattaché (`message_id IS NULL`) reste en base : **aucune
-  purge automatique n'existe aujourd'hui**. Surveiller les orphelins et la
-  taille de la base ; le nettoyage est manuel et documenté dans
-  `docs/operations.md` §21.5 et `docs/runbook-admin.md` §4.5.
+### 13.1 Deux drivers, une seule table
 
-### 13.2 Surveillance de la taille
+`chat_attachments` reste l'unique table de métadonnées. `0043` ajoute
+`storage_driver`, `storage_key`, `sha256`, `kind`, rend `data` nullable et
+ajoute les contraintes de cohérence et d'unicité de clé. État du dépôt après
+`0043` : **44 migrations**, **84 tables** (aucune table nouvelle).
 
-```sql
-SELECT pg_size_pretty(pg_total_relation_size('chat_attachments')) AS chat_attachments_size;
-SELECT COUNT(*) AS images,
-       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
-  FROM chat_attachments;
-SELECT COUNT(*) AS orphans FROM chat_attachments WHERE message_id IS NULL;
+| Point | Driver `db` (défaut) | Driver `s3` |
+|---|---|---|
+| Octets | `chat_attachments.data BYTEA` | Bucket privé compatible S3/R2/MinIO |
+| Métadonnées | ligne complète | `storage_key`, `sha256`, `size`, `mime`, `kind` |
+| Dépendance | PostgreSQL seule | Bucket + identifiants + endpoint |
+| URL publique | Aucune | **Aucune** (aucune URL présignée, aucune ACL publique) |
+| Sélection | `CHAT_STORAGE_DRIVER=db` | `CHAT_STORAGE_DRIVER=s3` |
+
+Règles de routage :
+
+- `CHAT_STORAGE_DRIVER` décide des **nouveaux** uploads ;
+- la lecture et la suppression suivent le `storage_driver` **de la ligne** : des
+  lignes `db` historiques et des objets `s3` peuvent cohabiter sans migration
+  de données ;
+- si `s3` est demandé sans endpoint/bucket/identifiants, un avertissement est
+  journalisé au premier usage et les nouveaux uploads retombent sur `db` ;
+- une panne S3 **ne bascule jamais silencieusement sur la base** : elle remonte
+  `503 attachment_storage_unavailable`, car une ligne `s3` n'a pas d'octets en
+  base.
+
+### 13.2 Mise en place Cloudflare R2 (recommandé)
+
+1. Créer un bucket **privé** (aucun accès public, aucun domaine custom).
+2. Créer un token API limité à ce bucket, avec lecture/écriture d'objets.
+3. Renseigner côté API Railway :
+
+```text
+CHAT_STORAGE_DRIVER=s3
+CHAT_S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+CHAT_S3_BUCKET=<bucket>
+CHAT_S3_REGION=auto
+CHAT_S3_ACCESS_KEY_ID=<token-id>
+CHAT_S3_SECRET_ACCESS_KEY=<secret>
+CHAT_S3_FORCE_PATH_STYLE=true
+CHAT_S3_PREFIX=chat
 ```
 
-À surveiller dans le cockpit / les métriques Railway : taille totale de la base,
-croissance hebdomadaire, espace du volume de sauvegarde, durée du dump. Une
-croissance anormale sans activité chat est le symptôme d'orphelins ou d'un
-usage détourné de l'upload.
+4. Redémarrer l'API et vérifier qu'un upload PDF/ZIP crée une ligne
+   `storage_driver='s3'`, `data IS NULL`, avec une clé
+   `chat/<channelId>/<uuid>`.
+5. **Activer le versioning du bucket** avant la mise en service (voir §13.5).
 
-### 13.3 Checklist go-live complémentaire
+AWS S3 classique : endpoint de la région, `CHAT_S3_FORCE_PATH_STYLE=false` si le
+bucket est virtual-hosted. MinIO : endpoint interne + `FORCE_PATH_STYLE=true`.
+Aucune règle CORS n'est nécessaire : les octets transitent par l'API, jamais
+directement par le navigateur.
 
-- [ ] `pg_total_relation_size('chat_attachments')` connu et enregistré comme
-      référence avant mise en service.
-- [ ] Sauvegarde `npm run backup:db` exécutée **après** la migration 0038 et
-      restauration testée sur une base de recette (les octets doivent revenir).
-- [ ] Alerte de taille de base / volume de backup définie.
-- [ ] Aucune URL publique d'image ni règle `express.static` ajoutée au passage.
-- [ ] Retirer le proxy TCP public PostgreSQL après les migrations (§8) : le
-      service d'images passe par l'API, pas par la base exposée.
+### 13.3 Quota, service et en-têtes
+
+- **Quota** : **50 Mio glissants sur 24 h par uploader**, tous canaux et types
+  confondus (`CHAT_ATTACHMENT_QUOTA_BYTES` / `_WINDOW_HOURS`). Les uploads non
+  rattachés comptent jusqu'à leur purge. Dépassement : **429
+  `attachment_quota_exceeded`** avec `Retry-After`.
+- **Service** : `GET /api/chat/attachments/:id`, authentifié, accès au canal
+  revérifié à chaque lecture. En S3, le serveur signe un `GET` et **pipe** le
+  corps ; aucune URL présignée ne part vers le client.
+- **En-têtes** : `Content-Type` issu de la signature binaire, `Content-Length`,
+  `Content-Disposition: inline` pour image/audio et **`attachment`** pour un
+  document, `filename*` UTF-8, `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: default-src 'none'`, `Cache-Control: private,
+  no-store`.
+- **Upload** : `memoryStorage`, aucun fichier temporaire sur le disque de l'API.
+  Multer applique le plafond dur de 10 Mio avant la lecture complète ; le
+  service revalide la signature puis la borne du type réel.
+
+### 13.4 Cycle de vie, purge et suppression de compte
+
+- **Upload orphelin** : ligne `message_id IS NULL`, lisible par son seul
+  uploader. La purge `purgeOrphanChatAttachments` supprime les orphelins de plus
+  de **24 h** toutes les **6 h**, par lots bornés, et supprime l'objet S3
+  **après** le `DELETE` SQL. Une panne S3 est comptée/loggée sans annuler la
+  purge.
+- **Tombstone de message** : la suppression d'un message supprime les lignes
+  `chat_attachments` et les objets S3 associés en best-effort ; le corps et les
+  mentions sont vidés.
+- **Purge d'un compte** (`POST /api/auth/users/:id/purge`) : les clés S3 des
+  pièces jointes dont l'utilisateur est **uploader** sont collectées **dans la
+  transaction, avant** `DELETE users` (sinon le CASCADE les ferait disparaître
+  sans supprimer les objets). Après commit, les objets sont supprimés en
+  best-effort. Un échec est journalisé avec un code, **jamais la clé ni le
+  contenu**, et ne change pas la réponse. Les pièces restent lisibles par le
+  canal si un autre utilisateur les a uploadées.
+- **Ne jamais supprimer une ligne `chat_attachments` en SQL** sans passer par
+  la purge applicative : la ligne partie, la clé S3 est perdue.
+
+### 13.5 Sauvegardes : le dump PostgreSQL ne suffit plus en S3
+
+- En mode `db`, `npm run backup:db` couvre `chat_attachments` **octets
+  compris** : le dump reste autosuffisant.
+- En mode `s3`, le dump ne contient que les **métadonnées** (`storage_key`,
+  `size`, etc.). Il ne contient **pas** les octets. Une restauration de la base
+  seule donne des lignes pointant vers un bucket vide : lecture `404` ou `503`.
+- **Sauvegarder le bucket séparément** (versioning R2/S3 + export ou
+  réplication) et vérifier que la politique de rétention couvre la fenêtre de
+  restauration. Le versioning est la protection de référence contre une
+  suppression d'objet accidentelle.
+- Après une restauration, vérifier la cohérence avec
+  `scripts/reconcile-chat-storage.mjs` (§13.6) **avant** d'ouvrir l'application.
+- Les snapshots PostgreSQL Railway restent utiles pour la base, mais ne
+  remplacent pas la sauvegarde du bucket.
+
+### 13.6 Réconciliation base ↔ bucket
+
+```bash
+# Dry-run par défaut : ne supprime rien, code 2 si anomalie.
+node scripts/reconcile-chat-storage.mjs
+
+# Sortie JSON pour supervision/CI.
+node scripts/reconcile-chat-storage.mjs --json
+
+# Supprimer UNIQUEMENT les objets sans ligne en base.
+node scripts/reconcile-chat-storage.mjs --delete
+```
+
+Le script lit `chat_attachments.storage_key`, liste `CHAT_S3_PREFIX/` par
+`ListObjectsV2` (aws4fetch), puis rapporte :
+
+- **missing** : clé en base sans objet dans le bucket (métadonnée morte) ;
+- **orphans** : objet dans le bucket sans ligne en base (purge interrompue,
+  upload non commité, changement de préfixe).
+
+`--delete` ne supprime que les orphelins ; une clé manquante n'est jamais
+« réparée » automatiquement. Aucun secret n'est affiché. Codes de sortie :
+**0** cohérent, **1** erreur de configuration/connexion/S3, **2** anomalies
+restantes (ou orphelins en dry-run). À planifier après une restauration et
+périodiquement en supervision.
+
+### 13.7 Surveillance
+
+```sql
+SELECT storage_driver, COUNT(*) AS attachments,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments
+ GROUP BY storage_driver;
+
+SELECT COUNT(*) AS orphans
+  FROM chat_attachments
+ WHERE message_id IS NULL
+   AND created_at < NOW() - INTERVAL '24 hours';
+```
+
+Surveiller aussi le nombre d'objets et l'espace du bucket, le taux de `429`
+`attachment_quota_exceeded`, les erreurs `[chat]` de suppression d'objet et le
+résultat de `reconcile-chat-storage` (missing/orphans).
+
+### 13.8 Rollback
+
+- Pas de `migrate down`. `0043` est additive : restaurer une sauvegarde ou
+  publier une migration compensatoire.
+- Pour revenir au stockage base : passer `CHAT_STORAGE_DRIVER=db`. Les lignes
+  `s3` **restent lisibles** tant que les variables `CHAT_S3_*` sont présentes ;
+  ne les retirer qu'après avoir servi/migré ces lignes.
+- Revenir à l'API précédente laisse les colonnes `0043` inertes ; les anciens
+  binaires ne comprennent pas `storage_key` mais continuent de lire les lignes
+  `db`. Ne pas redémarrer un binaire antérieur au Lot 4d si des lignes `s3`
+  existent et doivent être servies.
+- Un rollback de bucket (versioning) restaure des objets ; il ne répare pas une
+  ligne absente. Relancer ensuite la réconciliation.
+
+### 13.9 Tests et checklist
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+- [ ] Driver voulu (`db` ou `s3`) défini et redémarrage effectué.
+- [ ] Bucket **privé**, versioning actif, sauvegarde du bucket planifiée.
+- [ ] Upload PDF/ZIP : ligne `s3`, `data IS NULL`, clé sous `chat/`.
+- [ ] Téléchargement d'un document : `Content-Disposition: attachment`.
+- [ ] Image/audio : `inline`, `nosniff`, CSP `default-src 'none'`.
+- [ ] HTML/SVG refusés en 415 ; image > 2 Mio et document > 10 Mio en 413.
+- [ ] Quota 50 Mio/24 h : 429 avec `Retry-After`.
+- [ ] Orphelin S3 purgé avec sa ligne après 24 h.
+- [ ] Purge d'un compte : objets S3 supprimés, aucune clé dans les logs.
+- [ ] `reconcile-chat-storage` en dry-run : code 0.
+- [ ] Dump PostgreSQL + sauvegarde bucket testés sur une base de recette.

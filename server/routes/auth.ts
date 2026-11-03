@@ -1,7 +1,17 @@
 import { Router, Response } from 'express';
 import crypto from 'node:crypto';
 import { db } from '../db/index.js';
-import { users, contacts, auditLog, contactNotes, teams, teamMembers, departments, repPresence } from '../db/schema.js';
+import {
+  users,
+  contacts,
+  auditLog,
+  contactNotes,
+  teams,
+  teamMembers,
+  departments,
+  repPresence,
+  chatAttachments,
+} from '../db/schema.js';
 import { eq, and, ne, isNull, isNotNull, count, sql, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
 import { generateToken, generateStreamToken } from '../utils/jwt.js';
@@ -10,6 +20,7 @@ import { normalizeRole } from '../middleware/policy.js';
 import { streamTokenLimiter, refreshLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import { audit } from '../utils/audit.js';
+import { deleteChatAttachmentObjects } from '../services/chat.js';
 
 const router = Router();
 
@@ -911,6 +922,27 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
       const notes = (await tx.select({ n: count() }).from(contactNotes).where(eq(contactNotes.authorId, id)))[0];
       const journal = (await tx.select({ n: count() }).from(auditLog).where(eq(auditLog.actorUserId, id)))[0];
 
+      // Lot 4d — les pièces jointes S3 de l'utilisateur vont disparaître par
+      // CASCADE sur `chat_attachments.uploader_id`. Les OCTETS, eux, ne sont
+      // pas dans PostgreSQL : sans cette collecte AVANT le DELETE, chaque purge
+      // laisserait des objets privés orphelins dans le bucket (facturés et
+      // potentiellement sensibles). On ne garde que les méta nécessaires, jamais
+      // `data`, et on filtre sur le driver pour ne pas transporter inutilement
+      // les lignes base. La suppression des objets se fait APRÈS le commit :
+      // une panne S3 ne doit pas annuler la purge du compte.
+      const attachmentObjects = await tx
+        .select({
+          storageDriver: chatAttachments.storageDriver,
+          storageKey: chatAttachments.storageKey,
+        })
+        .from(chatAttachments)
+        .where(
+          and(
+            eq(chatAttachments.uploaderId, id),
+            eq(chatAttachments.storageDriver, 's3'),
+          ),
+        );
+
       // La trace de la suppression elle-même, dans la même transaction.
       await tx.insert(auditLog).values({
         entity: 'user',
@@ -936,6 +968,7 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
         nom: vivant.name,
         notes: Number(notes?.n ?? 0),
         journal: Number(journal?.n ?? 0),
+        attachmentObjects,
       };
     });
 
@@ -949,6 +982,38 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
         prospectsActifs: outcome.bloques,
       });
       return;
+    }
+
+    // Nettoyage best-effort des objets S3 : le compte et ses lignes sont déjà
+    // supprimés. Une panne de stockage est journalisée sans clé ni contenu (le
+    // détail brut peut citer la clé) et ne change pas la réponse.
+    if (outcome.attachmentObjects.length > 0) {
+      try {
+        const cleanup = await deleteChatAttachmentObjects(outcome.attachmentObjects, {
+          logger: (_message, detail) => {
+            const code =
+              detail !== null && typeof detail === 'object' && 'code' in detail
+                ? String((detail as { code?: unknown }).code ?? 'unknown')
+                : 'unknown';
+            console.error(
+              `[auth] purge utilisateur ${id} : suppression d’un objet chat impossible (${code})`,
+            );
+          },
+        });
+        if (cleanup.objectErrors > 0) {
+          console.error(
+            `[auth] purge utilisateur ${id} : ${cleanup.objectErrors} objet(s) chat restant(s) dans le stockage`,
+          );
+        }
+      } catch (error) {
+        const code =
+          error !== null && typeof error === 'object' && 'code' in error
+            ? String((error as { code?: unknown }).code ?? 'unknown')
+            : 'unknown';
+        console.error(
+          `[auth] purge utilisateur ${id} : nettoyage des objets chat impossible (${code})`,
+        );
+      }
     }
 
     res.json({
