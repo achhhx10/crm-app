@@ -44,6 +44,7 @@ import { useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/toast';
 import {
   api,
+  ApiError,
   userFacingErrorMessage,
   type ChatAdminDirectMetadata,
   type ChatBookmark,
@@ -55,6 +56,7 @@ import {
   type ChatNotifyLevel,
   type ChatPerson,
   type ChatPin,
+  type ChatReportReason,
   type ChatSearchResult,
 } from '../lib/api';
 import { cn } from '../lib/utils';
@@ -200,6 +202,33 @@ export function chatChannelLink(channelId: number, origin: string): string {
 export function channelNotifyLevel(prefs: ChatChannelPrefs): ChatNotifyLevel {
   if (prefs.notifyLevel) return prefs.notifyLevel;
   return prefs.muted ? 'none' : 'all';
+}
+
+/**
+ * Traduit les refus métier du signalement en messages actionnables.
+ *
+ * Le serveur renvoie déjà un message français ; ce mapping garantit qu'un
+ * refus connu garde un libellé stable même si le texte serveur change, et
+ * retombe sur `userFacingErrorMessage` pour les pannes réseau / 429.
+ */
+export function chatReportErrorMessage(
+  error: unknown,
+  fallback = 'Signalement impossible. Réessayez.',
+): string {
+  if (error instanceof ApiError) {
+    const known: Record<string, string> = {
+      cannot_report_own: 'Vous ne pouvez pas signaler votre propre message.',
+      already_reported: 'Vous avez déjà signalé ce message.',
+      message_deleted: 'Ce message a été supprimé : il ne peut plus être signalé.',
+      channel_forbidden: 'Vous n’avez pas accès à ce canal.',
+      message_not_found: 'Ce message n’existe plus.',
+      invalid_note: 'La note ne peut pas dépasser 500 caractères.',
+      invalid_report: 'Le motif du signalement est invalide.',
+    };
+    const mapped = known[error.code];
+    if (mapped) return mapped;
+  }
+  return userFacingErrorMessage(error, fallback);
 }
 
 export interface ChannelMenuActions {
@@ -376,7 +405,8 @@ export type ChatDialogScope =
   | 'archived'
   | 'admin-directs'
   | 'leave'
-  | 'leave-requests';
+  | 'leave-requests'
+  | 'report';
 
 export interface ChatDialogProps {
   title: string;
@@ -605,6 +635,13 @@ export function ChatPage() {
   const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null);
   const [busyMessageId, setBusyMessageId] = useState<number | null>(null);
 
+  // Signalement (Lot 4b) : motif fermé + note optionnelle. Le corps du message
+  // n'est jamais recopié dans l'état ni envoyé au serveur.
+  const [reportTarget, setReportTarget] = useState<ChatMessage | null>(null);
+  const [reportReason, setReportReason] = useState<ChatReportReason>('spam');
+  const [reportNote, setReportNote] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+
   // Membres d'un canal custom : l'admin remplace la liste explicite.
   const [membersTarget, setMembersTarget] = useState<ChatChannel | null>(null);
   const [membersSelection, setMembersSelection] = useState<Set<number>>(new Set());
@@ -826,6 +863,13 @@ export function ChatPage() {
     setDeleteTarget(message);
   };
 
+  const openReport = (message: ChatMessage) => {
+    setModalError(null);
+    setReportTarget(message);
+    setReportReason('spam');
+    setReportNote('');
+  };
+
   const openArchive = (channel: ChatChannel) => {
     setModalError(null);
     setArchiveTarget(channel);
@@ -880,6 +924,29 @@ export function ChatPage() {
       setDialogError('delete', err, 'Suppression impossible');
     } finally {
       setBusyMessageId(null);
+    }
+  };
+
+  const submitReport = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!reportTarget || reportBusy) return;
+    const note = reportNote.trim();
+    setReportBusy(true);
+    setModalError(null);
+    try {
+      await api.chat.reportMessage(reportTarget.id, {
+        reason: reportReason,
+        note: note.length > 0 ? note : null,
+      });
+      setReportTarget(null);
+      toast('Signalement envoyé à la modération.', 'success');
+    } catch (err) {
+      setModalError({
+        scope: 'report',
+        message: chatReportErrorMessage(err, 'Signalement impossible'),
+      });
+    } finally {
+      setReportBusy(false);
     }
   };
 
@@ -1900,6 +1967,7 @@ export function ChatPage() {
                 onOpenThread={handleOpenThread}
                 onMentionAuthor={mentionAuthor}
                 onDirectAuthor={(member) => void directWithAuthor(member)}
+                onReport={openReport}
                 onViewProfile={isAdmin ? viewAuthorProfile : undefined}
                 readReceiptLabel={channelReadReceiptLabel}
               />
@@ -1951,6 +2019,7 @@ export function ChatPage() {
                     onEdit={openEdit}
                     onDelete={openDelete}
                     onToggleReaction={toggleReaction}
+                    onReport={openReport}
                     typingLabel={threadTypingLabel}
                     readReceiptLabel={threadReadReceiptLabel}
                     onMarkThreadRead={() => void markThreadRead(threadRoot.id)}
@@ -2378,6 +2447,76 @@ export function ChatPage() {
               Supprimer
             </button>
           </div>
+        </ChatDialog>
+      )}
+
+      {/* Dialogues — Signaler un message (Lot 4b) */}
+      {reportTarget && (
+        <ChatDialog
+          title="Signaler ce message"
+          description="Le message sera transmis à la modération. Son contenu n’est jamais recopié dans le signalement."
+          error={modalError?.scope === 'report' ? modalError.message : null}
+          onClose={() => setReportTarget(null)}
+        >
+          <form onSubmit={(event) => void submitReport(event)} className="space-y-4">
+            <div>
+              <label htmlFor="report-reason" className="mb-1 block text-xs font-medium">
+                Motif
+              </label>
+              <select
+                id="report-reason"
+                value={reportReason}
+                onChange={(event) => setReportReason(event.target.value as ChatReportReason)}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="spam">Spam</option>
+                <option value="harassment">Harcèlement</option>
+                <option value="offensive">Contenu offensant</option>
+                <option value="other">Autre</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="report-note" className="mb-1 block text-xs font-medium">
+                Note (facultatif)
+              </label>
+              <textarea
+                id="report-note"
+                value={reportNote}
+                onChange={(event) => setReportNote(event.target.value)}
+                maxLength={500}
+                rows={4}
+                aria-describedby="report-note-counter"
+                placeholder="Précisez le problème si utile."
+                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <p
+                id="report-note-counter"
+                className="mt-1 text-right text-[11px] text-muted-foreground"
+              >
+                {reportNote.length} / 500
+              </p>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              La note est réservée aux modérateurs. Le corps du message n’est pas joint au
+              signalement.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReportTarget(null)}
+                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={reportBusy}
+                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+              >
+                {reportBusy ? 'Envoi…' : 'Envoyer le signalement'}
+              </button>
+            </div>
+          </form>
         </ChatDialog>
       )}
 

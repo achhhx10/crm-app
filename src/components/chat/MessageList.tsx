@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Bell, Bookmark, BookmarkCheck, Loader2, MessageSquare, Pencil, Pin, PinOff, SmilePlus, Trash2, UserRound } from 'lucide-react';
+import { Bell, Bookmark, BookmarkCheck, Flag, Loader2, MessageSquare, Pencil, Pin, PinOff, SmilePlus, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
@@ -53,6 +53,12 @@ interface MessageListProps {
   onDirectAuthor?: (member: MentionCandidate) => void;
   /** Insère `@nom` dans le composeur du canal courant. */
   onMentionAuthor?: (member: MentionCandidate) => void;
+  /**
+   * Signale un message à la modération (Lot 4b). Absent = pas d'action.
+   * L'action n'est JAMAIS proposée sur son propre message ni sur un
+   * tombstone : le serveur refuserait dans les deux cas.
+   */
+  onReport?: (message: ChatMessage) => void;
   /** Uniquement si une vraie route profil existe (admin). */
   onViewProfile?: (member: MentionCandidate) => void;
   /**
@@ -357,6 +363,7 @@ export function MessageList({
   onOpenThread,
   onDirectAuthor,
   onMentionAuthor,
+  onReport,
   onViewProfile,
   readReceiptLabel = null,
 }: MessageListProps) {
@@ -525,6 +532,8 @@ export function MessageList({
                 : null;
             const canDirect = !own && !deleted && authorMember !== null && Boolean(onDirectAuthor);
             const canMention = !own && !deleted && authorMember !== null && Boolean(onMentionAuthor);
+            // Signalement : ni son propre message, ni un message supprimé.
+            const canReport = !own && !deleted && Boolean(onReport);
             const canViewProfile =
               !own && !deleted && authorMember !== null && Boolean(onViewProfile);
             const authorMenuItems =
@@ -748,7 +757,13 @@ export function MessageList({
                       </span>
                     </div>
                   )}
-                  {(canBookmark || canPin || canReact || canEdit || canDelete || canReply) && (
+                  {(canBookmark ||
+                    canPin ||
+                    canReact ||
+                    canEdit ||
+                    canDelete ||
+                    canReply ||
+                    canReport) && (
                     <div
                       className={cn(
                         'flex items-center gap-1 px-1 text-muted-foreground opacity-80 transition-opacity hover:opacity-100 focus-within:opacity-100',
@@ -834,6 +849,18 @@ export function MessageList({
                           className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                      {canReport && (
+                        <button
+                          type="button"
+                          onClick={() => onReport?.(message)}
+                          disabled={busy}
+                          aria-label="Signaler le message"
+                          title="Signaler à la modération"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                        >
+                          <Flag className="h-3 w-3" aria-hidden="true" />
                         </button>
                       )}
                     </div>

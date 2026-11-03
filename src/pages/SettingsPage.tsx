@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, isTimeoutError } from '../lib/api';
+import { api, ApiError, isTimeoutError, type ChatNotifyLevel } from '../lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import { ErrorState } from '../components/ui/error-state';
 import { RoleBadge } from '../components/ui/status-badges';
-import { User, KeyRound } from 'lucide-react';
+import { Bell, KeyRound, User } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 
 /* ------------------------------------------------------------------ *
@@ -61,9 +62,98 @@ export function settingsUpdatedLabel(timestamp: number | null): string | null {
   }
 }
 
+/* ------------------------------------------------------------------ *
+ * Notifications chat — défaut global (Lot 4b)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Les trois niveaux proposés, dans l'ordre du sélecteur.
+ *
+ * Le libellé reste volontairement court (« Toutes » / « Mentions » /
+ * « Aucune ») : la description sous le champ explique la conséquence du choix
+ * courant sans imposer une phrase par option dans la liste native.
+ */
+export const CHAT_NOTIFY_DEFAULT_OPTIONS: ReadonlyArray<{
+  value: ChatNotifyLevel;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'all',
+    label: 'Toutes',
+    description: 'Recevoir chaque nouveau message des canaux qui suivent ce défaut.',
+  },
+  {
+    value: 'mentions',
+    label: 'Mentions',
+    description: 'N’être notifié que lorsque quelqu’un vous mentionne.',
+  },
+  {
+    value: 'none',
+    label: 'Aucune',
+    description: 'Aucune notification ; les messages restent consultables dans la messagerie.',
+  },
+];
+
+/**
+ * Copie d'aide du réglage global.
+ *
+ * Deux vérités à ne pas perdre : (1) un choix par canal est prioritaire, donc
+ * modifier ce défaut ne réécrit aucune personnalisation ; (2) le produit
+ * n'envoie aujourd'hui que les notifications de mention, « Toutes » et
+ * « Mentions » sont donc équivalentes en pratique. Le texte le dit plutôt que
+ * de laisser croire à une différence qui n'existe pas encore.
+ */
+export const CHAT_NOTIFY_DEFAULT_HELP =
+  'Ce réglage s’applique aux canaux qui n’ont pas de préférence personnalisée. Un choix explicite sur un canal (Toutes, Mentions ou Aucune) reste prioritaire. Aujourd’hui, seules les notifications de mention sont envoyées : « Toutes » et « Mentions » ont donc le même effet immédiat.';
+
+/**
+ * Normalise la valeur renvoyée par `/auth/me`.
+ *
+ * Les sessions antérieures à la migration n'ont pas le champ : le repli est
+ * `all`, comme côté serveur. Une valeur inconnue ne doit jamais casser le
+ * sélecteur ni être renvoyée telle quelle au serveur.
+ */
+export function normalizeChatNotifyDefault(value: unknown): ChatNotifyLevel {
+  if (value === 'mentions' || value === 'none') return value;
+  return 'all';
+}
+
+/** Message d'erreur du PUT /me/preferences, distinct du chargement du profil. */
+export function settingsChatNotifyErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 400) {
+      return 'Valeur de notification invalide. Choisissez Toutes, Mentions ou Aucune.';
+    }
+    if (error.status === 429) {
+      return 'Trop de requêtes : patientez quelques secondes avant de réessayer.';
+    }
+    if (error.status >= 500) {
+      return 'Le serveur a rencontré une erreur. Votre préférence n’a pas été modifiée.';
+    }
+    const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
+    return serverMessage || `L’enregistrement de la préférence a échoué (HTTP ${error.status}).`;
+  }
+  if (isTimeoutError(error)) {
+    return 'Le serveur n’a pas répondu à temps. Votre préférence n’a pas été modifiée.';
+  }
+  if (error instanceof TypeError) {
+    return 'Connexion au serveur impossible. Votre préférence n’a pas été modifiée.';
+  }
+  return error instanceof Error && error.message
+    ? error.message
+    : 'L’enregistrement de la préférence a échoué.';
+}
+
 export function SettingsPage() {
   const { toast } = useToast();
-  const [me, setMe] = useState<{ id: number; name: string; email: string; role: string } | null>(null);
+  const [me, setMe] = useState<{
+    id: number;
+    name: string;
+    email: string;
+    role: string;
+    chatNotifyDefault?: ChatNotifyLevel;
+  } | null>(null);
   const [name, setName] = useState('');
   const [savingName, setSavingName] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -77,12 +167,19 @@ export function SettingsPage() {
   const [pwdError, setPwdError] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
 
+  // Défaut global de notifications chat : chargé depuis `/auth/me`, enregistré
+  // par `PUT /me/preferences`. Ne touche jamais aux préférences par canal.
+  const [chatNotifyDefault, setChatNotifyDefault] = useState<ChatNotifyLevel>('all');
+  const [savingNotify, setSavingNotify] = useState(false);
+  const [notifyError, setNotifyError] = useState('');
+
   const loadProfile = useCallback(async () => {
     setLoading(true);
     try {
       const data: any = await api.auth.me();
       setMe(data);
       setName(data.name || '');
+      setChatNotifyDefault(normalizeChatNotifyDefault(data.chatNotifyDefault));
       setLoadError(null);
       setLastLoadedAt(Date.now());
     } catch (error) {
@@ -98,12 +195,39 @@ export function SettingsPage() {
     void loadProfile();
   }, [loadProfile]);
 
-  const syncStoredUser = (patch: Partial<{ name: string; email: string; role: string }>) => {
+  const syncStoredUser = (
+    patch: Partial<{ name: string; email: string; role: string; chatNotifyDefault: ChatNotifyLevel }>,
+  ) => {
     try {
       const stored = JSON.parse(localStorage.getItem('crm_user') || '{}');
       localStorage.setItem('crm_user', JSON.stringify({ ...stored, ...patch }));
     } catch {
       /* stored profile is cosmetic */
+    }
+  };
+
+  /**
+   * Enregistre le défaut global. Optimiste : le sélecteur suit immédiatement le
+   * geste, puis revient à la valeur précédente si le serveur refuse. Aucun
+   * `userId` n'est envoyé — la route est strictement personnelle.
+   */
+  const changeChatNotifyDefault = async (value: ChatNotifyLevel) => {
+    if (savingNotify || value === chatNotifyDefault) return;
+    const previous = chatNotifyDefault;
+    setChatNotifyDefault(value);
+    setNotifyError('');
+    setSavingNotify(true);
+    try {
+      const updated = await api.me.updatePreferences({ chatNotifyDefault: value });
+      const saved = normalizeChatNotifyDefault(updated.chatNotifyDefault);
+      setChatNotifyDefault(saved);
+      syncStoredUser({ chatNotifyDefault: saved });
+      toast('Préférence de notifications enregistrée', 'success');
+    } catch (error) {
+      setChatNotifyDefault(previous);
+      setNotifyError(settingsChatNotifyErrorMessage(error));
+    } finally {
+      setSavingNotify(false);
     }
   };
 
@@ -157,6 +281,9 @@ export function SettingsPage() {
 
   const viewState = settingsViewState(loading, Boolean(me), loadError);
   const updatedAt = settingsUpdatedLabel(lastLoadedAt);
+  const selectedNotifyOption =
+    CHAT_NOTIFY_DEFAULT_OPTIONS.find((option) => option.value === chatNotifyDefault) ??
+    CHAT_NOTIFY_DEFAULT_OPTIONS[0];
 
   if (viewState === 'loading') {
     return (
@@ -243,6 +370,47 @@ export function SettingsPage() {
           <p className="text-xs text-muted-foreground">
             Votre email est votre identifiant de connexion — seul un administrateur peut le modifier.
           </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <Bell className="h-4 w-4 text-primary" /> Notifications de la messagerie
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="max-w-md space-y-1">
+            <label htmlFor="settings-chat-notify" className="text-sm font-medium">
+              Par défaut, me notifier pour
+            </label>
+            <Select
+              id="settings-chat-notify"
+              value={chatNotifyDefault}
+              disabled={savingNotify}
+              onChange={(event) =>
+                void changeChatNotifyDefault(event.target.value as ChatNotifyLevel)
+              }
+            >
+              {CHAT_NOTIFY_DEFAULT_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-muted-foreground">{selectedNotifyOption.description}</p>
+            {savingNotify && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Enregistrement…
+              </p>
+            )}
+            {notifyError && (
+              <p role="alert" className="text-sm text-destructive">
+                {notifyError}
+              </p>
+            )}
+          </div>
+          <p className="max-w-2xl text-xs text-muted-foreground">{CHAT_NOTIFY_DEFAULT_HELP}</p>
         </CardContent>
       </Card>
 

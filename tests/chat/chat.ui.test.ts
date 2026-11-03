@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
+import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, chatReportErrorMessage, leaveBehaviorFor } from '../../src/pages/ChatPage';
 import {
   MESSAGE_REACTIONS,
   MessageList,
@@ -58,6 +58,7 @@ import {
   typingLabel,
 } from '../../src/hooks/useChat';
 import { DRAFT_DEBOUNCE_MS, chatDraftKey } from '../../src/hooks/useChatDraft';
+import { ApiError } from '../../src/lib/api';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
 /**
@@ -155,6 +156,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       'admin-directs',
       'leave',
       'leave-requests',
+      'report',
     ];
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
@@ -169,6 +171,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g) ??
       [];
     expect(wiredErrors).toHaveLength(scopes.length);
+    expect(scopes).toHaveLength(12);
   });
 
   it('ne route plus les erreurs d’action vers la bannière de page', () => {
@@ -863,7 +866,7 @@ describe('Lot 2 — fils de discussion', () => {
     expect(messageListSource).toContain('Ouvrir le fil');
   });
 
-  it('garde 11 portées de modale et branche le panneau dans la page', () => {
+  it('garde 12 portées de modale et branche le panneau dans la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -876,8 +879,9 @@ describe('Lot 2 — fils de discussion', () => {
       'admin-directs',
       'leave',
       'leave-requests',
+      'report',
     ];
-    expect(scopes).toHaveLength(11);
+    expect(scopes).toHaveLength(12);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1375,7 +1379,7 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
     expect(messageListSource).toContain('data-read-receipt');
   });
 
-  it('laisse intacte la matrice des 11 portées de modale', () => {
+  it('laisse intacte la matrice des 12 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1388,8 +1392,9 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
       'admin-directs',
       'leave',
       'leave-requests',
+      'report',
     ];
-    expect(scopes).toHaveLength(11);
+    expect(scopes).toHaveLength(12);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1484,7 +1489,7 @@ describe('Lot 3 — brouillons de message', () => {
     expect(threadPanelSource).toContain('onDraftClear={draft.clear}');
   });
 
-  it('laisse intacte la matrice des 11 portées de modale', () => {
+  it('laisse intacte la matrice des 12 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1497,8 +1502,9 @@ describe('Lot 3 — brouillons de message', () => {
       'admin-directs',
       'leave',
       'leave-requests',
+      'report',
     ];
-    expect(scopes).toHaveLength(11);
+    expect(scopes).toHaveLength(12);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1632,7 +1638,7 @@ describe('Lot 4a — badges de fil non lu', () => {
     expect(apiSource).toContain('threadUnread: number');
   });
 
-  it('laisse intactes les 11 portées de modale de la page', () => {
+  it('laisse intactes les 12 portées de modale de la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1645,8 +1651,9 @@ describe('Lot 4a — badges de fil non lu', () => {
       'admin-directs',
       'leave',
       'leave-requests',
+      'report',
     ];
-    expect(scopes).toHaveLength(11);
+    expect(scopes).toHaveLength(12);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
       expect(pageSource).toContain(
@@ -1667,7 +1674,8 @@ describe('Lot 4a — badges de fil non lu', () => {
  * Toujours sans jsdom : helpers purs, rendu statique des deux panneaux, puis
  * contrats de source qui relient MessageList → page → hook → API → routes →
  * événement SSE. Les deux nouveaux composants sont des panneaux inline, pas
- * des modales : les 11 portées de `ChatDialogScope` restent inchangées.
+ * des modales : les 12 portées de `ChatDialogScope` incluent désormais
+ * `report`.
  */
 describe('Lot 4a — signets et épingles UI', () => {
   const channel = {
@@ -1930,16 +1938,191 @@ describe('Lot 4a — signets et épingles UI', () => {
     expect(eventsSource).toContain("'chat.channel.pin'");
   });
 
-  it('laisse exactement 11 portées de modale, sans signets ni épingles', () => {
+  it('laisse exactement 12 portées de modale, dont report sans signets ni épingles', () => {
     const start = pageSource.indexOf('export type ChatDialogScope =');
     expect(start).toBeGreaterThan(-1);
     const end = pageSource.indexOf(';', start);
     const block = pageSource.slice(start, end);
     const values = [...block.matchAll(/'([^']+)'/g)].map((match) => match[1]);
 
-    expect(values).toHaveLength(11);
+    expect(values).toHaveLength(12);
+    expect(values).toContain('report');
     expect(values).not.toContain('bookmarks');
     expect(values).not.toContain('pins');
-    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(11);
+    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(12);
+  });
+});
+
+/**
+ * Lot 4b — SIGNALEMENT D'UN MESSAGE.
+ *
+ * Même harnais que le reste : pas de jsdom. On verrouille l'action selon
+ * l'auteur / le tombstone via un rendu statique, puis les contrats de source
+ * du dialogue et du client API. Le corps du message ne doit jamais être
+ * recopié dans le dialogue ni journalisé.
+ */
+describe('Lot 4b — signaler un message', () => {
+  const message = {
+    id: 71,
+    channelId: 7,
+    authorId: 3,
+    authorName: 'Bob',
+    body: 'Message à signaler',
+    mentions: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    parentMessageId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    threadUnread: 0,
+    reactions: [],
+    attachments: [],
+  };
+
+  const renderList = (messages: unknown[], overrides: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(MessageList, {
+        messages,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        loading: false,
+        loadingOlder: false,
+        hasMore: false,
+        onLoadOlder: () => {},
+        onReport: () => {},
+        ...overrides,
+      } as any),
+    );
+
+  const renderThreadRoot = (root: Record<string, unknown>, overrides: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(ThreadPanel, {
+        root,
+        channelId: 7,
+        replies: [],
+        hasMore: false,
+        loading: false,
+        loadingOlder: false,
+        sending: false,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        onLoadOlder: () => {},
+        onSend: async () => {},
+        onClose: () => {},
+        onReport: () => {},
+        ...overrides,
+      } as any),
+    );
+
+  it('propose l’action sur un message d’un autre, jamais sur le sien ou un tombstone', () => {
+    const other = renderList([message]);
+    expect(other).toContain('aria-label="Signaler le message"');
+
+    const own = renderList([{ ...message, authorId: 2 }]);
+    expect(own).not.toContain('aria-label="Signaler le message"');
+
+    const deleted = renderList([
+      { ...message, body: '', deletedAt: '2026-11-03T11:00:00.000Z', deletedBy: 2 },
+    ]);
+    expect(deleted).not.toContain('aria-label="Signaler le message"');
+
+    // Sans handler, aucune action n'est rendue : pas de bouton mort.
+    const noHandler = renderList([message], { onReport: undefined });
+    expect(noHandler).not.toContain('aria-label="Signaler le message"');
+
+    expect(messageListSource).toContain('onReport?: (message: ChatMessage) => void');
+    expect(messageListSource).toContain('const canReport = !own && !deleted && Boolean(onReport);');
+    expect(messageListSource).toContain('onReport?.(message)');
+    expect(messageListSource).toContain('Signaler le message');
+    expect(messageListSource).not.toMatch(/<button[^>]*>\s*<button/);
+  });
+
+  it('propose aussi l’action sur la racine du fil et la relaie aux réponses', () => {
+    const otherRoot = renderThreadRoot(message);
+    expect(otherRoot).toContain('aria-label="Signaler le message"');
+    expect(otherRoot).toContain('Signaler');
+
+    const ownRoot = renderThreadRoot({ ...message, authorId: 2 });
+    expect(ownRoot).not.toContain('aria-label="Signaler le message"');
+
+    const deletedRoot = renderThreadRoot({
+      ...message,
+      body: '',
+      deletedAt: '2026-11-03T11:00:00.000Z',
+      deletedBy: 2,
+    });
+    expect(deletedRoot).not.toContain('aria-label="Signaler le message"');
+
+    expect(threadPanelSource).toContain('onReport?: (message: ChatMessage) => void');
+    expect(threadPanelSource).toContain('onReport={onReport}');
+    expect(threadPanelSource).toContain('!own && !deleted && onReport');
+  });
+
+  it('câble l’état, le dialogue (motif, note <= 500, compteur) et le toast de succès', () => {
+    expect(pageSource).toContain('const [reportTarget, setReportTarget]');
+    expect(pageSource).toContain('const [reportReason, setReportReason]');
+    expect(pageSource).toContain('const [reportNote, setReportNote]');
+    expect(pageSource).toContain('const [reportBusy, setReportBusy]');
+    expect(pageSource).toContain('onReport={openReport}');
+    expect(pageSource.match(/onReport=\{openReport\}/g)).toHaveLength(2);
+    expect(pageSource).toContain('api.chat.reportMessage(reportTarget.id');
+    expect(pageSource).toContain('reason: reportReason');
+    expect(pageSource).toContain('note: note.length > 0 ? note : null');
+    expect(pageSource).toContain("toast('Signalement envoyé à la modération.', 'success')");
+    expect(pageSource).toContain("scope: 'report'");
+
+    const start = pageSource.indexOf('{reportTarget && (');
+    const end = pageSource.indexOf('{/* Dialogues — Membres', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const dialog = pageSource.slice(start, end);
+
+    expect(dialog).toContain('title="Signaler ce message"');
+    expect(dialog).toContain('id="report-reason"');
+    expect(dialog).toContain('<option value="spam">Spam</option>');
+    expect(dialog).toContain('<option value="harassment">Harcèlement</option>');
+    expect(dialog).toContain('<option value="offensive">Contenu offensant</option>');
+    expect(dialog).toContain('<option value="other">Autre</option>');
+    expect(dialog).toContain('maxLength={500}');
+    expect(dialog).toContain('{reportNote.length} / 500');
+    expect(dialog).toContain('error={modalError?.scope === \'report\' ? modalError.message : null}');
+    expect(dialog).toContain('Envoyer le signalement');
+
+    // Le corps n'est jamais recopié dans le dialogue.
+    expect(dialog).not.toContain('reportTarget.body');
+    expect(dialog).not.toContain('{reportTarget.body}');
+    expect(pageSource).not.toMatch(/console\.(log|info|warn|error|debug)/);
+
+    expect(apiSource).toContain('reportMessage: (');
+    expect(apiSource).toContain('export type ChatReportReason');
+    expect(apiSource).toContain('`/chat/messages/${messageId}/report`');
+  });
+
+  it('traduit les refus métier du serveur en messages actionnables', () => {
+    const apiError = (status: number, code: string) =>
+      new ApiError(status, 'server message', { code });
+
+    expect(chatReportErrorMessage(apiError(400, 'cannot_report_own'))).toContain(
+      'propre message',
+    );
+    expect(chatReportErrorMessage(apiError(409, 'already_reported'))).toContain(
+      'déjà signalé',
+    );
+    expect(chatReportErrorMessage(apiError(409, 'message_deleted'))).toContain(
+      'supprimé',
+    );
+    expect(chatReportErrorMessage(apiError(403, 'channel_forbidden'))).toContain(
+      'accès',
+    );
+    expect(chatReportErrorMessage(apiError(400, 'invalid_note'))).toContain('500');
+    // Un code inconnu conserve le message serveur ; une panne réseau est traduite.
+    expect(chatReportErrorMessage(apiError(409, 'unknown_code'))).toBe('server message');
+    expect(chatReportErrorMessage(new TypeError('Failed to fetch'))).toContain(
+      'connexion',
+    );
   });
 });

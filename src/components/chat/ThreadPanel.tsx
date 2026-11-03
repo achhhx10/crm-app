@@ -1,5 +1,5 @@
 import React from 'react';
-import { Loader2, MessageSquare, X } from 'lucide-react';
+import { Flag, Loader2, MessageSquare, X } from 'lucide-react';
 import type { ChatMessage, ChatReactionCode } from '../../lib/api';
 import { useChatDraft } from '../../hooks/useChatDraft';
 import { cn } from '../../lib/utils';
@@ -53,6 +53,8 @@ export interface ThreadPanelProps {
   onEdit?: (message: ChatMessage) => void;
   onDelete?: (message: ChatMessage) => void;
   onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
+  /** Signale la racine ou une réponse (jamais un message dont on est l'auteur). */
+  onReport?: (message: ChatMessage) => void;
   /** Frappe des autres participants DU FIL (jamais celle du canal). */
   typingLabel?: string | null;
   /** Accusé de lecture de la dernière réponse de l'appelant. */
@@ -83,6 +85,7 @@ export function ThreadPanel({
   onEdit,
   onDelete,
   onToggleReaction,
+  onReport,
   typingLabel = null,
   readReceiptLabel = null,
   onMarkThreadRead,
@@ -169,6 +172,20 @@ export function ThreadPanel({
             </p>
           )}
         </div>
+        {!own && !deleted && onReport && (
+          <div className="mt-2 flex justify-end">
+            <button
+              type="button"
+              onClick={() => onReport(root)}
+              aria-label="Signaler le message"
+              title="Signaler à la modération"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Flag className="h-3 w-3" aria-hidden="true" />
+              Signaler
+            </button>
+          </div>
+        )}
       </article>
 
       <div className="flex items-center justify-between border-b px-4 py-2">
@@ -215,6 +232,7 @@ export function ThreadPanel({
           onEdit={onEdit}
           onDelete={onDelete}
           onToggleReaction={onToggleReaction}
+          onReport={onReport}
           readReceiptLabel={readReceiptLabel}
         />
       )}
