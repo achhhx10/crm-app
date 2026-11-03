@@ -2663,7 +2663,7 @@ export function ChatPage() {
                         selectChannel(channel.id);
                         setForwardSuccess(null);
                       }}
-                      className={`flex min-h-10 w-full items-center gap-2 rounded-md border border-input px-3 text-left text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                      className={`flex min-h-11 w-full items-center gap-2 rounded-md border border-input px-3 text-left text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
                     >
                       <Hash className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">
