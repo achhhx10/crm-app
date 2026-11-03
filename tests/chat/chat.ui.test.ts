@@ -32,6 +32,19 @@ import {
   chatSearchChannelLabel,
   highlightChatSearchSnippet,
 } from '../../src/components/chat/ChatSearchPanel';
+import {
+  BookmarksPanel,
+  bookmarkAuthorLabel,
+  bookmarkChannelLabel,
+  bookmarkCountLabel,
+  bookmarkPreview,
+} from '../../src/components/chat/BookmarksPanel';
+import {
+  PinnedBar,
+  pinAuthorLabel,
+  pinPreview,
+  pinnedCountLabel,
+} from '../../src/components/chat/PinnedBar';
 import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
 import { TypingIndicator } from '../../src/components/chat/TypingIndicator';
 import * as chatHook from '../../src/hooks/useChat';
@@ -39,6 +52,8 @@ import {
   TYPING_EXPIRY_MS,
   TYPING_SWEEP_INTERVAL_MS,
   TYPING_THROTTLE_MS,
+  applyBookmarkFlag,
+  bookmarkItemFromMessage,
   chatReadReceiptLabel,
   typingLabel,
 } from '../../src/hooks/useChat';
@@ -70,10 +85,13 @@ const draftHookSource = read('src/hooks/useChatDraft.ts');
 const attachmentPreviewSource = read('src/components/chat/AttachmentPreview.tsx');
 const searchPanelSource = read('src/components/chat/ChatSearchPanel.tsx');
 const typingIndicatorSource = read('src/components/chat/TypingIndicator.tsx');
+const bookmarksPanelSource = read('src/components/chat/BookmarksPanel.tsx');
+const pinnedBarSource = read('src/components/chat/PinnedBar.tsx');
 const apiSource = read('src/lib/api.ts');
 const chatPresenceSource = read('server/services/chatPresence.ts');
 const chatServiceSource = read('server/services/chat.ts');
 const chatRoutesSource = read('server/routes/chat.ts');
+const eventsSource = read('server/utils/events.ts');
 const liveEventsSource = read('src/hooks/useLiveEvents.ts');
 
 const renderDialog = (error?: string | null) =>
@@ -1642,3 +1660,286 @@ describe('Lot 4a — badges de fil non lu', () => {
   });
 });
 
+
+/**
+ * Lot 4a — SIGNETS PERSONNELS ET ÉPINGLES DE CANAL.
+ *
+ * Toujours sans jsdom : helpers purs, rendu statique des deux panneaux, puis
+ * contrats de source qui relient MessageList → page → hook → API → routes →
+ * événement SSE. Les deux nouveaux composants sont des panneaux inline, pas
+ * des modales : les 11 portées de `ChatDialogScope` restent inchangées.
+ */
+describe('Lot 4a — signets et épingles UI', () => {
+  const channel = {
+    id: 7,
+    slug: 'general',
+    name: 'Général',
+    kind: 'general' as const,
+    teamId: null,
+    createdBy: null,
+    isArchived: false,
+    directKey: null,
+    createdAt: '2026-11-03T10:00:00.000Z',
+    unread: 0,
+    lastMessageAt: null,
+    lastMessagePreview: null,
+    members: [
+      { id: 2, name: 'Alice', role: 'agent' },
+      { id: 3, name: 'Bob', role: 'agent' },
+    ],
+    prefs: {
+      pinned: false,
+      muted: false,
+      archived: false,
+      notifyLevel: 'all' as const,
+      pinnedAt: null,
+      mutedAt: null,
+      archivedAt: null,
+    },
+  };
+
+  const message = {
+    id: 41,
+    channelId: 7,
+    authorId: 2,
+    authorName: 'Alice',
+    body: 'Message à signer',
+    mentions: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    parentMessageId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    threadUnread: 0,
+    reactions: [],
+    attachments: [],
+    bookmarked: true,
+  };
+
+  const bookmarks = [
+    {
+      messageId: 41,
+      rootMessageId: 41,
+      channel: {
+        id: 7,
+        slug: 'general',
+        name: 'Général',
+        kind: 'general',
+        isArchived: false,
+      },
+      authorId: 2,
+      authorName: 'Alice',
+      body: 'Bonjour\nle monde',
+      createdAt: '2026-11-03T10:00:00.000Z',
+      editedAt: null,
+      deleted: false,
+      parentMessageId: null,
+      bookmarkedAt: '2026-11-03T11:00:00.000Z',
+    },
+    {
+      messageId: 42,
+      rootMessageId: 40,
+      channel: {
+        id: 9,
+        slug: 'dm-2-3',
+        name: 'Alice – Bob',
+        kind: 'direct',
+        isArchived: false,
+      },
+      authorId: null,
+      authorName: null,
+      body: null,
+      createdAt: '2026-11-03T09:00:00.000Z',
+      editedAt: null,
+      deleted: true,
+      parentMessageId: 40,
+      bookmarkedAt: '2026-11-03T11:05:00.000Z',
+    },
+  ];
+
+  const pins = [
+    {
+      messageId: 51,
+      channelId: 7,
+      pinnedAt: '2026-11-03T11:10:00.000Z',
+      pinnedBy: 2,
+      pinnedByName: 'Alice',
+      authorId: 3,
+      authorName: 'Bob',
+      body: 'Annonce\nimportante',
+      createdAt: '2026-11-03T10:30:00.000Z',
+      editedAt: null,
+      parentMessageId: null,
+    },
+  ];
+
+  it('formate les aperçus et libellés sans jamais exposer un tombstone', () => {
+    expect(bookmarkPreview('Bonjour\nle monde', false)).toBe('Bonjour le monde');
+    expect(bookmarkPreview(null, true)).toBe('Message supprimé');
+    expect(bookmarkPreview('   ', false)).toBe('Message sans texte');
+    expect(bookmarkPreview('x'.repeat(200), false).length).toBeLessThanOrEqual(150);
+    expect(bookmarkAuthorLabel(null)).toBe('Auteur supprimé');
+    expect(bookmarkAuthorLabel('  Alice ')).toBe('Alice');
+    expect(bookmarkChannelLabel({ kind: 'general', name: 'Général' })).toBe('# Général');
+    expect(bookmarkChannelLabel({ kind: 'direct', name: 'Alice – Bob' })).toBe(
+      'Direct · Alice – Bob',
+    );
+    expect(bookmarkCountLabel(0)).toBe('Aucun signet');
+    expect(bookmarkCountLabel(1)).toBe('1 signet');
+    expect(bookmarkCountLabel(3)).toBe('3 signets');
+
+    expect(pinPreview('Annonce\nimportante')).toBe('Annonce importante');
+    expect(pinPreview('')).toBe('Message sans texte');
+    expect(pinAuthorLabel(null)).toBe('Auteur supprimé');
+    expect(pinnedCountLabel(0)).toBe('Aucun message épinglé');
+    expect(pinnedCountLabel(1)).toBe('1 message épinglé');
+    expect(pinnedCountLabel(2)).toBe('2 messages épinglés');
+    expect(pinnedCountLabel(Number.NaN)).toBe('Aucun message épinglé');
+  });
+
+  it('rend le panneau des signets avec canal, auteur et marqueur supprimé', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(BookmarksPanel, {
+        open: true,
+        items: bookmarks,
+        loading: false,
+        hasMore: true,
+        error: null,
+        onClose: () => {},
+        onLoadMore: () => {},
+        onSelect: () => {},
+        onRemove: () => {},
+      } as any),
+    );
+
+    expect(markup).toContain('aria-label="Messages enregistrés"');
+    expect(markup).toContain('data-bookmark-count="2"');
+    expect(markup).toContain('2 signets · visibles de vous seul');
+    expect(markup).toContain('# Général');
+    expect(markup).toContain('Direct · Alice – Bob');
+    expect(markup).toContain('Message supprimé');
+    expect(markup).toContain('data-bookmark-deleted="true"');
+    expect(markup).toContain('Charger plus de signets');
+    expect(markup).toContain('Retirer le signet de');
+    expect(markup).not.toContain('role="dialog"');
+  });
+
+  it('rend le bandeau d’épingles déplié avec compte, saut et désépinglage', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(PinnedBar, {
+        pins,
+        loading: false,
+        expanded: true,
+        onToggle: () => {},
+        onJump: () => {},
+        onUnpin: () => {},
+      } as any),
+    );
+
+    expect(markup).toContain('aria-label="Messages épinglés"');
+    expect(markup).toContain('data-pin-count="1"');
+    expect(markup).toContain('1 message épinglé');
+    expect(markup).toContain('aria-expanded="true"');
+    expect(markup).toContain('Aller au message épinglé de Bob');
+    expect(markup).toContain('Désépingler le message de Bob');
+    expect(markup).toContain('Annonce importante');
+    expect(markup).not.toContain('role="dialog"');
+  });
+
+  it('affiche les actions de signet et d’épingle avec un état aria-pressed', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(MessageList, {
+        messages: [message],
+        members: [],
+        currentUserId: 3,
+        channelName: 'Général',
+        loading: false,
+        loadingOlder: false,
+        hasMore: false,
+        onLoadOlder: () => {},
+        onToggleBookmark: () => {},
+        onTogglePin: () => {},
+        pinnedMessageIds: new Set([message.id]),
+        highlightMessageId: message.id,
+      } as any),
+    );
+
+    expect(markup).toContain('aria-label="Retirer des signets"');
+    expect(markup).toContain('aria-pressed="true"');
+    expect(markup).toContain('aria-label="Désépingler le message"');
+    expect(markup).toContain('data-highlighted="true"');
+    expect(markup).toContain('data-message-id="41"');
+  });
+
+  it('bascule le drapeau sans altérer le corps et construit la racine du signet', () => {
+    const flagged = applyBookmarkFlag(message as any, false);
+    expect(flagged.bookmarked).toBe(false);
+    expect(flagged.body).toBe(message.body);
+    expect(flagged.reactions).toBe(message.reactions);
+
+    const item = bookmarkItemFromMessage(message as any, channel as any, 3);
+    expect(item.messageId).toBe(41);
+    expect(item.rootMessageId).toBe(41);
+    expect(item.body).toBe('Message à signer');
+    expect(item.channel.name).toBe('Général');
+    expect(item.deleted).toBe(false);
+  });
+
+  it('câble la page, le hook, l’API, les routes et l’événement SSE', () => {
+    expect(pageSource).toContain('<BookmarksPanel');
+    expect(pageSource).toContain('<PinnedBar');
+    expect(pageSource).toContain('Messages épinglés');
+    expect(pageSource).toContain('handlePinJump');
+    expect(pageSource).toContain('handleBookmarkSelect');
+    expect(pageSource).toContain('openBookmarks');
+    expect(pageSource).toContain('onToggleBookmark={(message) => void toggleBookmark(message.id)}');
+
+    expect(hookSource).toContain('const toggleBookmark = useCallback');
+    expect(hookSource).toContain('const toggleMessagePin = useCallback');
+    expect(hookSource).toContain('const loadBookmarks = useCallback');
+    expect(hookSource).toContain('const loadPins = useCallback');
+    expect(hookSource).toContain('api.chat.toggleBookmark(messageId)');
+    expect(hookSource).toContain('api.chat.pin(channelId, messageId)');
+    expect(hookSource).toContain('api.chat.unpin(channelId, messageId)');
+    expect(hookSource).toContain("event.kind === 'chat.channel.pin'");
+
+    expect(messageListSource).toContain('BookmarkCheck');
+    expect(messageListSource).toContain('aria-pressed={bookmarked}');
+    expect(messageListSource).toContain('aria-pressed={pinned}');
+    expect(messageListSource).toContain("'Désépingler le message' : 'Épingler le message'");
+
+    expect(bookmarksPanelSource).toContain('aria-label="Messages enregistrés"');
+    expect(bookmarksPanelSource).not.toContain('role="dialog"');
+    expect(pinnedBarSource).toContain('aria-label="Messages épinglés"');
+    expect(pinnedBarSource).not.toContain('role="dialog"');
+
+    expect(apiSource).toContain('export interface ChatBookmark');
+    expect(apiSource).toContain('export interface ChatPinsResult');
+    expect(apiSource).toContain('toggleBookmark: (messageId: number)');
+    expect(apiSource).toContain('listBookmarks: (params:');
+    expect(apiSource).toContain('/chat/bookmarks');
+    expect(apiSource).toContain('/chat/channels/${channelId}/pins/${messageId}');
+
+    expect(chatRoutesSource).toContain("'/bookmarks'");
+    expect(chatRoutesSource).toContain("'/channels/:id/pins'");
+    expect(chatRoutesSource).toContain("'/channels/:id/pins/:messageId'");
+    expect(chatRoutesSource).toContain('pin_limit');
+    expect(chatServiceSource).toContain('tx.delete(chatChannelPins)');
+    expect(eventsSource).toContain("'chat.channel.pin'");
+  });
+
+  it('laisse exactement 11 portées de modale, sans signets ni épingles', () => {
+    const start = pageSource.indexOf('export type ChatDialogScope =');
+    expect(start).toBeGreaterThan(-1);
+    const end = pageSource.indexOf(';', start);
+    const block = pageSource.slice(start, end);
+    const values = [...block.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+
+    expect(values).toHaveLength(11);
+    expect(values).not.toContain('bookmarks');
+    expect(values).not.toContain('pins');
+    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(11);
+  });
+});

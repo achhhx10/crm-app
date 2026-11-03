@@ -4,9 +4,11 @@ import { db } from '../db/index.js';
 import {
   chatAttachments,
   chatChannelMembers,
+  chatChannelPins,
   chatChannelPrefs,
   chatChannels,
   chatLeaveRequests,
+  chatMessageBookmarks,
   chatMessageReactions,
   chatMessages,
   chatReads,
@@ -224,6 +226,12 @@ export interface ChatMessageRow {
   reactions: ChatReactionSummary[];
   /** Métadonnées des pièces jointes ; jamais les octets. */
   attachments: ChatAttachmentMeta[];
+  /**
+   * L'appelant a-t-il posé un signet personnel sur ce message (Lot 4a) ?
+   * Donnée strictement personnelle : elle est calculée pour l'utilisateur de
+   * la requête, jamais agrégée ni exposée aux autres membres.
+   */
+  bookmarked: boolean;
 }
 
 /** Personne proposée dans le sélecteur « Nouveau message ». */
@@ -835,6 +843,30 @@ async function attachmentsForMessages(
   return byMessage;
 }
 
+/**
+ * Signets personnels de l'appelant pour un LOT de messages.
+ *
+ * Une seule requête bornée par la page : le drapeau `bookmarked` ne peut pas
+ * créer de N+1 sur une page de 50 messages. Il n'est jamais calculé pour un
+ * autre utilisateur — c'est une préférence personnelle, pas un compteur public.
+ */
+async function bookmarkedMessageIds(
+  userId: number,
+  messageIds: number[],
+): Promise<Set<number>> {
+  if (messageIds.length === 0) return new Set<number>();
+  const rows = await db
+    .select({ messageId: chatMessageBookmarks.messageId })
+    .from(chatMessageBookmarks)
+    .where(
+      and(
+        eq(chatMessageBookmarks.userId, userId),
+        inArray(chatMessageBookmarks.messageId, messageIds),
+      ),
+    );
+  return new Set(rows.map((row) => row.messageId));
+}
+
 function messageRow(
   row: {
     id: number;
@@ -856,6 +888,7 @@ function messageRow(
     threadUnread?: number;
   } = {},
   attachments: ChatAttachmentMeta[] = [],
+  bookmarked = false,
 ): ChatMessageRow {
   const deletedAt = iso(row.deletedAt);
   return {
@@ -878,6 +911,7 @@ function messageRow(
     // Les réactions d'un tombstone sont masquées comme le corps.
     reactions: deletedAt ? [] : reactions,
     attachments: deletedAt ? [] : attachments,
+    bookmarked,
   };
 }
 
@@ -1365,12 +1399,13 @@ export async function listMessages(
   // Les tombstones ne portent pas de réactions visibles : on ne les interroge
   // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
   const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
-  const [reactionsByMessage, threadSummaries, attachmentsByMessage, threadUnreadByRoot] =
+  const [reactionsByMessage, threadSummaries, attachmentsByMessage, threadUnreadByRoot, bookmarkedIds] =
     await Promise.all([
       reactionsForMessages(user.userId, reactionIds),
       threadSummariesForRoots(page.map((message) => message.id)),
       attachmentsForMessages(page.map((message) => message.id)),
       threadUnreadForRoots(user.userId, channelId, page.map((message) => message.id)),
+      bookmarkedMessageIds(user.userId, page.map((message) => message.id)),
     ]);
   for (const message of page) {
     const thread = threadSummaries.get(message.id);
@@ -1381,6 +1416,7 @@ export async function listMessages(
     message.threadUnread = threadUnreadByRoot.get(message.id) ?? 0;
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
+    message.bookmarked = bookmarkedIds.has(message.id);
   }
   return { messages: page, hasMore };
 }
@@ -1478,16 +1514,18 @@ export async function listReplies(
     ...page.filter((message) => message.deletedAt === null).map((message) => message.id),
     ...(rootDeleted ? [] : [rootRow.id]),
   ];
-  const [reactionsByMessage, thread, attachmentsByMessage, threadUnreadByRoot] =
+  const [reactionsByMessage, thread, attachmentsByMessage, threadUnreadByRoot, bookmarkedIds] =
     await Promise.all([
       reactionsForMessages(user.userId, reactionIds),
       threadSummariesForRoots([rootMessageId]),
       attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
       threadUnreadForRoots(user.userId, rootRow.channelId, [rootMessageId]),
+      bookmarkedMessageIds(user.userId, [...page.map((message) => message.id), rootRow.id]),
     ]);
   for (const message of page) {
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
+    message.bookmarked = bookmarkedIds.has(message.id);
   }
 
   const summary = thread.get(rootMessageId);
@@ -1500,6 +1538,7 @@ export async function listReplies(
       threadUnread: threadUnreadByRoot.get(rootMessageId) ?? 0,
     },
     rootDeleted ? [] : (attachmentsByMessage.get(rootRow.id) ?? []),
+    bookmarkedIds.has(rootRow.id),
   );
 
   return { root, replies: page, hasMore };
@@ -1987,6 +2026,7 @@ export async function editMessage(
   });
 
   const attachmentsByMessage = await attachmentsForMessages([messageId]);
+  const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
   return messageRow(
     {
       ...updated,
@@ -1995,6 +2035,7 @@ export async function editMessage(
     [],
     {},
     attachmentsByMessage.get(messageId) ?? [],
+    bookmarkedIds.has(messageId),
   );
 }
 
@@ -2023,6 +2064,9 @@ export async function deleteMessage(
     const [updated] = await db.transaction(async (tx) => {
       await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
       await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
+      // Une épingle pointe vers un message visible : elle disparaît avec le
+      // tombstone. Les SIGNETS, eux, survivent (préférence personnelle).
+      await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, messageId));
       return tx
         .update(chatMessages)
         .set({
@@ -2064,24 +2108,39 @@ export async function deleteMessage(
       dedupeKey: `chat-message-delete:${messageId}`,
     });
 
-    return messageRow({
-      ...updated,
-      authorName: await authorNameOf(updated.authorId),
-    });
+    const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
+    return messageRow(
+      {
+        ...updated,
+        authorName: await authorNameOf(updated.authorId),
+      },
+      [],
+      {},
+      [],
+      bookmarkedIds.has(messageId),
+    );
   }
 
-  // Rejouer la suppression reste idempotent : on nettoie aussi les octets et
-  // réactions d'un tombstone créé par une version antérieure, sans nouvel
-  // audit ni nouvel événement.
+  // Rejouer la suppression reste idempotent : on nettoie aussi les octets,
+  // réactions et épingles d'un tombstone créé par une version antérieure, sans
+  // nouvel audit ni nouvel événement.
   await db.transaction(async (tx) => {
     await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
     await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
+    await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, messageId));
   });
 
-  return messageRow({
-    ...message,
-    authorName: await authorNameOf(message.authorId),
-  });
+  const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
+  return messageRow(
+    {
+      ...message,
+      authorName: await authorNameOf(message.authorId),
+    },
+    [],
+    {},
+    [],
+    bookmarkedIds.has(messageId),
+  );
 }
 
 /**

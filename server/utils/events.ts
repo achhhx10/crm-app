@@ -66,7 +66,11 @@ export type EventKind =
   // { channelId, messageId, userId, reaction, added }. Jamais le corps du
   // message, jamais les octets d'une pièce jointe : le client recharge l'état
   // autorisé depuis l'API.
-  | 'chat.message.reaction';
+  | 'chat.message.reaction'
+  // Lot 4a — épingle de canal ajoutée ou retirée. Contrat minimal :
+  // { channelId, messageId, pinned, byUserId }. Diffusé aux SEULS membres du
+  // canal (deux participants pour un direct), jamais à un admin non membre.
+  | 'chat.channel.pin';
 
 export interface ActivityEvent {
   id: number;

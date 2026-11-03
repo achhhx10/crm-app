@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Bell, Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lucide-react';
+import { Bell, Bookmark, BookmarkCheck, Loader2, MessageSquare, Pencil, Pin, PinOff, SmilePlus, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
@@ -39,6 +39,14 @@ interface MessageListProps {
   onDelete?: (message: ChatMessage) => void;
   /** Toggle d'une réaction ; absent = chips en lecture seule. */
   onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
+  /** Ajoute/retire le signet personnel du message (Lot 4a). */
+  onToggleBookmark?: (message: ChatMessage) => void;
+  /** Épingle/désépingle une RACINE du canal (Lot 4a). */
+  onTogglePin?: (message: ChatMessage) => void;
+  /** Ids épinglés du canal, pour l'état `aria-pressed` de l'action. */
+  pinnedMessageIds?: ReadonlySet<number>;
+  /** Message mis en évidence après un saut depuis le bandeau d'épingles. */
+  highlightMessageId?: number | null;
   /** Ouvre le fil d'un message racine. Absent = pas d'action de fil. */
   onOpenThread?: (message: ChatMessage) => void;
   /** Ouvre/crée un fil direct avec l'auteur d'un message. */
@@ -342,6 +350,10 @@ export function MessageList({
   onEdit,
   onDelete,
   onToggleReaction,
+  onToggleBookmark,
+  onTogglePin,
+  pinnedMessageIds,
+  highlightMessageId = null,
   onOpenThread,
   onDirectAuthor,
   onMentionAuthor,
@@ -495,6 +507,12 @@ export function MessageList({
             const canEdit = own && !deleted && Boolean(onEdit);
             const canDelete = (own || canModerate) && !deleted && Boolean(onDelete);
             const canReact = !deleted && Boolean(onToggleReaction);
+            const bookmarked = message.bookmarked === true;
+            const canBookmark = Boolean(onToggleBookmark);
+            const pinned = pinnedMessageIds?.has(message.id) === true;
+            // Une réponse de fil ne peut pas être épinglée : le bandeau du
+            // canal ne pointe que vers des racines.
+            const canPin = !isReply && !deleted && Boolean(onTogglePin);
             const busy = busyMessageId === message.id;
             const chips = deleted ? [] : buildReactionChips(message.reactions);
             const authorMember =
@@ -541,8 +559,14 @@ export function MessageList({
                 )}
 
                 <li
-                  className={cn('flex flex-col gap-0.5', own ? 'items-end' : 'items-start')}
+                  className={cn(
+                    'flex flex-col gap-0.5 rounded-md transition-shadow',
+                    own ? 'items-end' : 'items-start',
+                    highlightMessageId === message.id &&
+                      'ring-2 ring-primary/50 ring-offset-2 ring-offset-background',
+                  )}
                   data-message-id={message.id}
+                  data-highlighted={highlightMessageId === message.id || undefined}
                 >
                   <div
                     className={cn(
@@ -724,13 +748,51 @@ export function MessageList({
                       </span>
                     </div>
                   )}
-                  {(canReact || canEdit || canDelete || canReply) && (
+                  {(canBookmark || canPin || canReact || canEdit || canDelete || canReply) && (
                     <div
                       className={cn(
                         'flex items-center gap-1 px-1 text-muted-foreground opacity-80 transition-opacity hover:opacity-100 focus-within:opacity-100',
                         own && 'justify-end',
                       )}
                     >
+                      {canBookmark && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleBookmark?.(message)}
+                          aria-label={bookmarked ? 'Retirer des signets' : 'Ajouter aux signets'}
+                          aria-pressed={bookmarked}
+                          title={bookmarked ? 'Retirer des signets' : 'Ajouter aux signets'}
+                          className={cn(
+                            'inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground',
+                            bookmarked && 'text-primary',
+                          )}
+                        >
+                          {bookmarked ? (
+                            <BookmarkCheck className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <Bookmark className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                      {canPin && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePin?.(message)}
+                          aria-label={pinned ? 'Désépingler le message' : 'Épingler le message'}
+                          aria-pressed={pinned}
+                          title={pinned ? 'Désépingler' : 'Épingler'}
+                          className={cn(
+                            'inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground',
+                            pinned && 'text-primary',
+                          )}
+                        >
+                          {pinned ? (
+                            <PinOff className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <Pin className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
                       {canReply && (
                         <button
                           type="button"

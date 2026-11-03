@@ -7,6 +7,7 @@ import {
   AtSign,
   Bell,
   BellOff,
+  Bookmark,
   CheckCheck,
   Eye,
   Hash,
@@ -27,7 +28,9 @@ import {
   X,
 } from 'lucide-react';
 import { MessageComposer, ChatComposerContext } from '../components/chat/MessageComposer';
+import { BookmarksPanel } from '../components/chat/BookmarksPanel';
 import { MessageList } from '../components/chat/MessageList';
+import { PinnedBar } from '../components/chat/PinnedBar';
 import { ThreadPanel } from '../components/chat/ThreadPanel';
 import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { ChatSearchPanel } from '../components/chat/ChatSearchPanel';
@@ -43,6 +46,7 @@ import {
   api,
   userFacingErrorMessage,
   type ChatAdminDirectMetadata,
+  type ChatBookmark,
   type ChatChannel,
   type ChatChannelPrefs,
   type ChatChannelPrefsPatch,
@@ -50,6 +54,7 @@ import {
   type ChatMessage,
   type ChatNotifyLevel,
   type ChatPerson,
+  type ChatPin,
   type ChatSearchResult,
 } from '../lib/api';
 import { cn } from '../lib/utils';
@@ -208,6 +213,8 @@ export interface ChannelMenuActions {
   setNotifyLevel: (level: ChatNotifyLevel) => void;
   copyLink: () => void;
   leave: () => void;
+  /** Déplie le bandeau des messages épinglés du canal. */
+  showPins?: () => void;
 }
 
 /**
@@ -262,6 +269,16 @@ export function buildChannelMenuItems(args: {
       icon: <Eye className="h-4 w-4" />,
       onSelect: actions.markUnread,
     },
+    ...(actions.showPins
+      ? [
+          {
+            id: 'pins',
+            label: 'Messages épinglés',
+            icon: <Pin className="h-4 w-4" />,
+            onSelect: actions.showPins,
+          } satisfies ContextMenuItem,
+        ]
+      : []),
     { type: 'separator' },
     {
       id: 'pin',
@@ -472,6 +489,15 @@ export function ChatPage() {
     sendMessage,
     uploadAttachment,
     toggleReaction,
+    bookmarks,
+    bookmarksHasMore,
+    bookmarksLoading,
+    loadBookmarks,
+    toggleBookmark,
+    pins,
+    pinsLoading,
+    loadPins,
+    toggleMessagePin,
     loadOlder,
     refresh,
     clearError,
@@ -556,6 +582,11 @@ export function ChatPage() {
   const [busyAction, setBusyAction] = useState(false);
 
   const [searchOpen, setSearchOpen] = useState(false);
+  // Signets : panneau latéral (pas une modale). Épingles : bandeau replié par
+  // défaut, déplié par le menu du canal ou par l'en-tête de la conversation.
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const [pinsExpanded, setPinsExpanded] = useState(false);
+  const [pinnedJumpId, setPinnedJumpId] = useState<number | null>(null);
 
   const [people, setPeople] = useState<ChatPerson[]>([]);
   const [peopleLoading, setPeopleLoading] = useState(false);
@@ -615,6 +646,7 @@ export function ChatPage() {
   const selectChannel = (channelId: number) => {
     setForcedChannelId(null);
     closeThread();
+    setPinsExpanded(false);
     setActiveChannelId(channelId);
     setMobileView('thread');
     const next = new URLSearchParams(searchParams);
@@ -649,14 +681,65 @@ export function ChatPage() {
     void openThread(result.rootMessageId);
   };
 
-  /** Ouvre le fil d'une racine et reflète l'état dans l'URL (partageable). */
-  const handleOpenThread = (message: ChatMessage) => {
-    deepLinkThreadRef.current = message.id;
+  /**
+   * Ouvre un fil par identifiant de racine. Utilisé par la liste, la recherche
+   * et les sauts depuis les signets/épingles (la racine peut être hors page :
+   * `GET /messages/:id/replies` la charge sans dépendre du fil affiché).
+   */
+  const openThreadById = (rootId: number) => {
+    deepLinkThreadRef.current = rootId;
     setMobileView('thread-panel');
     const next = new URLSearchParams(searchParams);
-    next.set('thread', String(message.id));
+    next.set('thread', String(rootId));
     setSearchParams(next);
-    void openThread(message.id);
+    void openThread(rootId);
+  };
+
+  /** Ouvre le fil d'une racine et reflète l'état dans l'URL (partageable). */
+  const handleOpenThread = (message: ChatMessage) => {
+    openThreadById(message.id);
+  };
+
+  /** Signets : ouvre le panneau et rafraîchit la première page. */
+  const openBookmarks = () => {
+    setBookmarksOpen(true);
+    void loadBookmarks(true);
+  };
+
+  /**
+   * Clic sur un signet : sélectionne son canal puis ouvre le fil de
+   * `rootMessageId` (racine ou parent d'une réponse). Un canal archivé/masqué
+   * est forcé dans la liste, comme pour un résultat de recherche.
+   */
+  const handleBookmarkSelect = (item: ChatBookmark) => {
+    const knownChannel = channels.some((channel) => channel.id === item.channel.id);
+    selectChannel(item.channel.id);
+    if (!knownChannel) {
+      setForcedChannelId(item.channel.id);
+      setIncludeArchived(true);
+    }
+    setBookmarksOpen(false);
+    openThreadById(item.rootMessageId);
+  };
+
+  /**
+   * Saut vers une épingle. Si la racine est déjà dans la page courante, on la
+   * met en évidence et on la fait défiler ; sinon on ouvre son fil, qui la
+   * charge depuis le serveur.
+   */
+  const handlePinJump = (pin: ChatPin) => {
+    const present = messages.some((message) => message.id === pin.messageId);
+    if (!present) {
+      openThreadById(pin.messageId);
+      return;
+    }
+    setPinnedJumpId(pin.messageId);
+    setPinsExpanded(false);
+    if (typeof document !== 'undefined') {
+      const node = document.querySelector(`[data-message-id="${pin.messageId}"]`);
+      node?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      window.setTimeout(() => setPinnedJumpId((current) => (current === pin.messageId ? null : current)), 2_500);
+    }
   };
 
   const handleCloseThread = () => {
@@ -1196,6 +1279,10 @@ export function ChatPage() {
   const kindMeta = activeChannel ? KIND_META[activeChannel.kind] ?? KIND_META.general : null;
   const ChannelIcon = kindMeta?.icon ?? Hash;
   const members = useMemo(() => activeChannel?.members ?? [], [activeChannel]);
+  const pinnedIds = useMemo(
+    () => new Set<number>(pins.map((pin) => pin.messageId)),
+    [pins],
+  );
   const visibleError = error;
 
   /**
@@ -1255,6 +1342,11 @@ export function ChatPage() {
         setNotifyLevel: (level) => setNotifyLevel(channel, level),
         toggleArchive: () => toggleArchive(channel),
         copyLink: () => void copyChannelLink(channel),
+        showPins: () => {
+          if (channel.id !== activeChannelId) selectChannel(channel.id);
+          setPinsExpanded(true);
+          void loadPins(channel.id);
+        },
         leave: () => {
           setModalError(null);
           setLeaveTarget(channel);
@@ -1554,7 +1646,7 @@ export function ChatPage() {
       {/* Conversation */}
       <section
         className={cn(
-          'min-w-0 flex-1 flex-col',
+          'relative min-w-0 flex-1 flex-col',
           mobileView === 'list' ? 'hidden md:flex' : 'flex',
         )}
         aria-label="Conversation"
@@ -1666,6 +1758,38 @@ export function ChatPage() {
               )}
               <button
                 type="button"
+                onClick={openBookmarks}
+                aria-label="Messages enregistrés"
+                aria-pressed={bookmarksOpen}
+                title="Messages enregistrés"
+                className={cn(
+                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  bookmarksOpen && 'text-primary',
+                  FOCUS_RING,
+                )}
+              >
+                <Bookmark className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !pinsExpanded;
+                  setPinsExpanded(next);
+                  if (next) void loadPins(activeChannel.id);
+                }}
+                aria-label="Messages épinglés"
+                aria-expanded={pinsExpanded}
+                title="Messages épinglés"
+                className={cn(
+                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  pinsExpanded && 'text-primary',
+                  FOCUS_RING,
+                )}
+              >
+                <Pin className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
                 onClick={() => setSearchOpen(true)}
                 aria-label="Rechercher dans les messages"
                 title="Rechercher dans les messages"
@@ -1739,6 +1863,22 @@ export function ChatPage() {
                   threadPanelVisible && mobileView === 'thread-panel' && 'hidden md:flex',
                 )}
               >
+              <PinnedBar
+                pins={pins}
+                loading={pinsLoading}
+                expanded={pinsExpanded}
+                onToggle={() => {
+                  const next = !pinsExpanded;
+                  setPinsExpanded(next);
+                  if (next) void loadPins(activeChannel.id);
+                }}
+                onJump={handlePinJump}
+                onUnpin={
+                  activeChannel.isArchived
+                    ? undefined
+                    : (pin) => void toggleMessagePin(pin.messageId)
+                }
+              />
               <MessageList
                 messages={messages}
                 members={members}
@@ -1753,6 +1893,10 @@ export function ChatPage() {
                 onEdit={openEdit}
                 onDelete={openDelete}
                 onToggleReaction={toggleReaction}
+                onToggleBookmark={(message) => void toggleBookmark(message.id)}
+                onTogglePin={(message) => void toggleMessagePin(message.id)}
+                pinnedMessageIds={pinnedIds}
+                highlightMessageId={pinnedJumpId}
                 onOpenThread={handleOpenThread}
                 onMentionAuthor={mentionAuthor}
                 onDirectAuthor={(member) => void directWithAuthor(member)}
@@ -1836,6 +1980,18 @@ export function ChatPage() {
             </p>
           </div>
         )}
+
+        <BookmarksPanel
+          open={bookmarksOpen}
+          items={bookmarks}
+          loading={bookmarksLoading}
+          hasMore={bookmarksHasMore}
+          error={error}
+          onClose={() => setBookmarksOpen(false)}
+          onLoadMore={() => void loadBookmarks(false)}
+          onSelect={handleBookmarkSelect}
+          onRemove={(item) => void toggleBookmark(item.messageId)}
+        />
       </section>
 
       {/* Dialogues — Nouveau message direct */}

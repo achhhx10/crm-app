@@ -42,6 +42,8 @@ import {
 import { deleteDraft, getDraft, upsertDraft } from '../services/chatDrafts.js';
 import { getChannelReceipts, signalTyping } from '../services/chatPresence.js';
 import { searchChatMessages } from '../services/chatSearch.js';
+import { listBookmarks, toggleBookmark } from '../services/chatBookmarks.js';
+import { listPins, pinMessage, unpinMessage } from '../services/chatPins.js';
 
 /**
  * API du chat interne (P2.1, étendu V2 Lot 4).
@@ -50,6 +52,10 @@ import { searchChatMessages } from '../services/chatSearch.js';
  *   GET  /api/chat/search                    → recherche transverse (périmètre utilisateur)
  *   GET  /api/chat/channels/:id/messages     → messages racines (curseur `before`)
  *   POST /api/chat/channels/:id/messages     → écrire + mentions + parent de fil
++ *   GET  /api/chat/bookmarks                 → signets personnels (curseur composite)
++ *   POST /api/chat/messages/:id/bookmark     → toggle signet (idempotent)
++ *   GET  /api/chat/channels/:id/pins         → épingles du canal
++ *   POST/DELETE /channels/:id/pins/:messageId→ épingler/désépingler une racine
  *   GET  /api/chat/channels/:id/draft        → brouillon du canal ou du fil
  *   PUT  /api/chat/channels/:id/draft        → upsert (corps vide = suppression)
  *   DELETE /api/chat/channels/:id/draft      → supprime le brouillon
@@ -254,6 +260,24 @@ const messagesQuerySchema = z.object({
 });
 
 /**
+ * Signets : pagination keyset composite. `before` est l'horodatage ISO du
+ * dernier signet reçu, `beforeId` son message_id (départage les créations dans
+ * la même milliseconde). Les deux sont optionnels pour la première page.
+ */
+const bookmarksQuerySchema = z.object({
+  before: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => !Number.isNaN(Date.parse(value)), {
+      message: 'Curseur de signets invalide',
+    })
+    .optional(),
+  beforeId: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().positive().max(100).optional(),
+});
+
+/**
  * Frappe : le parent est OPTIONNEL (composeur du canal) mais, s'il est fourni,
  * doit être un entier positif. Le service revalide qu'il s'agit d'une RACINE
  * du même canal : la route ne fait jamais confiance au typage seul.
@@ -395,6 +419,26 @@ router.get(
   }),
 );
 
+/**
+ * Signets personnels de l'appelant. Aucun paramètre de périmètre : le service
+ * filtre via `listChannels`, donc un signet d'un canal quitté n'apparaît pas.
+ * Les tombstones sortent sans corps (`body: null`, `deleted: true`).
+ */
+router.get(
+  '/bookmarks',
+  handle(async (req, res) => {
+    const parsed = bookmarksQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_query',
+      });
+      return;
+    }
+    res.json(await listBookmarks(actorOf(req), parsed.data));
+  }),
+);
+
 router.get(
   '/unread',
   handle(async (req, res) => {
@@ -504,6 +548,22 @@ router.get(
     }
     const result = await listMessages(actorOf(req), channelId, parsed.data);
     res.json(result);
+  }),
+);
+
+/**
+ * Épingles d'un canal. Lecture ouverte à tout membre (même sur un canal
+ * archivé) ; le service applique le périmètre via `getChannelForUser`.
+ */
+router.get(
+  '/channels/:id/pins',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    res.json(await listPins(actorOf(req), channelId));
   }),
 );
 
@@ -768,6 +828,66 @@ router.post(
       return;
     }
     res.json(await toggleReaction(actorOf(req), messageId, parsed.data.reaction));
+  }),
+);
+
+/**
+ * Signet personnel : toggle idempotent, aucune notification. Le service
+ * revérifie l'accès au canal du message avant l'écriture.
+ */
+router.post(
+  '/messages/:id/bookmark',
+  chatReactionLimiter,
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    res.json(await toggleBookmark(actorOf(req), messageId));
+  }),
+);
+
+/**
+ * Épingler un message racine. Tout membre du canal peut le faire ; le service
+ * refuse les réponses (400 `pin_requires_root`), les canaux archivés (409) et
+ * le 51e message (409 `pin_limit`). L'audit et l'événement SSE sont émis par le
+ * service, jamais par la route.
+ */
+router.post(
+  '/channels/:id/pins/:messageId',
+  chatReactionLimiter,
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    const messageId = parseId(req.params.messageId);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    res.status(201).json(await pinMessage(actorOf(req), channelId, messageId));
+  }),
+);
+
+/** Retirer une épingle. Idempotent : une épingle absente renvoie `pinned:false`. */
+router.delete(
+  '/channels/:id/pins/:messageId',
+  chatReactionLimiter,
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    const messageId = parseId(req.params.messageId);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    res.json(await unpinMessage(actorOf(req), channelId, messageId));
   }),
 );
 

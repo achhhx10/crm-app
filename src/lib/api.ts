@@ -2850,6 +2850,12 @@ export interface ChatMessage {
   reactions: ChatReaction[];
   /** Métadonnées des images ; vide pour un message supprimé. */
   attachments: ChatAttachment[];
+  /**
+   * L'appelant a-t-il un signet personnel sur ce message (Lot 4a) ?
+   * Optionnel pour rester compatible avec les réponses d'un serveur antérieur
+   * et les fixtures de test ; `true` est la seule valeur affirmative.
+   */
+  bookmarked?: boolean;
 }
 
 export interface ChatUnreadChannel {
@@ -2867,6 +2873,64 @@ export interface ChatUnreadSummary {
 export interface ChatMessagesPage {
   messages: ChatMessage[];
   hasMore: boolean;
+}
+
+/**
+ * Signet personnel tel que renvoyé par `GET /api/chat/bookmarks`.
+ *
+ * `body` est TOUJOURS null pour un tombstone ; `deleted` porte le marqueur.
+ * `rootMessageId` évite au client de reconstruire la règle racine/réponse :
+ * cliquer un signet ouvre le fil de cette racine (`GET /messages/:id/replies`),
+ * même si la racine n'est plus dans la page de messages chargée.
+ */
+export interface ChatBookmark {
+  messageId: number;
+  rootMessageId: number;
+  channel: ChatChannelRef;
+  authorId: number | null;
+  authorName: string | null;
+  body: string | null;
+  createdAt: string;
+  editedAt: string | null;
+  deleted: boolean;
+  parentMessageId: number | null;
+  bookmarkedAt: string;
+}
+
+export interface ChatBookmarksPage {
+  bookmarks: ChatBookmark[];
+  hasMore: boolean;
+  /** Curseur composite de la dernière ligne renvoyée. */
+  nextBefore: string | null;
+  nextBeforeId: number | null;
+}
+
+/** Épingle de canal — le message est toujours une racine non supprimée. */
+export interface ChatPin {
+  messageId: number;
+  channelId: number;
+  pinnedAt: string;
+  pinnedBy: number | null;
+  pinnedByName: string | null;
+  authorId: number | null;
+  authorName: string | null;
+  body: string;
+  createdAt: string;
+  editedAt: string | null;
+  parentMessageId: number | null;
+}
+
+export interface ChatPinsResult {
+  pins: ChatPin[];
+  limit: number;
+}
+
+/** Réponse de `POST`/`DELETE /api/chat/channels/:id/pins/:messageId`. */
+export interface ChatPinToggleResult {
+  channelId: number;
+  messageId: number;
+  pinned: boolean;
+  count: number;
 }
 
 /**
@@ -6138,6 +6202,43 @@ export const api = {
      */
     deleteMessage: (messageId: number) =>
       request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {
+        method: 'DELETE',
+      }),
+    /**
+     * Ajoute OU retire le signet personnel (toggle idempotent). Aucune
+     * notification, aucun compteur public : la réponse ne porte que l'état de
+     * l'appelant.
+     */
+    toggleBookmark: (messageId: number) =>
+      request<{ messageId: number; bookmarked: boolean }>(
+        `/chat/messages/${messageId}/bookmark`,
+        { method: 'POST' },
+      ),
+    /**
+     * Signets paginés (keyset `before` + `beforeId`). Le serveur filtre déjà
+     * par les canaux accessibles et renvoie les tombstones sans corps.
+     */
+    /** Signets paginés (keyset `before` + `beforeId`), contrat Lot 4a. */
+    listBookmarks: (params: { before?: string | null; beforeId?: number; limit?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (params.before) q.set('before', params.before);
+      if (typeof params.beforeId === 'number' && params.beforeId > 0) {
+        q.set('beforeId', String(params.beforeId));
+      }
+      if (typeof params.limit === 'number' && params.limit > 0) q.set('limit', String(params.limit));
+      const s = q.toString();
+      return request<ChatBookmarksPage>(`/chat/bookmarks${s ? `?${s}` : ''}`);
+    },
+    /** Épingles d'un canal, plus récentes d'abord. */
+    pins: (channelId: number) => request<ChatPinsResult>(`/chat/channels/${channelId}/pins`),
+    /** Épingle un message racine (tout membre du canal). */
+    pin: (channelId: number, messageId: number) =>
+      request<ChatPinToggleResult>(`/chat/channels/${channelId}/pins/${messageId}`, {
+        method: 'POST',
+      }),
+    /** Retire une épingle ; idempotent si elle n'existe déjà plus. */
+    unpin: (channelId: number, messageId: number) =>
+      request<ChatPinToggleResult>(`/chat/channels/${channelId}/pins/${messageId}`, {
         method: 'DELETE',
       }),
     /**

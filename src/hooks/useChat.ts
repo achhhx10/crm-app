@@ -4,6 +4,7 @@ import {
   ApiError,
   currentUser,
   type ChatAttachment,
+  type ChatBookmark,
   type ChatCancelLeaveRequestResult,
   type ChatChannel,
   type ChatChannelPrefs,
@@ -11,6 +12,7 @@ import {
   type ChatMarkUnreadResult,
   type ChatMessage,
   type ChatMessageReceipts,
+  type ChatPin,
   type ChatReactionCode,
   type ChatThreadReadResult,
   type LeaveChannelResult,
@@ -161,6 +163,59 @@ export function applyReactionToggle(message: ChatMessage, reaction: ChatReaction
   };
 }
 
+/**
+ * Applique le drapeau de signet à un message, sans toucher au reste.
+ *
+ * Fonction pure exportée : le rollback d'un échec serveur doit restaurer
+ * EXACTEMENT l'état d'avant le clic, y compris si un événement SSE a modifié
+ * le corps entre-temps (on ne remplace que `bookmarked`).
+ */
+export function applyBookmarkFlag(message: ChatMessage, bookmarked: boolean): ChatMessage {
+  if ((message.bookmarked === true) === bookmarked) return message;
+  return { ...message, bookmarked };
+}
+
+/** Nom canonique d'un canal direct, sans dépendre de l'ordre des participants. */
+function channelDisplayName(channel: ChatChannel, selfUserId: number | null): string {
+  if (channel.kind !== 'direct') return channel.name;
+  const others = channel.members
+    .filter((member) => selfUserId === null || member.id !== selfUserId)
+    .map((member) => member.name);
+  return others.length > 0 ? others.join(', ') : channel.name;
+}
+
+/**
+ * Construit l'entrée optimiste du panneau de signets à partir du message
+ * cliqué. Le serveur reste l'autorité (`bookmarkedAt` exact) : cette entrée
+ * évite un aller-retour visible, puis la prochaine page chargée la remplace.
+ */
+export function bookmarkItemFromMessage(
+  message: ChatMessage,
+  channel: ChatChannel,
+  selfUserId: number | null,
+  bookmarkedAt = new Date().toISOString(),
+): ChatBookmark {
+  return {
+    messageId: message.id,
+    rootMessageId: message.parentMessageId ?? message.id,
+    channel: {
+      id: channel.id,
+      slug: channel.slug,
+      name: channelDisplayName(channel, selfUserId),
+      kind: channel.kind,
+      isArchived: channel.isArchived,
+    },
+    authorId: message.authorId,
+    authorName: message.authorName,
+    body: message.deletedAt ? null : message.body,
+    createdAt: message.createdAt,
+    editedAt: message.editedAt,
+    deleted: message.deletedAt !== null,
+    parentMessageId: message.parentMessageId,
+    bookmarkedAt,
+  };
+}
+
 const PAGE_SIZE = 50;
 const THREAD_PAGE_SIZE = 50;
 
@@ -248,6 +303,24 @@ export interface UseChatResult {
    * la promesse se résout toujours (pas d'exception pour l'UI).
    */
   toggleReaction: (messageId: number, reaction: ChatReactionCode) => Promise<void>;
+  /**
+   * Signets personnels de l'appelant (Lot 4a). Le toggle est optimiste sur le
+   * message affiché ET sur le panneau ; un échec restaure les deux.
+   */
+  bookmarks: ChatBookmark[];
+  bookmarksHasMore: boolean;
+  bookmarksLoading: boolean;
+  /** Charge la première page (`reset`) ou la suivante (curseur composite). */
+  loadBookmarks: (reset?: boolean) => Promise<void>;
+  /** Ajoute/retire un signet ; renvoie l'état confirmé ou null en cas d'échec. */
+  toggleBookmark: (messageId: number) => Promise<boolean | null>;
+  /** Épingles du canal actif (Lot 4a), plus récentes d'abord. */
+  pins: ChatPin[];
+  pinsLoading: boolean;
+  /** Recharge les épingles du canal actif (ou d'un canal explicite). */
+  loadPins: (channelId?: number) => Promise<void>;
+  /** Épingle/désépingle un message du canal actif ; null en cas d'échec. */
+  toggleMessagePin: (messageId: number) => Promise<boolean | null>;
   loadOlder: () => Promise<void>;
   refresh: () => Promise<void>;
   clearError: () => void;
@@ -337,6 +410,12 @@ export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): s
       case 'invalid_attachment':
       case 'invalid_attachments':
         return 'Pièce jointe invalide.';
+      case 'pin_limit':
+        return 'Ce canal a atteint la limite de 50 messages épinglés. Désépinglez-en un avant d’en ajouter un autre.';
+      case 'pin_requires_root':
+        return 'Seul un message racine peut être épinglé, pas une réponse de fil.';
+      case 'message_deleted':
+        return 'Ce message a été supprimé : son signet reste consultable, mais l’action n’est plus possible.';
       default:
         return err.message || fallback;
     }
@@ -408,6 +487,18 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   const [typingUsers, setTypingUsers] = useState<Record<number, ChatTypingUser>>({});
   const [receipts, setReceipts] = useState<Record<number, ChatMessageReceipts>>({});
   const receiptsRef = useRef<Record<number, ChatMessageReceipts>>({});
+  // Signets et épingles (Lot 4a). Deux états indépendants : un signet est
+  // personnel, une épingle est partagée par le canal. Les miroirs synchrones
+  // servent aux rollbacks optimistes sans dépendre du rendu React.
+  const [bookmarks, setBookmarks] = useState<ChatBookmark[]>([]);
+  const [bookmarksHasMore, setBookmarksHasMore] = useState(false);
+  const [bookmarksLoading, setBookmarksLoading] = useState(false);
+  const bookmarksRef = useRef<ChatBookmark[]>([]);
+  const bookmarksLoadedRef = useRef(false);
+  const [pins, setPins] = useState<ChatPin[]>([]);
+  const [pinsLoading, setPinsLoading] = useState(false);
+  const pinsRef = useRef<ChatPin[]>([]);
+  const pinsRequestRef = useRef(0);
   // Identité figée au montage : l'écran de chat est déjà derrière l'auth et un
   // changement de compte provoque un remontage complet.
   const [selfUserId] = useState<number | null>(() => currentUser()?.id ?? null);
@@ -438,6 +529,14 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   useEffect(() => {
     receiptsRef.current = receipts;
   }, [receipts]);
+
+  useEffect(() => {
+    bookmarksRef.current = bookmarks;
+  }, [bookmarks]);
+
+  useEffect(() => {
+    pinsRef.current = pins;
+  }, [pins]);
 
   // Expiration : un signal de frappe n'est jamais « annulé » par le serveur ;
   // sans ce balayage, une coupure réseau laisserait « Alice écrit… » à vie.
@@ -553,6 +652,203 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       }
     },
     [],
+  );
+
+  /**
+   * Charge une page de signets. La première page remplace l'état ; les
+   * suivantes fusionnent par `messageId` (le serveur peut décaler une ligne
+   * entre deux requêtes si un signet est créé). Le curseur est composite
+   * (`bookmarkedAt` + `messageId`) : deux signets de la même milliseconde ne
+   * sont jamais perdus.
+   */
+  const loadBookmarks = useCallback(async (reset = true): Promise<void> => {
+    setBookmarksLoading(true);
+    try {
+      const last = reset ? null : bookmarksRef.current[bookmarksRef.current.length - 1];
+      const page = await api.chat.listBookmarks({
+        before: last?.bookmarkedAt ?? undefined,
+        beforeId: last?.messageId,
+        limit: 50,
+      });
+      setBookmarks((prev) => {
+        const byId = new Map<number, ChatBookmark>();
+        const incoming = reset ? page.bookmarks : [...prev, ...page.bookmarks];
+        for (const item of incoming) byId.set(item.messageId, item);
+        const next = [...byId.values()].sort((a, b) => {
+          const byDate = Date.parse(b.bookmarkedAt) - Date.parse(a.bookmarkedAt);
+          return byDate !== 0 ? byDate : b.messageId - a.messageId;
+        });
+        bookmarksRef.current = next;
+        return next;
+      });
+      setBookmarksHasMore(page.hasMore);
+      bookmarksLoadedRef.current = true;
+      setError(null);
+    } catch (err) {
+      setError(chatActionError(err, 'Chargement des signets impossible'));
+    } finally {
+      setBookmarksLoading(false);
+    }
+  }, []);
+
+  /**
+   * Toggle d'un signet. L'état bascule immédiatement sur TOUTES les copies du
+   * message (liste, racine de fil, réponses) et sur le panneau ; un échec
+   * restaure le snapshot exact. Aucun événement SSE n'est émis : le signet est
+   * personnel, les autres membres n'ont rien à recharger.
+   */
+  const toggleBookmark = useCallback(
+    async (messageId: number): Promise<boolean | null> => {
+      const message =
+        messagesRef.current.find((entry) => entry.id === messageId) ??
+        (threadRootRef.current?.id === messageId ? threadRootRef.current : null) ??
+        threadRepliesRef.current.find((entry) => entry.id === messageId) ??
+        null;
+      const snapshot = bookmarksRef.current;
+      const existingBookmark = snapshot.find((item) => item.messageId === messageId) ?? null;
+      // Le panneau peut retirer un signet d'un AUTRE canal, dont le message
+      // n'est pas chargé : la présence dans la liste suffit pour un retrait.
+      if (!message && !existingBookmark) return null;
+
+      const wasBookmarked = message ? message.bookmarked === true : true;
+      const nextBookmarked = !wasBookmarked;
+      const channel =
+        message !== null
+          ? channelsRef.current.find((entry) => entry.id === message.channelId) ?? null
+          : null;
+
+      const applyFlag = (flag: boolean) => {
+        const update = (entry: ChatMessage) =>
+          entry.id === messageId ? applyBookmarkFlag(entry, flag) : entry;
+        setMessages((prev) => prev.map(update));
+        setThreadRoot((prev) => (prev ? update(prev) : prev));
+        setThreadReplies((prev) => prev.map(update));
+        setBookmarks((prev) => {
+          const next = flag
+            ? message && channel
+              ? [
+                  bookmarkItemFromMessage(message, channel, selfUserId),
+                  ...prev.filter((item) => item.messageId !== messageId),
+                ]
+              : prev
+            : prev.filter((item) => item.messageId !== messageId);
+          bookmarksRef.current = next;
+          return next;
+        });
+      };
+
+      applyFlag(nextBookmarked);
+
+      try {
+        const res = await api.chat.toggleBookmark(messageId);
+        if (res.bookmarked !== nextBookmarked) {
+          applyFlag(res.bookmarked);
+        }
+        // Le serveur est l'autorité pour `bookmarkedAt` et le nom du canal :
+        // un rechargement silencieux remplace l'entrée optimiste si le panneau
+        // a déjà été ouvert. Sinon, la prochaine ouverture chargera la vérité.
+        if (bookmarksLoadedRef.current) void loadBookmarks(true);
+        setError(null);
+        return res.bookmarked;
+      } catch (err) {
+        // Rollback : le drapeau du message ET le panneau reviennent à l'état
+        // d'avant. `applyBookmarkFlag` ne touche pas au corps ni aux réactions.
+        applyFlag(wasBookmarked);
+        setBookmarks(snapshot);
+        bookmarksRef.current = snapshot;
+        setError(chatActionError(err, 'Mise à jour du signet impossible'));
+        return null;
+      }
+    },
+    [loadBookmarks, selfUserId],
+  );
+
+  /**
+   * Charge les épingles d'un canal. Une réponse tardive d'un ancien canal ne
+   * peut pas écraser le bandeau courant (`pinsRequestRef` + vérification de
+   * `activeChannelRef`).
+   */
+  const loadPins = useCallback(async (channelId?: number): Promise<void> => {
+    const target = channelId ?? activeChannelRef.current;
+    if (!target) {
+      setPins([]);
+      pinsRef.current = [];
+      setPinsLoading(false);
+      return;
+    }
+    const requestId = ++pinsRequestRef.current;
+    setPinsLoading(true);
+    try {
+      const res = await api.chat.pins(target);
+      if (requestId !== pinsRequestRef.current || activeChannelRef.current !== target) return;
+      setPins(res.pins);
+      pinsRef.current = res.pins;
+      setError(null);
+    } catch (err) {
+      if (requestId === pinsRequestRef.current) {
+        setError(chatActionError(err, 'Chargement des messages épinglés impossible'));
+      }
+    } finally {
+      if (requestId === pinsRequestRef.current) setPinsLoading(false);
+    }
+  }, []);
+
+  /**
+   * Épingle/désépingle une racine du canal actif. Optimiste, puis rechargement
+   * autoritatif (le serveur peut refuser le 51e pin ou un canal archivé) ;
+   * un échec restaure la liste d'avant le clic.
+   */
+  const toggleMessagePin = useCallback(
+    async (messageId: number): Promise<boolean | null> => {
+      const channelId = activeChannelRef.current;
+      if (!channelId) return null;
+      const message = messagesRef.current.find((entry) => entry.id === messageId);
+      if (!message || message.parentMessageId !== null) return null;
+
+      const snapshot = pinsRef.current;
+      const wasPinned = snapshot.some((pin) => pin.messageId === messageId);
+      const nextPinned = !wasPinned;
+
+      if (nextPinned) {
+        const optimistic: ChatPin = {
+          messageId,
+          channelId,
+          pinnedAt: new Date().toISOString(),
+          pinnedBy: selfUserId,
+          pinnedByName: null,
+          authorId: message.authorId,
+          authorName: message.authorName,
+          body: message.body,
+          createdAt: message.createdAt,
+          editedAt: message.editedAt,
+          parentMessageId: null,
+        };
+        const next = [optimistic, ...snapshot.filter((pin) => pin.messageId !== messageId)];
+        setPins(next);
+        pinsRef.current = next;
+      } else {
+        const next = snapshot.filter((pin) => pin.messageId !== messageId);
+        setPins(next);
+        pinsRef.current = next;
+      }
+
+      try {
+        const res = nextPinned
+          ? await api.chat.pin(channelId, messageId)
+          : await api.chat.unpin(channelId, messageId);
+        if (activeChannelRef.current === channelId) {
+          await loadPins(channelId);
+        }
+        setError(null);
+        return res.pinned;
+      } catch (err) {
+        setPins(snapshot);
+        pinsRef.current = snapshot;
+        setError(chatActionError(err, 'Épinglage impossible'));
+        return null;
+      }
+    },
+    [loadPins, selfUserId],
   );
 
   const openThread = useCallback(async (rootId: number) => {
@@ -724,6 +1020,16 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     };
   }, [activeChannelId]);
 
+  // Épingles : état propre au canal. On repart d'un tableau vide avant le
+  // chargement pour ne jamais afficher le bandeau du canal précédent.
+  useEffect(() => {
+    pinsRequestRef.current += 1;
+    setPins([]);
+    pinsRef.current = [];
+    setPinsLoading(false);
+    if (activeChannelId) void loadPins(activeChannelId);
+  }, [activeChannelId, loadPins]);
+
   // Repli sans SSE : le fil actif est rafraîchi toutes les 30 s, comme la liste
   // des canaux. Le libellé « Actualisation périodique » dit donc la vérité,
   // y compris pour les nouveaux messages du canal ouvert. On ne marque lu que
@@ -797,11 +1103,15 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     // diff partiel : la liste est rechargée depuis le serveur, seule source
     // de vérité pour l'ordre (épinglés d'abord) et les canaux visibles.
     const channelUpdatedEvents = fresh.filter((event) => event.kind === 'chat.channel.updated');
+    // `chat.channel.pin` : une épingle partagée a changé. Le payload ne porte
+    // que des identifiants ; le bandeau recharge la liste autoritative.
+    const pinEvents = fresh.filter((event) => event.kind === 'chat.channel.pin');
     if (
       newMessageEvents.length === 0 &&
       lifecycleEvents.length === 0 &&
       reactionEvents.length === 0 &&
-      channelUpdatedEvents.length === 0
+      channelUpdatedEvents.length === 0 &&
+      pinEvents.length === 0
     ) {
       return;
     }
@@ -830,6 +1140,16 @@ export function useChat(activeChannelId: number | null): UseChatResult {
           event.payload?.channelArchived === true),
     );
     if (activeChannelRemoved) return;
+
+    // Une épingle modifiée ne crée ni message ni non-lu : on recharge
+    // uniquement le bandeau, puis on s'arrête si c'était le seul changement.
+    const activePinChanged = pinEvents.some(
+      (event) => Number(event.payload?.channelId) === activeChannelId,
+    );
+    if (activePinChanged) void loadPins(activeChannelId);
+    if (newMessageEvents.length === 0 && lifecycleEvents.length === 0 && reactionEvents.length === 0) {
+      return;
+    }
 
     const messageEvents = [...newMessageEvents, ...lifecycleEvents, ...reactionEvents];
     const concernsActive = messageEvents.some(
@@ -880,7 +1200,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       .catch(() => {
         /* idem */
       });
-  }, [events, ready, activeChannelId, loadChannels, loadTail, loadThreadTail]);
+  }, [events, ready, activeChannelId, loadChannels, loadTail, loadThreadTail, loadPins]);
 
   const sendMessage = useCallback(
     async (
@@ -1001,10 +1321,13 @@ export function useChat(activeChannelId: number | null): UseChatResult {
 
   const refresh = useCallback(async () => {
     await loadChannels(true);
-    if (activeChannelId) await loadTail(activeChannelId);
+    if (activeChannelId) {
+      await loadTail(activeChannelId);
+      await loadPins(activeChannelId);
+    }
     const root = threadRootRef.current;
     if (root) await loadThreadTail(root.id);
-  }, [activeChannelId, loadChannels, loadTail, loadThreadTail]);
+  }, [activeChannelId, loadChannels, loadPins, loadTail, loadThreadTail]);
 
   // Miroir synchrone de `includeArchived` : évite de relancer un chargement
   // (et un indicateur) quand l'écran réapplique la même valeur.
@@ -1375,6 +1698,15 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     loadOlderReplies,
     sendReply,
     toggleReaction,
+    bookmarks,
+    bookmarksHasMore,
+    bookmarksLoading,
+    loadBookmarks,
+    toggleBookmark,
+    pins,
+    pinsLoading,
+    loadPins,
+    toggleMessagePin,
     loadOlder,
     refresh,
     clearError: () => setError(null),
