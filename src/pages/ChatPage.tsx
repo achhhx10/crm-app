@@ -38,7 +38,7 @@ import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentio
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
-import { chatReadReceiptLabel, useChat } from '../hooks/useChat';
+import { chatForwardErrorMessage, chatReadReceiptLabel, useChat } from '../hooks/useChat';
 import { useChatDraft } from '../hooks/useChatDraft';
 import { useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/toast';
@@ -393,6 +393,12 @@ function formatDateTime(value: string | null): string {
  */
 export const CHAT_PAGE_TITLE = 'Messagerie';
 
+/**
+ * Nombre maximal de canaux cibles d'un transfert (Lot 4c). Le serveur applique
+ * la même borne ; l'interface désactive les cases au-delà pour éviter un 400.
+ */
+export const FORWARD_MAX_TARGETS = 5;
+
 /** Modale concernée par une erreur d'action — jamais la bannière de page. */
 export type ChatDialogScope =
   | 'new-direct'
@@ -406,7 +412,8 @@ export type ChatDialogScope =
   | 'admin-directs'
   | 'leave'
   | 'leave-requests'
-  | 'report';
+  | 'report'
+  | 'forward';
 
 export interface ChatDialogProps {
   title: string;
@@ -517,6 +524,7 @@ export function ChatPage() {
     error,
     connected,
     sendMessage,
+    forwardMessage,
     uploadAttachment,
     toggleReaction,
     bookmarks,
@@ -641,6 +649,17 @@ export function ChatPage() {
   const [reportReason, setReportReason] = useState<ChatReportReason>('spam');
   const [reportNote, setReportNote] = useState('');
   const [reportBusy, setReportBusy] = useState(false);
+
+  // Transfert (Lot 4c) : 1 à 5 canaux, recherche locale, aucun corps recopié
+  // dans un journal. La sélection est un Set d'ids de canaux accessibles et
+  // non archivés ; le serveur revalide chaque cible avant d'écrire.
+  const [forwardTarget, setForwardTarget] = useState<ChatMessage | null>(null);
+  const [forwardSelection, setForwardSelection] = useState<Set<number>>(new Set());
+  const [forwardSearch, setForwardSearch] = useState('');
+  const [forwardBusy, setForwardBusy] = useState(false);
+  // Après succès : liens vers les canaux cibles (le toast seul ne suffit pas à
+  // naviguer). Le dialogue reste ouvert tant que l'appelant ne le ferme pas.
+  const [forwardSuccess, setForwardSuccess] = useState<ChatChannel[] | null>(null);
 
   // Membres d'un canal custom : l'admin remplace la liste explicite.
   const [membersTarget, setMembersTarget] = useState<ChatChannel | null>(null);
@@ -870,6 +889,26 @@ export function ChatPage() {
     setReportNote('');
   };
 
+  const openForward = (message: ChatMessage) => {
+    setModalError(null);
+    setForwardSelection(new Set());
+    setForwardSearch('');
+    setForwardSuccess(null);
+    setForwardTarget(message);
+  };
+
+  const toggleForwardChannel = (channelId: number) => {
+    setForwardSelection((previous) => {
+      const next = new Set(previous);
+      if (next.has(channelId)) {
+        next.delete(channelId);
+      } else if (next.size < FORWARD_MAX_TARGETS) {
+        next.add(channelId);
+      }
+      return next;
+    });
+  };
+
   const openArchive = (channel: ChatChannel) => {
     setModalError(null);
     setArchiveTarget(channel);
@@ -947,6 +986,56 @@ export function ChatPage() {
       });
     } finally {
       setReportBusy(false);
+    }
+  };
+
+  /**
+   * Confirme le transfert. La sélection est convertie en ids AVANT l'appel :
+   * le serveur reste l'autorité (déduplication, accès, archivage, transaction
+   * tout-ou-rien). Le corps du message n'est jamais journalisé côté client.
+   */
+  const submitForward = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!forwardTarget || forwardBusy) return;
+    const channelIds = [...forwardSelection];
+    if (channelIds.length === 0) {
+      setModalError({ scope: 'forward', message: 'Choisissez au moins un canal.' });
+      return;
+    }
+    if (channelIds.length > FORWARD_MAX_TARGETS) {
+      setModalError({
+        scope: 'forward',
+        message: `Cinq canaux maximum par transfert.`,
+      });
+      return;
+    }
+    setForwardBusy(true);
+    setModalError(null);
+    try {
+      await forwardMessage(forwardTarget.id, channelIds);
+      const targets = channelIds
+        .map((id) => channels.find((channel) => channel.id === id))
+        .filter((channel): channel is ChatChannel => Boolean(channel));
+      const names = targets.map((channel) =>
+        channel.kind === 'direct'
+          ? directPeerName(channel, currentUserId)
+          : channel.name,
+      );
+      setForwardTarget(null);
+      setForwardSuccess(targets);
+      toast(
+        names.length > 0
+          ? `Message transféré dans ${names.join(', ')}.`
+          : 'Message transféré.',
+        'success',
+      );
+    } catch (err) {
+      setModalError({
+        scope: 'forward',
+        message: chatForwardErrorMessage(err, 'Transfert impossible'),
+      });
+    } finally {
+      setForwardBusy(false);
     }
   };
 
@@ -1343,6 +1432,28 @@ export function ChatPage() {
       ? directPeerName(activeChannel, currentUserId)
       : activeChannel.name
     : '';
+  // Destinations de transfert : canaux accessibles NON archivés, filtrés par
+  // la recherche locale. Un direct est nommé par son pair, jamais par son slug
+  // interne. Les canaux masqués pour l'appelant restent accessibles et donc
+  // proposés ; l'archivage global, lui, interdit toute écriture.
+  const forwardCandidates = useMemo(() => {
+    const query = forwardSearch.trim().toLowerCase();
+    return channels
+      .filter((channel) => !channel.isArchived)
+      .map((channel) => ({
+        channel,
+        label:
+          channel.kind === 'direct'
+            ? directPeerName(channel, currentUserId)
+            : channel.name,
+      }))
+      .filter(
+        ({ channel, label }) =>
+          query.length === 0 ||
+          label.toLowerCase().includes(query) ||
+          channel.slug.toLowerCase().includes(query),
+      );
+  }, [channels, currentUserId, forwardSearch]);
   const kindMeta = activeChannel ? KIND_META[activeChannel.kind] ?? KIND_META.general : null;
   const ChannelIcon = kindMeta?.icon ?? Hash;
   const members = useMemo(() => activeChannel?.members ?? [], [activeChannel]);
@@ -1968,6 +2079,7 @@ export function ChatPage() {
                 onMentionAuthor={mentionAuthor}
                 onDirectAuthor={(member) => void directWithAuthor(member)}
                 onReport={openReport}
+                onForward={openForward}
                 onViewProfile={isAdmin ? viewAuthorProfile : undefined}
                 readReceiptLabel={channelReadReceiptLabel}
               />
@@ -2020,6 +2132,7 @@ export function ChatPage() {
                     onDelete={openDelete}
                     onToggleReaction={toggleReaction}
                     onReport={openReport}
+                    onForward={openForward}
                     typingLabel={threadTypingLabel}
                     readReceiptLabel={threadReadReceiptLabel}
                     onMarkThreadRead={() => void markThreadRead(threadRoot.id)}
@@ -2517,6 +2630,157 @@ export function ChatPage() {
               </button>
             </div>
           </form>
+        </ChatDialog>
+      )}
+
+      {/* Dialogues — Transférer un message (Lot 4c) */}
+      {(forwardTarget || forwardSuccess) && (
+        <ChatDialog
+          title={forwardSuccess ? 'Message transféré' : 'Transférer ce message'}
+          description={
+            forwardSuccess
+              ? 'Les copies sont disponibles dans les canaux suivants.'
+              : 'Choisissez de 1 à 5 canaux. Seul le texte est copié : les pièces jointes ne sont pas transférées.'
+          }
+          error={modalError?.scope === 'forward' ? modalError.message : null}
+          onClose={() => {
+            setForwardTarget(null);
+            setForwardSuccess(null);
+          }}
+        >
+          {forwardSuccess ? (
+            <div className="space-y-3">
+              <p role="status" className="text-sm">
+                Message transféré dans {forwardSuccess.length} canal
+                {forwardSuccess.length > 1 ? 'x' : ''}.
+              </p>
+              <ul aria-label="Canaux destinataires" className="space-y-1">
+                {forwardSuccess.map((channel) => (
+                  <li key={channel.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectChannel(channel.id);
+                        setForwardSuccess(null);
+                      }}
+                      className={`flex min-h-10 w-full items-center gap-2 rounded-md border border-input px-3 text-left text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                    >
+                      <Hash className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">
+                        {channel.kind === 'direct'
+                          ? directPeerName(channel, currentUserId)
+                          : channel.name}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {(KIND_META[channel.kind] ?? KIND_META.general).label}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setForwardSuccess(null)}
+                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                >
+                  Fermer
+                </button>
+              </div>
+            </div>
+          ) : forwardTarget ? (
+            <form onSubmit={(event) => void submitForward(event)} className="space-y-4">
+              <p className="text-sm">
+                Message de{' '}
+                <span className="font-medium">
+                  {forwardTarget.authorName?.trim() || 'auteur supprimé'}
+                </span>
+                . Le texte sera recopié sans mention ni fil.
+              </p>
+              {(forwardTarget.attachments ?? []).length > 0 && (
+                <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  Attention : les pièces jointes ne sont pas transférées.
+                </p>
+              )}
+              <div>
+                <label htmlFor="forward-search" className="mb-1 block text-xs font-medium">
+                  Rechercher un canal
+                </label>
+                <input
+                  id="forward-search"
+                  type="search"
+                  value={forwardSearch}
+                  onChange={(event) => setForwardSearch(event.target.value)}
+                  placeholder="Nom du canal ou de la personne"
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <div>
+                <p className="mb-1 text-xs font-medium" id="forward-channel-list-label">
+                  Canaux de destination
+                </p>
+                {forwardCandidates.length === 0 ? (
+                  <p className="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+                    Aucun canal accessible ne correspond à cette recherche.
+                  </p>
+                ) : (
+                  <ul
+                    aria-labelledby="forward-channel-list-label"
+                    className="max-h-64 space-y-1 overflow-y-auto rounded-md border p-1"
+                  >
+                    {forwardCandidates.map(({ channel, label }) => {
+                      const checked = forwardSelection.has(channel.id);
+                      const atLimit = !checked && forwardSelection.size >= FORWARD_MAX_TARGETS;
+                      return (
+                        <li key={channel.id}>
+                          <label
+                            className={cn(
+                              'flex min-h-10 cursor-pointer items-center gap-2 rounded px-2 text-sm',
+                              atLimit
+                                ? 'cursor-not-allowed opacity-50'
+                                : 'hover:bg-accent hover:text-accent-foreground',
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={atLimit}
+                              onChange={() => toggleForwardChannel(channel.id)}
+                              data-forward-channel={channel.id}
+                              className="h-4 w-4 shrink-0"
+                            />
+                            <span className="min-w-0 flex-1 truncate">{label}</span>
+                            <span className="shrink-0 text-[11px] text-muted-foreground">
+                              {(KIND_META[channel.kind] ?? KIND_META.general).label}
+                            </span>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+              <p className="text-right text-[11px] text-muted-foreground">
+                {forwardSelection.size} / {FORWARD_MAX_TARGETS} canaux sélectionnés
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setForwardTarget(null)}
+                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={forwardBusy || forwardSelection.size === 0}
+                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+                >
+                  {forwardBusy ? 'Transfert…' : 'Transférer'}
+                </button>
+              </div>
+            </form>
+          ) : null}
         </ChatDialog>
       )}
 

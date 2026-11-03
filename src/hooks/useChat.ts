@@ -3,6 +3,7 @@ import {
   api,
   ApiError,
   currentUser,
+  userFacingErrorMessage,
   type ChatAttachment,
   type ChatBookmark,
   type ChatCancelLeaveRequestResult,
@@ -261,6 +262,14 @@ export interface UseChatResult {
     attachmentIds?: number[],
   ) => Promise<ChatMessage | null>;
   /**
+   * Transfère le texte d'un message vers 1 à 5 canaux (Lot 4c), puis recharge
+   * la liste des canaux et la queue du canal actif si une copie y a été créée.
+   * Rejette en cas d'échec (l'UI de dialogue traduit le code via
+   * `chatForwardErrorMessage`) et renseigne aussi `error` pour la bannière.
+   * Aucune pièce jointe, mention ou notification n'est transférée.
+   */
+  forwardMessage: (messageId: number, channelIds: number[]) => Promise<ChatMessage[]>;
+  /**
    * Upload d'une image déjà validée côté client. La progression est locale à
    * l'appelant ; en cas d'échec, `error` est renseigné et `null` est renvoyé
    * (jamais d'exception : le composeur garde le fichier et peut réessayer).
@@ -385,6 +394,8 @@ export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): s
         return 'Ce canal est obligatoire : utilisez « Mettre en sourdine » ou « Masquer » pour ne plus le suivre.';
       case 'channel_forbidden':
         return 'Vous n’avez pas accès à ce canal.';
+      case 'channel_archived':
+        return 'Ce canal est archivé : il ne reçoit plus de messages.';
       case 'channel_not_found':
         return 'Ce canal n’existe plus ou ne vous est plus accessible.';
       case 'leave_request_not_found':
@@ -414,6 +425,17 @@ export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): s
         return 'Ce canal a atteint la limite de 50 messages épinglés. Désépinglez-en un avant d’en ajouter un autre.';
       case 'pin_requires_root':
         return 'Seul un message racine peut être épinglé, pas une réponse de fil.';
+      case 'message_not_found':
+        return 'Ce message n’existe plus.';
+      case 'invalid_forward':
+      case 'invalid_forward_targets':
+        return 'Choisissez entre 1 et 5 canaux valides pour ce transfert.';
+      case 'too_many_forward_targets':
+        return 'Cinq canaux maximum par transfert.';
+      case 'forward_empty_body':
+        return 'Ce message ne contient pas de texte à transférer : les pièces jointes ne sont pas copiées.';
+      case 'forward_failed':
+        return 'Le transfert n’a pas pu être finalisé. Réessayez.';
       case 'message_deleted':
         return 'Ce message a été supprimé : son signet reste consultable, mais l’action n’est plus possible.';
       default:
@@ -421,6 +443,42 @@ export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): s
     }
   }
   return err instanceof Error ? err.message : fallback;
+}
+
+/**
+ * Traduit les refus du transfert en messages actionnables pour la modale.
+ *
+ * Le code stable vient du serveur ; les pannes réseau / 429 passent par
+ * `userFacingErrorMessage` pour ne jamais afficher un texte anglais brut.
+ */
+export function chatForwardErrorMessage(
+  error: unknown,
+  fallback = 'Transfert impossible. Réessayez.',
+): string {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'invalid_forward':
+      case 'invalid_forward_targets':
+        return 'Choisissez entre 1 et 5 canaux valides.';
+      case 'too_many_forward_targets':
+        return 'Cinq canaux maximum par transfert.';
+      case 'forward_empty_body':
+        return 'Ce message ne contient que des pièces jointes : il n’y a pas de texte à transférer.';
+      case 'forward_failed':
+        return 'Le transfert n’a pas pu être finalisé. Réessayez.';
+      case 'message_deleted':
+        return 'Ce message a été supprimé : il ne peut plus être transféré.';
+      case 'message_not_found':
+        return 'Ce message n’existe plus.';
+      case 'channel_forbidden':
+        return 'Vous n’avez pas accès à un des canaux choisis.';
+      case 'channel_archived':
+        return 'Un des canaux choisis est archivé : il ne reçoit plus de messages.';
+      default:
+        return error.message || fallback;
+    }
+  }
+  return userFacingErrorMessage(error, fallback);
 }
 
 /**
@@ -1243,6 +1301,39 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   );
 
   /**
+   * Transfère le texte d'un message (Lot 4c). Le serveur crée une copie par
+   * canal cible dans une transaction ; on recharge ensuite les canaux (badges
+   * et aperçus) et la queue du canal actif si une copie y est apparue. Le
+   * rafraîchissement est best-effort : un transfert réussi ne doit jamais
+   * devenir une erreur parce qu'un rechargement a échoué (SSE + polling
+   * rattraperont). L'échec métier est mappé par `chatForwardErrorMessage`
+   * dans la modale ; la bannière reçoit le même code via `chatActionError`.
+   */
+  const forwardMessage = useCallback(
+    async (messageId: number, channelIds: number[]): Promise<ChatMessage[]> => {
+      try {
+        const result = await api.chat.forwardMessage(messageId, channelIds);
+        const copies = result.messages ?? [];
+        try {
+          await loadChannels(true);
+          const active = activeChannelRef.current;
+          if (active && copies.some((copy) => copy.channelId === active)) {
+            await loadTail(active);
+          }
+        } catch {
+          /* rechargement best-effort : SSE ou polling suivant */
+        }
+        setError(null);
+        return copies;
+      } catch (err) {
+        setError(chatActionError(err, 'Transfert impossible'));
+        throw err;
+      }
+    },
+    [loadChannels, loadTail],
+  );
+
+  /**
    * Upload d'une image. Le fichier est déjà validé (taille/type) par le
    * composeur ; le serveur reste seul juge du format réel et de l'accès.
    * La promesse ne rejette jamais : l'erreur est exposée via `error`.
@@ -1685,6 +1776,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     unreadChannels,
     unreadCount,
     sendMessage,
+    forwardMessage,
     uploadAttachment,
     threadRoot,
     threadReplies,

@@ -5,12 +5,14 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, chatReportErrorMessage, leaveBehaviorFor } from '../../src/pages/ChatPage';
+import { CHAT_PAGE_TITLE, ChatDialog, FORWARD_MAX_TARGETS, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, chatReportErrorMessage, leaveBehaviorFor } from '../../src/pages/ChatPage';
 import {
   MESSAGE_REACTIONS,
   MessageList,
   buildAuthorMenuItems,
   buildReactionChips,
+  canForwardMessage,
+  forwardedFromLabel,
   lastReplyLabel,
   replyCountLabel,
   threadUnreadLabel,
@@ -54,6 +56,7 @@ import {
   TYPING_THROTTLE_MS,
   applyBookmarkFlag,
   bookmarkItemFromMessage,
+  chatForwardErrorMessage,
   chatReadReceiptLabel,
   typingLabel,
 } from '../../src/hooks/useChat';
@@ -157,6 +160,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       'leave',
       'leave-requests',
       'report',
+      'forward',
     ];
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
@@ -171,7 +175,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g) ??
       [];
     expect(wiredErrors).toHaveLength(scopes.length);
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
   });
 
   it('ne route plus les erreurs d’action vers la bannière de page', () => {
@@ -866,7 +870,7 @@ describe('Lot 2 — fils de discussion', () => {
     expect(messageListSource).toContain('Ouvrir le fil');
   });
 
-  it('garde 12 portées de modale et branche le panneau dans la page', () => {
+  it('garde 13 portées de modale et branche le panneau dans la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -880,8 +884,9 @@ describe('Lot 2 — fils de discussion', () => {
       'leave',
       'leave-requests',
       'report',
+      'forward',
     ];
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1379,7 +1384,7 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
     expect(messageListSource).toContain('data-read-receipt');
   });
 
-  it('laisse intacte la matrice des 12 portées de modale', () => {
+  it('laisse intacte la matrice des 13 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1393,8 +1398,9 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
       'leave',
       'leave-requests',
       'report',
+      'forward',
     ];
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1489,7 +1495,7 @@ describe('Lot 3 — brouillons de message', () => {
     expect(threadPanelSource).toContain('onDraftClear={draft.clear}');
   });
 
-  it('laisse intacte la matrice des 12 portées de modale', () => {
+  it('laisse intacte la matrice des 13 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1503,8 +1509,9 @@ describe('Lot 3 — brouillons de message', () => {
       'leave',
       'leave-requests',
       'report',
+      'forward',
     ];
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1638,7 +1645,7 @@ describe('Lot 4a — badges de fil non lu', () => {
     expect(apiSource).toContain('threadUnread: number');
   });
 
-  it('laisse intactes les 12 portées de modale de la page', () => {
+  it('laisse intactes les 13 portées de modale de la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
@@ -1652,8 +1659,9 @@ describe('Lot 4a — badges de fil non lu', () => {
       'leave',
       'leave-requests',
       'report',
+      'forward',
     ];
-    expect(scopes).toHaveLength(12);
+    expect(scopes).toHaveLength(13);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
       expect(pageSource).toContain(
@@ -1674,8 +1682,8 @@ describe('Lot 4a — badges de fil non lu', () => {
  * Toujours sans jsdom : helpers purs, rendu statique des deux panneaux, puis
  * contrats de source qui relient MessageList → page → hook → API → routes →
  * événement SSE. Les deux nouveaux composants sont des panneaux inline, pas
- * des modales : les 12 portées de `ChatDialogScope` incluent désormais
- * `report`.
+ * des modales : les 13 portées de `ChatDialogScope` incluent désormais
+ * `report` puis `forward`.
  */
 describe('Lot 4a — signets et épingles UI', () => {
   const channel = {
@@ -1938,18 +1946,19 @@ describe('Lot 4a — signets et épingles UI', () => {
     expect(eventsSource).toContain("'chat.channel.pin'");
   });
 
-  it('laisse exactement 12 portées de modale, dont report sans signets ni épingles', () => {
+  it('laisse exactement 13 portées de modale, dont report et forward', () => {
     const start = pageSource.indexOf('export type ChatDialogScope =');
     expect(start).toBeGreaterThan(-1);
     const end = pageSource.indexOf(';', start);
     const block = pageSource.slice(start, end);
     const values = [...block.matchAll(/'([^']+)'/g)].map((match) => match[1]);
 
-    expect(values).toHaveLength(12);
+    expect(values).toHaveLength(13);
     expect(values).toContain('report');
+    expect(values).toContain('forward');
     expect(values).not.toContain('bookmarks');
     expect(values).not.toContain('pins');
-    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(12);
+    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(13);
   });
 });
 
@@ -2059,7 +2068,7 @@ describe('Lot 4b — signaler un message', () => {
 
     expect(threadPanelSource).toContain('onReport?: (message: ChatMessage) => void');
     expect(threadPanelSource).toContain('onReport={onReport}');
-    expect(threadPanelSource).toContain('!own && !deleted && onReport');
+    expect(threadPanelSource).toContain('!deleted && (canForward || (!own && onReport))');
   });
 
   it('câble l’état, le dialogue (motif, note <= 500, compteur) et le toast de succès', () => {
@@ -2122,6 +2131,221 @@ describe('Lot 4b — signaler un message', () => {
     // Un code inconnu conserve le message serveur ; une panne réseau est traduite.
     expect(chatReportErrorMessage(apiError(409, 'unknown_code'))).toBe('server message');
     expect(chatReportErrorMessage(new TypeError('Failed to fetch'))).toContain(
+      'connexion',
+    );
+  });
+});
+
+/**
+ * Lot 4c — TRANSFÉRER UN MESSAGE.
+ *
+ * Toujours sans jsdom : helpers purs, rendu statique de la liste et du panneau
+ * de fil, puis contrats de source page → hook → API → route. Aucun lien vers
+ * le message source : un transfert depuis un direct ne doit jamais révéler son
+ * canal d'origine. Le corps n'est recopié ni dans le dialogue ni dans un log.
+ */
+describe('Lot 4c — transférer un message', () => {
+  const baseMessage = {
+    id: 41,
+    channelId: 7,
+    authorId: 2,
+    authorName: 'Alice',
+    body: 'Texte à transférer',
+    mentions: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    parentMessageId: null,
+    replyCount: 0,
+    lastReplyAt: null,
+    threadUnread: 0,
+    reactions: [],
+    attachments: [],
+    bookmarked: false,
+    forwardedFromMessageId: null,
+    forwardedFromAuthorId: null,
+    forwardedFromAuthorName: null,
+  };
+
+  const renderMessage = (overrides: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(MessageList, {
+        messages: [{ ...baseMessage, ...overrides }],
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        loading: false,
+        loadingOlder: false,
+        hasMore: false,
+        onLoadOlder: () => {},
+        onForward: () => {},
+      } as any),
+    );
+
+  const renderThreadRoot = (overrides: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      React.createElement(ThreadPanel, {
+        root: { ...baseMessage, ...overrides },
+        channelId: 7,
+        replies: [],
+        hasMore: false,
+        loading: false,
+        loadingOlder: false,
+        sending: false,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        channelArchived: false,
+        canModerate: false,
+        busyMessageId: null,
+        onLoadOlder: () => {},
+        onSend: async () => {},
+        onClose: () => {},
+        onForward: () => {},
+      } as any),
+    );
+
+  it('autorise uniquement un message vivant qui porte du texte', () => {
+    expect(canForwardMessage({ body: '  Bonjour  ', deletedAt: null })).toBe(true);
+    expect(canForwardMessage({ body: '   ', deletedAt: null })).toBe(false);
+    expect(canForwardMessage({ body: 'Bonjour', deletedAt: '2026-11-03T11:00:00.000Z' })).toBe(
+      false,
+    );
+
+    expect(
+      forwardedFromLabel({
+        forwardedFromMessageId: 12,
+        forwardedFromAuthorName: 'Alice',
+      }),
+    ).toBe('Transféré de Alice');
+    expect(
+      forwardedFromLabel({ forwardedFromMessageId: null, forwardedFromAuthorName: 'Alice' }),
+    ).toBeNull();
+  });
+
+  it('affiche le chip de provenance et l’action de transfert dans la liste', () => {
+    const forwarded = renderMessage({
+      forwardedFromMessageId: 12,
+      forwardedFromAuthorId: 3,
+      forwardedFromAuthorName: 'Bob',
+    });
+
+    expect(forwarded).toContain('Transféré de Bob');
+    expect(forwarded).toContain('data-forwarded-from="12"');
+    expect(forwarded).toContain('aria-label="Transférer le message"');
+    // Aucun lien vers la source : la provenance est un texte, pas une ancre.
+    expect(forwarded).not.toContain('<a ');
+
+    // Pièce jointe seule (corps vide) : rien à copier, l'action est masquée.
+    const attachmentOnly = renderMessage({ body: '' });
+    expect(attachmentOnly).not.toContain('aria-label="Transférer le message"');
+
+    // Tombstone : le message ne se transfère plus.
+    const deleted = renderMessage({ deletedAt: '2026-11-03T11:00:00.000Z' });
+    expect(deleted).not.toContain('aria-label="Transférer le message"');
+    expect(deleted).not.toContain('Transféré de');
+  });
+
+  it('affiche le chip et l’action sur la racine du panneau de fil', () => {
+    const forwarded = renderThreadRoot({
+      forwardedFromMessageId: 12,
+      forwardedFromAuthorName: 'Bob',
+    });
+    expect(forwarded).toContain('Transféré de Bob');
+    expect(forwarded).toContain('data-forwarded-from="12"');
+    expect(forwarded).toContain('aria-label="Transférer le message"');
+    expect(forwarded).not.toContain('<a ');
+
+    const attachmentOnly = renderThreadRoot({ body: '   ' });
+    expect(attachmentOnly).not.toContain('aria-label="Transférer le message"');
+  });
+
+  it('branche le dialogue de transfert sans exposer le corps', () => {
+    expect(FORWARD_MAX_TARGETS).toBe(5);
+
+    const start = pageSource.indexOf('{(forwardTarget || forwardSuccess) && (');
+    const end = pageSource.indexOf('{/* Dialogues — Membres', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const dialog = pageSource.slice(start, end);
+
+    expect(dialog).toContain("title={forwardSuccess ? 'Message transféré' : 'Transférer ce message'}");
+    expect(dialog).toContain("error={modalError?.scope === 'forward' ? modalError.message : null}");
+    expect(dialog).toContain('Rechercher un canal');
+    expect(dialog).toContain('data-forward-channel={channel.id}');
+    expect(dialog).toContain('{forwardSelection.size} / {FORWARD_MAX_TARGETS} canaux sélectionnés');
+    expect(dialog).toContain('disabled={atLimit}');
+    expect(dialog).toContain('les pièces jointes ne sont pas transférées');
+    expect(dialog).toContain('Transférer');
+    // Le dialogue de confirmation ne recopie jamais le corps dans son markup.
+    expect(dialog).not.toContain('forwardTarget.body');
+    expect(pageSource).not.toMatch(/console\.(log|info|warn|error|debug)/);
+
+    expect(pageSource).toContain("scope: 'forward'");
+    expect(pageSource).toContain('onForward={openForward}');
+    expect(pageSource.match(/onForward=\{openForward\}/g)).toHaveLength(2);
+  });
+
+  it('relie le hook, le client API et la route de transfert', () => {
+    expect(hookSource).toContain('forwardMessage: (messageId: number, channelIds: number[])');
+    expect(hookSource).toContain('api.chat.forwardMessage(messageId, channelIds)');
+    expect(hookSource).toContain('export function chatForwardErrorMessage');
+    expect(hookSource).toContain('loadChannels(true)');
+    expect(hookSource).toContain('copies.some((copy) => copy.channelId === active)');
+
+    expect(apiSource).toContain('forwardMessage: (messageId: number, channelIds: number[])');
+    expect(apiSource).toContain('`/chat/messages/${messageId}/forward`');
+
+    expect(chatRoutesSource).toContain("'/messages/:id/forward'");
+    expect(chatRoutesSource).toContain('chatForwardLimiter');
+    expect(chatRoutesSource).toContain('limit: 24');
+    expect(chatRoutesSource).toContain("'invalid_forward'");
+    expect(chatRoutesSource).toContain('too_many_forward_targets');
+    expect(chatRoutesSource).toContain('forward_empty_body');
+
+    expect(messageListSource).toContain('onForward?: (message: ChatMessage) => void');
+    expect(messageListSource).toContain('data-forwarded-from');
+    expect(messageListSource).toContain('canForwardMessage');
+    expect(messageListSource).toContain('forwardedFromLabel');
+    expect(threadPanelSource).toContain('onForward?: (message: ChatMessage) => void');
+    expect(threadPanelSource).toContain('data-forwarded-from');
+    expect(threadPanelSource).toContain('onForward={onForward}');
+
+    const start = pageSource.indexOf('export type ChatDialogScope =');
+    const end = pageSource.indexOf(';', start);
+    const values = [...pageSource.slice(start, end).matchAll(/'([^']+)'/g)].map(
+      (match) => match[1],
+    );
+    expect(values).toHaveLength(13);
+    expect(values).toContain('forward');
+  });
+
+  it('traduit les refus du transfert en messages actionnables', () => {
+    const apiError = (status: number, code: string) =>
+      new ApiError(status, 'server message', { code });
+
+    expect(chatForwardErrorMessage(apiError(400, 'invalid_forward'))).toContain(
+      '1 et 5 canaux',
+    );
+    expect(chatForwardErrorMessage(apiError(400, 'too_many_forward_targets'))).toContain(
+      'Cinq canaux',
+    );
+    expect(chatForwardErrorMessage(apiError(400, 'forward_empty_body'))).toContain(
+      'pièces jointes',
+    );
+    expect(chatForwardErrorMessage(apiError(409, 'message_deleted'))).toContain(
+      'supprimé',
+    );
+    expect(chatForwardErrorMessage(apiError(403, 'channel_forbidden'))).toContain(
+      'accès',
+    );
+    expect(chatForwardErrorMessage(apiError(409, 'channel_archived'))).toContain(
+      'archivé',
+    );
+    // Un code inconnu conserve le message serveur ; une panne réseau est traduite.
+    expect(chatForwardErrorMessage(apiError(409, 'unknown_code'))).toBe('server message');
+    expect(chatForwardErrorMessage(new TypeError('Failed to fetch'))).toContain(
       'connexion',
     );
   });

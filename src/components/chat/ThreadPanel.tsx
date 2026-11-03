@@ -1,10 +1,10 @@
 import React from 'react';
-import { Flag, Loader2, MessageSquare, X } from 'lucide-react';
+import { Flag, Forward, Loader2, MessageSquare, X } from 'lucide-react';
 import type { ChatMessage, ChatReactionCode } from '../../lib/api';
 import { useChatDraft } from '../../hooks/useChatDraft';
 import { cn } from '../../lib/utils';
 import { MessageComposer } from './MessageComposer';
-import { MessageList, lastReplyLabel, replyCountLabel, threadUnreadLabel } from './MessageList';
+import { MessageList, canForwardMessage, forwardedFromLabel, lastReplyLabel, replyCountLabel, threadUnreadLabel } from './MessageList';
 import { TypingIndicator } from './TypingIndicator';
 import { splitMentions, type MentionCandidate } from './mentions';
 
@@ -55,6 +55,8 @@ export interface ThreadPanelProps {
   onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
   /** Signale la racine ou une réponse (jamais un message dont on est l'auteur). */
   onReport?: (message: ChatMessage) => void;
+  /** Transfère la racine ou une réponse (Lot 4c) ; jamais un tombstone. */
+  onForward?: (message: ChatMessage) => void;
   /** Frappe des autres participants DU FIL (jamais celle du canal). */
   typingLabel?: string | null;
   /** Accusé de lecture de la dernière réponse de l'appelant. */
@@ -86,6 +88,7 @@ export function ThreadPanel({
   onDelete,
   onToggleReaction,
   onReport,
+  onForward,
   typingLabel = null,
   readReceiptLabel = null,
   onMarkThreadRead,
@@ -95,6 +98,8 @@ export function ThreadPanel({
   const own = root.authorId !== null && root.authorId === currentUserId;
   const authorName = own ? 'Vous' : root.authorName?.trim() || 'Auteur supprimé';
   const segments = deleted ? [] : splitMentions(root.body, members);
+  const forwardedLabel = deleted ? null : forwardedFromLabel(root);
+  const canForward = !deleted && Boolean(onForward) && canForwardMessage(root);
   const lastReply = lastReplyLabel(root.lastReplyAt);
   const replyCount = Math.max(0, Math.trunc(Number(root.replyCount) || 0));
   const threadUnread = Math.max(0, Math.trunc(Number(root.threadUnread) || 0));
@@ -152,6 +157,15 @@ export function ThreadPanel({
           <time dateTime={root.createdAt}>{timeLabel(root.createdAt)}</time>
           {root.editedAt && !deleted && <span className="italic">· modifié</span>}
         </div>
+        {forwardedLabel && (
+          <span
+            data-forwarded-from={root.forwardedFromMessageId}
+            className="mt-1 flex w-fit items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary"
+          >
+            <Forward className="h-3 w-3" aria-hidden="true" />
+            {forwardedLabel}
+          </span>
+        )}
         <div className="mt-1 text-sm">
           {deleted ? (
             <p className="italic text-muted-foreground">Message supprimé</p>
@@ -172,18 +186,32 @@ export function ThreadPanel({
             </p>
           )}
         </div>
-        {!own && !deleted && onReport && (
-          <div className="mt-2 flex justify-end">
-            <button
-              type="button"
-              onClick={() => onReport(root)}
-              aria-label="Signaler le message"
-              title="Signaler à la modération"
-              className="inline-flex min-h-[32px] items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Flag className="h-3 w-3" aria-hidden="true" />
-              Signaler
-            </button>
+        {!deleted && (canForward || (!own && onReport)) && (
+          <div className="mt-2 flex justify-end gap-1">
+            {canForward && (
+              <button
+                type="button"
+                onClick={() => onForward?.(root)}
+                aria-label="Transférer le message"
+                title="Transférer (les pièces jointes ne sont pas copiées)"
+                className="inline-flex min-h-[32px] items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Forward className="h-3 w-3" aria-hidden="true" />
+                Transférer
+              </button>
+            )}
+            {!own && onReport && (
+              <button
+                type="button"
+                onClick={() => onReport(root)}
+                aria-label="Signaler le message"
+                title="Signaler à la modération"
+                className="inline-flex min-h-[32px] items-center gap-1 rounded px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Flag className="h-3 w-3" aria-hidden="true" />
+                Signaler
+              </button>
+            )}
           </div>
         )}
       </article>
@@ -233,6 +261,7 @@ export function ThreadPanel({
           onDelete={onDelete}
           onToggleReaction={onToggleReaction}
           onReport={onReport}
+          onForward={onForward}
           readReceiptLabel={readReceiptLabel}
         />
       )}

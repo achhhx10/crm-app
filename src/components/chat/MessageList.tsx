@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Bell, Bookmark, BookmarkCheck, Flag, Loader2, MessageSquare, Pencil, Pin, PinOff, SmilePlus, Trash2, UserRound } from 'lucide-react';
+import { Bell, Bookmark, BookmarkCheck, Flag, Forward, Loader2, MessageSquare, Pencil, Pin, PinOff, SmilePlus, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
@@ -59,6 +59,12 @@ interface MessageListProps {
    * tombstone : le serveur refuserait dans les deux cas.
    */
   onReport?: (message: ChatMessage) => void;
+  /**
+   * Transfère le message vers d'autres canaux (Lot 4c). Absent = pas d'action.
+   * L'action n'est jamais proposée sur un tombstone ni sur un message sans
+   * texte : les pièces jointes ne sont pas copiées par un transfert.
+   */
+  onForward?: (message: ChatMessage) => void;
   /** Uniquement si une vraie route profil existe (admin). */
   onViewProfile?: (member: MentionCandidate) => void;
   /**
@@ -192,6 +198,36 @@ export function buildReactionChips(
 function authorLabel(message: ChatMessage, currentUserId?: number | null): string {
   if (message.authorId !== null && message.authorId === currentUserId) return 'Vous';
   return message.authorName?.trim() || 'Auteur supprimé';
+}
+
+/**
+ * Un message est transférable s'il existe encore et porte du TEXTE.
+ *
+ * Un message « pièce jointe seule » a un corps vide : le serveur refuse un
+ * transfert sans texte (`forward_empty_body`) et recopier l'image serait un
+ * autre contrat. L'action est donc masquée, pas seulement désactivée.
+ */
+export function canForwardMessage(
+  message: Pick<ChatMessage, 'body' | 'deletedAt'>,
+): boolean {
+  return message.deletedAt === null && message.body.trim().length > 0;
+}
+
+/**
+ * Libellé de provenance d'un transfert — jamais un lien vers le message
+ * d'origine (un direct ne doit pas révéler son canal source).
+ */
+export function forwardedFromLabel(
+  message: Pick<ChatMessage, 'forwardedFromMessageId' | 'forwardedFromAuthorName'>,
+): string | null {
+  if (
+    message.forwardedFromMessageId === null ||
+    message.forwardedFromMessageId === undefined
+  ) {
+    return null;
+  }
+  const name = message.forwardedFromAuthorName?.trim();
+  return `Transféré de ${name && name.length > 0 ? name : 'un collègue'}`;
 }
 
 export interface AuthorMenuActions {
@@ -364,6 +400,7 @@ export function MessageList({
   onDirectAuthor,
   onMentionAuthor,
   onReport,
+  onForward,
   onViewProfile,
   readReceiptLabel = null,
 }: MessageListProps) {
@@ -534,6 +571,10 @@ export function MessageList({
             const canMention = !own && !deleted && authorMember !== null && Boolean(onMentionAuthor);
             // Signalement : ni son propre message, ni un message supprimé.
             const canReport = !own && !deleted && Boolean(onReport);
+            // Transfert : tout message encore vivant avec du texte (l'action
+            // est masquée pour une pièce jointe seule, cf. le service).
+            const canForward = !deleted && Boolean(onForward) && canForwardMessage(message);
+            const forwardedLabel = deleted ? null : forwardedFromLabel(message);
             const canViewProfile =
               !own && !deleted && authorMember !== null && Boolean(onViewProfile);
             const authorMenuItems =
@@ -624,6 +665,20 @@ export function MessageList({
                       <p>Message supprimé</p>
                     ) : (
                       <>
+                        {forwardedLabel && (
+                          <span
+                            data-forwarded-from={message.forwardedFromMessageId}
+                            className={cn(
+                              'mb-1 flex w-fit items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                              own
+                                ? 'bg-primary-foreground/20 text-primary-foreground'
+                                : 'bg-primary/10 text-primary',
+                            )}
+                          >
+                            <Forward className="h-3 w-3" aria-hidden="true" />
+                            {forwardedLabel}
+                          </span>
+                        )}
                         {(message.body.trim().length > 0 ||
                           (message.attachments ?? []).length === 0) && (
                           <p className="whitespace-pre-wrap break-words">
@@ -763,6 +818,7 @@ export function MessageList({
                     canEdit ||
                     canDelete ||
                     canReply ||
+                    canForward ||
                     canReport) && (
                     <div
                       className={cn(
@@ -849,6 +905,18 @@ export function MessageList({
                           className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                      {canForward && (
+                        <button
+                          type="button"
+                          onClick={() => onForward?.(message)}
+                          disabled={busy}
+                          aria-label="Transférer le message"
+                          title="Transférer (les pièces jointes ne sont pas copiées)"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
+                        >
+                          <Forward className="h-3 w-3" aria-hidden="true" />
                         </button>
                       )}
                       {canReport && (

@@ -16,6 +16,7 @@ import {
   decideLeaveRequest,
   deleteMessage,
   editMessage,
+  forwardMessage,
   getAttachmentForUser,
   getChannelForUser,
   getOrCreateDirect,
@@ -30,6 +31,7 @@ import {
   markChannelRead,
   markChannelUnread,
   markThreadRead,
+  normalizeForwardTargets,
   replaceCustomChannelMembers,
   requestChannelLeave,
   sendMessage,
@@ -69,6 +71,7 @@ import {
  *   PUT  /api/chat/channels/:id/draft        → upsert (corps vide = suppression)
  *   DELETE /api/chat/channels/:id/draft      → supprime le brouillon
  *   POST /api/chat/messages/:id/report       → signale un message (10 / 15 min)
+ *   POST /api/chat/messages/:id/forward      → transfère le texte vers 1..5 canaux (24 / 15 min)
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/read         → marque le fil lu (curseur id)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
@@ -189,6 +192,21 @@ const chatTypingLimiter = createLimiter({
 const chatReportLimiter = createLimiter({
   limit: 10,
   message: 'Trop de signalements, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
+ * Transferts : 24 / 15 min / (IP + utilisateur).
+ *
+ * Un transfert est un geste délibéré mais peut légitimement se répéter
+ * (relayer plusieurs messages vers plusieurs canaux). Vingt-quatre couvre une
+ * session réelle tout en fermant la boucle de script qui recopierait un canal
+ * entier. Un transfert peut créer jusqu'à cinq copies : le quota borne donc
+ * aussi la charge d'écriture par trente secondes.
+ */
+const chatForwardLimiter = createLimiter({
+  limit: 24,
+  message: 'Trop de transferts, veuillez réessayer dans 15 minutes',
   keyGenerator: cleUtilisateur,
 });
 
@@ -886,6 +904,47 @@ router.post(
     }
     const report = await createReport(actorOf(req), messageId, parsed.data);
     res.status(201).json({ report });
+  }),
+);
+
+/**
+ * Transfère le TEXTE d'un message vers 1 à 5 canaux (Lot 4c).
+ *
+ * 201 `{ messages }` : une copie par canal cible, dans l'ordre demandé. Le
+ * corps n'est jamais copié dans le journal d'audit ni dans le payload SSE.
+ * Refus métier : 400 `invalid_forward` / `too_many_forward_targets` /
+ * `forward_empty_body`, 403 `channel_forbidden`, 404 `message_not_found`,
+ * 409 `message_deleted` / `channel_archived`.
+ *
+ * La normalisation (déduplication + borne 1..5) est faite ICI pour exposer un
+ * code stable `invalid_forward` même quand la liste est absente ou mal typée ;
+ * le service revalide de toute façon avant la moindre écriture.
+ */
+router.post(
+  '/messages/:id/forward',
+  chatForwardLimiter,
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    let channelIds: number[];
+    try {
+      channelIds = normalizeForwardTargets((req.body ?? {}).channelIds);
+    } catch (error) {
+      if (error instanceof ChatError) {
+        res.status(error.status).json({
+          error: error.message,
+          code:
+            error.code === 'invalid_forward_targets' ? 'invalid_forward' : error.code,
+        });
+        return;
+      }
+      throw error;
+    }
+    const messages = await forwardMessage(actorOf(req), messageId, { channelIds });
+    res.status(201).json({ messages });
   }),
 );
 
