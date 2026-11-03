@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     const statements = last!.sql
       .split('\n')
@@ -472,7 +472,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0039_chat_lot3');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(40);
+    expect(migrations).toHaveLength(41);
 
     // Une seule déclaration, immédiatement après 0038.
     const versions = migrations.map((item) => item.version);
@@ -536,6 +536,77 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_attachments_orphans');
     expect(statements).toContain('ON chat_attachments (created_at)');
     expect(statements).toContain('WHERE message_id IS NULL');
+
+    // Additif et idempotent : aucun objet supprimé, aucune donnée effacée,
+    // aucun CONCURRENTLY (le runner exécute chaque fichier en transaction).
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0040_chat_lot4a ajoute curseurs de fil, signets, épingles et index de recherche', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0040_chat_lot4a');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(41);
+
+    // Une seule déclaration, immédiatement après 0039.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0040_chat_lot4a')).toHaveLength(1);
+    expect(versions.indexOf('0040_chat_lot4a')).toBe(versions.indexOf('0039_chat_lot3') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Curseur de fil : clé (utilisateur, racine), curseur entier, index racine.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_thread_reads');
+    expect(statements).toContain('user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE');
+    expect(statements).toContain(
+      'root_message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('last_read_message_id INTEGER NOT NULL DEFAULT 0');
+    expect(statements).toContain('updated_at TIMESTAMP NOT NULL DEFAULT NOW()');
+    expect(statements).toContain('PRIMARY KEY (user_id, root_message_id)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_thread_reads_root');
+    expect(statements).toContain('ON chat_thread_reads (root_message_id)');
+
+    // Signets : PK de toggle, index keyset (created_at DESC, message_id DESC).
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_message_bookmarks');
+    expect(statements).toContain(
+      'message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('created_at TIMESTAMP NOT NULL DEFAULT NOW()');
+    expect(statements).toContain('PRIMARY KEY (user_id, message_id)');
+    expect(statements).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_chat_message_bookmarks_user_created',
+    );
+    expect(statements).toContain(
+      'ON chat_message_bookmarks (user_id, created_at DESC, message_id DESC)',
+    );
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_message_bookmarks_message');
+    expect(statements).toContain('ON chat_message_bookmarks (message_id)');
+
+    // Épingles : auteur nullable SET NULL, tri par date d'épinglage.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_channel_pins');
+    expect(statements).toContain(
+      'channel_id INTEGER NOT NULL REFERENCES chat_channels(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('pinned_by INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    expect(statements).toContain('pinned_at TIMESTAMP NOT NULL DEFAULT NOW()');
+    expect(statements).toContain('PRIMARY KEY (channel_id, message_id)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_channel_pins_channel_pinned');
+    expect(statements).toContain('ON chat_channel_pins (channel_id, pinned_at DESC)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_channel_pins_message');
+    expect(statements).toContain('ON chat_channel_pins (message_id)');
+
+    // Recherche avancée : historique d'un auteur et plage de dates par canal.
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_author_id_desc');
+    expect(statements).toContain('ON chat_messages (author_id, id DESC)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_messages_channel_created');
+    expect(statements).toContain('ON chat_messages (channel_id, created_at)');
 
     // Additif et idempotent : aucun objet supprimé, aucune donnée effacée,
     // aucun CONCURRENTLY (le runner exécute chaque fichier en transaction).

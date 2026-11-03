@@ -70,7 +70,8 @@ server/db/
     ├── 0036_recruitment.sql # domaine recrutement
     ├── 0037_chat_user_prefs.sql # préférences chat par utilisateur et canal
     ├── 0038_chat_lot2.sql     # réactions, fils à un niveau, pièces jointes
-    └── 0039_chat_lot3.sql     # brouillons, notify_level, index trigramme/orphelins
+    ├── 0039_chat_lot3.sql     # brouillons, notify_level, index trigramme/orphelins
+    └── 0040_chat_lot4a.sql    # curseurs de fil, signets, épingles, index de recherche
 ```
 
 `server/db/schema.ts` reste l'import public historique. Tous les imports
@@ -390,7 +391,7 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
-### 7.5 Migrations 0030 à 0039 (paiements, prospection, recrutement et chat Lots 2–3)
+### 7.5 Migrations 0030 à 0040 (paiements, prospection, recrutement et chat Lots 2–4a)
 
 | Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
 | --- | --- | --- | --- | --- |
@@ -404,11 +405,12 @@ Points de conception à retenir :
 | `0037_chat_user_prefs` | épingler / sourdine / masquage par utilisateur | table `chat_channel_prefs` (PK `channel_id,user_id`, `pinned_at`, `muted_at`, `archived_at`, index `user_id`) | oui : table neuve, colonnes nullables, aucune réécriture de `chat_channels` | création de table |
 | `0038_chat_lot2` | réactions, fils à un niveau, pièces jointes images | `chat_message_reactions` ; `chat_attachments` ; `chat_messages.parent_message_id` ; contrainte `chat_messages_body_check` recréée ; index racines/parent | oui : tables neuves, colonne nullable, `DROP CONSTRAINT IF EXISTS` avant `ADD`, index `IF NOT EXISTS` | création de tables + métadonnées ; aucun balayage des messages |
 | `0039_chat_lot3` | brouillons, niveau de notification, recherche trigramme, index de purge | `chat_drafts` (2 index UNIQUE partiels, 2 index de tri/purge) ; `chat_channel_prefs.notify_level` + contrainte + backfill `muted → none` ; index GIN `idx_chat_messages_body_trgm` conditionnel ; index partiel `idx_chat_attachments_orphans` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonne `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, index trigramme seulement si `pg_trgm` existe | création de table + `ALTER TABLE` court ; aucun message réécrit |
+| `0040_chat_lot4a` | curseurs de lecture de fil, signets personnels, épingles de canal, index de recherche | `chat_thread_reads` (PK `user_id,root_message_id`, index racine) ; `chat_message_bookmarks` (PK `user_id,message_id`, index keyset `created_at DESC,message_id DESC`, index message) ; `chat_channel_pins` (PK `channel_id,message_id`, `pinned_by` SET NULL, index `channel_id,pinned_at DESC`, index message) ; index `chat_messages(author_id,id DESC)` et `(channel_id,created_at)` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, aucune réécriture | création de tables + index ; aucun balayage des messages |
 
 Points de conception à retenir :
 
-- **Compteurs de référence.** Après `0039`, le dépôt compte **40 migrations**
-  et **80 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
+- **Compteurs de référence.** Après `0040`, le dépôt compte **41 migrations**
+  et **83 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
   et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
 - **0038 — réactions.** `chat_message_reactions` a pour clé primaire
   `(message_id, user_id, reaction)`, ce qui rend le toggle naturellement
@@ -449,13 +451,37 @@ Points de conception à retenir :
   l'extension est présente. Sans elle, la recherche reste fonctionnelle via
   `ILIKE` (seule la performance change). PGlite et la CI minimale passent donc
   sans extension.
+- **0040 — curseurs de fil.** `chat_thread_reads` utilise un **id de message**
+  (`last_read_message_id`) et non un horodatage : dans un fil, l'ordre de
+  lecture est l'ordre des ids. `0` signifie « aucun message lu » et rend la
+  ligne immédiatement valide pour un upsert. La clé primaire
+  `(user_id, root_message_id)` garantit un seul curseur par utilisateur et par
+  racine ; supprimer la racine ou le compte nettoie la ligne en cascade. Le
+  floor effectif d'un fil reste calculé par le service (`GREATEST` avec le
+  curseur de canal) : lire un fil ne fait jamais reculer le canal.
+- **0040 — signets.** `chat_message_bookmarks` a pour clé primaire
+  `(user_id, message_id)` : le toggle est idempotent sans index unique
+  supplémentaire. L'index `(user_id, created_at DESC, message_id DESC)` sert la
+  pagination keyset de la liste personnelle ; `message_id` sert l'agrégation
+  par message et la purge en cascade. Aucun compteur public n'est exposé.
+- **0040 — épingles.** `chat_channel_pins` porte l'unicité
+  `(channel_id, message_id)`. Le service limite l'épingle à un message racine
+  du même canal ; la base ne l'impose pas (pas de jointure de contrôle dans une
+  contrainte). `pinned_by` est `ON DELETE SET NULL` : purger un compte conserve
+  l'épingle et son audit, sans référence orpheline.
+- **0040 — index de recherche.** `chat_messages(author_id, id DESC)` sert le
+  filtre « messages d'un auteur » du plus récent au plus ancien ;
+  `(channel_id, created_at)` sert les bornes de date par canal. Ces index sont
+  additifs et ne remplacent pas `idx_chat_messages_channel (channel_id, id)`,
+  qui reste le tri d'affichage principal.
 - **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
   script `npm run backup:db` l'inclut, octets compris. La taille des dumps et
   des restaurations augmente avec les images (voir `docs/deployment.md` §13).
-- **Rollback.** Pas de `down`. `0038` et `0039` ne détruisent aucune donnée
-  historique : restaurer une sauvegarde ou publier une migration compensatoire.
-  Supprimer `parent_message_id` transformerait les réponses en racines et
-  fausserait les compteurs de fil ; ne pas l'improviser en production.
+- **Rollback.** Pas de `down`. `0038`, `0039` et `0040` ne détruisent aucune
+  donnée historique : restaurer une sauvegarde ou publier une migration
+  compensatoire. Supprimer `parent_message_id` transformerait les réponses en
+  racines et fausserait les compteurs de fil ; ne pas l'improviser en
+  production.
 
 ## 8. Tests et limites de la machine
 
@@ -472,7 +498,7 @@ npm run test:watch
 
 Couverture actuelle :
 
-- `tests/unit/schema.test.ts` : les **80 tables** sont exportées, réparties dans
+- `tests/unit/schema.test.ts` : les **83 tables** sont exportées, réparties dans
   un seul module, et `schema.ts` réexporte exactement le barrel.
 - `tests/unit/migrations.test.ts` : découverte, ordre, checksum normalisé.
 - `tests/db/migrations.pglite.test.ts` : baseline complète sur une base vide,
@@ -488,7 +514,8 @@ Couverture actuelle :
   rejetés/annulés (0030/0031), sessions de prospection (0032/0033), canaux de
   contact (0034), demandes de retrait chat (0035), recrutement (0036),
   préférences chat (0037) et réactions/fils/pièces jointes (0038), puis
-  brouillons/niveau de notification/index trigramme et index de purge (0039).
+  brouillons/niveau de notification/index trigramme et index de purge (0039),
+  enfin curseurs de fil/signets/épingles/index de recherche (0040).
 - `tests/chat/chat.drafts.test.ts` : CRUD/UPSERT sur les deux index partiels,
   isolation par utilisateur/canal/fil, validation du parent et suppression
   atomique par l'envoi.

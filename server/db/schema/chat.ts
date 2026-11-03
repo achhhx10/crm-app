@@ -416,3 +416,98 @@ export const chatLeaveRequests = pgTable(
     channelStatus: index('idx_chat_leave_requests_channel').on(table.channelId, table.status),
   }),
 );
+
+/**
+ * Curseur de lecture d'un FIL (Lot 4a, migration 0040).
+ *
+ * Contrairement à `chat_reads` (curseur de canal horodaté), le fil utilise un
+ * **id de message** : dans un fil, l'ordre de lecture est l'ordre des ids, pas
+ * celui de l'horloge. `last_read_message_id = 0` signifie « aucun message lu » :
+ * la valeur par défaut rend une ligne immédiatement valide pour un upsert.
+ *
+ * La clé primaire `(user_id, root_message_id)` garantit un seul curseur par
+ * utilisateur et par message racine. Supprimer le message racine (ou le compte)
+ * supprime le curseur en cascade.
+ */
+export const chatThreadReads = pgTable(
+  'chat_thread_reads',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    rootMessageId: integer('root_message_id')
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: 'cascade' }),
+    /** Dernier id de message lu dans le fil ; 0 = aucun message lu. */
+    lastReadMessageId: integer('last_read_message_id').notNull().default(0),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.rootMessageId] }),
+    // Calcul du non-lu d'une page de fils : une lecture par racine.
+    rootIdx: index('idx_chat_thread_reads_root').on(table.rootMessageId),
+  }),
+);
+
+/**
+ * Signets personnels (Lot 4a, migration 0040).
+ *
+ * Un signet par couple (utilisateur, message) : la clé primaire rend le toggle
+ * idempotent sans index unique supplémentaire. L'index
+ * `(user_id, created_at DESC, message_id DESC)` sert la pagination keyset de la
+ * liste des signets ; `message_id` sert l'agrégation par message et la purge en
+ * cascade. Aucun compteur public n'est exposé (donnée personnelle).
+ */
+export const chatMessageBookmarks = pgTable(
+  'chat_message_bookmarks',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.userId, table.messageId] }),
+    userCreatedIdx: index('idx_chat_message_bookmarks_user_created').on(
+      table.userId,
+      sql`${table.createdAt} DESC`,
+      sql`${table.messageId} DESC`,
+    ),
+    messageIdx: index('idx_chat_message_bookmarks_message').on(table.messageId),
+  }),
+);
+
+/**
+ * Épingles de canal (Lot 4a, migration 0040).
+ *
+ * Le service limite l'épingle à un message RACINE du même canal ; la base porte
+ * l'unicité `(channel_id, message_id)` et les cascades. `pinned_by` est
+ * nullable `ON DELETE SET NULL` : purger un compte ne doit pas retirer
+ * l'épingle du canal ni effacer l'audit de son existence.
+ */
+export const chatChannelPins = pgTable(
+  'chat_channel_pins',
+  {
+    channelId: integer('channel_id')
+      .notNull()
+      .references(() => chatChannels.id, { onDelete: 'cascade' }),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => chatMessages.id, { onDelete: 'cascade' }),
+    /** NULL = auteur du pin supprimé (compte purgé), l'épingle reste. */
+    pinnedBy: integer('pinned_by').references(() => users.id, { onDelete: 'set null' }),
+    pinnedAt: timestamp('pinned_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.channelId, table.messageId] }),
+    // Bandeau des épingles : plus récentes d'abord.
+    channelPinnedIdx: index('idx_chat_channel_pins_channel_pinned').on(
+      table.channelId,
+      sql`${table.pinnedAt} DESC`,
+    ),
+    messageIdx: index('idx_chat_channel_pins_message').on(table.messageId),
+  }),
+);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getTableColumns, getTableName, isTable } from 'drizzle-orm';
+import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as legacySchema from '../../server/db/schema.js';
 import * as modularSchema from '../../server/db/schema/index.js';
 import * as usersModule from '../../server/db/schema/users.js';
@@ -49,7 +50,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 80 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lot 3) via schema.ts', () => {
+  it('conserve les 83 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 3–4a) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -74,12 +75,15 @@ describe('schéma modulaire', () => {
         'chat_attachments',
         'chat_channels',
         'chat_channel_members',
+        'chat_channel_pins',
         'chat_channel_prefs',
         'chat_drafts',
         'chat_leave_requests',
+        'chat_message_bookmarks',
         'chat_message_reactions',
         'chat_messages',
         'chat_reads',
+        'chat_thread_reads',
         'city_aliases',
         'contact_assignments',
         'contact_channels',
@@ -300,7 +304,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(80);
+    expect(seen.size).toBe(83);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -331,6 +335,10 @@ describe('schéma modulaire', () => {
     expect(seen.get('chat_drafts')).toBe('chat');
     expect(seen.get('chat_messages')).toBe('chat');
     expect(seen.get('chat_reads')).toBe('chat');
+    // Lot 4a : curseurs de fil, signets et épingles restent dans le module chat.
+    expect(seen.get('chat_thread_reads')).toBe('chat');
+    expect(seen.get('chat_message_bookmarks')).toBe('chat');
+    expect(seen.get('chat_channel_pins')).toBe('chat');
     // Lot 2 : réactions et pièces jointes restent dans le module chat.
     expect(seen.get('chat_message_reactions')).toBe('chat');
     expect(seen.get('chat_attachments')).toBe('chat');
@@ -430,6 +438,59 @@ describe('schéma modulaire', () => {
     expect(prefs.notifyLevel.columnType).toBe('PgText');
     expect(prefs.notifyLevel.notNull).toBe(true);
     expect(prefs.notifyLevel.default).toBe('all');
+  });
+
+  it('expose les curseurs de fil, signets et épingles du chat (Lot 4a)', () => {
+    // Curseur de fil : clé composite (utilisateur, racine), compteur d'ids.
+    const threadReads = getTableColumns(chatModule.chatThreadReads);
+    expect(Object.keys(threadReads).sort()).toEqual([
+      'lastReadMessageId',
+      'rootMessageId',
+      'updatedAt',
+      'userId',
+    ]);
+    expect(threadReads.userId.notNull).toBe(true);
+    expect(threadReads.rootMessageId.notNull).toBe(true);
+    expect(
+      getTableConfig(chatModule.chatThreadReads).primaryKeys[0].columns.map(
+        (column) => column.name,
+      ),
+    ).toEqual(['user_id', 'root_message_id']);
+    // 0 = aucun message lu : le défaut rend l'upsert immédiatement valide.
+    expect(threadReads.lastReadMessageId.columnType).toBe('PgInteger');
+    expect(threadReads.lastReadMessageId.notNull).toBe(true);
+    expect(threadReads.lastReadMessageId.default).toBe(0);
+    expect(threadReads.updatedAt.notNull).toBe(true);
+
+    // Signets : la PK (utilisateur, message) porte l'unicité du toggle.
+    const bookmarks = getTableColumns(chatModule.chatMessageBookmarks);
+    expect(Object.keys(bookmarks).sort()).toEqual(['createdAt', 'messageId', 'userId']);
+    expect(
+      getTableConfig(chatModule.chatMessageBookmarks).primaryKeys[0].columns.map(
+        (column) => column.name,
+      ),
+    ).toEqual(['user_id', 'message_id']);
+    expect(bookmarks.userId.notNull).toBe(true);
+    expect(bookmarks.messageId.notNull).toBe(true);
+    expect(bookmarks.createdAt.notNull).toBe(true);
+
+    // Épingles : auteur nullable (compte purgé → SET NULL), pk canal+message.
+    const pins = getTableColumns(chatModule.chatChannelPins);
+    expect(Object.keys(pins).sort()).toEqual([
+      'channelId',
+      'messageId',
+      'pinnedAt',
+      'pinnedBy',
+    ]);
+    expect(
+      getTableConfig(chatModule.chatChannelPins).primaryKeys[0].columns.map(
+        (column) => column.name,
+      ),
+    ).toEqual(['channel_id', 'message_id']);
+    expect(pins.channelId.notNull).toBe(true);
+    expect(pins.messageId.notNull).toBe(true);
+    expect(pins.pinnedBy.notNull).toBe(false);
+    expect(pins.pinnedAt.notNull).toBe(true);
   });
 
   it('expose le domaine formation (contenu, parcours, certification)', () => {
