@@ -392,7 +392,7 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
-### 7.5 Migrations 0030 à 0041 (paiements, prospection, recrutement et chat Lots 2–4b)
+### 7.5 Migrations 0030 à 0042 (paiements, prospection, recrutement et chat Lots 2–4c)
 
 | Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
 | --- | --- | --- | --- | --- |
@@ -408,10 +408,11 @@ Points de conception à retenir :
 | `0039_chat_lot3` | brouillons, niveau de notification, recherche trigramme, index de purge | `chat_drafts` (2 index UNIQUE partiels, 2 index de tri/purge) ; `chat_channel_prefs.notify_level` + contrainte + backfill `muted → none` ; index GIN `idx_chat_messages_body_trgm` conditionnel ; index partiel `idx_chat_attachments_orphans` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonne `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, index trigramme seulement si `pg_trgm` existe | création de table + `ALTER TABLE` court ; aucun message réécrit |
 | `0040_chat_lot4a` | curseurs de lecture de fil, signets personnels, épingles de canal, index de recherche | `chat_thread_reads` (PK `user_id,root_message_id`, index racine) ; `chat_message_bookmarks` (PK `user_id,message_id`, index keyset `created_at DESC,message_id DESC`, index message) ; `chat_channel_pins` (PK `channel_id,message_id`, `pinned_by` SET NULL, index `channel_id,pinned_at DESC`, index message) ; index `chat_messages(author_id,id DESC)` et `(channel_id,created_at)` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, aucune réécriture | création de tables + index ; aucun balayage des messages |
 | `0041_chat_lot4b` | signalements de messages, préférence de notification globale, marqueur de choix explicite | `chat_message_reports` (id SERIAL, `message_id` CASCADE, `reporter_id`/`resolved_by` SET NULL, motifs et statuts CHECK, notes ≤ 500, index UNIQUE partiel `pending` `(reporter_id,message_id)`, index `status,created_at`, index message) ; `users.chat_notify_default` (`NOT NULL DEFAULT 'all'`, CHECK) ; `chat_channel_prefs.notify_level_explicit` (`NOT NULL DEFAULT FALSE`, backfill `notify_level <> 'all' OR muted_at IS NOT NULL`) | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, backfill limité aux lignes déjà personnalisées | création de table + `ALTER TABLE` court ; aucun message ni historique réécrit |
+| `0042_chat_lot4c` | provenance de transfert, notes vocales et index de rétention des signalements traités | `chat_messages.forwarded_from_message_id` (auto-FK `ON DELETE SET NULL`) et `forwarded_from_author_id` (FK `users` SET NULL) ; index partiel `idx_chat_messages_forwarded_from_message` ; `chat_attachments_mime_check` remplacée pour ajouter `audio/webm`, `audio/mp4`, `audio/ogg` ; index partiel `idx_chat_message_reports_status_resolved (status,resolved_at) WHERE status IN ('resolved','dismissed')` | oui : `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` puis `ADD`, aucune table créée ou supprimée | `ALTER TABLE` court + métadonnées ; aucune ligne réécrite, aucun balayage |
 
 Points de conception à retenir :
 
-- **Compteurs de référence.** Après `0041`, le dépôt compte **42 migrations**
+- **Compteurs de référence.** Après `0042`, le dépôt compte **43 migrations**
   et **84 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
   et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
 - **0038 — réactions.** `chat_message_reactions` a pour clé primaire
@@ -428,7 +429,8 @@ Points de conception à retenir :
   modèle multi-niveaux, sans changer le schéma.
 - **0038 — pièces jointes.** Les octets vivent dans `chat_attachments.data`
   (`BYTEA`, 1 octet à 2 Mio), le MIME est contraint à `image/jpeg`,
-  `image/png`, `image/webp`. `message_id` est **nullable** pour l'upload avant
+  `image/png`, `image/webp` (élargi aux trois MIME audio par `0042`).
+  `message_id` est **nullable** pour l'upload avant
   envoi : la ligne est orpheline et lisible par son seul uploader jusqu'au
   rattachement transactionnel. Les listes ne sélectionnent jamais `data`.
   Supprimer un message supprime physiquement ses pièces jointes et réactions.
@@ -493,13 +495,30 @@ Points de conception à retenir :
   ligne héritée : seul `FALSE` pourra suivre la préférence globale, un choix
   explicite n'est jamais écrasé. Le backfill de `0041` marque `TRUE` les lignes
   déjà personnalisées (`notify_level <> 'all'` ou `muted_at IS NOT NULL`).
+- **0042 — provenance de transfert.** `forwarded_from_message_id` et
+  `forwarded_from_author_id` sont nullables et `ON DELETE SET NULL` : supprimer
+  la source ou purger un compte ne doit jamais effacer les copies déjà
+  transférées. L'index partiel ne stocke que les lignes effectivement issues
+  d'un transfert. Aucune pièce jointe ni mention n'est copiée : le transfert
+  reste un contrat de corps seul.
+- **0042 — notes vocales.** La contrainte MIME est remplacée, pas élargie par
+  une seconde contrainte : `DROP CONSTRAINT IF EXISTS` puis `ADD` accepte les
+  trois MIME audio en plus des trois images. Aucun format existant n'est
+  retiré, donc les lignes historiques restent valides au rejeu. Le serveur
+  sniffing les octets ; la base ne fait que rejeter un MIME hors contrat.
+- **0042 — rétention des signalements.** L'index partiel
+  `(status, resolved_at) WHERE status IN ('resolved','dismissed')` sert la purge
+  `purgeStaleChatReports` (365 jours après `resolved_at`). Les `pending` n'ont
+  pas de `resolved_at` et restent hors index ; ils ne sont jamais purgés.
 - **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
   script `npm run backup:db` l'inclut, octets compris. La taille des dumps et
-  des restaurations augmente avec les images (voir `docs/deployment.md` §13).
-- **Rollback.** Pas de `down`. `0038`, `0039`, `0040` et `0041` ne détruisent
-  aucune donnée historique : restaurer une sauvegarde ou publier une migration
-  compensatoire. Supprimer `parent_message_id` transformerait les réponses en
-  racines et fausserait les compteurs de fil ; ne pas l'improviser en
+  des restaurations augmente avec les images et les notes vocales (voir
+  `docs/deployment.md` §13).
+- **Rollback.** Pas de `down`. `0038` à `0042` ne détruisent aucune donnée
+  historique : restaurer une sauvegarde ou publier une migration compensatoire.
+  Supprimer `parent_message_id` transformerait les réponses en racines et
+  fausserait les compteurs de fil ; supprimer `forwarded_from_*` perdrait la
+  provenance des copies et l'index de rétention. Ne pas l'improviser en
   production.
 
 ## 8. Tests et limites de la machine

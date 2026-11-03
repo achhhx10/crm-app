@@ -5,7 +5,10 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
-import { purgeStaleChatDrafts } from '../../server/services/chatMaintenance.js';
+import {
+  purgeStaleChatDrafts,
+  purgeStaleChatReports,
+} from '../../server/services/chatMaintenance.js';
 import { hashPassword } from '../../server/utils/password.js';
 
 /**
@@ -3123,5 +3126,316 @@ describe('Chat Lot 4b — quota de signalements', () => {
     expect(limited.status).toBe(429);
     expect(limited.body).toMatchObject({ code: 'rate_limited', scope: 'route' });
     expect(limited.body.retryAfter).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lot 4c — transferts, notes vocales et rétention des signalements
+// ---------------------------------------------------------------------------
+
+const WEBM_AUDIO = Buffer.concat([
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+  Buffer.from('fake-webm-audio-payload'),
+]);
+const MP4_AUDIO = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypM4A '),
+  Buffer.from('fake-m4a-audio-payload'),
+]);
+const OGG_AUDIO = Buffer.concat([
+  Buffer.from('OggS', 'ascii'),
+  Buffer.from('fake-ogg-audio-payload'),
+]);
+
+function forward(
+  token: string,
+  messageId: number,
+  channelIds: unknown,
+) {
+  return auth(
+    request(app).post(`/api/chat/messages/${messageId}/forward`),
+    token,
+  ).send({ channelIds });
+}
+
+async function forwardedCopies(channelId: number, sourceId: number) {
+  return db
+    .select({ id: schema.chatMessages.id })
+    .from(schema.chatMessages)
+    .where(
+      and(
+        eq(schema.chatMessages.channelId, channelId),
+        eq(schema.chatMessages.forwardedFromMessageId, sourceId),
+      ),
+    );
+}
+
+describe('Chat Lot 4c — transfert de messages', () => {
+  it('transfère le corps seul, applique permissions, lots et atomicité', async () => {
+    const stamp = Date.now();
+    const alice = await createUser('L4c Forward Alice');
+    const bob = await createUser('L4c Forward Bob');
+    const carol = await createUser('L4c Forward Carol');
+
+    const sourceChannel = await createCustomChannel('L4c source', [alice.id, bob.id]);
+    const targetOne = await createCustomChannel('L4c cible un', [alice.id, bob.id]);
+    const targetTwo = await createCustomChannel('L4c cible deux', [alice.id, bob.id]);
+    const carolOnly = await createCustomChannel('L4c cible carol', [carol.id]);
+
+    // La source porte un corps, une mention et une pièce jointe : la copie ne
+    // doit transporter que le corps.
+    const attachment = await uploadImageOk(bob.token, sourceChannel, PNG, 'source.png');
+    const secret = `SECRET-FORWARD-${stamp}`;
+    const source = await postMessageOk(bob.token, sourceChannel, {
+      body: `${secret} texte transférable`,
+      mentions: [alice.id],
+      attachmentIds: [attachment.id],
+    });
+    const sourceBody = `${secret} texte transférable`;
+
+    const sent = await forward(alice.token, source.id, [targetOne, targetTwo]);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    expect(sent.body.messages).toHaveLength(2);
+    const byChannel = new Map(
+      (sent.body.messages as Array<Record<string, any>>).map((message) => [
+        message.channelId,
+        message,
+      ]),
+    );
+    for (const channelId of [targetOne, targetTwo]) {
+      expect(byChannel.get(channelId)).toMatchObject({
+        channelId,
+        authorId: alice.id,
+        body: sourceBody,
+        mentions: [],
+        parentMessageId: null,
+        forwardedFromMessageId: source.id,
+        forwardedFromAuthorId: bob.id,
+        forwardedFromAuthorName: bob.name,
+        attachments: [],
+      });
+    }
+
+    // Aucune pièce jointe n'a suivi la copie.
+    expect(await forwardedCopies(targetOne, source.id)).toHaveLength(1);
+    const targetRows = await db
+      .select({ attachments: schema.chatAttachments.id })
+      .from(schema.chatAttachments)
+      .innerJoin(
+        schema.chatMessages,
+        eq(schema.chatAttachments.messageId, schema.chatMessages.id),
+      )
+      .where(eq(schema.chatMessages.channelId, targetOne));
+    expect(targetRows).toEqual([]);
+
+    // Audit et SSE par copie, sans corps.
+    const copyId = byChannel.get(targetOne)!.id as number;
+    const [audit] = await db
+      .select()
+      .from(schema.auditLog)
+      .where(
+        and(
+          eq(schema.auditLog.entity, 'chat_message'),
+          eq(schema.auditLog.entityId, copyId),
+          eq(schema.auditLog.action, 'forward'),
+        ),
+      )
+      .orderBy(desc(schema.auditLog.id))
+      .limit(1);
+    expect(audit).toBeTruthy();
+    expect(JSON.stringify(audit)).not.toContain(secret);
+    const events = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.message'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(30);
+    const event = events.find(
+      (row: any) => row.payload?.messageId === copyId,
+    );
+    expect(event).toBeTruthy();
+    expect(event!.visibleUserIds).toEqual(expect.arrayContaining([alice.id, bob.id]));
+    expect(event!.visibleUserIds).not.toContain(carol.id);
+    expect(JSON.stringify(event!.payload)).not.toContain(secret);
+
+    // Source inaccessible : refus avant toute écriture.
+    const forbidden = await forward(carol.token, source.id, [carolOnly]);
+    expect(forbidden.status, JSON.stringify(forbidden.body)).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+    expect(await forwardedCopies(carolOnly, source.id)).toHaveLength(0);
+
+    // Un direct n'est transférable que par ses participants, jamais par un
+    // admin non participant.
+    const direct = await auth(request(app).post('/api/chat/direct'), alice.token).send({
+      userId: bob.id,
+    });
+    expect(direct.status, JSON.stringify(direct.body)).toBe(201);
+    const directId = direct.body.channel.id as number;
+    const dmSource = await postMessageOk(alice.token, directId, {
+      body: `SECRET-DM-FORWARD-${stamp}`,
+    });
+    const adminDenied = await forward(adminToken, dmSource.id, [targetOne]);
+    expect(adminDenied.status, JSON.stringify(adminDenied.body)).toBe(403);
+    expect(adminDenied.body.code).toBe('channel_forbidden');
+    const participantAllowed = await forward(bob.token, dmSource.id, [targetOne]);
+    expect(participantAllowed.status, JSON.stringify(participantAllowed.body)).toBe(201);
+    expect(participantAllowed.body.messages[0]).toMatchObject({
+      channelId: targetOne,
+      forwardedFromMessageId: dmSource.id,
+      forwardedFromAuthorId: alice.id,
+    });
+
+    // Plus de cinq cibles et lot partiel refusé sans écriture.
+    const tooMany = await forward(alice.token, source.id, [
+      targetOne,
+      targetTwo,
+      carolOnly,
+      sourceChannel,
+      generalChannelId,
+      adminChannelId,
+    ]);
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.code).toBe('too_many_forward_targets');
+
+    const partialSource = await postMessageOk(bob.token, sourceChannel, {
+      body: `SECRET-PARTIAL-${stamp}`,
+    });
+    const partial = await forward(alice.token, partialSource.id, [targetTwo, carolOnly]);
+    expect(partial.status, JSON.stringify(partial.body)).toBe(403);
+    expect(partial.body.code).toBe('channel_forbidden');
+    expect(await forwardedCopies(targetTwo, partialSource.id)).toHaveLength(0);
+    expect(await forwardedCopies(carolOnly, partialSource.id)).toHaveLength(0);
+  });
+});
+
+describe('Chat Lot 4c — notes vocales', () => {
+  it('accepte WebM, MP4 et OGG par signature et sert les octets audio', async () => {
+    const alice = await createUser('L4c Voice Alice');
+    const bob = await createUser('L4c Voice Bob');
+    const channelId = await createCustomChannel('L4c vocal', [alice.id, bob.id]);
+
+    const webm = await uploadImageOk(
+      alice.token,
+      channelId,
+      WEBM_AUDIO,
+      'note-vocale.webm',
+      'application/octet-stream',
+    );
+    expect(webm).toMatchObject({ mime: 'audio/webm', size: WEBM_AUDIO.length });
+
+    const mp4 = await uploadImageOk(
+      alice.token,
+      channelId,
+      MP4_AUDIO,
+      'note-vocale.m4a',
+      'audio/mp4',
+    );
+    expect(mp4.mime).toBe('audio/mp4');
+
+    const ogg = await uploadImageOk(
+      alice.token,
+      channelId,
+      OGG_AUDIO,
+      'note-vocale.ogg',
+      'text/plain',
+    );
+    expect(ogg.mime).toBe('audio/ogg');
+
+    const sent = await postMessage(alice.token, channelId, {
+      body: 'Note vocale',
+      attachmentIds: [webm.id],
+    });
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    expect(sent.body.message.attachments).toEqual([
+      { id: webm.id, filename: 'note-vocale.webm', mime: 'audio/webm', size: WEBM_AUDIO.length },
+    ]);
+
+    const served = await auth(
+      request(app).get(`/api/chat/attachments/${webm.id}`),
+      bob.token,
+    );
+    expect(served.status, JSON.stringify(served.body)).toBe(200);
+    expect(served.headers['content-type']).toContain('audio/webm');
+    expect(served.headers['content-length']).toBe(String(WEBM_AUDIO.length));
+    expect(served.headers['x-content-type-options']).toBe('nosniff');
+    expect(served.headers['content-security-policy']).toBe("default-src 'none'");
+    expect(served.headers['cache-control']).toBe('private, no-store');
+    expect(served.headers['content-disposition']).toContain('inline');
+    expect(served.headers['content-disposition']).toContain('note-vocale.webm');
+    expect(Buffer.from(served.body).equals(WEBM_AUDIO)).toBe(true);
+  });
+});
+
+describe('Chat Lot 4c — rétention des signalements traités', () => {
+  it('purge resolved/dismissed de plus de 365 jours, jamais les pending', async () => {
+    const user = await createUser('L4c Retention');
+    const channelId = await createCustomChannel('L4c rétention', [user.id]);
+
+    const messageFor = async (label: string) =>
+      postMessageOk(user.token, channelId, { body: `Report retention ${label}` });
+
+    const oldResolvedMessage = await messageFor('old-resolved');
+    const oldDismissedMessage = await messageFor('old-dismissed');
+    const recentResolvedMessage = await messageFor('recent-resolved');
+    const oldPendingMessage = await messageFor('old-pending');
+
+    const at = (days: number) => new Date(Date.now() - days * 86_400_000);
+    await db.insert(schema.chatMessageReports).values([
+      {
+        messageId: oldResolvedMessage.id,
+        reporterId: user.id,
+        reason: 'spam',
+        status: 'resolved',
+        resolvedAt: at(400),
+        resolvedBy: adminId,
+        createdAt: at(401),
+      },
+      {
+        messageId: oldDismissedMessage.id,
+        reporterId: user.id,
+        reason: 'offensive',
+        status: 'dismissed',
+        resolvedAt: at(800),
+        resolvedBy: adminId,
+        createdAt: at(801),
+      },
+      {
+        messageId: recentResolvedMessage.id,
+        reporterId: user.id,
+        reason: 'harassment',
+        status: 'resolved',
+        resolvedAt: at(10),
+        resolvedBy: adminId,
+        createdAt: at(11),
+      },
+      {
+        messageId: oldPendingMessage.id,
+        reporterId: user.id,
+        reason: 'other',
+        status: 'pending',
+        resolvedAt: null,
+        createdAt: at(500),
+      },
+    ]);
+
+    const result = await purgeStaleChatReports();
+    expect(result).toEqual({ deleted: 2, resolved: 1, dismissed: 1, batches: 1 });
+
+    const remaining = await db
+      .select({
+        messageId: schema.chatMessageReports.messageId,
+        status: schema.chatMessageReports.status,
+      })
+      .from(schema.chatMessageReports)
+      .where(
+        and(
+          eq(schema.chatMessageReports.reporterId, user.id),
+        ),
+      )
+      .orderBy(schema.chatMessageReports.id);
+    expect(remaining).toEqual([
+      { messageId: recentResolvedMessage.id, status: 'resolved' },
+      { messageId: oldPendingMessage.id, status: 'pending' },
+    ]);
   });
 });

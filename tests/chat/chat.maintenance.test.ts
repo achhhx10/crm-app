@@ -5,7 +5,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
-import { purgeOrphanChatAttachments, purgeStaleChatDrafts } from '../../server/services/chatMaintenance.js';
+import {
+  purgeOrphanChatAttachments,
+  purgeStaleChatDrafts,
+  purgeStaleChatReports,
+} from '../../server/services/chatMaintenance.js';
 
 /**
  * Purge des pièces jointes orphelines (Lot 3) — PGlite réelle.
@@ -108,6 +112,38 @@ async function draftIds(): Promise<number[]> {
   return rows.map((row: { id: number }) => row.id);
 }
 
+async function insertReport(options: {
+  status: 'pending' | 'resolved' | 'dismissed';
+  ageDays: number;
+  messageId?: number;
+}): Promise<number> {
+  const createdAt = new Date(Date.now() - options.ageDays * 86_400_000);
+  const resolvedAt =
+    options.status === 'pending'
+      ? null
+      : new Date(Date.now() - options.ageDays * 86_400_000);
+  const [row] = await db
+    .insert(schema.chatMessageReports)
+    .values({
+      messageId: options.messageId ?? linkedMessageId,
+      reporterId: uploaderId,
+      reason: 'spam',
+      status: options.status,
+      resolvedAt,
+      createdAt,
+    })
+    .returning({ id: schema.chatMessageReports.id });
+  return row.id as number;
+}
+
+async function reportIds(): Promise<number[]> {
+  const rows = await db
+    .select({ id: schema.chatMessageReports.id })
+    .from(schema.chatMessageReports)
+    .orderBy(schema.chatMessageReports.id);
+  return rows.map((row: { id: number }) => row.id);
+}
+
 beforeAll(async () => {
   pg = new PGlite();
   await pg.waitReady;
@@ -154,6 +190,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  await db.delete(schema.chatMessageReports);
   await db.delete(schema.chatAttachments);
   await db.delete(schema.chatDrafts);
 });
@@ -313,6 +350,84 @@ describe('Purge des brouillons inactifs', () => {
       expect(result).toEqual({ deleted: 0, batches: 0 });
       expect(logger).toHaveBeenCalledTimes(1);
       expect(String(logger.mock.calls[0][0])).toContain('brouillons');
+    } finally {
+      state.db = realDb;
+    }
+  });
+});
+
+describe('Purge des signalements traités', () => {
+  it('supprime resolved/dismissed de plus de 365 jours, conserve récent et pending', async () => {
+    const oldResolved = await insertReport({ status: 'resolved', ageDays: 400 });
+    const oldDismissed = await insertReport({ status: 'dismissed', ageDays: 800 });
+    const recentResolved = await insertReport({ status: 'resolved', ageDays: 10 });
+    const oldPending = await insertReport({ status: 'pending', ageDays: 500 });
+
+    const result = await purgeStaleChatReports();
+
+    expect(result).toEqual({ deleted: 2, resolved: 1, dismissed: 1, batches: 1 });
+    expect(await reportIds()).toEqual([recentResolved, oldPending]);
+    expect(await reportIds()).not.toContain(oldResolved);
+    expect(await reportIds()).not.toContain(oldDismissed);
+  });
+
+  it('respecte batch et maxBatches, puis reprend au tick suivant', async () => {
+    for (let index = 0; index < 5; index += 1) {
+      await insertReport({ status: 'resolved', ageDays: 400 });
+    }
+
+    const first = await purgeStaleChatReports({ batch: 2, maxBatches: 2 });
+    expect(first).toEqual({ deleted: 4, resolved: 4, dismissed: 0, batches: 2 });
+    expect(await reportIds()).toHaveLength(1);
+
+    const second = await purgeStaleChatReports();
+    expect(second).toEqual({ deleted: 1, resolved: 1, dismissed: 0, batches: 1 });
+    expect(await reportIds()).toEqual([]);
+  });
+
+  it('respecte le seuil `days` injecté', async () => {
+    await insertReport({ status: 'dismissed', ageDays: 2 });
+
+    expect(await purgeStaleChatReports({ days: 30 })).toEqual({
+      deleted: 0,
+      resolved: 0,
+      dismissed: 0,
+      batches: 0,
+    });
+    expect(await purgeStaleChatReports({ days: 1 })).toEqual({
+      deleted: 1,
+      resolved: 0,
+      dismissed: 1,
+      batches: 1,
+    });
+  });
+
+  it('revalide statut et seuil : un pending redevenu récent survit', async () => {
+    const reportId = await insertReport({ status: 'resolved', ageDays: 400 });
+
+    // PGlite sérialise : le SELECT de la purge est enfilé avant l'UPDATE, le
+    // DELETE conditionnel après. La ligne redevenue pending doit survivre.
+    const purgePromise = purgeStaleChatReports({ batch: 200, maxBatches: 1 });
+    const reopenPromise = db
+      .update(schema.chatMessageReports)
+      .set({ status: 'pending', resolvedAt: null })
+      .where(eq(schema.chatMessageReports.id, reportId));
+
+    const [purge] = await Promise.all([purgePromise, reopenPromise]);
+
+    expect(purge).toEqual({ deleted: 0, resolved: 0, dismissed: 0, batches: 1 });
+    expect(await reportIds()).toEqual([reportId]);
+  });
+
+  it('ne lève jamais : une base indisponible retourne un résultat vide', async () => {
+    const logger = vi.fn();
+    const realDb = state.db;
+    state.db = null;
+    try {
+      const result = await purgeStaleChatReports({ logger });
+      expect(result).toEqual({ deleted: 0, resolved: 0, dismissed: 0, batches: 0 });
+      expect(logger).toHaveBeenCalledTimes(1);
+      expect(String(logger.mock.calls[0][0])).toContain('signalements');
     } finally {
       state.db = realDb;
     }

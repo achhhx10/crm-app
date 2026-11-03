@@ -25,8 +25,10 @@ import {
 import {
   purgeOrphanChatAttachments,
   purgeStaleChatDrafts,
+  purgeStaleChatReports,
   type PurgeOrphanChatAttachmentsResult,
   type PurgeStaleChatDraftsResult,
+  type PurgeStaleChatReportsResult,
 } from '../services/chatMaintenance.js';
 import type { CadenceConfig } from '../services/calls.js';
 
@@ -39,8 +41,9 @@ import type { CadenceConfig } from '../services/calls.js';
  *   - expiration des claims de file (P1.1) ;
  *   - cadence des relances + SLA de rappel (P1.2) ;
  *   - import asynchrone par lots, avec reprise après redémarrage (P4.1) ;
- *   - purge des brouillons inactifs (30 j) et des pièces jointes de chat
- *     orphelines (24 h), toutes les 6 h.
+ *   - purge des brouillons inactifs (30 j), des pièces jointes de chat
+ *     orphelines (24 h) et des signalements traités (365 j après décision),
+ *     toutes les 6 h.
  *
  * `startQueueWorker`/`stopQueueWorker` démarrent et arrêtent TOUS les timers :
  * `server/index.ts` n'a qu'un seul import à gérer et l'arrêt reste symétrique.
@@ -64,6 +67,7 @@ export interface ChatMaintenanceOptions {
 export interface ChatMaintenanceTickResult {
   attachments: PurgeOrphanChatAttachmentsResult;
   drafts: PurgeStaleChatDraftsResult;
+  reports: PurgeStaleChatReportsResult;
 }
 
 export interface ChatMaintenanceStatus {
@@ -89,8 +93,8 @@ const chatLogger = (message: string, detail?: unknown): void => {
 /**
  * Un tick de purge. Exporté pour les tests et un futur écran de maintenance ;
  * ne lève JAMAIS : les services retournent déjà un résultat vide en cas
- * d'échec. Les deux purges sont indépendantes et séquentielles : une erreur
- * imprévue de l'une ne doit pas empêcher l'autre (filet try/catch global).
+ * d'échec. Les trois purges sont indépendantes et séquentielles : une erreur
+ * imprévue de l'une ne doit pas empêcher les autres (filet try/catch global).
  */
 export async function runChatMaintenance(
   logger: (message: string, detail?: unknown) => void = chatLogger,
@@ -100,7 +104,8 @@ export async function runChatMaintenance(
   try {
     const attachments = await purgeOrphanChatAttachments({ logger });
     const drafts = await purgeStaleChatDrafts({ logger });
-    const result: ChatMaintenanceTickResult = { attachments, drafts };
+    const reports = await purgeStaleChatReports({ logger });
+    const result: ChatMaintenanceTickResult = { attachments, drafts, reports };
     chatLastRunAt = new Date();
     chatLastResult = result;
     chatLastError = null;
@@ -112,6 +117,11 @@ export async function runChatMaintenance(
     }
     if (drafts.deleted > 0) {
       logger(`[chat] purge brouillons : ${drafts.deleted} brouillon(s) inactif(s)`);
+    }
+    if (reports.deleted > 0) {
+      logger(
+        `[chat] purge signalements : ${reports.deleted} traité(s) (${reports.resolved} résolu(s), ${reports.dismissed} rejeté(s))`,
+      );
     }
     return result;
   } catch (error) {
@@ -222,11 +232,12 @@ export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
     logger: options.logger,
     runImmediately: options.runImmediately,
   });
-  // Purge des brouillons inactifs et pièces jointes orphelines (Lots 3-4a) :
-  // cadence propre de 6 h. `intervalMs` n'est PAS réutilisé ici : les sweeps
-  // tournent à 60 s et purgeraient bien plus souvent que nécessaire. Un
-  // orphelin n'est éligible qu'après 24 h et un brouillon après 30 j, donc un
-  // premier tick au démarrage est sans danger.
+  // Purge des brouillons inactifs, pièces jointes orphelines et signalements
+  // traités (Lots 3-4c) : cadence propre de 6 h. `intervalMs` n'est PAS
+  // réutilisé ici : les sweeps tournent à 60 s et purgeraient bien plus souvent
+  // que nécessaire. Un orphelin n'est éligible qu'après 24 h, un brouillon
+  // après 30 j et un signalement après 365 j, donc un premier tick au démarrage
+  // est sans danger.
   startChatMaintenance({
     logger: options.logger,
     runImmediately: options.runImmediately,

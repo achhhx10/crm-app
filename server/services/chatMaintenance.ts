@@ -1,6 +1,6 @@
 import { and, asc, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { chatAttachments, chatDrafts } from '../db/schema.js';
+import { chatAttachments, chatDrafts, chatMessageReports } from '../db/schema.js';
 
 /**
  * MAINTENANCE DU CHAT — purge des brouillons inactifs et des pièces jointes
@@ -224,5 +224,126 @@ export async function purgeOrphanChatAttachments(
     return result;
   } finally {
     purging = false;
+  }
+}
+
+/**
+ * SIGNALEMENTS TRAITÉS (Lot 4c, rétention 365 jours après décision).
+ *
+ * Un signalement `resolved` ou `dismissed` porte une date de décision
+ * (`resolved_at`). Sans purge, la file historique et la table croissent
+ * indéfiniment. La rétention part de la DÉCISION, jamais de la création : une
+ * ligne restée pending n'a pas de date de décision et n'est jamais éligible.
+ *
+ * La suppression revalide le statut ET le seuil dans le DELETE : une décision
+ * concurrente ne peut pas transformer une ligne pending en ligne supprimable
+ * entre le SELECT et le DELETE. Une erreur de base est loggée et avalée : un
+ * tick de maintenance ne doit jamais arrêter le worker.
+ */
+
+/** Rétention par défaut d'un signalement traité, à partir de `resolved_at`. */
+export const REPORT_RETENTION_DAYS = 365;
+/** Nombre de signalements sélectionnés/supprimés par lot. */
+export const REPORT_PURGE_BATCH = 200;
+/** Nombre maximal de lots par tick (borne le travail d'un worker). */
+export const REPORT_PURGE_MAX_BATCHES = 10;
+
+export interface PurgeStaleChatReportsOptions {
+  /** Rétention en jours après `resolved_at` (défaut 365). */
+  days?: number;
+  /** Taille d'un lot (défaut 200). */
+  batch?: number;
+  /** Nombre maximal de lots par appel (défaut 10). */
+  maxBatches?: number;
+  /** Journalisation d'erreur (console par défaut, injectable en test). */
+  logger?: (message: string, detail?: unknown) => void;
+}
+
+export interface PurgeStaleChatReportsResult {
+  /** Lignes réellement supprimées. */
+  deleted: number;
+  /** Lignes supprimées dont le statut était `resolved`. */
+  resolved: number;
+  /** Lignes supprimées dont le statut était `dismissed`. */
+  dismissed: number;
+  /** Nombre de lots exécutés (SELECT + DELETE). */
+  batches: number;
+}
+
+/** Une purge lente ne doit pas s'empiler avec le tick suivant. */
+let purgingReports = false;
+
+/**
+ * Supprime par lots les signalements traités dont `resolved_at` dépasse la
+ * rétention. Les `pending` ne sont JAMAIS éligibles. Retourne toujours un
+ * résultat (jamais d'exception).
+ */
+export async function purgeStaleChatReports(
+  options: PurgeStaleChatReportsOptions = {},
+): Promise<PurgeStaleChatReportsResult> {
+  const logger = options.logger ?? defaultLogger;
+  const rawDays = Number(options.days ?? REPORT_RETENTION_DAYS);
+  const days =
+    Number.isFinite(rawDays) && rawDays >= 0 ? rawDays : REPORT_RETENTION_DAYS;
+  const batch = normalizePositiveInteger(options.batch, REPORT_PURGE_BATCH);
+  const maxBatches = normalizePositiveInteger(options.maxBatches, REPORT_PURGE_MAX_BATCHES);
+
+  const result: PurgeStaleChatReportsResult = {
+    deleted: 0,
+    resolved: 0,
+    dismissed: 0,
+    batches: 0,
+  };
+
+  if (purgingReports) {
+    logger('[chat] purge des signalements déjà en cours, tick ignoré');
+    return result;
+  }
+  purgingReports = true;
+
+  try {
+    // Seuil calculé par PostgreSQL : même horloge que `resolved_at`.
+    const cutoff = sql`NOW() - make_interval(days => ${days})`;
+    const decidedStatuses = ['resolved', 'dismissed'];
+    const isDecided = inArray(chatMessageReports.status, decidedStatuses);
+    const olderThanCutoff = lt(chatMessageReports.resolvedAt, cutoff);
+
+    while (result.batches < maxBatches) {
+      // Les pending sont exclus deux fois : statut et `resolved_at` NULL.
+      const rows = await db
+        .select({ id: chatMessageReports.id })
+        .from(chatMessageReports)
+        .where(and(isDecided, olderThanCutoff))
+        .orderBy(asc(chatMessageReports.resolvedAt), asc(chatMessageReports.id))
+        .limit(batch);
+
+      if (rows.length === 0) break;
+
+      result.batches += 1;
+      const ids = rows.map((row) => row.id);
+
+      // Revalidation du statut ET du seuil : une ligne redevenue pending (ou
+      // re-datée par une décision concurrente) survit au DELETE.
+      const removed = await db
+        .delete(chatMessageReports)
+        .where(and(inArray(chatMessageReports.id, ids), isDecided, olderThanCutoff))
+        .returning({ status: chatMessageReports.status });
+
+      result.deleted += removed.length;
+      for (const row of removed) {
+        if (row.status === 'resolved') result.resolved += 1;
+        else if (row.status === 'dismissed') result.dismissed += 1;
+      }
+
+      // Le lot était incomplet : il n'y a plus de signalement assez ancien.
+      if (rows.length < batch) break;
+    }
+
+    return result;
+  } catch (error) {
+    logger('[chat] purge des signalements impossible (non bloquant)', error);
+    return result;
+  } finally {
+    purgingReports = false;
   }
 }

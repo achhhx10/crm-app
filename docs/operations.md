@@ -745,7 +745,7 @@ stockage externe, aucun octet dans les événements SSE.
 | Objet | Détail |
 |---|---|
 | `chat_message_reactions` | PK `(message_id, user_id, reaction)` ; `ON DELETE CASCADE` vers le message et l'utilisateur ; contrainte de code `thumbs_up`, `heart`, `laugh`, `tada`, `eyes`, `check` ; index `idx_chat_message_reactions_message` |
-| `chat_attachments` | `data BYTEA`, `size` borné `1..2097152` (2 Mio), `mime` limité à `image/jpeg`, `image/png`, `image/webp` ; `message_id` **nullable** (upload orphelin avant envoi) ; index `idx_chat_attachments_message` et `idx_chat_attachments_channel_message` |
+| `chat_attachments` | `data BYTEA`, `size` borné `1..2097152` (2 Mio), `mime` limité à `image/jpeg`, `image/png`, `image/webp` (étendu à `audio/webm`, `audio/mp4`, `audio/ogg` par `0042`, §25.1) ; `message_id` **nullable** (upload orphelin avant envoi) ; index `idx_chat_attachments_message` et `idx_chat_attachments_channel_message` |
 | `chat_messages.parent_message_id` | auto-référence `ON DELETE CASCADE`, contrainte `parent_message_id <> id`, index partiel `idx_chat_messages_roots` (racines d'un canal) et index `idx_chat_messages_parent` |
 
 La contrainte `chat_messages_body_check` de 0018 est **remplacée** : un message
@@ -754,7 +754,7 @@ règle métier reste appliquée par le service (`body` non vide **ou**
 `attachmentIds` non vide) ; la base conserve la borne haute de 2 000 caractères
 et l'invariant tombstone (message supprimé = corps vide).
 
-État du dépôt après `0041` : **42 migrations**, **84 tables**. La migration est
+État du dépôt après `0042` : **43 migrations**, **84 tables**. La migration est
 appliquée au démarrage par `dbReady` ou via `npm run migrate`.
 
 ### 21.2 Réactions
@@ -974,7 +974,7 @@ externe, aucun corps de message ou brouillon dans les événements SSE.
 | Index trigramme | `idx_chat_messages_body_trgm` GIN sur `chat_messages(body) WHERE deleted_at IS NULL`, créé **uniquement si `pg_trgm` existe** (PGlite/CI minimale passent sans extension) |
 | Index orphelins | `idx_chat_attachments_orphans (created_at) WHERE message_id IS NULL` pour la purge |
 
-État du dépôt : **42 migrations**, **84 tables** (après `0041`). La migration
+État du dépôt : **43 migrations**, **84 tables** (après `0042`). La migration
 est appliquée au démarrage par `dbReady` ou via `npm run migrate`. Aucun
 historique n'est réécrit ; un rejeu est sans effet.
 
@@ -1175,7 +1175,7 @@ EXISTS`). Elle crée :
 | `chat_channel_pins` | PK `(channel_id, message_id)` ; `pinned_by` `ON DELETE SET NULL` (purger un compte ne retire pas l'épingle) ; index `(channel_id, pinned_at DESC)` et `(message_id)` |
 | Index de recherche | `idx_chat_messages_author_id_desc (author_id, id DESC)` et `idx_chat_messages_channel_created (channel_id, created_at)` |
 
-État du dépôt après `0041` : **42 migrations**, **84 tables**. Un rejeu est
+État du dépôt après `0042` : **43 migrations**, **84 tables**. Un rejeu est
 sans effet ; aucun message, brouillon ou réaction n'est réécrit.
 
 ### 23.2 Curseurs de lecture par fil
@@ -1351,7 +1351,7 @@ EXISTS`, `ADD COLUMN IF NOT EXISTS`). Elle crée :
 | `users.chat_notify_default` | `TEXT NOT NULL DEFAULT 'all'`, contrainte `all \| mentions \| none` |
 | `chat_channel_prefs.notify_level_explicit` | `BOOLEAN NOT NULL DEFAULT FALSE` ; backfill `TRUE` pour les lignes déjà personnalisées (`notify_level <> 'all'` ou `muted_at IS NOT NULL`) |
 
-État du dépôt après `0041` : **42 migrations**, **84 tables**. Rejouer la
+État du dépôt après `0042` : **43 migrations**, **84 tables**. Rejouer la
 migration sur une base déjà migrée est strictement sans effet.
 
 ### 24.2 Signaler un message
@@ -1465,11 +1465,14 @@ migration sur une base déjà migrée est strictement sans effet.
 | File admin | 25 par page par défaut, 100 maximum |
 | Décision | une seule par signalement (`409 already_decided`) |
 
-- **Rétention** : aucun job ne purge les signalements ni les tombstones. Un
-  signalement disparaît avec son message (`ON DELETE CASCADE`) ; purger un
-  compte met `reporter_id`/`resolved_by` à `NULL` mais conserve l'historique.
-  La rétention des tombstones reste PENDING (§12) : ne pas supprimer de lignes
-  en SQL pour « nettoyer ».
+- **Rétention des signalements** : depuis le Lot 4c, les lignes `resolved` et
+  `dismissed` sont purgées **365 jours après leur décision** (`resolved_at`) par
+  `purgeStaleChatReports`, appelée toutes les 6 h (§25.4). Un `pending` n'est
+  **jamais** purgé. Un signalement disparaît aussi avec son message
+  (`ON DELETE CASCADE`) ; purger un compte met `reporter_id`/`resolved_by` à
+  `NULL` mais conserve l'historique jusqu'à l'échéance. La rétention des
+  tombstones reste PENDING (§12) : ne pas supprimer de lignes en SQL pour
+  « nettoyer ».
 - **Rollback** : pas de `down`. `0041` ne détruit aucune donnée ; restaurer une
   sauvegarde (§8) ou publier une migration additive compensatoire. Revenir à
   l'application précédente laisse la table et les colonnes additives inertes.
@@ -1508,3 +1511,193 @@ SELECT COUNT(*) AS explicit_prefs
 Une file `pending` qui ne baisse pas après plusieurs décisions indique un
 admin qui n'a pas traité les lignes ou une erreur d'écriture, visible dans les
 logs `[chat]` et `audit_log`.
+
+---
+
+## 25. Lot 4c chat — transferts, notes vocales et rétention des signalements
+
+Le Lot 4c ajoute le **transfert de messages** (corps seul, 1 à 5 canaux), les
+**notes vocales** (WebM/MP4/OGG, 60 s côté client, 2 Mio côté serveur) et la
+**purge de rétention des signalements traités**. La migration `0042` reste
+strictement additive : aucune table n'est créée ou supprimée, aucune ligne
+existante n'est réécrite.
+
+### 25.1 Migration 0042
+
+`0042_chat_lot4c.sql` est additive et idempotente (`ADD COLUMN IF NOT EXISTS`,
+`CREATE INDEX IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` avant `ADD`). Elle
+ajoute :
+
+| Objet | Détail |
+|---|---|
+| `chat_messages.forwarded_from_message_id` | auto-référence `ON DELETE SET NULL` : supprimer la source conserve les copies et efface seulement la provenance |
+| `chat_messages.forwarded_from_author_id` | FK `users` `ON DELETE SET NULL` : purger un compte laisse la copie et son auteur devient inconnu |
+| Index provenance | `idx_chat_messages_forwarded_from_message (forwarded_from_message_id) WHERE forwarded_from_message_id IS NOT NULL` |
+| `chat_attachments_mime_check` | **remplacée** pour accepter `audio/webm`, `audio/mp4`, `audio/ogg` en plus des trois images ; aucun format historique n'est retiré |
+| Index de rétention | `idx_chat_message_reports_status_resolved (status, resolved_at) WHERE status IN ('resolved', 'dismissed')` ; les `pending` restent hors index |
+
+État du dépôt après `0042` : **43 migrations**, **84 tables**. Rejouer la
+migration sur une base déjà migrée est strictement sans effet.
+
+### 25.2 Transférer un message
+
+- **Route** : `POST /api/chat/messages/:id/forward` avec
+  `{ channelIds: number[] }`. Liste absente, vide ou mal typée →
+  `400 invalid_forward` ; plus de cinq cibles → `400 too_many_forward_targets`.
+  Les doublons sont dédupliqués : cinq identifiants identiques produisent une
+  seule copie.
+- **Corps seul** : seuls `body` et la provenance circulent. Ni pièces jointes,
+  ni mentions, ni réactions, ni parent de fil ne sont copiés. La copie est une
+  racine (`parentMessageId = null`, `mentions = []`). Un message sans texte
+  (image ou note vocale seule) est refusé en `400 forward_empty_body`.
+- **Permissions** : l'accès au canal **source** est vérifié avant toute lecture
+  du corps. Un message supprimé renvoie `409 message_deleted`, un canal cible
+  archivé `409 channel_archived`. Un admin non participant d'un direct ne peut
+  ni lire ni transférer un message de ce direct (`403 channel_forbidden`) ;
+  seuls les deux participants peuvent le faire.
+- **Tout ou rien** : toutes les cibles sont validées (accès + non archivage)
+  avant la première écriture, puis les copies sont insérées dans **une seule
+  transaction**. Une cible invalide ne laisse donc aucune copie partielle.
+- **Provenance** : chaque copie porte `forwardedFromMessageId`,
+  `forwardedFromAuthorId` et `forwardedFromAuthorName`. Le canal source n'est
+  jamais exposé : transférer depuis un direct ne révèle pas son existence.
+  Re-transférer une copie pointe vers la copie source, pas vers l'origine
+  lointaine.
+- **Limite** : **24 transferts / 15 min / (IP + utilisateur)**.
+- **Audit et SSE** : une entrée d'audit `chat_message`/`forward` par copie et un
+  événement `chat.message` par canal cible, visibles des **seuls membres
+  réels** du canal (deux participants pour un direct). Les charges utiles ne
+  contiennent que des identifiants et la provenance — jamais le corps.
+- **UI** : action « Transférer » sur un message texte vivant, dialogue de cibles
+  avec recherche et cases à cocher (portée de dialogue `forward`), toast de
+  succès. La puce « Transféré de … » affiche l'auteur d'origine sans lien vers
+  le message source.
+
+### 25.3 Notes vocales
+
+- **Enregistrement** : `MediaRecorder` demandé au clic sur le bouton micro,
+  jamais au chargement. Formats candidats, du plus au moins préféré :
+  `audio/webm;codecs=opus`, `audio/webm`, `audio/mp4`,
+  `audio/ogg;codecs=opus`, `audio/ogg`. Le MIME est normalisé sans paramètre
+  `codecs` avant l'upload.
+- **Durée** : **60 secondes maximum**, imposées côté client (timer + arrêt dur) ;
+  l'interface affiche la durée et prévient avant la limite. Le serveur ne reçoit
+  pas de durée : un fichier plus long reste borné par la taille.
+- **Taille et formats serveur** : **2 Mio maximum** (`CHAT_ATTACHMENT_MAX_BYTES`,
+  comme les images). Le serveur décide du format par **signature binaire**
+  (EBML `1A 45 DF A3`, boîte `ftyp`, magic `OggS`), jamais par le `Content-Type`
+  ni l'extension. Les MIME acceptés sont `audio/webm`, `audio/mp4`,
+  `audio/ogg`; la contrainte `chat_attachments_mime_check` de `0042` les
+  autorise en base.
+- **Lecture** : la pièce jointe est rattachée au message comme une image
+  (`attachmentIds`), servie par `GET /api/chat/attachments/:id` avec
+  `Content-Type` audio, `Content-Length`, `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: default-src 'none'`, `Cache-Control: private,
+  no-store` et `Content-Disposition: inline`. Le composant `AttachmentPreview`
+  rend un lecteur `<audio>` avec téléchargement.
+- **Permissions navigateur** : la CSP autorise `media-src 'self' blob:` et
+  `Permissions-Policy` déclare `microphone=(self)`. L'accès micro exige HTTPS
+  (ou `localhost`) et un geste utilisateur ; les refus `NotAllowedError`,
+  `SecurityError`, `NotFoundError`, `NotReadableError` et `AbortError` ont des
+  messages français actionnables.
+- **Rétention** : une note vocale non rattachée suit la purge des uploads
+  orphelins (24 h, §22.7) ; une note rattachée suit la vie du message et
+  disparaît avec lui. Un transfert ne copie jamais la note.
+
+### 25.4 Rétention des signalements traités
+
+`purgeStaleChatReports({ days = 365, batch = 200, maxBatches = 10 })` supprime
+par lots les signalements **`resolved` ou `dismissed`** dont `resolved_at` est
+antérieur à `NOW() - make_interval(days => days)`.
+
+- **Point de départ = décision** : la rétention court à partir de
+  `resolved_at`, jamais de `created_at`. Un signalement resté `pending` n'a pas
+  de date de décision et n'est **jamais** supprimé.
+- **Suppression conditionnelle** : le `DELETE` revalide `status IN
+  ('resolved','dismissed')` **et** `resolved_at < cutoff` sur les identifiants
+  sélectionnés. Une ligne redevenue `pending` ou re-datée entre le SELECT et le
+  DELETE survit.
+- **Bornes** : 200 lignes par lot, 10 lots maximum par tick (2 000 lignes), tri
+  `resolved_at ASC, id ASC`. Le tick suivant reprend le reste.
+- **Single-flight et robustesse** : un tick concurrent est ignoré ; le service
+  ne lève jamais et journalise une erreur non bloquante.
+- **Worker** : appelé par `runChatMaintenance` toutes les 6 h, après les
+  brouillons et les pièces jointes. `chatMaintenanceStatus().lastResult.reports`
+  expose `{ deleted, resolved, dismissed, batches }` ; le log n'affiche qu'un
+  résumé, et seulement si `deleted > 0`.
+- **Preuve de modération** : supprimer un signalement supprime la trace de la
+  décision. Avant de raccourcir la rétention ou de lancer une purge manuelle,
+  exporter les lignes concernées (`id`, `message_id`, `reason`, `status`,
+  `resolved_at`, `resolved_by`, `resolution_note`) pour archivage légal ou
+  support. Les notes de signalement/résolution ne doivent pas être recopiées
+  dans les journaux. Un signalement dont le message est supprimé disparaît déjà
+  par `ON DELETE CASCADE`.
+- **Vérification manuelle** :
+
+```sql
+SELECT status, COUNT(*) AS total
+  FROM chat_message_reports
+ WHERE status IN ('resolved', 'dismissed')
+   AND resolved_at < NOW() - INTERVAL '365 days'
+ GROUP BY status;
+```
+
+Un stock qui ne baisse pas après plusieurs ticks indique un worker arrêté ou
+une base indisponible, visible dans les logs `[chat]`.
+
+### 25.5 Limites du Lot 4c
+
+| Limite | Valeur |
+|---|---|
+| Canaux cibles d'un transfert | 1 à 5 (dédupliqués) |
+| Transferts | 24 / 15 min / (IP + utilisateur) |
+| Contenu transféré | corps seul ; ni pièce jointe, ni mention, ni fil |
+| Note vocale | 60 s côté client, 2 Mio côté serveur |
+| Formats audio | `audio/webm`, `audio/mp4`, `audio/ogg` (sniffés) |
+| Rétention des signalements traités | 365 jours après `resolved_at` ; pending jamais |
+| Purge des signalements | 200 × 10 par tick, toutes les 6 h |
+
+### 25.6 Rollback
+
+Pas de `down`. `0042` ne détruit aucune donnée : restaurer une sauvegarde (§8)
+ou publier une migration additive compensatoire. Revenir à l'application
+précédente laisse les colonnes, la contrainte MIME élargie et l'index partiel
+inertes ; les copies déjà transférées et les notes vocales restent lisibles.
+Ne pas supprimer `forwarded_from_*` ni l'index de rétention en production sans
+revue : la purge cesserait de borner la table et la provenance des copies
+existantes serait perdue.
+
+### 25.7 Tests et exploitation
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+- Couverture Lot 4c : `tests/chat/chat.forwarding.test.ts` (contrat, permissions
+  direct/admin non participant, tombstones, corps vide, cible archivée,
+  atomicité, audit/SSE sans corps, quota),
+  `tests/chat/chat.voice.ui.test.ts` (formats, 60 s, permissions micro, CSP),
+  `tests/chat/chat.attachments.test.ts` (signatures audio, 2 Mio, service des
+  octets), `tests/chat/chat.maintenance.test.ts` (rétention 365 j, pending
+  jamais, lots, seuil, base indisponible) et `tests/e2e/chat.spec.ts` (parcours
+  API transfert/audio/rétention).
+- Suivi des transferts et de la rétention :
+
+```sql
+SELECT COUNT(*) AS forwarded
+  FROM chat_messages
+ WHERE forwarded_from_message_id IS NOT NULL;
+
+SELECT status, COUNT(*) AS total
+  FROM chat_message_reports
+ GROUP BY status;
+
+SELECT COUNT(*) AS due_for_purge
+  FROM chat_message_reports
+ WHERE status IN ('resolved', 'dismissed')
+   AND resolved_at < NOW() - INTERVAL '365 days';
+```
