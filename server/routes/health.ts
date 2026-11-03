@@ -1,8 +1,10 @@
 import { Router } from 'express';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
+import { loadMigrations } from '../db/migrations/runner.js';
 import { eventBusStatus } from '../utils/events.js';
-import { queueWorkerStatus } from '../workers/index.js';
+import { chatMaintenanceStatus, queueWorkerStatus } from '../workers/index.js';
 import { healthProbeLimiter } from '../middleware/rateLimit.js';
 
 /**
@@ -21,6 +23,11 @@ import { healthProbeLimiter } from '../middleware/rateLimit.js';
  *     base (`SELECT 1`, plafonné à 2 s), l'état du bus et la présence des
  *     workers. La base en échec rend 503 ; un worker arrêté rend `degraded`
  *     mais reste 200.
+ *   - `GET /api/health/ops` : diagnostic d'exploitation complet, protégé par
+ *     `OPS_HEALTH_TOKEN` (en-tête `Authorization: Bearer` ou `X-Ops-Token`).
+ *     La route répond 404 tant que le jeton n'est pas configuré : un
+ *     déploiement sans secret ne publie pas accidentellement son état interne.
+ *     Voir `docs/observability.md` pour le contrat et le monitorage.
  *
  * Pourquoi `degraded` n'est pas 503 quand les workers sont arrêtés : les tests
  * d'intégration montent l'application réelle SANS `startServer`, donc sans
@@ -135,6 +142,495 @@ router.get('/health/ready', healthProbeLimiter, async (_req, res) => {
     },
     timestamp: new Date().toISOString(),
   });
+});
+
+// ---------------------------------------------------------------------------
+// Ops health — protégé par jeton
+// ---------------------------------------------------------------------------
+
+/**
+ * Nombre d'heures au-delà duquel la dernière sauvegarde `database` réussie est
+ * considérée comme périmée. 26 h = une sauvegarde quotidienne + 2 h de marge.
+ */
+export const OPS_BACKUP_STALE_HOURS = 26;
+
+/** Au-delà, une ligne `pending` de l'outbox est un signal de dégradation. */
+export const OPS_OUTBOX_STALE_SECONDS = 15 * 60;
+
+/** Plafond de la sonde S3 optionnelle : elle ne doit jamais retarder la route. */
+export const OPS_S3_TIMEOUT_MS = 2_000;
+
+/** Variable d'environnement qui porte le secret de la route d'exploitation. */
+export const OPS_HEALTH_TOKEN_ENV = 'OPS_HEALTH_TOKEN';
+
+function nonEmptyEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name];
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Jeton attendu, lu à CHAQUE requête (et non à l'import) : les tests et une
+ * rotation de secret n'ont pas besoin de redémarrer le process. Un jeton vide
+ * ou blanc est traité comme absent.
+ */
+export function readOpsHealthToken(env: NodeJS.ProcessEnv = process.env): string | null {
+  return nonEmptyEnv(env, OPS_HEALTH_TOKEN_ENV) ?? null;
+}
+
+/**
+ * Comparaison à temps constant. Les deux valeurs sont d'abord hachées en
+ * SHA-256 : la longueur du jeton fourni ne fuit donc pas, et
+ * `timingSafeEqual` reçoit toujours deux buffers de 32 octets.
+ */
+export function constantTimeTokenEquals(provided: string, expected: string): boolean {
+  const providedDigest = createHash('sha256').update(provided, 'utf8').digest();
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
+}
+
+function firstHeader(value: string | string[] | undefined): string | null {
+  if (Array.isArray(value)) return value[0]?.trim() || null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Extrait le jeton d'un `Authorization: Bearer …` (casse du préfixe ignorée). */
+function bearerToken(value: string | string[] | undefined): string | null {
+  const raw = firstHeader(value);
+  if (!raw) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(raw);
+  return match?.[1]?.trim() || null;
+}
+
+/** Convertit un résultat `db.execute` hétérogène (pg / PGlite) en lignes. */
+function rowsOf<T>(result: unknown): T[] {
+  return (result as { rows?: T[] } | null)?.rows ?? [];
+}
+
+export interface OpsMigrationsCheck {
+  ok: boolean;
+  applied: number;
+  expected: number;
+  pending: number;
+  unknown: number;
+}
+
+/**
+ * Compare les fichiers `.sql` présents sur le disque aux versions appliquées
+ * dans `schema_migrations`. Ne renvoie jamais de nom de fichier : un compteur
+ * suffit au diagnostic et évite de publier la structure du dépôt.
+ */
+async function readOpsMigrationsCheck(): Promise<OpsMigrationsCheck | null> {
+  try {
+    const migrations = await loadMigrations();
+    const result = await db.execute(sql`SELECT version FROM schema_migrations`);
+    const appliedVersions = new Set(
+      rowsOf<{ version: string }>(result)
+        .map((row) => String(row.version ?? ''))
+        .filter((version) => version.length > 0),
+    );
+    const expectedVersions = migrations.map((migration) => migration.version);
+    const expectedSet = new Set(expectedVersions);
+    const pending = expectedVersions.filter((version) => !appliedVersions.has(version)).length;
+    const unknown = [...appliedVersions].filter((version) => !expectedSet.has(version)).length;
+
+    return {
+      ok: pending === 0 && unknown === 0,
+      applied: appliedVersions.size,
+      expected: expectedVersions.length,
+      pending,
+      unknown,
+    };
+  } catch {
+    // Table absente, base muette ou dossier de migrations illisible : le
+    // diagnostic est « inconnu », jamais une exception non gérée.
+    return null;
+  }
+}
+
+export interface OpsOutboxCheck {
+  ok: boolean;
+  pending: number;
+  failed: number;
+  oldestPendingSeconds: number;
+  smtpConfigured: boolean;
+}
+
+/**
+ * Agrégat unique sur `email_outbox`.
+ *
+ * `smtpConfigured` est un booléen : la valeur de `SMTP_HOST` (et a fortiori le
+ * mot de passe) n'est jamais renvoyée. Sans SMTP, des lignes en attente sont
+ * normales mais rendent la route `degraded` : personne ne les enverra.
+ */
+async function readOpsOutboxCheck(): Promise<OpsOutboxCheck | null> {
+  try {
+    const result = await db.execute(sql`
+      SELECT
+        COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+        COUNT(*) FILTER (WHERE status = 'failed')::int AS failed,
+        EXTRACT(EPOCH FROM (
+          NOW() - MIN(created_at) FILTER (WHERE status = 'pending')
+        ))::int AS oldest_pending_seconds
+      FROM email_outbox
+    `);
+    const row = rowsOf<{
+      pending: number | string | null;
+      failed: number | string | null;
+      oldest_pending_seconds: number | string | null;
+    }>(result)[0];
+    const pending = Math.max(0, Number(row?.pending ?? 0));
+    const failed = Math.max(0, Number(row?.failed ?? 0));
+    const oldestPendingSeconds = Math.max(
+      0,
+      Number(row?.oldest_pending_seconds ?? 0) || 0,
+    );
+    const smtpConfigured = nonEmptyEnv(process.env, 'SMTP_HOST') !== undefined;
+
+    return {
+      // Une ligne en échec est toujours une dégradation. Une ligne en attente
+      // ne l'est que si SMTP est configuré (sinon elle ne partira jamais) et
+      // qu'elle attend depuis plus de 15 minutes.
+      ok:
+        failed === 0
+        && (pending === 0
+          || (smtpConfigured && oldestPendingSeconds <= OPS_OUTBOX_STALE_SECONDS)),
+      pending,
+      failed,
+      oldestPendingSeconds,
+      smtpConfigured,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface OpsBackupCheck {
+  ok: boolean;
+  lastSuccessAt: string | null;
+  ageHours: number | null;
+  staleAfterHours: number;
+}
+
+function toIsoString(value: unknown): string | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value !== 'string' || value.length === 0) return null;
+  const parsed = Date.parse(value.includes('T') ? value : value.replace(' ', 'T'));
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
+}
+
+/**
+ * Dernière sauvegarde `database` réussie. L'âge est calculé par PostgreSQL
+ * (`NOW() - COALESCE(finished_at, started_at)`) : il ne dépend ni du fuseau ni
+ * de l'horloge du process. Plus de 26 h (ou aucune ligne) = critique.
+ */
+async function readOpsBackupCheck(): Promise<OpsBackupCheck | null> {
+  try {
+    const result = await db.execute(sql`
+      SELECT
+        COALESCE(finished_at, started_at) AS last_success_at,
+        EXTRACT(EPOCH FROM (
+          NOW() - COALESCE(finished_at, started_at)
+        ))::int AS age_seconds
+      FROM ops_backup_runs
+      WHERE kind = 'database' AND status = 'success'
+      ORDER BY started_at DESC
+      LIMIT 1
+    `);
+    const row = rowsOf<{
+      last_success_at: unknown;
+      age_seconds: number | string | null;
+    }>(result)[0];
+
+    if (!row) {
+      return {
+        ok: false,
+        lastSuccessAt: null,
+        ageHours: null,
+        staleAfterHours: OPS_BACKUP_STALE_HOURS,
+      };
+    }
+
+    const ageSeconds = Math.max(0, Number(row.age_seconds ?? 0) || 0);
+    const ageHours = Math.round((ageSeconds / 3_600) * 10) / 10;
+    return {
+      ok: ageHours <= OPS_BACKUP_STALE_HOURS,
+      lastSuccessAt: toIsoString(row.last_success_at),
+      ageHours,
+      staleAfterHours: OPS_BACKUP_STALE_HOURS,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface OpsWorkerCheck {
+  running: boolean;
+  intervalMs: number;
+  lastRunAt: string | null;
+}
+
+export interface OpsWorkersCheck {
+  ok: boolean;
+  expiry: OpsWorkerCheck;
+  cadence: OpsWorkerCheck;
+  import: OpsWorkerCheck;
+  chatMaintenance: OpsWorkerCheck;
+}
+
+function summarizeOpsWorker(status: {
+  running: boolean;
+  intervalMs: number;
+  lastRunAt: string | null;
+}): OpsWorkerCheck {
+  // Aucun `lastError` dans la réponse : un message pg peut citer l'hôte ou la
+  // base. Le booléen `running` et l'horodatage suffisent au diagnostic.
+  return {
+    running: Boolean(status.running),
+    intervalMs: Number(status.intervalMs ?? 0),
+    lastRunAt: status.lastRunAt ?? null,
+  };
+}
+
+function readOpsWorkersCheck(): OpsWorkersCheck {
+  const workers = queueWorkerStatus();
+  const chat = chatMaintenanceStatus();
+  const summary = {
+    expiry: summarizeOpsWorker(workers.expiry),
+    cadence: summarizeOpsWorker(workers.cadence),
+    import: summarizeOpsWorker(workers.import),
+    chatMaintenance: summarizeOpsWorker(chat),
+  };
+  return {
+    ok:
+      summary.expiry.running
+      && summary.cadence.running
+      && summary.import.running
+      && summary.chatMaintenance.running,
+    ...summary,
+  };
+}
+
+export interface OpsBackupS3Config {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  forcePathStyle: boolean;
+  probeKey: string;
+}
+
+export interface OpsBackupS3Result {
+  configured: boolean;
+  config: OpsBackupS3Config | null;
+}
+
+/**
+ * Configuration S3 OPTIONNELLE de la sonde de sauvegarde. Elle est distincte
+ * des `CHAT_S3_*` : le bucket de sauvegarde n'est pas celui des pièces jointes.
+ * Aucune variable n'est obligatoire ; dès qu'une seule est posée, la sonde
+ * devient active et une configuration incomplète est signalée `degraded`.
+ */
+export function readOpsBackupS3Config(env: NodeJS.ProcessEnv = process.env): OpsBackupS3Result {
+  const names = [
+    'OPS_BACKUP_S3_ENDPOINT',
+    'OPS_BACKUP_S3_BUCKET',
+    'OPS_BACKUP_S3_ACCESS_KEY_ID',
+    'OPS_BACKUP_S3_SECRET_ACCESS_KEY',
+    'OPS_BACKUP_S3_SESSION_TOKEN',
+    'OPS_BACKUP_S3_REGION',
+    'OPS_BACKUP_S3_FORCE_PATH_STYLE',
+    'OPS_BACKUP_S3_PROBE_KEY',
+  ] as const;
+  const configured = names.some((name) => nonEmptyEnv(env, name) !== undefined);
+  if (!configured) return { configured: false, config: null };
+
+  const endpoint = nonEmptyEnv(env, 'OPS_BACKUP_S3_ENDPOINT');
+  const bucket = nonEmptyEnv(env, 'OPS_BACKUP_S3_BUCKET');
+  const accessKeyId = nonEmptyEnv(env, 'OPS_BACKUP_S3_ACCESS_KEY_ID');
+  const secretAccessKey = nonEmptyEnv(env, 'OPS_BACKUP_S3_SECRET_ACCESS_KEY');
+  if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
+    return { configured: true, config: null };
+  }
+
+  return {
+    configured: true,
+    config: {
+      endpoint,
+      bucket,
+      region: nonEmptyEnv(env, 'OPS_BACKUP_S3_REGION') ?? 'auto',
+      accessKeyId,
+      secretAccessKey,
+      sessionToken: nonEmptyEnv(env, 'OPS_BACKUP_S3_SESSION_TOKEN'),
+      forcePathStyle:
+        (nonEmptyEnv(env, 'OPS_BACKUP_S3_FORCE_PATH_STYLE') ?? 'true').toLowerCase()
+        !== 'false',
+      probeKey: nonEmptyEnv(env, 'OPS_BACKUP_S3_PROBE_KEY') ?? '',
+    },
+  };
+}
+
+function buildOpsS3ProbeUrl(config: OpsBackupS3Config): string {
+  const url = new URL(config.endpoint);
+  const keyPath = config.probeKey
+    .split('/')
+    .filter((segment) => segment.length > 0)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const base = url.pathname.replace(/\/+$/g, '');
+  if (config.forcePathStyle) {
+    url.pathname = `${base}/${encodeURIComponent(config.bucket)}${keyPath ? `/${keyPath}` : ''}`;
+  } else {
+    url.hostname = `${config.bucket}.${url.hostname}`;
+    url.pathname = `${base}${keyPath ? `/${keyPath}` : ''}`;
+  }
+  return url.toString();
+}
+
+export interface OpsS3Check {
+  configured: boolean;
+  ok: boolean | null;
+  status: number | null;
+  latencyMs: number | null;
+}
+
+/**
+ * HEAD S3 optionnel. Aucun endpoint, bucket ni identifiant n'est renvoyé :
+ * seuls le booléen, le code HTTP et la latence sont exposés. Une panne S3 est
+ * une dégradation, pas une indisponibilité de l'API.
+ */
+export async function probeOpsBackupS3(
+  result: OpsBackupS3Result = readOpsBackupS3Config(),
+  timeoutMs = OPS_S3_TIMEOUT_MS,
+): Promise<OpsS3Check> {
+  if (!result.configured) {
+    return { configured: false, ok: null, status: null, latencyMs: null };
+  }
+  if (!result.config) {
+    return { configured: true, ok: false, status: null, latencyMs: null };
+  }
+
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const { AwsClient } = await import('aws4fetch');
+    const client = new AwsClient({
+      accessKeyId: result.config.accessKeyId,
+      secretAccessKey: result.config.secretAccessKey,
+      sessionToken: result.config.sessionToken,
+      service: 's3',
+      region: result.config.region,
+    });
+    const response = await client.fetch(buildOpsS3ProbeUrl(result.config), {
+      method: 'HEAD',
+      signal: controller.signal,
+    });
+    return {
+      configured: true,
+      ok: response.ok,
+      status: response.status,
+      latencyMs: Math.max(0, Date.now() - started),
+    };
+  } catch {
+    return {
+      configured: true,
+      ok: false,
+      status: null,
+      latencyMs: Math.max(0, Date.now() - started),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export type OpsHealthStatus = 'ok' | 'degraded' | 'critical';
+
+export interface OpsHealthSnapshot {
+  status: OpsHealthStatus;
+  version: string;
+  uptime: number;
+  timestamp: string;
+  checks: {
+    db: DatabaseProbe;
+    migrations: OpsMigrationsCheck | null;
+    workers: OpsWorkersCheck;
+    outbox: OpsOutboxCheck | null;
+    backup: OpsBackupCheck | null;
+    s3: OpsS3Check;
+  };
+}
+
+/**
+ * `GET /api/health/ops` — diagnostic protégé.
+ *
+ * Authentification :
+ *   - `OPS_HEALTH_TOKEN` absent ou blanc → **404** (la route n'existe pas) ;
+ *   - jeton absent/faux → **401** ;
+ *   - `Authorization: Bearer <jeton>` ou `X-Ops-Token: <jeton>` acceptés,
+ *     comparaison à temps constant.
+ *
+ * Sémantique :
+ *   - **503 critique** : base injoignable, migrations en attente/inconnues,
+ *     aucune sauvegarde `database` réussie ou dernière sauvegarde > 26 h ;
+ *   - **200 dégradé** : workers arrêtés, outbox en échec/ancienne sans SMTP,
+ *     sonde S3 configurée mais en échec ;
+ *   - **200 ok** : tout le reste.
+ *
+ * Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail, erreur de
+ * worker ou donnée prospect n'est renvoyé.
+ */
+router.get('/health/ops', healthProbeLimiter, async (req, res) => {
+  const expectedToken = readOpsHealthToken();
+  if (!expectedToken) {
+    // Ne pas révéler l'existence de la route quand le secret n'est pas posé.
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+
+  const providedToken =
+    bearerToken(req.headers.authorization)
+    ?? firstHeader(req.headers['x-ops-token']);
+
+  if (!providedToken || !constantTimeTokenEquals(providedToken, expectedToken)) {
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    res.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+
+  const dbCheck = await probeDatabase();
+
+  // Une base muette rend les requêtes d'agrégat inutiles : on les saute pour
+  // ne pas multiplier les timeouts pendant l'incident.
+  const [migrations, outbox, backup, s3] = await Promise.all([
+    dbCheck.ok ? readOpsMigrationsCheck() : Promise.resolve(null),
+    dbCheck.ok ? readOpsOutboxCheck() : Promise.resolve(null),
+    dbCheck.ok ? readOpsBackupCheck() : Promise.resolve(null),
+    probeOpsBackupS3(),
+  ]);
+  const workers = readOpsWorkersCheck();
+
+  const critical = !dbCheck.ok || !migrations?.ok || !backup?.ok;
+  const degraded = !workers.ok || !outbox?.ok || (s3.configured && s3.ok !== true);
+  const status: OpsHealthStatus = critical ? 'critical' : degraded ? 'degraded' : 'ok';
+
+  const payload: OpsHealthSnapshot = {
+    status,
+    version: SERVICE_VERSION,
+    uptime: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+    checks: { db: dbCheck, migrations, workers, outbox, backup, s3 },
+  };
+
+  res.status(critical ? 503 : 200).json(payload);
 });
 
 export default router;

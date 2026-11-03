@@ -8,6 +8,9 @@ Règle générale : **aucune commande de ce document ne doit viser la production
 sans avoir été répétée sur une base locale ou de recette**, et aucune n'écrit
 de données métier à la main.
 
+Le monitorage Better Stack, le jeton `OPS_HEALTH_TOKEN` et le heartbeat de
+sauvegarde sont détaillés dans `docs/observability.md`.
+
 ---
 
 ## 1. Sondes HTTP
@@ -17,6 +20,7 @@ de données métier à la main.
 | `GET /api/health` | contrat historique, compatibilité monitoring | non | `200 {status,uptime,version}` |
 | `GET /api/health/live` | liveness plateforme (redémarrer le process ?) | **non** | `200 {status,uptime,version,timestamp}` |
 | `GET /api/health/ready` | readiness (router du trafic ?) | `SELECT 1` ≤ 2 s | `200` ou `503` |
+| `GET /api/health/ops` | diagnostic d'exploitation protégé (DB, migrations, workers, outbox, sauvegarde, S3 optionnel) | `SELECT 1` + agrégats | `200 ok/degraded` ou `503 critical` |
 
 ### Liveness
 
@@ -43,10 +47,40 @@ peut le faire sur `checks.workers.running`.
 Le mode bus `memoire` est normal en mono-instance : `listening=false` n'est
 alors **pas** une panne. En mode `pg`, `listening=false` est une dégradation.
 
+### Ops health (protégée)
+
+`GET /api/health/ops` est la sonde d'exploitation complète. Elle est protégée
+par `OPS_HEALTH_TOKEN` :
+
+- jeton absent ou blanc → **404** (la route ne se révèle pas) ;
+- jeton absent/faux → **401** ;
+- `Authorization: Bearer <jeton>` ou `X-Ops-Token: <jeton>` valide → diagnostic.
+
+Elle vérifie la base (`SELECT 1` ≤ 2 s), les migrations en attente (fichiers
+`loadMigrations` vs `schema_migrations`), les quatre workers (`expiry`,
+`cadence`, `import`, `chatMaintenance`), l'outbox e-mail (`pending`, `failed`,
+âge de la plus ancienne, `smtpConfigured`), la dernière sauvegarde `database`
+réussie de `ops_backup_runs` (**< 26 h**) et, si `OPS_BACKUP_S3_*` est
+configuré, un `HEAD` S3 optionnel.
+
+- **503 `critical`** : base injoignable, migration en attente/inconnue, aucune
+  sauvegarde réussie ou dernière sauvegarde > 26 h.
+- **200 `degraded`** : workers arrêtés, outbox en échec/ancienne sans SMTP,
+  sonde S3 configurée mais en échec.
+- **200 `ok`** : tout est sain.
+
+Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail ou message
+d'erreur de worker n'est renvoyé. Le jeton se génère avec
+`openssl rand -hex 32` et ne doit jamais passer en query string. Configuration
+Better Stack (monitor 60 s, 2 confirmations, e-mail/Slack, heartbeat 24 h/2 h)
+dans `docs/observability.md`.
+
 Aucune sonde ne renvoie de DSN, jeton, chemin de fichier, donnée prospect ou
 pile d'erreur. Les chemins publics sont déclarés dans
 `server/middleware/globalAuth.ts` ; toute autre route `/api` reste protégée par
-défaut.
+défaut. `/api/health/ops` est montée avec les sondes, avant cette protection
+globale, et porte son propre jeton : elle n'est ni publique, ni accessible avec
+un Bearer utilisateur.
 
 ---
 
@@ -221,6 +255,19 @@ Variables : `DATABASE_URL` (ou `BACKUP_DATABASE_URL` pour forcer une cible),
 `BACKUP_ROOT`, `BACKUP_KEEP`. Le script affiche la cible avant d'écrire : une
 sauvegarde qui vise la mauvaise base est pire que pas de sauvegarde.
 
+Chaque exécution doit aussi être journalisée dans `ops_backup_runs`
+(migration 0046) : une ligne `kind='database'`, `status='success'`,
+`finished_at` non nul par sauvegarde réussie. C'est cette ligne que
+`/api/health/ops` lit pour refuser une sauvegarde de plus de **26 h**. Un run
+qui échoue reste `failed` avec un motif dans `error` ; ne pas le maquiller en
+`success`.
+
+Le heartbeat Better Stack complète la sonde : le runner appelle
+`BETTERSTACK_BACKUP_HEARTBEAT_URL` après l'écriture de la ligne `success`, avec
+une période attendue de **24 h** et une grâce de **2 h** (26 h au total). Ne
+pas pinger si la sauvegarde a échoué : le heartbeat doit expirer. Configuration
+détaillée dans `docs/observability.md` §4.
+
 Une restauration est destructive : toujours `--dry-run` d'abord, vérifier le
 manifeste et les checksums, puis `--yes` sur une base identifiée. `--create-schema`
 sert à restaurer dans une base vierge. Ne jamais restaurer par-dessus une
@@ -285,6 +332,15 @@ décompte des statuts, erreurs et timeouts. Aucun jeton n'est imprimé.
    - Rejouer le test de charge **local** (`--dry-run` puis 100 requêtes).
    - Vérifier `npm run migrate:status`, `npm run backup:check`.
    - Consigner : heure, sonde, valeur observée, action, retour à la normale.
+8. **Sauvegarde, outbox, workers (sonde ops)**
+   - `curl -fsS -H "X-Ops-Token: $OPS_HEALTH_TOKEN" $BASE/api/health/ops` :
+     lire `backup.ok/ageHours`, `outbox.pending/failed`, `workers.*.running`,
+     `migrations.pending`.
+   - `backup.ok=false` ou 503 : vérifier le job de sauvegarde et
+     `ops_backup_runs` avant toute restauration.
+   - `outbox.failed > 0` ou `pending` ancien : vérifier SMTP et les logs
+     `worker outbox` ; ne pas vider `email_outbox` en SQL.
+   - Ne jamais coller le jeton ni la réponse brute dans un ticket.
 
 Ne jamais désactiver l'authentification globale, les sondes ne lisent aucune
 donnée métier, et aucun secret ne doit être copié dans un ticket ou un chat

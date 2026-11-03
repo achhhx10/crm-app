@@ -1,0 +1,342 @@
+# Observabilité et alerting — `/api/health/ops` et Better Stack
+
+Ce document décrit la sonde d'exploitation protégée, les variables
+d'environnement associées, la configuration Better Stack (monitor HTTP,
+heartbeat de sauvegarde, status page) et les gestes de diagnostic. Pour les
+sondes publiques et le cockpit admin, voir `docs/operations.md` §1-2.
+
+Règle : **le jeton d'exploitation ne doit jamais apparaître dans une URL, un
+ticket, un log ou un écran.** Il vit uniquement dans le gestionnaire de secrets
+de la plateforme et dans l'en-tête configuré côté Better Stack.
+
+---
+
+## 1. Endpoint `GET /api/health/ops`
+
+Sonde de diagnostic complète, montée avec le routeur de santé **avant**
+`globalApiAuth` (`server/index.ts`). Elle ne remplace ni `/api/health/live` ni
+`/api/health/ready` : elle sert au monitorage d'exploitation, pas au routage de
+trafic.
+
+### 1.1 Authentification
+
+| Situation | Réponse |
+|---|---|
+| `OPS_HEALTH_TOKEN` absent ou blanc | **404** `{ "error": "not_found" }` — la route ne se révèle pas |
+| Jeton absent ou faux | **401** `{ "error": "unauthorized" }`, `WWW-Authenticate: Bearer` |
+| `Authorization: Bearer <jeton>` valide | poursuite du diagnostic |
+| `X-Ops-Token: <jeton>` valide | poursuite du diagnostic |
+
+La comparaison est à **temps constant** : les deux valeurs sont hachées en
+SHA-256 puis comparées avec `timingSafeEqual`, ce qui ne laisse pas fuir la
+longueur du secret. Le jeton est lu à chaque requête, jamais mis en cache dans
+le module.
+
+Le jeton n'est **pas** accepté en query string (`?token=`) : les URL finissent
+dans les logs de proxy et l'historique des navigateurs.
+
+### 1.2 Sémantique des statuts
+
+| Statut HTTP | `status` | Signification |
+|---|---|---|
+| **200** | `ok` | base, migrations, workers, outbox, sauvegarde et S3 (si configuré) sont sains |
+| **200** | `degraded` | l'API sert toujours, mais un contrôle non bloquant est en défaut |
+| **503** | `critical` | la base est injoignable, une migration est en attente/inconnue, ou la sauvegarde est absente/périmée |
+
+Un **503** n'est pas forcément un arrêt du process : c'est un état
+d'exploitation qui exige une intervention. Better Stack doit alerter dessus.
+
+### 1.3 Contrôles
+
+| Bloc | Critique ? | Contenu |
+|---|---|---|
+| `db` | oui | `SELECT 1` plafonné à 2 s : `{ok, latencyMs}` |
+| `migrations` | oui | comparaison des fichiers `.sql` (`loadMigrations`) à `schema_migrations` : `{ok, applied, expected, pending, unknown}`. Aucun nom de fichier exposé |
+| `workers` | non | `expiry`, `cadence`, `import`, `chatMaintenance` : `{running, intervalMs, lastRunAt}`. Aucun `lastError` (il peut citer un hôte ou un chemin) |
+| `outbox` | non | `{ok, pending, failed, oldestPendingSeconds, smtpConfigured}`. `failed > 0` ou une ligne `pending` sans SMTP / de plus de **15 min** rend `degraded` |
+| `backup` | oui | dernière ligne `ops_backup_runs` `kind='database'`, `status='success'` : `{ok, lastSuccessAt, ageHours, staleAfterHours: 26}`. Plus de **26 h** ou aucune ligne rend `critical` |
+| `s3` | non | sonde **HEAD optionnelle** : `{configured, ok, status, latencyMs}`. Non configurée : `ok: null`. Configurée mais en échec : `degraded` |
+
+Les âges sont calculés par PostgreSQL (`NOW() - …`), pas avec l'horloge du
+process : un décalage de fuseau ne peut pas déclarer une sauvegarde périmée à
+tort.
+
+### 1.4 Exemple de réponse (valeurs masquées)
+
+```json
+{
+  "status": "ok",
+  "version": "1.1.1",
+  "uptime": 3600,
+  "timestamp": "2026-11-03T12:00:00.000Z",
+  "checks": {
+    "db": { "ok": true, "latencyMs": 3 },
+    "migrations": { "ok": true, "applied": 47, "expected": 47, "pending": 0, "unknown": 0 },
+    "workers": {
+      "ok": true,
+      "expiry": { "running": true, "intervalMs": 60000, "lastRunAt": "2026-11-03T11:59:00.000Z" },
+      "cadence": { "running": true, "intervalMs": 60000, "lastRunAt": "2026-11-03T11:59:00.000Z" },
+      "import": { "running": true, "intervalMs": 2000, "lastRunAt": "2026-11-03T11:59:59.000Z" },
+      "chatMaintenance": { "running": true, "intervalMs": 21600000, "lastRunAt": "2026-11-03T06:00:00.000Z" }
+    },
+    "outbox": {
+      "ok": true,
+      "pending": 0,
+      "failed": 0,
+      "oldestPendingSeconds": 0,
+      "smtpConfigured": true
+    },
+    "backup": {
+      "ok": true,
+      "lastSuccessAt": "2026-11-03T02:00:00.000Z",
+      "ageHours": 10,
+      "staleAfterHours": 26
+    },
+    "s3": { "configured": false, "ok": null, "status": null, "latencyMs": null }
+  }
+}
+```
+
+Garanties de non-divulgation :
+
+- aucun DSN, mot de passe, jeton, clé S3 ou nom de bucket ;
+- aucun endpoint S3, nom d'hôte de base ou chemin de fichier ;
+- aucun corps d'e-mail, adresse de destinataire ou donnée prospect ;
+- aucune pile d'erreur, aucun message d'erreur brut de worker ;
+- `Cache-Control: no-store` sur toutes les réponses du routeur de santé ;
+- quota `healthProbeLimiter` (300 / 15 min / IP), indépendant du trafic métier.
+
+---
+
+## 2. Variables d'environnement
+
+### 2.1 Jeton d'exploitation
+
+| Variable | Obligatoire | Rôle |
+|---|---|---|
+| `OPS_HEALTH_TOKEN` | oui pour activer la route | Secret partagé entre l'API et Better Stack. Absent/blanc : la route répond 404 |
+
+Génération :
+
+```bash
+openssl rand -hex 32
+```
+
+Coller la valeur dans le gestionnaire de secrets (Railway → Variables), jamais
+dans le dépôt, un fichier `.env` partagé ou un ticket.
+
+Rotation : mettre à jour **d'abord** l'en-tête du monitor Better Stack, puis la
+variable côté API (ou l'inverse pendant une fenêtre courte), et vérifier
+`curl -H "X-Ops-Token: $OPS_HEALTH_TOKEN" …/api/health/ops`. Une valeur
+précédente n'est pas acceptée : il n'y a qu'un jeton actif.
+
+### 2.2 Sauvegarde et S3 optionnel
+
+| Variable | Obligatoire | Rôle |
+|---|---|---|
+| `OPS_BACKUP_S3_ENDPOINT` | si sonde S3 | Endpoint compatible S3/R2/MinIO |
+| `OPS_BACKUP_S3_BUCKET` | si sonde S3 | Bucket privé des sauvegardes |
+| `OPS_BACKUP_S3_ACCESS_KEY_ID` / `OPS_BACKUP_S3_SECRET_ACCESS_KEY` | si sonde S3 | Identifiants dédiés, jamais réutilisés pour le chat |
+| `OPS_BACKUP_S3_REGION` | non | `auto` par défaut (R2) ; région réelle pour AWS |
+| `OPS_BACKUP_S3_SESSION_TOKEN` | non | Identifiants STS temporaires uniquement |
+| `OPS_BACKUP_S3_FORCE_PATH_STYLE` | non | `true` par défaut (R2/MinIO) |
+| `OPS_BACKUP_S3_PROBE_KEY` | non | Objet HEAD à tester. Absent : HEAD du bucket (exige `ListBucket`) ; renseigné : HEAD de cet objet (suffit avec `GetObject`) |
+
+La sonde S3 est **optionnelle** et distincte des `CHAT_S3_*` : le bucket de
+sauvegarde n'est pas celui des pièces jointes. Dès qu'une seule variable
+`OPS_BACKUP_S3_*` est posée, la sonde est active ; une configuration incomplète
+rend la route `degraded` (200), jamais `critical`.
+
+Délai : 2 s maximum. Une panne S3 ne doit jamais retarder le diagnostic base ou
+migrations au-delà de ce plafond.
+
+### 2.3 SMTP
+
+`SMTP_HOST` n'est pas un secret en soi, mais sa **valeur** n'est jamais
+renvoyée : la route expose seulement `smtpConfigured: true/false`. Sans SMTP,
+des lignes `pending` dans `email_outbox` sont normales mais rendent la route
+`degraded` : personne ne les enverra.
+
+### 2.4 Heartbeat Better Stack
+
+| Variable | Où | Rôle |
+|---|---|---|
+| `BETTERSTACK_BACKUP_HEARTBEAT_URL` | **runner de sauvegarde uniquement** | URL de heartbeat à appeler après une sauvegarde réussie. Ne pas l'exposer à l'API |
+
+---
+
+## 3. Better Stack — monitor HTTP
+
+### 3.1 Création
+
+1. Better Stack → **Monitors** → **Create monitor** → **HTTP**.
+2. URL : `https://<api-prod>/api/health/ops`.
+3. Méthode : **GET**.
+4. Intervalle : **60 secondes**.
+5. **Confirmation : 2 checks** (≈ 2 min avant alerte, pour éviter les faux
+   positifs réseau).
+6. Timeout : **10 s** (la route borne la base à 2 s et S3 à 2 s).
+7. En-tête personnalisé :
+   - `X-Ops-Token: <valeur de OPS_HEALTH_TOKEN>` (recommandé), ou
+   - `Authorization: Bearer <valeur de OPS_HEALTH_TOKEN>`.
+8. Statut attendu : **200**.
+
+Ne jamais placer le jeton dans l'URL. Better Stack l'envoie côté serveur à
+chaque probe ; il n'apparaît pas dans la status page.
+
+### 3.2 Alerter aussi sur `degraded` (optionnel)
+
+Un monitor qui n'accepte que `200` **n'alerte pas** sur `degraded` : les
+workers arrêtés, l'outbox bloquée et la sonde S3 restent visibles mais ne
+pagent pas. Deux stratégies :
+
+- **Pager uniquement sur critique** : garder « statut attendu 200 ». C'est le
+  réglage recommandé si l'astreinte ne doit être réveillée que pour une base
+  ou une sauvegarde indisponible.
+- **Pager aussi sur dégradé** : ajouter une assertion de corps
+  `"status":"ok"` (Better Stack → réponse attendue / keyword). Un `degraded`
+  déclenche alors l'alerte. À réserver aux équipes qui peuvent traiter un
+  worker arrêté en heures ouvrées.
+
+Le statut `critical` renvoie **503** et déclenche l'alerte dans les deux cas.
+
+### 3.3 Routage des alertes
+
+- **E-mail** : au moins une adresse d'équipe (`ops@…`), pas une boîte
+  personnelle.
+- **Slack** : intégration Better Stack vers `#alertes-crm` (ou équivalent).
+- **Escalade** : politique d'astreinte si l'équipe en a une ; sinon, rappel
+  e-mail après 15 min.
+- **Fenêtre de maintenance** : poser une maintenance Better Stack avant une
+  migration longue ou un redéploiement planifié, pour ne pas confondre un
+  redémarrage volontaire avec un incident.
+
+### 3.4 Ce que le monitor ne couvre pas
+
+Le monitor HTTP vérifie que l'API répond et que la dernière sauvegarde est
+fraîche **dans `ops_backup_runs`**. Il ne prouve pas que le job de sauvegarde
+s'est déclenché : c'est le rôle du heartbeat (§4). Il ne teste pas non plus le
+parcours utilisateur : garder `/api/health/live` et `/api/health/ready` comme
+sondes de plateforme.
+
+---
+
+## 4. Better Stack — heartbeat de sauvegarde
+
+Objectif : détecter un job de sauvegarde qui **ne tourne plus**, même si la
+dernière ligne `ops_backup_runs` est encore récente au moment du contrôle.
+
+1. Better Stack → **Heartbeats** → **Create heartbeat**.
+2. Période attendue : **24 heures**.
+3. Grâce : **2 heures** (soit 26 h au total, aligné sur
+   `OPS_BACKUP_STALE_HOURS`).
+4. Copier l'URL fournie dans `BETTERSTACK_BACKUP_HEARTBEAT_URL` du runner de
+   sauvegarde (secret du job, pas de l'API).
+
+Après chaque sauvegarde **réussie** :
+
+```bash
+# Une seule fois, après l'écriture de la ligne ops_backup_runs success.
+curl -fsS -m 10 "$BETTERSTACK_BACKUP_HEARTBEAT_URL" >/dev/null
+```
+
+Ne pas pinger en cas d'échec : le heartbeat doit expirer et alerter. Le runner
+doit d'abord insérer `ops_backup_runs` (`kind='database'`, `status='success'`,
+`finished_at`), puis pinger. Ainsi :
+
+- heartbeat valide + ligne fraîche → sauvegarde réellement passée ;
+- heartbeat valide + ligne périmée → incohérence à investiguer ;
+- heartbeat expiré → job non déclenché ou bloqué ;
+- `/api/health/ops` en 503 `backup.ok=false` → aucune sauvegarde fraîche en
+  base.
+
+Un exercice de restauration (`restore_drill`) peut avoir son propre heartbeat
+(mensuel ou trimestriel) ; il ne remplace pas celui de la sauvegarde
+quotidienne.
+
+---
+
+## 5. Status page (optionnelle)
+
+Une status page Better Stack peut publier l'état des monitors sans exposer le
+JSON d'exploitation :
+
+- attacher le monitor `/api/health/ops` (le jeton reste côté Better Stack) ;
+- ou, si l'on veut une page strictement publique, utiliser deux monitors
+  séparés sur `/api/health/live` (process) et `/api/health/ready` (base),
+  qui ne demandent aucun jeton ;
+- ne jamais publier la réponse brute de `/api/health/ops`, ni un lien contenant
+  `OPS_HEALTH_TOKEN`.
+
+La status page est un confort de communication : l'alerte d'astreinte reste le
+monitor et le heartbeat.
+
+---
+
+## 6. Diagnostic rapide
+
+| Symptôme | Vérifier |
+|---|---|
+| 404 sur `/api/health/ops` | `OPS_HEALTH_TOKEN` absent/blanc côté API, ou monitor pointant vers le mauvais environnement |
+| 401 | En-tête absent, faute de frappe, jeton tourné sans mettre à jour Better Stack |
+| 503 `db.ok=false` | `/api/health/ready`, cockpit admin, logs PostgreSQL, pool `waiting` |
+| 503 `migrations.ok=false` | `npm run migrate:status` ; migration en attente = déploiement incomplet. Ne pas éditer `schema_migrations` à la main |
+| 503 `backup.ok=false` | Job de sauvegarde, `SELECT * FROM ops_backup_runs ORDER BY started_at DESC LIMIT 5;`, espace disque, credentials |
+| 200 `degraded` workers | Process démarré sans `startServer()` (tests/maintenance), timer arrêté, crash partiel. Vérifier `running` et `lastRunAt` |
+| 200 `degraded` outbox | `failed > 0`, SMTP absent, ou `oldestPendingSeconds > 900`. Vérifier `SMTP_HOST`, les logs `worker outbox`, les rebonds |
+| 200 `degraded` S3 | Variables `OPS_BACKUP_S3_*` incomplètes, endpoint/bucket injoignable, permission HEAD insuffisante (`ListBucket` ou `GetObject` selon `PROBE_KEY`) |
+
+Commandes utiles (lecture seule) :
+
+```sql
+-- Dernières sauvegardes
+SELECT id, kind, status, started_at, finished_at, size_bytes, error
+  FROM ops_backup_runs
+ ORDER BY started_at DESC
+ LIMIT 10;
+
+-- Outbox
+SELECT status, COUNT(*) AS rows, MIN(created_at) AS oldest
+  FROM email_outbox
+ GROUP BY status;
+
+-- Migrations appliquées
+SELECT version, applied_at FROM schema_migrations ORDER BY version;
+```
+
+Ne pas exposer ces résultats dans un canal public : `ops_backup_runs.error`
+peut contenir un chemin ou un message interne.
+
+---
+
+## 7. Sécurité
+
+- Le jeton est un secret de **monitorage**, pas un jeton utilisateur : il ne
+  donne accès à aucune donnée métier, mais il révèle l'état d'exploitation.
+  Le traiter comme un secret de production.
+- Comparaison hachée + `timingSafeEqual`, jamais `===`.
+- Aucun jeton dans l'URL, aucun jeton dans les logs applicatifs, aucune
+  journalisation de l'en-tête.
+- `Cache-Control: no-store` : un CDN ou un proxy ne doit jamais servir une
+  réponse d'ops périmée.
+- `healthProbeLimiter` borne l'abus (300 / 15 min / IP).
+- Le routeur de santé est monté **avant** `globalApiAuth` ; la route porte sa
+  propre authentification. Si l'ordre de montage change, vérifier que
+  `/api/health/ops` reste accessible avec le seul jeton d'ops (et non un
+  Bearer utilisateur).
+- Une rotation de jeton invalide immédiatement l'ancien. Mettre à jour le
+  monitor et l'API dans la même fenêtre.
+
+---
+
+## 8. Tests
+
+```bash
+npm run typecheck
+npx vitest run tests/observability/ops-health.test.ts tests/observability/health.test.ts
+```
+
+La suite `ops-health` couvre : 404 sans jeton configuré, 401 sans toucher la
+base, 200 `ok`, 200 `degraded` (workers/outbox/S3), 503 `critical` (base,
+migration en attente, sauvegarde absente ou > 26 h) et absence de fuite
+(DSN, jeton, secret SMTP/S3, corps d'e-mail, chemin, pile d'erreur).
