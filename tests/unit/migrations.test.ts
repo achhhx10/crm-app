@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(39);
+    expect(migrations).toHaveLength(40);
 
     const statements = last!.sql
       .split('\n')
@@ -465,6 +465,83 @@ describe('runner de migrations — fonctions pures', () => {
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
     expect(statements).not.toMatch(/\bALTER\s+TABLE\s+chat_channels\b/i);
     expect(statements).not.toMatch(/\bUPDATE\s+chat_messages\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0039_chat_lot3 ajoute brouillons, notify_level et index conditionnels', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0039_chat_lot3');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(40);
+
+    // Une seule déclaration, immédiatement après 0038.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0039_chat_lot3')).toHaveLength(1);
+    expect(versions.indexOf('0039_chat_lot3')).toBe(versions.indexOf('0038_chat_lot2') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Brouillons : une table neuve, deux contextes (canal / fil).
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS chat_drafts');
+    expect(statements).toContain('id SERIAL PRIMARY KEY');
+    expect(statements).toContain('user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE');
+    expect(statements).toContain('channel_id INTEGER NOT NULL REFERENCES chat_channels(id) ON DELETE CASCADE');
+    expect(statements).toContain(
+      'parent_message_id INTEGER REFERENCES chat_messages(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('body TEXT NOT NULL');
+    expect(statements).toContain('CONSTRAINT chat_drafts_body_check');
+    expect(statements).toContain('CHECK (char_length(body) BETWEEN 1 AND 2000)');
+
+    // Unicité par contexte via DEUX index partiels (NULL distincts en SQL).
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS chat_drafts_root_uq');
+    expect(statements).toContain('ON chat_drafts (user_id, channel_id)');
+    expect(statements).toContain('WHERE parent_message_id IS NULL');
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS chat_drafts_thread_uq');
+    expect(statements).toContain('ON chat_drafts (user_id, channel_id, parent_message_id)');
+    expect(statements).toContain('WHERE parent_message_id IS NOT NULL');
+
+    // Tri des brouillons et purge par ancienneté.
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_drafts_user_updated');
+    expect(statements).toContain('ON chat_drafts (user_id, updated_at DESC)');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_drafts_updated_at');
+    expect(statements).toContain('ON chat_drafts (updated_at)');
+
+    // Niveau de notification : défaut 'all', vocabulaire fermé, backfill muted.
+    expect(statements).toContain(
+      "ADD COLUMN IF NOT EXISTS notify_level TEXT NOT NULL DEFAULT 'all'",
+    );
+    expect(statements).toContain('chat_channel_prefs_notify_level_check');
+    expect(statements).toContain("notify_level IN ('all', 'mentions', 'none')");
+    expect(statements).toMatch(
+      /UPDATE chat_channel_prefs[\s\S]*SET notify_level = 'none'[\s\S]*WHERE muted_at IS NOT NULL/,
+    );
+    // Le backfill ne réécrit jamais un choix explicite déjà posé (rejeu no-op).
+    expect(statements).toContain("AND notify_level = 'all'");
+
+    // Recherche trigramme : GARDÉE par pg_extension, donc inoffensive sans
+    // l'extension (PGlite). L'index reste partiel sur les messages actifs.
+    expect(statements).toContain('pg_extension');
+    expect(statements).toContain("extname = 'pg_trgm'");
+    expect(statements).toContain('idx_chat_messages_body_trgm');
+    expect(statements).toContain('gin_trgm_ops');
+    expect(statements).toContain('EXECUTE');
+    expect(statements).toContain('WHERE deleted_at IS NULL');
+    expect(statements).not.toMatch(/CREATE EXTENSION/i);
+
+    // Pièces jointes orphelines : index partiel sur les uploads non rattachés.
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS idx_chat_attachments_orphans');
+    expect(statements).toContain('ON chat_attachments (created_at)');
+    expect(statements).toContain('WHERE message_id IS NULL');
+
+    // Additif et idempotent : aucun objet supprimé, aucune donnée effacée,
+    // aucun CONCURRENTLY (le runner exécute chaque fichier en transaction).
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
     expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 

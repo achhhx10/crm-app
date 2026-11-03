@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { and, asc, desc, eq, gt, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { activityEvents, users } from '../db/schema.js';
-import { onActivityEvent, onNotification, visibleToUser } from '../utils/events.js';
+import { onActivityEvent, onEphemeral, onNotification, visibleToUser } from '../utils/events.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { verifyStreamToken } from '../utils/jwt.js';
 import { decrementSseConnection, incrementSseConnection } from '../utils/sseMetrics.js';
@@ -141,6 +141,22 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
       res.write(`event: notification\ndata: ${JSON.stringify(n)}\n\n`);
     });
 
+    // Événements éphémères du chat (frappe, accusés de lecture). AUCUN `id:`
+    // n'est écrit : ils ne participent ni à Last-Event-ID ni au rejeu. Le
+    // filtre est STRICT pour tout le monde, admins compris — on n'utilise
+    // volontairement PAS `isAdmin` ici, contrairement aux événements persistés
+    // où l'admin a un droit de supervision. `visibleUserIds` fait foi.
+    const offEphemeral = onEphemeral((e) => {
+      if (!e.visibleUserIds.includes(userId)) return;
+      const data = {
+        kind: e.kind,
+        actorUserId: e.actorUserId,
+        payload: e.payload,
+        createdAt: e.createdAt,
+      };
+      res.write(`event: ${e.kind}\ndata: ${JSON.stringify(data)}\n\n`);
+    });
+
     const ping = setInterval(() => {
       res.write(': ping\n\n');
     }, SECONDS_BETWEEN_PINGS * 1000);
@@ -148,6 +164,7 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
     req.on('close', () => {
       off();
       offNotif();
+      offEphemeral();
       clearInterval(ping);
     });
   } catch (error: any) {

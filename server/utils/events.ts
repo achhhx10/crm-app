@@ -134,6 +134,66 @@ export function onActivityEvent(listener: (e: ActivityEvent) => void): () => voi
   };
 }
 
+/**
+ * Événements ÉPHÉMÈRES (Lot 3) : frappe et accusés de lecture du chat.
+ *
+ * Contrat volontairement différent des événements persistés :
+ *   - AUCUNE écriture dans `activity_events` (pas d'historique, pas d'audit) ;
+ *   - AUCUN `id` : ils ne peuvent donc pas être rejoués via Last-Event-ID ni
+ *     `?cursor=` ;
+ *   - diffusion en mémoire uniquement ; le bus PG (`EVENT_BUS=pg`) ne relaie
+ *     que les lignes persistées, donc ces événements restent mono-instance.
+ *
+ * `visibleUserIds` est OBLIGATOIRE : le domaine appelant calcule exactement
+ * les participants autorisés. La route SSE l'applique strictement, admins
+ * compris — un admin hors du fil ne doit jamais recevoir le nom de l'acteur
+ * ni l'état de frappe d'une conversation privée.
+ */
+export type EphemeralEventKind = 'chat.typing' | 'chat.read';
+
+export interface EphemeralEvent {
+  kind: EphemeralEventKind;
+  actorUserId: number;
+  payload: Record<string, unknown>;
+  visibleUserIds: number[];
+  createdAt: string;
+}
+
+export interface EmitEphemeralOptions {
+  kind: EphemeralEventKind;
+  actorUserId: number;
+  payload?: Record<string, unknown>;
+  /** Destinataires exacts — jamais élargis par un bypass admin. */
+  visibleUserIds: number[];
+}
+
+/**
+ * Diffuse un événement éphémère. Synchrone et non bloquant : un listener qui
+ * lève est isolé par l'EventEmitter, rien n'est écrit en base.
+ */
+export function emitEphemeral(opts: EmitEphemeralOptions): void {
+  try {
+    const event: EphemeralEvent = {
+      kind: opts.kind,
+      actorUserId: opts.actorUserId,
+      payload: opts.payload ?? {},
+      visibleUserIds: opts.visibleUserIds,
+      createdAt: new Date().toISOString(),
+    };
+    bus.emit('ephemeral', event);
+  } catch (err: any) {
+    console.error('emitEphemeral échec (non bloquant):', err?.message ?? err);
+  }
+}
+
+/** Abonnement au flux éphémère (la route SSE) ; retourne le désabonnement. */
+export function onEphemeral(listener: (e: EphemeralEvent) => void): () => void {
+  bus.on('ephemeral', listener);
+  return () => {
+    bus.off('ephemeral', listener);
+  };
+}
+
 /** Un rep voit ses actions et celles portant sur SES prospects (ou prospects publics). */
 export function visibleToUser(
   e: Pick<ActivityEvent, 'actorUserId' | 'visibleUserIds'>,

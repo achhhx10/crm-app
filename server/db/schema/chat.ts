@@ -261,6 +261,56 @@ export const chatAttachments = pgTable(
   }),
 );
 
+/**
+ * Brouillons de message (Lot 3, migration 0039).
+ *
+ * Un brouillon par utilisateur et par contexte :
+ *   - `parent_message_id IS NULL`  : brouillon du composer du canal ;
+ *   - `parent_message_id NOT NULL` : brouillon de réponse dans un fil.
+ *
+ * L'unicité est portée par DEUX index partiels (PostgreSQL considère les NULL
+ * distincts). Le corps est borné à 1..2000 caractères comme un message actif ;
+ * `updated_at` sert au tri et à la purge des brouillons inactifs (30 jours).
+ */
+export const chatDrafts = pgTable(
+  'chat_drafts',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    channelId: integer('channel_id')
+      .notNull()
+      .references(() => chatChannels.id, { onDelete: 'cascade' }),
+    /** NULL = brouillon de canal ; non NULL = brouillon de fil. */
+    parentMessageId: integer('parent_message_id').references(() => chatMessages.id, {
+      onDelete: 'cascade',
+    }),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    // Un seul brouillon de canal par (utilisateur, canal).
+    rootUq: uniqueIndex('chat_drafts_root_uq')
+      .on(table.userId, table.channelId)
+      .where(sql`${table.parentMessageId} IS NULL`),
+    // Un seul brouillon par (utilisateur, canal, message racine).
+    threadUq: uniqueIndex('chat_drafts_thread_uq')
+      .on(table.userId, table.channelId, table.parentMessageId)
+      .where(sql`${table.parentMessageId} IS NOT NULL`),
+    userUpdatedIdx: index('idx_chat_drafts_user_updated').on(
+      table.userId,
+      sql`${table.updatedAt} DESC`,
+    ),
+    updatedIdx: index('idx_chat_drafts_updated_at').on(table.updatedAt),
+    bodyCheck: check(
+      'chat_drafts_body_check',
+      sql`char_length(${table.body}) BETWEEN 1 AND 2000`,
+    ),
+  }),
+);
+
 export const chatReads = pgTable(
   'chat_reads',
   {
@@ -279,14 +329,26 @@ export const chatReads = pgTable(
 );
 
 /**
+ * Niveau de notification personnel d'un canal (Lot 3, migration 0039).
+ *
+ *   - `all`      : chaque message notifie (défaut historique) ;
+ *   - `mentions` : seules les mentions explicites notifient ;
+ *   - `none`     : aucune notification (aligné avec `muted_at`).
+ */
+export type ChatNotifyLevel = 'all' | 'mentions' | 'none';
+
+/**
  * Préférences PAR UTILISATEUR et PAR CANAL (V2 Lot 1, migration 0037).
  *
- * Trois réglages personnels, indépendants du canal partagé :
- *   - `pinned_at`   : épinglé en tête de la liste ;
- *   - `muted_at`    : exclu du badge non-lu et des notifications ;
- *   - `archived_at` : masqué de la liste de CET utilisateur — c'est le mécanisme
- *                     de « quitter » un message direct sans supprimer la
- *                     membership (getOrCreateDirect la recréerait).
+ * Réglages personnels, indépendants du canal partagé :
+ *   - `pinned_at`    : épinglé en tête de la liste ;
+ *   - `muted_at`     : exclu du badge non-lu et des notifications ;
+ *   - `archived_at`  : masqué de la liste de CET utilisateur — c'est le
+ *                      mécanisme de « quitter » un message direct sans
+ *                      supprimer la membership (getOrCreateDirect la
+ *                      recréerait) ;
+ *   - `notify_level` : granularité des notifications (`all` par défaut,
+ *                      `mentions`, `none`).
  *
  * Une ligne par couple (canal, utilisateur), supprimée en cascade. Aucun canal
  * dérivé (general/team/admin) n'a besoin d'une ligne pour exister : son
@@ -307,12 +369,21 @@ export const chatChannelPrefs = pgTable(
     mutedAt: timestamp('muted_at'),
     /** Non NULL = masqué pour cet utilisateur uniquement. */
     archivedAt: timestamp('archived_at'),
+    /**
+     * `all` (défaut) | `mentions` | `none` (Lot 3, migration 0039).
+     * Vocabulaire fermé, contrôlé aussi par la contrainte SQL.
+     */
+    notifyLevel: text('notify_level').notNull().default('all'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.channelId, table.userId] }),
     userIdx: index('idx_chat_channel_prefs_user').on(table.userId),
+    notifyLevelCheck: check(
+      'chat_channel_prefs_notify_level_check',
+      sql`${table.notifyLevel} IN ('all', 'mentions', 'none')`,
+    ),
   }),
 );
 

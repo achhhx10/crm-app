@@ -1,6 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, API_BASE, type LiveEvent } from '../lib/api';
 
+/** Événements éphémères du chat (Lot 3) : jamais persistés, jamais rejoués. */
+export type EphemeralLiveEventKind = 'chat.typing' | 'chat.read';
+
+export interface EphemeralLiveEvent {
+  kind: EphemeralLiveEventKind;
+  actorUserId: number;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+/**
+ * Nombre d'événements éphémères conservés côté client. La frappe est un signal
+ * de courte durée : au-delà, les plus anciens n'ont plus d'utilité et l'UI les
+ * considère expirés (le serveur n'en rejoue aucun).
+ */
+const EPHEMERAL_KEEP = 50;
+
 /**
  * Flux d'activité temps réel (cahier des charges §7, P0).
  *
@@ -9,9 +26,13 @@ import { api, API_BASE, type LiveEvent } from '../lib/api';
  * - Repli : /api/activity en polling 15 s quand le flux ne tient pas
  *   (proxy, mobile, onglet réveillé tard).
  * - Les événements sont dédupliqués par id : SSE + polling peuvent se croiser.
+ * - Lot 3 : les événements éphémères `chat.typing` / `chat.read` sont exposés
+ *   séparément (`ephemeral`) ; ils n'ont pas d'id et n'affectent jamais le
+ *   curseur de reprise des événements persistés.
  */
 export function useLiveEvents(keep = 30) {
   const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [ephemeral, setEphemeral] = useState<EphemeralLiveEvent[]>([]);
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
   const esRef = useRef<EventSource | null>(null);
@@ -31,6 +52,25 @@ export function useLiveEvents(keep = 30) {
         return [...byId.values()].sort((a, b) => b.id - a.id).slice(0, keep);
       });
       cursor = incoming.reduce((max, e) => Math.max(max, e.id), cursor);
+    };
+
+    // Éphémère : pas d'id, donc aucune déduplication ni mise à jour du
+    // curseur. On borne simplement la liste pour éviter une croissance infinie.
+    const pushEphemeral = (kind: EphemeralLiveEventKind) => (ev: Event) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as Partial<EphemeralLiveEvent>;
+        if (typeof parsed.actorUserId !== 'number') return;
+        const next: EphemeralLiveEvent = {
+          kind,
+          actorUserId: parsed.actorUserId,
+          payload: (parsed.payload ?? {}) as Record<string, unknown>,
+          createdAt:
+            typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+        };
+        setEphemeral((prev) => [...prev, next].slice(-EPHEMERAL_KEEP));
+      } catch {
+        /* charge utile illisible : ignorée sans casser le flux */
+      }
     };
 
     // Chargement initial (derniers événements) + reprise de coupure.
@@ -96,6 +136,10 @@ export function useLiveEvents(keep = 30) {
             /* charge utile illisible : ignorée sans casser le flux */
           }
         });
+        // Lot 3 — signal de frappe et accusé de lecture. Ces événements n'ont
+        // volontairement pas d'`id:` SSE : aucun rejeu, aucun impact sur cursor.
+        src.addEventListener('chat.typing', pushEphemeral('chat.typing'));
+        src.addEventListener('chat.read', pushEphemeral('chat.read'));
         src.onopen = () => setConnected(true);
         src.onerror = () => {
           // EventSource retente tout seul : on bascule seulement le badge et
@@ -134,5 +178,5 @@ export function useLiveEvents(keep = 30) {
     };
   }, [keep]);
 
-  return { events, connected, ready };
+  return { events, ephemeral, connected, ready };
 }

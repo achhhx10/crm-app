@@ -49,7 +49,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 79 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lot 2) via schema.ts', () => {
+  it('conserve les 80 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lot 3) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -75,6 +75,7 @@ describe('schéma modulaire', () => {
         'chat_channels',
         'chat_channel_members',
         'chat_channel_prefs',
+        'chat_drafts',
         'chat_leave_requests',
         'chat_message_reactions',
         'chat_messages',
@@ -299,7 +300,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(79);
+    expect(seen.size).toBe(80);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -327,6 +328,7 @@ describe('schéma modulaire', () => {
     expect(seen.get('chat_channels')).toBe('chat');
     expect(seen.get('chat_channel_members')).toBe('chat');
     expect(seen.get('chat_channel_prefs')).toBe('chat');
+    expect(seen.get('chat_drafts')).toBe('chat');
     expect(seen.get('chat_messages')).toBe('chat');
     expect(seen.get('chat_reads')).toBe('chat');
     // Lot 2 : réactions et pièces jointes restent dans le module chat.
@@ -398,6 +400,36 @@ describe('schéma modulaire', () => {
     expect(attachments.size.columnType).toBe('PgInteger');
     expect(attachments.channelId.notNull).toBe(true);
     expect(attachments.uploaderId.notNull).toBe(true);
+  });
+
+  it('expose les brouillons et le niveau de notification du chat (Lot 3)', () => {
+    // Brouillons : un contexte canal (parent NULL) et un contexte fil.
+    const drafts = getTableColumns(chatModule.chatDrafts);
+    expect(Object.keys(drafts).sort()).toEqual([
+      'body',
+      'channelId',
+      'createdAt',
+      'id',
+      'parentMessageId',
+      'updatedAt',
+      'userId',
+    ]);
+    expect(drafts.id.primary).toBe(true);
+    expect(drafts.userId.notNull).toBe(true);
+    expect(drafts.channelId.notNull).toBe(true);
+    expect(drafts.parentMessageId.notNull).toBe(false);
+    expect(drafts.body.columnType).toBe('PgText');
+    expect(drafts.body.notNull).toBe(true);
+    expect(drafts.createdAt.notNull).toBe(true);
+    expect(drafts.updatedAt.notNull).toBe(true);
+
+    // Préférences : `notify_level` est NOT NULL avec défaut 'all', pour que
+    // toutes les lignes historiques restent valides après 0039.
+    const prefs = getTableColumns(chatModule.chatChannelPrefs);
+    expect(prefs.notifyLevel).toBeDefined();
+    expect(prefs.notifyLevel.columnType).toBe('PgText');
+    expect(prefs.notifyLevel.notNull).toBe(true);
+    expect(prefs.notifyLevel.default).toBe('all');
   });
 
   it('expose le domaine formation (contenu, parcours, certification)', () => {
