@@ -34,6 +34,7 @@ import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
 import { useChat } from '../hooks/useChat';
+import { useChatDraft } from '../hooks/useChatDraft';
 import { useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/toast';
 import {
@@ -1067,6 +1068,14 @@ export function ChatPage() {
   const unreadDirects = useMemo(() => unreadInSection(directSection), [directSection]);
 
   const currentUserId = user?.id ?? null;
+  // Brouillon du composeur de canal. Le changement de `activeChannelId`
+  // annule le timer et recharge le brouillon du nouveau canal : aucun texte ne
+  // fuit d'une conversation à l'autre.
+  const channelDraft = useChatDraft({
+    userId: currentUserId,
+    channelId: activeChannelId,
+    parentMessageId: null,
+  });
   const activeIsDirect = activeChannel?.kind === 'direct';
   const activeDisplayName = activeChannel
     ? activeIsDirect
@@ -1647,6 +1656,10 @@ export function ChatPage() {
                 sending={sending}
                 disabled={!activeChannel || activeChannel.isArchived}
                 onSend={sendMessage}
+                initialBody={channelDraft.initialBody}
+                onDraftChange={channelDraft.onChange}
+                onDraftSave={() => void channelDraft.saveNow()}
+                onDraftClear={channelDraft.clear}
               />
             </div>
 
@@ -1660,6 +1673,7 @@ export function ChatPage() {
                 {threadRoot ? (
                   <ThreadPanel
                     root={threadRoot}
+                    channelId={activeChannel.id}
                     replies={threadReplies}
                     hasMore={threadHasMore}
                     loading={threadLoading}

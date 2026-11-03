@@ -2796,6 +2796,16 @@ export interface ChatAttachment {
   size: number;
 }
 
+/**
+ * Brouillon serveur du composeur. `updatedAt` permet au client d'ignorer une
+ * réponse plus ancienne qu'un enregistrement local dans le même contexte.
+ * Aucun identifiant de canal ou d'utilisateur n'est nécessaire côté client.
+ */
+export interface ChatDraft {
+  body: string;
+  updatedAt: string;
+}
+
 export interface ChatMessage {
   id: number;
   channelId: number;
@@ -5962,6 +5972,46 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /**
+     * Brouillon du canal (`parentMessageId` absent) ou du fil. Le serveur
+     * renvoie toujours la ligne de l'appelant, jamais celle d'un collègue.
+     */
+    getDraft: (channelId: number, parentMessageId?: number | null) => {
+      const q = new URLSearchParams();
+      if (typeof parentMessageId === 'number' && parentMessageId > 0) {
+        q.set('parentMessageId', String(parentMessageId));
+      }
+      const s = q.toString();
+      return request<{ draft: ChatDraft | null }>(
+        `/chat/channels/${channelId}/draft${s ? `?${s}` : ''}`,
+      );
+    },
+    /**
+     * Upsert du brouillon. Un corps vide SUPPRIME la ligne côté serveur et
+     * renvoie `{ draft: null }` : le client n'a pas de second contrat à gérer.
+     */
+    putDraft: (channelId: number, body: string, parentMessageId?: number | null) =>
+      request<{ draft: ChatDraft | null }>(`/chat/channels/${channelId}/draft`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          body,
+          ...(typeof parentMessageId === 'number' && parentMessageId > 0
+            ? { parentMessageId }
+            : {}),
+        }),
+      }),
+    /** Suppression explicite (après un envoi réussi, notamment). */
+    deleteDraft: (channelId: number, parentMessageId?: number | null) => {
+      const q = new URLSearchParams();
+      if (typeof parentMessageId === 'number' && parentMessageId > 0) {
+        q.set('parentMessageId', String(parentMessageId));
+      }
+      const s = q.toString();
+      return request<{ deleted: true }>(
+        `/chat/channels/${channelId}/draft${s ? `?${s}` : ''}`,
+        { method: 'DELETE' },
+      );
+    },
     /** Upload multipart d'une image (2 Mio max, JPEG/PNG/WebP par signature). */
     uploadAttachment: (channelId: number, file: File, onProgress?: (percent: number) => void) =>
       uploadChatAttachment(channelId, file, onProgress),

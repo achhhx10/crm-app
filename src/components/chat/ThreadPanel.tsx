@@ -1,6 +1,7 @@
 import React from 'react';
 import { Loader2, MessageSquare, X } from 'lucide-react';
 import type { ChatMessage, ChatReactionCode } from '../../lib/api';
+import { useChatDraft } from '../../hooks/useChatDraft';
 import { cn } from '../../lib/utils';
 import { MessageComposer } from './MessageComposer';
 import { MessageList, lastReplyLabel, replyCountLabel } from './MessageList';
@@ -32,6 +33,8 @@ function timeLabel(value: string): string {
 
 export interface ThreadPanelProps {
   root: ChatMessage;
+  /** Canal de la racine : le brouillon de fil est scopé par ce canal. */
+  channelId: number;
   replies: ChatMessage[];
   hasMore: boolean;
   loading: boolean;
@@ -53,6 +56,7 @@ export interface ThreadPanelProps {
 
 export function ThreadPanel({
   root,
+  channelId,
   replies,
   hasMore,
   loading,
@@ -78,6 +82,13 @@ export function ThreadPanel({
   const lastReply = lastReplyLabel(root.lastReplyAt);
   const replyCount = Math.max(0, Math.trunc(Number(root.replyCount) || 0));
   const composerDisabled = deleted || channelArchived;
+  // Brouillon propre au fil : même utilisateur + même racine. Le composeur est
+  // keyé par `root.id`, donc changer de fil repart d'un état vierge.
+  const draft = useChatDraft({
+    userId: currentUserId,
+    channelId,
+    parentMessageId: root.id,
+  });
 
   return (
     <aside
@@ -191,6 +202,10 @@ export function ThreadPanel({
         sending={sending}
         disabled={composerDisabled}
         onSend={onSend}
+        initialBody={draft.initialBody}
+        onDraftChange={draft.onChange}
+        onDraftSave={() => void draft.saveNow()}
+        onDraftClear={draft.clear}
       />
     </aside>
   );

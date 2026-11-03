@@ -38,6 +38,15 @@ export const MAX_ATTACHMENTS = CHAT_ATTACHMENT_MAX;
 export const MAX_ATTACHMENT_BYTES = CHAT_ATTACHMENT_MAX_BYTES;
 export const ACCEPTED_IMAGE_TYPES = CHAT_ATTACHMENT_MIME_TYPES;
 
+/**
+ * Le brouillon serveur ne remplace le textarea que tant que l'utilisateur n'a
+ * pas frappé. Fonction pure : le rendu statique et les tests peuvent vérifier
+ * la règle sans DOM.
+ */
+export function shouldApplyInitialBody(dirty: boolean): boolean {
+  return !dirty;
+}
+
 const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
 
 /**
@@ -92,6 +101,14 @@ interface MessageComposerProps {
   label?: string;
   /** Placeholder ; par défaut celui du canal. */
   placeholder?: string;
+  /** Corps restauré du brouillon serveur (appliqué avant la première frappe). */
+  initialBody?: string;
+  /** Frappe : le parent débounce l'enregistrement du brouillon. */
+  onDraftChange?: (body: string) => void;
+  /** Blur : enregistrement immédiat du brouillon courant. */
+  onDraftSave?: () => void;
+  /** Appelé UNIQUEMENT après un envoi réussi (suppression du brouillon). */
+  onDraftClear?: () => void | Promise<void>;
 }
 
 export function MessageComposer({
@@ -103,6 +120,10 @@ export function MessageComposer({
   composerId = 'chat-composer',
   label,
   placeholder,
+  initialBody,
+  onDraftChange,
+  onDraftSave,
+  onDraftClear,
 }: MessageComposerProps) {
   const [body, setBody] = useState('');
   const [caret, setCaret] = useState(0);
@@ -115,6 +136,10 @@ export function MessageComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   const attachmentKeyRef = useRef(0);
+  // `false` jusqu'à la première frappe : seul cet état autorise `initialBody`
+  // à remplacer le textarea. Une restauration tardive n'écrase jamais du texte
+  // déjà saisi.
+  const dirtyRef = useRef(false);
   const composerContext = useContext(ChatComposerContext);
 
   const mentionQuery = useMemo(() => findMentionQuery(body, caret), [body, caret]);
@@ -167,6 +192,15 @@ export function MessageComposer({
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [body]);
 
+  // Restauration serveur : uniquement tant que l'utilisateur n'a pas frappé.
+  // Sans ce garde, un GET lent écraserait le début de saisie (perte de texte).
+  useEffect(() => {
+    if (!shouldApplyInitialBody(dirtyRef.current)) return;
+    const next = initialBody ?? '';
+    setBody(next);
+    setCaret(next.length);
+  }, [initialBody]);
+
   const focusAt = (position: number) => {
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -180,9 +214,11 @@ export function MessageComposer({
     if (!mentionQuery) return;
     const next = applyMention(body, caret, mentionQuery, candidate);
     if (next.text.length > MAX_LENGTH) return;
+    dirtyRef.current = true;
     setBody(next.text);
     setCaret(next.caret);
     setDismissedKey(null);
+    onDraftChange?.(next.text);
     focusAt(next.caret);
   };
 
@@ -190,9 +226,11 @@ export function MessageComposer({
     if (body.length >= MAX_LENGTH) return;
     const position = Math.min(caret, body.length);
     const next = `${body.slice(0, position)}@${body.slice(position)}`;
+    dirtyRef.current = true;
     setBody(next);
     setCaret(position + 1);
     setDismissedKey(null);
+    onDraftChange?.(next);
     focusAt(position + 1);
   };
 
@@ -309,8 +347,12 @@ export function MessageComposer({
       setBody('');
       setCaret(0);
       setDismissedKey(null);
+      dirtyRef.current = false;
       clearAttachments();
       focusAt(0);
+      // Après succès uniquement : un envoi refusé doit conserver le brouillon.
+      // Le hook annule le timer puis DELETE (file sérialisée, cf. useChatDraft).
+      void onDraftClear?.();
     } catch {
       // Le message et les pièces jointes restent dans le composeur : l'erreur
       // est affichée par la page et l'utilisateur peut réessayer sans retaper.
@@ -350,9 +392,12 @@ export function MessageComposer({
   };
 
   const handleChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setBody(event.target.value);
-    setCaret(event.target.selectionStart ?? event.target.value.length);
+    const next = event.target.value;
+    dirtyRef.current = true;
+    setBody(next);
+    setCaret(event.target.selectionStart ?? next.length);
     setDismissedKey(null);
+    onDraftChange?.(next);
   };
 
   const handleSelect = (event: React.SyntheticEvent<HTMLTextAreaElement>) => {
@@ -519,6 +564,7 @@ export function MessageComposer({
             onChange={handleChange}
             onSelect={handleSelect}
             onClick={handleSelect}
+            onBlur={() => onDraftSave?.()}
             onKeyDown={handleKeyDown}
             placeholder={
               placeholder ??

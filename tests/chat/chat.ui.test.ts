@@ -19,6 +19,7 @@ import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   MessageComposer,
+  shouldApplyInitialBody,
   validateChatAttachment,
 } from '../../src/components/chat/MessageComposer';
 import { AttachmentPreview, formatAttachmentSize } from '../../src/components/chat/AttachmentPreview';
@@ -31,6 +32,7 @@ import {
 } from '../../src/components/chat/ChatSearchPanel';
 import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
 import * as chatHook from '../../src/hooks/useChat';
+import { DRAFT_DEBOUNCE_MS, chatDraftKey } from '../../src/hooks/useChatDraft';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
 /**
@@ -54,6 +56,7 @@ const headerSource = read('src/components/layout/Header.tsx');
 const composerSource = read('src/components/chat/MessageComposer.tsx');
 const messageListSource = read('src/components/chat/MessageList.tsx');
 const threadPanelSource = read('src/components/chat/ThreadPanel.tsx');
+const draftHookSource = read('src/hooks/useChatDraft.ts');
 const attachmentPreviewSource = read('src/components/chat/AttachmentPreview.tsx');
 const searchPanelSource = read('src/components/chat/ChatSearchPanel.tsx');
 const apiSource = read('src/lib/api.ts');
@@ -1058,4 +1061,121 @@ describe('Recherche chat — panneau et aperçu', () => {
     expect(apiSource).toContain('search: (params: { q: string');
   });
 });
+
+/**
+ * Lot 3 — brouillons. Sans jsdom : contrat de source pour les timers et les
+ * appels API, fonction pure pour la règle « ne jamais écraser une frappe », et
+ * rendu statique pour vérifier que le composeur reste utilisable.
+ */
+describe('Lot 3 — brouillons de message', () => {
+  it('expose le type et les trois opérations du client API', () => {
+    expect(apiSource).toContain('export interface ChatDraft');
+    expect(apiSource).toContain('updatedAt: string');
+    expect(apiSource).toContain('getDraft: (channelId: number');
+    expect(apiSource).toContain('putDraft: (channelId: number, body: string');
+    expect(apiSource).toContain('deleteDraft: (channelId: number');
+    expect(apiSource).toContain('`/chat/channels/${channelId}/draft');
+    expect(apiSource).toContain("method: 'PUT'");
+    expect(apiSource).toContain("method: 'DELETE'");
+  });
+
+  it('débounce à 800 ms, restaure au montage et sérialise PUT/DELETE', () => {
+    expect(DRAFT_DEBOUNCE_MS).toBe(800);
+    expect(draftHookSource).toContain('.getDraft(channelId, parent)');
+    expect(draftHookSource).toContain('.putDraft(targetChannelId, body, targetParent)');
+    expect(draftHookSource).toContain('.deleteDraft(channelId, parent)');
+    expect(draftHookSource).toContain('clearTimeout(');
+    expect(draftHookSource).toContain('setTimeout(');
+    expect(draftHookSource).toContain('requestIdRef');
+    expect(draftHookSource).toContain('keyRef.current !== contextKey');
+    // Le blur puis l'envoi ne peuvent pas recréer un brouillon après le DELETE.
+    expect(draftHookSource).toContain('queueRef');
+    expect(draftHookSource).toContain('queueRef.current.then(task, task)');
+    // Un GET lent ne remplace pas un texte déjà saisi.
+    expect(draftHookSource).toContain('touchedRef.current');
+    ExpectNoPiiLogs(draftHookSource);
+  });
+
+  it('cloisonne les clés canal / fil / utilisateur', () => {
+    expect(chatDraftKey(7, 12, null)).toBe('7:12:root');
+    expect(chatDraftKey(7, 12, undefined)).toBe('7:12:root');
+    expect(chatDraftKey(7, 12, 34)).toBe('7:12:34');
+    expect(chatDraftKey(7, 12, 34)).not.toBe(chatDraftKey(7, 12, 35));
+    expect(chatDraftKey(7, 12, null)).not.toBe(chatDraftKey(8, 12, null));
+    expect(chatDraftKey(null, 12, null)).toBeNull();
+    expect(chatDraftKey(7, null, null)).toBeNull();
+  });
+
+  it('n’applique initialBody qu’avant la première frappe', () => {
+    expect(shouldApplyInitialBody(false)).toBe(true);
+    expect(shouldApplyInitialBody(true)).toBe(false);
+    expect(composerSource).toContain('initialBody?: string');
+    expect(composerSource).toContain('onDraftChange?: (body: string) => void');
+    expect(composerSource).toContain('onDraftClear?: () => void | Promise<void>');
+    expect(composerSource).toContain('const dirtyRef = useRef(false)');
+    expect(composerSource).toContain('shouldApplyInitialBody(dirtyRef.current)');
+    expect(composerSource).toContain('dirtyRef.current = true');
+    expect(composerSource).toContain('dirtyRef.current = false');
+    expect(composerSource).toContain('onDraftChange?.(next)');
+    expect(composerSource).toContain('void onDraftClear?.()');
+    expect(composerSource).toContain('onBlur={() => onDraftSave?.()}');
+    // Le composeur HTML reste contrôlé et accessible.
+    const markup = renderToStaticMarkup(
+      React.createElement(MessageComposer, {
+        members: [],
+        onSend: async () => {},
+        sending: false,
+        channelName: 'Général',
+        composerId: 'draft-composer',
+        initialBody: 'Brouillon serveur',
+      }),
+    );
+    expect(markup).toContain('id="draft-composer"');
+    expect(markup).toContain('maxLength="2000"');
+    expect(markup).not.toContain('dangerouslySetInnerHTML');
+  });
+
+  it('câble le brouillon du canal dans la page et celui du fil dans le panneau', () => {
+    expect(pageSource).toContain('useChatDraft({');
+    expect(pageSource).toContain('channelId: activeChannelId');
+    expect(pageSource).toContain('initialBody={channelDraft.initialBody}');
+    expect(pageSource).toContain('onDraftChange={channelDraft.onChange}');
+    expect(pageSource).toContain('onDraftSave={() => void channelDraft.saveNow()}');
+    expect(pageSource).toContain('onDraftClear={channelDraft.clear}');
+    expect(pageSource).toContain('channelId={activeChannel.id}');
+
+    expect(threadPanelSource).toContain('useChatDraft({');
+    expect(threadPanelSource).toContain('parentMessageId: root.id');
+    expect(threadPanelSource).toContain('initialBody={draft.initialBody}');
+    expect(threadPanelSource).toContain('onDraftChange={draft.onChange}');
+    expect(threadPanelSource).toContain('onDraftClear={draft.clear}');
+  });
+
+  it('laisse intacte la matrice des 11 portées de modale', () => {
+    const scopes = [
+      'new-direct',
+      'new-channel',
+      'rename',
+      'archive',
+      'edit',
+      'delete',
+      'members',
+      'archived',
+      'admin-directs',
+      'leave',
+      'leave-requests',
+    ];
+    expect(scopes).toHaveLength(11);
+    for (const scope of scopes) {
+      expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
+    }
+  });
+});
+
+/** Aucun corps de brouillon ne doit finir dans les logs ou le stockage local. */
+function ExpectNoPiiLogs(source: string) {
+  expect(source).not.toMatch(/console\.(log|info|warn|error|debug)/);
+  expect(source).not.toContain('localStorage');
+  expect(source).not.toContain('sessionStorage');
+}
 

@@ -16,6 +16,7 @@ import {
 } from '../db/schema.js';
 import { emitEvent, notify } from '../utils/events.js';
 import { audit } from '../utils/audit.js';
+import { deleteDraftForSend } from './chatDrafts.js';
 
 /**
  * CHAT INTERNE (P2.1, étendu V2 Lot 4) — service.
@@ -1513,7 +1514,7 @@ export interface SendMessageInput {
  * Les codes sont stables et distincts pour que l'interface puisse expliquer le
  * refus (fil fermé, message supprimé, parent d'un autre canal).
  */
-async function assertReplyParent(channelId: number, parentMessageId: number): Promise<void> {
+export async function assertReplyParent(channelId: number, parentMessageId: number): Promise<void> {
   const [parent] = await db
     .select({
       id: chatMessages.id,
@@ -1600,6 +1601,11 @@ export async function sendMessage(
       .insert(chatMessages)
       .values({ channelId, authorId: user.userId, body, mentions, parentMessageId })
       .returning();
+
+    // Le brouillon du contexte disparaît DANS la même transaction que le
+    // message : si la suite échoue (pièce jointe invalide, contrainte,
+    // rollback), le brouillon est restauré pour que l'utilisateur réessaie.
+    await deleteDraftForSend(tx, user, channelId, parentMessageId);
 
     const meta: ChatAttachmentMeta[] = [];
     if (attachmentIds.length > 0) {

@@ -37,6 +37,7 @@ import {
   upsertChannelPrefs,
   type ChatActor,
 } from '../services/chat.js';
+import { deleteDraft, getDraft, upsertDraft } from '../services/chatDrafts.js';
 import { searchChatMessages } from '../services/chatSearch.js';
 
 /**
@@ -46,6 +47,9 @@ import { searchChatMessages } from '../services/chatSearch.js';
  *   GET  /api/chat/search                    → recherche transverse (périmètre utilisateur)
  *   GET  /api/chat/channels/:id/messages     → messages racines (curseur `before`)
  *   POST /api/chat/channels/:id/messages     → écrire + mentions + parent de fil
+ *   GET  /api/chat/channels/:id/draft        → brouillon du canal ou du fil
+ *   PUT  /api/chat/channels/:id/draft        → upsert (corps vide = suppression)
+ *   DELETE /api/chat/channels/:id/draft      → supprime le brouillon
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
  *   POST /api/chat/channels/:id/attachments  → upload image (multipart, 2 Mio)
@@ -229,6 +233,29 @@ const directSchema = z.object({
 const messagesQuerySchema = z.object({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().positive().max(100).optional(),
+});
+
+/**
+ * Brouillon : `parentMessageId` absent/null/chaîne vide désigne le composeur du
+ * canal ; un entier positif désigne le fil. Le service revalide que c'est une
+ * racine du même canal (un seul niveau).
+ */
+const draftParentSchema = z.preprocess(
+  (value) => (value === '' || value === null ? undefined : value),
+  z.coerce.number().int().positive().optional(),
+);
+
+const draftQuerySchema = z.object({
+  parentMessageId: draftParentSchema,
+});
+
+/** Un corps vide est valide : il SUPPRIME le brouillon (contrat PUT). */
+const draftBodySchema = z.object({
+  body: z.string({
+    required_error: 'Le brouillon est obligatoire',
+    invalid_type_error: 'Le brouillon doit être un texte',
+  }),
+  parentMessageId: draftParentSchema,
 });
 
 /**
@@ -432,6 +459,79 @@ router.get(
     }
     const result = await listMessages(actorOf(req), channelId, parsed.data);
     res.json(result);
+  }),
+);
+
+/**
+ * Brouillon du composeur (canal ou fil). La lecture est personnelle : le
+ * service ne joint la ligne que de l'appelant. Un brouillon de fil est validé
+ * contre la racine réelle du canal, jamais contre un identifiant deviné.
+ */
+router.get(
+  '/channels/:id/draft',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = draftQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Message parent invalide', code: 'invalid_parent' });
+      return;
+    }
+    const draft = await getDraft(actorOf(req), channelId, parsed.data.parentMessageId ?? null);
+    res.json({ draft });
+  }),
+);
+
+/**
+ * Enregistre le brouillon. Un corps vide supprime la ligne et renvoie
+ * `{ draft: null }` : l'appelant n'a pas besoin de connaître cet état.
+ */
+router.put(
+  '/channels/:id/draft',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = draftBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      const parentInvalid = parsed.error.issues.some((issue) => issue.path[0] === 'parentMessageId');
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: parentInvalid ? 'invalid_parent' : 'invalid_body',
+      });
+      return;
+    }
+    const draft = await upsertDraft(
+      actorOf(req),
+      channelId,
+      parsed.data.body,
+      parsed.data.parentMessageId ?? null,
+    );
+    res.json({ draft });
+  }),
+);
+
+/** Suppression explicite (le PUT vide fait déjà le ménage). */
+router.delete(
+  '/channels/:id/draft',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = draftQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Message parent invalide', code: 'invalid_parent' });
+      return;
+    }
+    await deleteDraft(actorOf(req), channelId, parsed.data.parentMessageId ?? null);
+    res.json({ deleted: true });
   }),
 );
 
