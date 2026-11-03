@@ -1071,6 +1071,10 @@ export async function listChannels(
       mutedAt: chatChannelPrefs.mutedAt,
       archivedAt: chatChannelPrefs.archivedAt,
       notifyLevel: chatChannelPrefs.notifyLevel,
+      notifyLevelExplicit: chatChannelPrefs.notifyLevelExplicit,
+      // Défaut global du compte : sert de repli quand la ligne de préférences
+      // n'existe pas encore ou n'a jamais été personnalisée (0041).
+      chatNotifyDefault: users.chatNotifyDefault,
       unread,
       lastMessageAt,
       lastMessagePreview,
@@ -1085,6 +1089,9 @@ export async function listChannels(
         eq(chatChannelPrefs.userId, user.userId),
       ),
     )
+    // Le défaut de notification est celui de l'appelant, jamais d'un pair :
+    // la jointure porte sur `users.id = user.userId`.
+    .leftJoin(users, eq(users.id, user.userId))
     .where(and(...conditions))
     .orderBy(
       // Épinglés d'abord, quel que soit leur type (décision produit Lot 1).
@@ -1119,27 +1126,44 @@ export async function listChannels(
     lastMessageAt: iso(row.lastMessageAt),
     lastMessagePreview: row.lastMessagePreview ?? null,
     members: membersById.get(row.id) ?? [],
-    prefs: prefsFromRow(row),
+    prefs: prefsFromRow(row, row.chatNotifyDefault),
   }));
 }
 
 /**
  * Projection préférences à partir d'une ligne (jointure ou SELECT direct).
  *
+ * NIVEAU EFFECTIF (Lot 4b, migration 0041) :
+ *   - `notify_level_explicit = TRUE` → le niveau de la ligne fait foi ;
+ *   - sinon → `users.chat_notify_default` (défaut historique `all`).
  * Une jointure `LEFT JOIN` renvoie `notify_level = NULL` quand l'utilisateur
- * n'a encore aucune ligne : le défaut produit est `all`, pas `none`.
+ * n'a encore aucune ligne : la préférence globale du compte s'applique alors.
+ *
+ * `muted` reste l'alias legacy de `notifyLevel === 'none'` : il est vrai aussi
+ * quand le défaut global est `none`, même sans `muted_at` (aucun horodatage à
+ * exposer, mais le client doit voir le canal comme muet).
  */
-function prefsFromRow(row: {
-  pinnedAt?: Date | string | null;
-  mutedAt?: Date | string | null;
-  archivedAt?: Date | string | null;
-  notifyLevel?: string | null;
-}): ChatChannelPrefs {
+function prefsFromRow(
+  row: {
+    pinnedAt?: Date | string | null;
+    mutedAt?: Date | string | null;
+    archivedAt?: Date | string | null;
+    notifyLevel?: string | null;
+    notifyLevelExplicit?: boolean | null;
+    chatNotifyDefault?: string | null;
+  },
+  defaultLevel: unknown = 'all',
+): ChatChannelPrefs {
+  const fallback = isNotifyLevel(defaultLevel) ? defaultLevel : 'all';
+  const notifyLevel =
+    row.notifyLevelExplicit === true && isNotifyLevel(row.notifyLevel)
+      ? row.notifyLevel
+      : fallback;
   return {
     pinned: Boolean(row.pinnedAt),
-    muted: Boolean(row.mutedAt),
+    muted: Boolean(row.mutedAt) || notifyLevel === 'none',
     archived: Boolean(row.archivedAt),
-    notifyLevel: isNotifyLevel(row.notifyLevel) ? row.notifyLevel : 'all',
+    notifyLevel,
     pinnedAt: iso(row.pinnedAt),
     mutedAt: iso(row.mutedAt),
     archivedAt: iso(row.archivedAt),
@@ -2748,29 +2772,84 @@ export async function listDirectMetadata(): Promise<AdminDirectMetadata[]> {
 // ---------------------------------------------------------------------------
 
 /**
+ * Défaut global de notification chat d'un compte.
+ *
+ * Une valeur absente ou hors enum (base ancienne, ligne purgée) retombe sur
+ * `all`, le défaut historique : le chat ne doit jamais devenir silencieux à
+ * cause d'une valeur inattendue.
+ */
+async function chatNotifyDefaultOf(userId: number): Promise<ChatNotifyLevel> {
+  const [row] = await db
+    .select({ chatNotifyDefault: users.chatNotifyDefault })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  return isNotifyLevel(row?.chatNotifyDefault) ? row.chatNotifyDefault : 'all';
+}
+
+/**
  * Ids, parmi `userIds`, qui ne doivent recevoir AUCUNE notification de ce canal.
  *
- * On teste `notify_level = 'none'` ET `muted_at` : le premier est le contrat
- * 0039, le second reste lu pour les lignes historiques et pour tout client qui
- * utiliserait encore l'alias `muted`. Les écritures gardent les deux colonnes
- * synchronisées.
+ * Le niveau EFFECTIF est calculé par utilisateur (Lot 4b) :
+ *   - ligne avec `notify_level_explicit = TRUE` → son niveau prime ;
+ *   - sinon, y compris sans ligne → `users.chat_notify_default`.
+ *
+ * `muted_at` reste lu comme sourdine explicite pour les lignes historiques et
+ * pour les clients qui utilisent encore l'alias `muted`. Les écritures gardent
+ * `notify_level` et `muted_at` synchronisés.
  */
 async function mutedUserIds(channelId: number, userIds: number[]): Promise<Set<number>> {
   if (userIds.length === 0) return new Set();
-  const rows = await db
-    .select({ userId: chatChannelPrefs.userId })
+
+  const prefRows = await db
+    .select({
+      userId: chatChannelPrefs.userId,
+      notifyLevel: chatChannelPrefs.notifyLevel,
+      notifyLevelExplicit: chatChannelPrefs.notifyLevelExplicit,
+      mutedAt: chatChannelPrefs.mutedAt,
+    })
     .from(chatChannelPrefs)
     .where(
       and(
         eq(chatChannelPrefs.channelId, channelId),
         inArray(chatChannelPrefs.userId, userIds),
+        // Seules les lignes qui peuvent influencer le résultat sont lues :
+        // `none` historique, choix explicite (quel que soit son niveau) ou
+        // sourdine legacy. Une ligne non explicite à `all`/`mentions` suit le
+        // défaut global et n'a donc rien à décider ici.
         or(
           eq(chatChannelPrefs.notifyLevel, 'none'),
+          eq(chatChannelPrefs.notifyLevelExplicit, true),
           sql`${chatChannelPrefs.mutedAt} IS NOT NULL`,
         ),
       ),
     );
-  return new Set(rows.map((row) => row.userId));
+
+  const defaultRows = await db
+    .select({ id: users.id, chatNotifyDefault: users.chatNotifyDefault })
+    .from(users)
+    .where(inArray(users.id, userIds));
+
+  const prefByUser = new Map(prefRows.map((row) => [row.userId, row]));
+  const defaultByUser = new Map(defaultRows.map((row) => [row.id, row.chatNotifyDefault]));
+
+  const muted = new Set<number>();
+  for (const userId of userIds) {
+    const pref = prefByUser.get(userId);
+    if (pref?.mutedAt) {
+      muted.add(userId);
+      continue;
+    }
+    const globalDefault = defaultByUser.get(userId);
+    const effective =
+      pref?.notifyLevelExplicit === true && isNotifyLevel(pref.notifyLevel)
+        ? pref.notifyLevel
+        : isNotifyLevel(globalDefault)
+          ? globalDefault
+          : 'all';
+    if (effective === 'none') muted.add(userId);
+  }
+  return muted;
 }
 
 /** Préférences d'un utilisateur sur un canal (défauts si aucune ligne). */
@@ -2784,6 +2863,7 @@ export async function getChannelPrefs(
       mutedAt: chatChannelPrefs.mutedAt,
       archivedAt: chatChannelPrefs.archivedAt,
       notifyLevel: chatChannelPrefs.notifyLevel,
+      notifyLevelExplicit: chatChannelPrefs.notifyLevelExplicit,
     })
     .from(chatChannelPrefs)
     .where(
@@ -2793,7 +2873,16 @@ export async function getChannelPrefs(
       ),
     )
     .limit(1);
-  return row ? prefsFromRow(row) : { ...EMPTY_PREFS };
+
+  if (!row) {
+    const notifyLevel = await chatNotifyDefaultOf(userId);
+    return {
+      ...EMPTY_PREFS,
+      notifyLevel,
+      muted: notifyLevel === 'none',
+    };
+  }
+  return prefsFromRow(row, await chatNotifyDefaultOf(userId));
 }
 
 export interface ChannelPrefsPatch {
@@ -2874,6 +2963,11 @@ function normalizePrefsPatch(raw: ChannelPrefsPatch): NormalizedPrefsPatch {
  * `notify_level` et `muted_at` restent synchronisés : `none` pose `muted_at`,
  * `all`/`mentions` le remettent à NULL. Les anciens clients qui lisent encore
  * `muted` voient donc toujours l'état correct.
+ *
+ * Tout PATCH qui touche `notifyLevel` (directement ou via l'alias `muted`) pose
+ * `notify_level_explicit = TRUE` : le choix du canal cesse alors de suivre
+ * `users.chat_notify_default`. Les PATCH purement `pinned`/`archived` laissent
+ * le marqueur à FALSE et n'écrasent pas le défaut global.
  */
 export async function upsertChannelPrefs(
   user: ChatActor,
@@ -2889,13 +2983,18 @@ export async function upsertChannelPrefs(
   if (patch.archived !== undefined) insert.archivedAt = patch.archived ? sql`NOW()` : null;
   if (patch.notifyLevel !== undefined) {
     insert.notifyLevel = patch.notifyLevel;
+    insert.notifyLevelExplicit = true;
     insert.mutedAt = patch.notifyLevel === 'none' ? sql`NOW()` : null;
   }
   Object.assign(set, {
     ...(patch.pinned !== undefined ? { pinnedAt: insert.pinnedAt } : {}),
     ...(patch.archived !== undefined ? { archivedAt: insert.archivedAt } : {}),
     ...(patch.notifyLevel !== undefined
-      ? { notifyLevel: patch.notifyLevel, mutedAt: insert.mutedAt }
+      ? {
+          notifyLevel: patch.notifyLevel,
+          notifyLevelExplicit: true,
+          mutedAt: insert.mutedAt,
+        }
       : {}),
   });
 

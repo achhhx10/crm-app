@@ -26,6 +26,17 @@ const router = Router();
  */
 const ACCOUNT_DISABLED_ERROR = 'Compte désactivé. Contactez votre administrateur.';
 
+/**
+ * Préférence de notification chat globale (Lot 4b).
+ *
+ * La valeur est contrôlée par la contrainte SQL, mais une base restaurée ou un
+ * ancien dump peut porter autre chose : on retombe alors sur `all` plutôt que
+ * d'envoyer au client une valeur qu'il ne saurait pas interpréter.
+ */
+function normalizeChatNotifyDefault(value: unknown): 'all' | 'mentions' | 'none' {
+  return value === 'mentions' || value === 'none' ? value : 'all';
+}
+
 /** Type de la transaction Drizzle. Un helper qui reçoit le `tx` NE DOIT PAS
  *  rappeler `db.` : il ouvrirait une autre connexion du pool, hors transaction,
  *  et les verrous posés ici ne seraient pas tenus. */
@@ -236,6 +247,7 @@ router.post('/login', async (req, res) => {
         teamId: user.teamId ?? null,
         departmentId: user.departmentId ?? null,
         country: user.country ?? 'CH',
+        chatNotifyDefault: normalizeChatNotifyDefault(user.chatNotifyDefault),
       },
     });
   } catch (error) {
@@ -291,6 +303,7 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
       teamId: user.teamId ?? null,
       departmentId: user.departmentId ?? null,
       country: user.country ?? 'CH',
+      chatNotifyDefault: normalizeChatNotifyDefault(user.chatNotifyDefault),
     });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });

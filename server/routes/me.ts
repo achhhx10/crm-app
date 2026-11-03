@@ -300,6 +300,57 @@ router.post('/presence', validate(presenceSchema), async (req: AuthRequest, res:
   }
 });
 
+/**
+ * PUT /api/me/preferences — préférences personnelles transverses.
+ *
+ * Aujourd'hui une seule clé : `chatNotifyDefault` (`all` | `mentions` |
+ * `none`). Elle sert de repli aux canaux qui n'ont pas de choix explicite
+ * (`chat_channel_prefs.notify_level_explicit = FALSE`) : modifier ce défaut ne
+ * réécrit donc AUCUNE préférence de canal déjà personnalisée.
+ *
+ * `.strict()` : un champ inconnu est une erreur 400, pas un paramètre ignoré.
+ * Le corps est strictement personnel — aucun `userId` n'est accepté.
+ */
+const preferencesSchema = z
+  .object({
+    chatNotifyDefault: z.enum(['all', 'mentions', 'none'], {
+      errorMap: () => ({ message: 'chatNotifyDefault doit valoir all, mentions ou none' }),
+    }),
+  })
+  .strict();
+
+router.put('/preferences', async (req: AuthRequest, res: Response) => {
+  try {
+    const parsed = preferencesSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_preferences',
+      });
+      return;
+    }
+
+    const [updated] = await db
+      .update(users)
+      .set({ chatNotifyDefault: parsed.data.chatNotifyDefault })
+      .where(eq(users.id, req.user!.userId))
+      .returning({ id: users.id, chatNotifyDefault: users.chatNotifyDefault });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+
+    res.json({
+      id: updated.id,
+      chatNotifyDefault: updated.chatNotifyDefault,
+    });
+  } catch (error) {
+    console.error('Preferences update error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
 router.get('/meetings', async (req: AuthRequest, res: Response) => {
   try {
     const from = req.query.from ? new Date(String(req.query.from)) : new Date();

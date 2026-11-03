@@ -1324,6 +1324,12 @@ export interface SessionUser {
   departmentId?: number | null;
   /** Pays du compte (P01). */
   country?: string | null;
+  /**
+   * Niveau de notification chat global (Lot 4b, migration 0041).
+   * Optionnel pour les sessions écrites avant l'ajout du champ ; lire avec
+   * repli `all` (`chatNotifyDefault !== 'none'` etc.).
+   */
+  chatNotifyDefault?: ChatNotifyLevel;
 }
 
 /** Utilisateur renvoyé par `/auth/login`, `/auth/me` et `/auth/users`. */
@@ -2688,6 +2694,9 @@ export type ChatNotifyLevel = 'all' | 'mentions' | 'none';
  * type client pour deux raisons : compatibilité avec les réponses d'un serveur
  * antérieur à 0039 et avec le helper optimiste de `useChat`. Utiliser
  * `channelNotifyLevel()` pour appliquer le repli legacy `muted` → `none`.
+ *
+ * Depuis le Lot 4b (migration 0041), cette valeur est le niveau EFFECTIF :
+ * choix explicite du canal s'il existe, sinon `users.chat_notify_default`.
  */
 export interface ChatChannelPrefs {
   pinned: boolean;
@@ -2715,6 +2724,104 @@ export interface ChatChannelPrefsPatch {
 /** Réponse de `PATCH /api/chat/channels/:id/prefs`. */
 export interface ChatChannelPrefsResult {
   prefs: ChatChannelPrefs;
+}
+
+/* ------------------------------------------------------------------ *
+ * Signalements de messages (Lot 4b)
+ * ------------------------------------------------------------------ */
+
+/** Motif fermé d'un signalement. */
+export type ChatReportReason = 'spam' | 'harassment' | 'offensive' | 'other';
+
+/** Statut de modération d'un signalement. */
+export type ChatReportStatus = 'pending' | 'resolved' | 'dismissed';
+
+/** Filtre de la file admin — `all` retire le filtre de statut. */
+export type ChatReportStatusFilter = ChatReportStatus | 'all';
+
+/** Signalement tel que renvoyé par `POST /api/chat/messages/:id/report`. */
+export interface ChatReportCreated {
+  id: number;
+  messageId: number;
+  status: 'pending';
+  createdAt: string;
+}
+
+/** Canal minimal d'un signalement — jamais son contenu. */
+export interface ChatReportChannel {
+  id: number;
+  slug: string;
+  name: string;
+  kind: ChatChannelKind;
+  isArchived: boolean;
+}
+
+/** Signalant ; `null` si le compte a été purgé (FK SET NULL). */
+export interface ChatReportReporter {
+  id: number;
+  name: string;
+}
+
+/**
+ * Ligne de la file de modération.
+ *
+ * CONFIDENTIALITÉ : `messagePreview` est TOUJOURS `null` pour un canal
+ * `direct`, y compris pour un admin non participant. Le serveur ne sélectionne
+ * même pas le corps du DM ; `messageDeleted` suffit à l'interface pour afficher
+ * « Message supprimé ».
+ */
+export interface ChatReport {
+  id: number;
+  messageId: number;
+  channel: ChatReportChannel;
+  reporter: ChatReportReporter | null;
+  reason: ChatReportReason;
+  note: string | null;
+  status: ChatReportStatus;
+  createdAt: string;
+  resolvedAt: string | null;
+  resolvedBy: number | null;
+  resolutionNote: string | null;
+  messageDeleted: boolean;
+  messageAuthorName: string | null;
+  messagePreview: string | null;
+}
+
+/** Compteurs indépendants de l'onglet courant. */
+export interface ChatReportCounts {
+  pending: number;
+  resolved: number;
+  dismissed: number;
+}
+
+/** Réponse de `GET /api/admin/chat/reports`. */
+export interface ChatReportsPage {
+  reports: ChatReport[];
+  counts: ChatReportCounts;
+  hasMore: boolean;
+  /** Curseur opaque `created_at|id` de la dernière ligne, ou `null`. */
+  nextCursor: string | null;
+}
+
+/** Décision de modération (resolve / dismiss / tombstone). */
+export interface ChatReportDecision {
+  id: number;
+  messageId: number;
+  status: 'resolved' | 'dismissed';
+  resolvedAt: string;
+  resolvedBy: number;
+  resolutionNote: string | null;
+}
+
+/** Réponse de `POST /api/admin/chat/reports/:id/tombstone`. */
+export interface ChatReportTombstoneResult {
+  report: ChatReportDecision;
+  message: {
+    id: number;
+    channelId: number;
+    deletedAt: string;
+    deletedBy: number;
+  };
 }
 
 /**
@@ -6214,6 +6321,23 @@ export const api = {
         method: 'DELETE',
       }),
     /**
+     * Signale un message à la modération (10 / 15 min / utilisateur).
+     *
+     * Le corps du message n'est jamais envoyé : seul le motif fermé et une note
+     * libre optionnelle (500 caractères) sont transmis.
+     */
+    reportMessage: (
+      messageId: number,
+      data: { reason: ChatReportReason; note?: string | null },
+    ) =>
+      request<{ report: ChatReportCreated }>(`/chat/messages/${messageId}/report`, {
+        method: 'POST',
+        body: JSON.stringify({
+          reason: data.reason,
+          ...(data.note ? { note: data.note } : {}),
+        }),
+      }),
+    /**
      * Ajoute OU retire le signet personnel (toggle idempotent). Aucune
      * notification, aucun compteur public : la réponse ne porte que l'état de
      * l'appelant.
@@ -6322,6 +6446,45 @@ export const api = {
         ),
       /** Métadonnées uniquement : participants, volume, dernière activité. */
       directs: () => request<{ directs: ChatAdminDirectMetadata[] }>('/admin/chat/directs'),
+      /**
+       * File de signalements paginée (keyset `cursor`). `status` vaut
+       * `pending` par défaut ; `all` retire le filtre. `counts` est global.
+       */
+      reports: (params: {
+        status?: ChatReportStatusFilter;
+        cursor?: string | null;
+        limit?: number;
+      } = {}) => {
+        const q = new URLSearchParams();
+        if (params.status) q.set('status', params.status);
+        if (params.cursor) q.set('cursor', params.cursor);
+        if (typeof params.limit === 'number' && params.limit > 0) {
+          q.set('limit', String(params.limit));
+        }
+        const s = q.toString();
+        return request<ChatReportsPage>(`/admin/chat/reports${s ? `?${s}` : ''}`);
+      },
+      /** Clôt un signalement sans toucher au message. */
+      resolveReport: (id: number, resolutionNote?: string | null) =>
+        request<{ report: ChatReportDecision }>(`/admin/chat/reports/${id}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify(resolutionNote ? { resolutionNote } : {}),
+        }),
+      /** Rejette un signalement sans toucher au message. */
+      dismissReport: (id: number, resolutionNote?: string | null) =>
+        request<{ report: ChatReportDecision }>(`/admin/chat/reports/${id}/dismiss`, {
+          method: 'POST',
+          body: JSON.stringify(resolutionNote ? { resolutionNote } : {}),
+        }),
+      /**
+       * Supprime (tombstone) le message signalé et clôt le signalement.
+       * DM-safe : un admin non participant peut modérer un fil direct signalé.
+       */
+      tombstoneReport: (id: number, resolutionNote?: string | null) =>
+        request<ChatReportTombstoneResult>(`/admin/chat/reports/${id}/tombstone`, {
+          method: 'POST',
+          body: JSON.stringify(resolutionNote ? { resolutionNote } : {}),
+        }),
     },
   },
 
@@ -6386,6 +6549,17 @@ export const api = {
      * nombre de colleagues qui ont lu — ce sont des chiffres d'équipe.
      */
     briefs: () => request<{ briefs: AgentBriefCard[]; pending: number; generatedAt: string }>('/me/briefs'),
+    /**
+     * Préférences personnelles transverses (Lot 4b).
+     *
+     * `chatNotifyDefault` sert de repli aux canaux sans choix explicite. Le
+     * serveur ne réécrit aucune préférence de canal personnalisée.
+     */
+    updatePreferences: (data: { chatNotifyDefault: ChatNotifyLevel }) =>
+      request<{ id: number; chatNotifyDefault: ChatNotifyLevel }>('/me/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
   },
 
   /**

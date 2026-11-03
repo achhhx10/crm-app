@@ -44,6 +44,15 @@ import { getChannelReceipts, signalTyping } from '../services/chatPresence.js';
 import { searchChatMessages } from '../services/chatSearch.js';
 import { listBookmarks, toggleBookmark } from '../services/chatBookmarks.js';
 import { listPins, pinMessage, unpinMessage } from '../services/chatPins.js';
+import {
+  CHAT_REPORT_NOTE_MAX,
+  CHAT_REPORT_REASONS,
+  createReport,
+  dismissReport,
+  listReports,
+  resolveReport,
+  tombstoneReportedMessage,
+} from '../services/chatReports.js';
 
 /**
  * API du chat interne (P2.1, étendu V2 Lot 4).
@@ -59,6 +68,7 @@ import { listPins, pinMessage, unpinMessage } from '../services/chatPins.js';
  *   GET  /api/chat/channels/:id/draft        → brouillon du canal ou du fil
  *   PUT  /api/chat/channels/:id/draft        → upsert (corps vide = suppression)
  *   DELETE /api/chat/channels/:id/draft      → supprime le brouillon
+ *   POST /api/chat/messages/:id/report       → signale un message (10 / 15 min)
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/read         → marque le fil lu (curseur id)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
@@ -73,6 +83,10 @@ import { listPins, pinMessage, unpinMessage } from '../services/chatPins.js';
  *   PATCH /api/admin/chat/channels/:id       → renomme / archive un custom
  *   PUT  /api/admin/chat/channels/:id/members→ remplace les membres explicites
  *   GET  /api/admin/chat/directs             → métadonnées des fils directs
+ *   GET  /api/admin/chat/reports             → file de signalements (curseur)
+ *   POST /api/admin/chat/reports/:id/resolve → clôt un signalement
+ *   POST /api/admin/chat/reports/:id/dismiss → rejette un signalement
+ *   POST /api/admin/chat/reports/:id/tombstone → supprime le message signalé
  *
  * `globalApiAuth` protège déjà /api ; `authMiddleware` est posé ici pour que le
  * routeur reste sûr même monté dans un autre contexte (tests, futur mobile).
@@ -162,6 +176,19 @@ const chatSearchLimiter = createLimiter({
 const chatTypingLimiter = createLimiter({
   limit: 240,
   message: 'Trop de signaux de frappe, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
+ * Signalements : 10 / 15 min / (IP + utilisateur).
+ *
+ * Un signalement est un geste rare et réfléchi. Dix suffisent largement pour
+ * une session de modération ordinaire (plusieurs messages problématiques) tout
+ * en fermant la boucle de script qui voudrait remplir la file admin.
+ */
+const chatReportLimiter = createLimiter({
+  limit: 10,
+  message: 'Trop de signalements, veuillez réessayer dans 15 minutes',
   keyGenerator: cleUtilisateur,
 });
 
@@ -395,6 +422,20 @@ const listChannelsQuerySchema = z.object({
     .enum(['true', 'false', '1', '0'])
     .optional()
     .transform((value) => value === 'true' || value === '1'),
+});
+
+/**
+ * Signalement : motif fermé + note libre optionnelle (500 caractères max).
+ * Le service revalide : la route est une porte, pas la seule barrière.
+ */
+const reportSchema = z.object({
+  reason: z.enum(CHAT_REPORT_REASONS),
+  note: z.string().trim().max(CHAT_REPORT_NOTE_MAX).optional(),
+});
+
+/** Note de résolution commune à resolve / dismiss / tombstone. */
+const reportResolutionSchema = z.object({
+  resolutionNote: z.string().trim().max(CHAT_REPORT_NOTE_MAX).optional(),
 });
 
 router.get(
@@ -819,6 +860,36 @@ router.delete(
 );
 
 /**
+ * Signale un message à la modération.
+ *
+ * 201 `{ report }` avec `{ id, messageId, status: 'pending', createdAt }`.
+ * Refus métier : 400 `cannot_report_own`, 409 `message_deleted`, 409
+ * `already_reported`, 403 `channel_forbidden`, 404 `message_not_found`.
+ * Le corps du message n'est jamais lu par le service.
+ */
+router.post(
+  '/messages/:id/report',
+  chatReportLimiter,
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    const parsed = reportSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_report',
+      });
+      return;
+    }
+    const report = await createReport(actorOf(req), messageId, parsed.data);
+    res.status(201).json({ report });
+  }),
+);
+
+/**
  * Réagir / retirer sa réaction. Le corps est un CODE STABLE, jamais un emoji :
  * la route refuse l'Unicode arbitraire (400 `invalid_reaction`) et le service
  * revalide. Le résultat contient l'agrégat complet, pour que l'UI remplace son
@@ -1029,6 +1100,98 @@ adminChatRouter.get(
   '/directs',
   handle(async (_req, res) => {
     res.json({ directs: await listDirectMetadata() });
+  }),
+);
+
+/**
+ * File de modération.
+ *
+ * `status` vaut `pending` (défaut), `resolved`, `dismissed` ou `all`.
+ * `cursor` est le `nextCursor` opaque de la page précédente (created_at|id).
+ * La réponse porte toujours les compteurs des trois statuts.
+ *
+ * Confidentialité : le service ne sélectionne jamais le corps d'un message
+ * direct ; `messagePreview` reste `null` pour un DM, même pour un admin.
+ */
+adminChatRouter.get(
+  '/reports',
+  handle(async (req, res) => {
+    res.json(
+      await listReports(actorOf(req), {
+        status: req.query.status,
+        cursor: req.query.cursor,
+        limit: req.query.limit,
+      }),
+    );
+  }),
+);
+
+adminChatRouter.post(
+  '/reports/:id/resolve',
+  handle(async (req, res) => {
+    const reportId = parseId(req.params.id);
+    if (!reportId) {
+      res.status(400).json({ error: 'Identifiant de signalement invalide', code: 'invalid_report_id' });
+      return;
+    }
+    const parsed = reportResolutionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_resolution',
+      });
+      return;
+    }
+    const report = await resolveReport(actorOf(req), reportId, parsed.data);
+    res.json({ report });
+  }),
+);
+
+adminChatRouter.post(
+  '/reports/:id/dismiss',
+  handle(async (req, res) => {
+    const reportId = parseId(req.params.id);
+    if (!reportId) {
+      res.status(400).json({ error: 'Identifiant de signalement invalide', code: 'invalid_report_id' });
+      return;
+    }
+    const parsed = reportResolutionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_resolution',
+      });
+      return;
+    }
+    const report = await dismissReport(actorOf(req), reportId, parsed.data);
+    res.json({ report });
+  }),
+);
+
+/**
+ * Modération par tombstone depuis un signalement PENDING.
+ *
+ * Contrairement à `DELETE /api/chat/messages/:id`, un admin NON PARTICIPANT
+ * peut modérer un message direct signalé : le service ne passe pas par la
+ * garde d'accès du canal. L'audit du message ne contient jamais son corps.
+ */
+adminChatRouter.post(
+  '/reports/:id/tombstone',
+  handle(async (req, res) => {
+    const reportId = parseId(req.params.id);
+    if (!reportId) {
+      res.status(400).json({ error: 'Identifiant de signalement invalide', code: 'invalid_report_id' });
+      return;
+    }
+    const parsed = reportResolutionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.errors.map((issue) => issue.message).join(', '),
+        code: 'invalid_resolution',
+      });
+      return;
+    }
+    res.json(await tombstoneReportedMessage(actorOf(req), reportId, parsed.data));
   }),
 );
 
