@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ADMIN_HOME_PATH,
   ADMIN_HOME_REDIRECT,
+  ADMIN_MODERATION_PATH,
   AFFAIRES_PATH,
   NAV_MATRIX,
   NON_NAV_TITLES,
@@ -155,13 +156,14 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   });
 
   it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
-    // 14 entrées, réparties en trois sections (voir le describe dédié).
+    // 15 entrées, réparties en trois sections (voir le describe dédié).
     // `/coaching` n'est plus dans le menu : c'est un éditeur hors navigation.
     expect(labelsOf('admin')).toEqual([
       'Ma journée',
       'Pilotage',
       'Supervision',
       'Conformité',
+      'Modération',
       'Prospects',
       'Import',
       'Affaires',
@@ -173,7 +175,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Formation',
       'Messagerie',
     ]);
-    expect(labelsOf('admin')).toHaveLength(14);
+    expect(labelsOf('admin')).toHaveLength(15);
   });
 
   it('« Tableau de bord » a disparu : / n’est plus une entrée de menu', () => {
@@ -221,6 +223,23 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(supervision?.to).toBe('/admin/live');
   });
 
+  it('la modération est une entrée admin de Pilotage, jamais visible d’un agent', () => {
+    const entry = navigationForRole({ role: 'admin' }).find(
+      (candidate) => candidate.key === 'admin-moderation',
+    );
+    expect(ADMIN_MODERATION_PATH).toBe('/admin/moderation');
+    expect(entry).toMatchObject({
+      role: 'admin',
+      section: 'Pilotage',
+      to: ADMIN_MODERATION_PATH,
+      label: 'Modération',
+    });
+    expect(
+      navigationForRole({ role: 'agent' }).some((candidate) => candidate.to === ADMIN_MODERATION_PATH),
+    ).toBe(false);
+    expect(pageTitleForPath(ADMIN_MODERATION_PATH)).toBe('Modération');
+  });
+
   it('le manager voit uniquement son espace scopé', () => {
     expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
       'Mon équipe',
@@ -244,11 +263,11 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
       labels: entries.map((entry) => entry.label),
     }));
 
-  it('admin — trois sections, ordre du brief, 14 entrées', () => {
+  it('admin — trois sections, ordre du brief, 15 entrées', () => {
     expect(shapeOf('admin')).toEqual([
       {
         section: 'Pilotage',
-        labels: ['Ma journée', 'Pilotage', 'Supervision', 'Conformité'],
+        labels: ['Ma journée', 'Pilotage', 'Supervision', 'Conformité', 'Modération'],
       },
       {
         section: 'Opérations',
@@ -267,7 +286,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
         labels: ['Équipe', 'Formation', 'Messagerie'],
       },
     ]);
-    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(14);
+    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(15);
   });
 
   it('agent — quatre sections, ordre du brief', () => {

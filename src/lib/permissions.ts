@@ -237,6 +237,13 @@ export const MANAGER_HOME_PATH = '/manager';
 export const AFFAIRES_PATH = '/affaires';
 /** Page canonique de conformité (une seule porte, URL stable). */
 export const ADMIN_COMPLIANCE_PATH = '/admin/conformite';
+/**
+ * File de modération des signalements de messages.
+ *
+ * Chemin écrit une seule fois : la matrice, la route et les liens internes
+ * doivent tous désigner le même écran. Réservé à l'administration.
+ */
+export const ADMIN_MODERATION_PATH = '/admin/moderation';
 
 /**
  * CONSOLE DE FORMATION DE L'ADMIN — `/admin/formation`.
@@ -313,6 +320,9 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'admin-pilotage', role: 'admin', section: 'Pilotage', to: ADMIN_HOME_PATH, label: 'Pilotage' },
   { key: 'admin-supervision', role: 'admin', section: 'Pilotage', to: '/admin/live', label: 'Supervision' },
   { key: 'admin-compliance', role: 'admin', section: 'Pilotage', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
+  // File de signalements de messages : même section que la conformité, car
+  // c'est un acte de pilotage (et non une action de l'espace agent).
+  { key: 'admin-moderation', role: 'admin', section: 'Pilotage', to: ADMIN_MODERATION_PATH, label: 'Modération' },
 
   { key: 'admin-prospects', role: 'admin', section: 'Opérations', to: '/contacts', label: 'Prospects' },
   { key: 'admin-import', role: 'admin', section: 'Opérations', to: '/import', label: 'Import' },

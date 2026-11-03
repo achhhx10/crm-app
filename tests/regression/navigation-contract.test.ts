@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN_MODERATION_PATH,
   NAV_MATRIX,
   NON_NAV_TITLES,
   canAccessAdmin,
@@ -181,6 +182,24 @@ describe('contrat — une route privée est joignable', () => {
         `« ${entry.label} » pointe vers ${entry.to}, qui n’est déclarée dans aucun module de routes`,
       ).toBe(true);
     }
+  });
+
+  it('la navigation admin compte 15 entrées et expose Modération dans Pilotage', () => {
+    const adminEntries = navigationForRole({ role: 'admin' });
+    expect(adminEntries).toHaveLength(15);
+    expect(
+      adminEntries.find((entry) => entry.key === 'admin-moderation'),
+    ).toMatchObject({
+      role: 'admin',
+      section: 'Pilotage',
+      to: ADMIN_MODERATION_PATH,
+      label: 'Modération',
+    });
+    expect(
+      adminEntries
+        .filter((entry) => entry.section === 'Pilotage')
+        .map((entry) => entry.label),
+    ).toEqual(['Ma journée', 'Pilotage', 'Supervision', 'Conformité', 'Modération']);
   });
 
   it('chaque entrée de la matrice est admise par la garde de sa propre route', () => {

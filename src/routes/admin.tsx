@@ -22,6 +22,9 @@ const AdminCataloguePage = lazyRetry(() => import('../pages/AdminCataloguePage')
 // Conformité : page canonique dédiée, séparée de Pilotage. L'ancienne URL
 // `?tab=conformite` redirige ici depuis AdminPilotagePage.
 const AdminCompliancePage = lazyRetry(() => import('../pages/AdminCompliancePage').then((m) => ({ default: m.AdminCompliancePage })));
+// Modération des signalements de messages (Lot 4b). Même garde admin que
+// l'API `/api/admin/chat/reports` : un agent ne voit jamais la file.
+const AdminModerationPage = lazyRetry(() => import('../pages/AdminModerationPage').then((m) => ({ default: m.AdminModerationPage })));
 
 export const adminRoutes: AppRoute[] = [
   { path: '/import', element: <ImportPage />, admin: true },
@@ -34,6 +37,9 @@ export const adminRoutes: AppRoute[] = [
   { path: '/admin/production', element: <AdminProductionPage />, admin: true },
   { path: '/admin/catalogue', element: <AdminCataloguePage />, admin: true },
   { path: '/admin/conformite', element: <AdminCompliancePage />, admin: true },
+  // File de signalements : admin seul, y compris pour un DM (métadonnées
+  // uniquement, le serveur ne renvoie jamais le corps d'un direct).
+  { path: '/admin/moderation', element: <AdminModerationPage />, admin: true },
   // Supervision en LECTURE SEULE d'un agent : support/diagnostic sans prise
   // de contrôle. La page et l'API refusent toute mutation.
   { path: '/admin/agents/:id', element: <AdminAgentViewPage />, admin: true },
