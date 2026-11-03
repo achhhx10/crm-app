@@ -9,14 +9,21 @@
  *   npm run migrate -- --dry-run    # liste les migrations sans rien écrire
  *   npm run migrate -- --baseline 0000_baseline
  *
+ * RÔLES : `MIGRATION_DATABASE_URL` (rôle `crm_migrator`, propriétaire du
+ * schéma) est prioritaire ; `DATABASE_URL` ne sert que de repli pour les
+ * environnements de développement à URL unique. En production, `DATABASE_URL`
+ * pointe vers `crm_app` (DML seulement) : un repli accidentel échoue donc avec
+ * « permission denied », jamais en silence.
+ *
  * SÉCURITÉ : le script refuse toute base distante (hôte ≠ localhost) sauf si
  * MIGRATE_ALLOW_REMOTE=1 ou --allow-remote est fourni. Cela évite qu'un poste
- * de dev contenant une DATABASE_URL de production ne migre la prod par
- * accident. Aucun .env n'est chargé automatiquement : exportez DATABASE_URL.
+ * de dev contenant une URL de production ne migre la prod par accident. Aucun
+ * .env n'est chargé automatiquement : exportez l'URL explicitement.
  *
  * Compatible avec le runner embarqué (server/db/migrations/runner.ts) grâce à
  * tsx, résolu via le script npm `migrate` (tsx scripts/migrate.mjs).
  */
+import { pathToFileURL } from 'node:url';
 import { Pool } from 'pg';
 import {
   DEFAULT_MIGRATIONS_DIR,
@@ -24,7 +31,7 @@ import {
   runMigrations,
 } from '../server/db/migrations/runner.js';
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0', '']);
+export const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0', '']);
 
 function usage() {
   console.log(`Migrations CRM
@@ -44,12 +51,13 @@ Options:
   --help                  Affiche cette aide.
 
 Variables:
-  DATABASE_URL            Connexion PostgreSQL. Obligatoire, aucun .env chargé.
+  MIGRATION_DATABASE_URL  Connexion du rôle DDL (crm_migrator). Prioritaire.
+  DATABASE_URL            Repli (dev uniquement). Aucun .env n'est chargé.
   MIGRATE_ALLOW_REMOTE    =1 pour autoriser une base distante sans le flag.
 `);
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = {
     status: false,
     dryRun: false,
@@ -84,7 +92,7 @@ function parseArgs(argv) {
   return options;
 }
 
-function redactUrl(raw) {
+export function redactUrl(raw) {
   try {
     const url = new URL(raw);
     if (url.password) url.password = '***';
@@ -94,32 +102,49 @@ function redactUrl(raw) {
   }
 }
 
-function assertSafeTarget(raw, allowRemote) {
+/**
+ * Choisit l'URL de migration, sans jamais exposer de secret.
+ *
+ * Priorité à `MIGRATION_DATABASE_URL` : une chaîne vide ou blanche est traitée
+ * comme absente, pour qu'une variable de plateforme mal renseignée ne fasse
+ * pas retomber silencieusement sur le rôle applicatif. Retourne `null` quand
+ * aucune URL n'est disponible ; l'appelant décide du message et du code 2.
+ */
+export function resolveMigrationUrl(env = process.env) {
+  const migration = env.MIGRATION_DATABASE_URL?.trim();
+  if (migration) {
+    return { connectionString: migration, source: 'MIGRATION_DATABASE_URL' };
+  }
+  const fallback = env.DATABASE_URL?.trim();
+  if (fallback) {
+    return { connectionString: fallback, source: 'DATABASE_URL' };
+  }
+  return null;
+}
+
+export function assertSafeTarget(raw, allowRemote, env = process.env) {
   let url;
   try {
     url = new URL(raw);
   } catch {
-    console.error('DATABASE_URL invalide.');
-    process.exit(2);
+    throw new Error('URL de migration invalide.');
   }
   if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
-    console.error(`Protocole non supporté : ${url.protocol} (attendu postgres:// ou postgresql://).`);
-    process.exit(2);
+    throw new Error(`Protocole non supporté : ${url.protocol} (attendu postgres:// ou postgresql://).`);
   }
   const host = url.hostname;
-  const allowed = allowRemote || process.env.MIGRATE_ALLOW_REMOTE === '1';
+  const allowed = allowRemote || env.MIGRATE_ALLOW_REMOTE === '1';
   if (!LOCAL_HOSTS.has(host) && !allowed) {
-    console.error(
+    throw new Error(
       [
         '',
         `REFUS : la cible n'est pas locale (hôte « ${host} »).`,
-        "Ce garde-fou empêche de migrer une base de production depuis un poste de dev.",
-        "Pour une base distante volontaire : MIGRATE_ALLOW_REMOTE=1 npm run migrate",
+        'Ce garde-fou empêche de migrer une base de production depuis un poste de dev.',
+        'Pour une base distante volontaire : MIGRATE_ALLOW_REMOTE=1 npm run migrate',
         'ou npm run migrate -- --allow-remote.',
         '',
       ].join('\n'),
     );
-    process.exit(2);
   }
   return url;
 }
@@ -131,23 +156,44 @@ async function main() {
     return 0;
   }
 
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) {
-    console.error('DATABASE_URL absente. Exportez-la (aucun .env n\'est chargé automatiquement).');
+  const resolved = resolveMigrationUrl();
+  if (!resolved) {
+    console.error(
+      'MIGRATION_DATABASE_URL (ou, en dev, DATABASE_URL) absente. ' +
+        'Exportez-la : aucun .env n\'est chargé automatiquement.',
+    );
     return 2;
   }
-  const url = assertSafeTarget(connectionString, options.allowRemote);
+  const { connectionString, source } = resolved;
+
+  let url;
+  try {
+    url = assertSafeTarget(connectionString, options.allowRemote);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    return 2;
+  }
   console.log(`Cible : ${url.host}${url.pathname} (${redactUrl(connectionString)})`);
+  console.log(`URL de migration : ${source}`);
+  if (source === 'DATABASE_URL') {
+    console.warn(
+      'MIGRATION_DATABASE_URL absente : repli sur DATABASE_URL. ' +
+        'En production, ce rôle doit être crm_app et le DDL échouera (comportement voulu).',
+    );
+  }
 
   const pool = new Pool({ connectionString, max: 1 });
-  const client = await pool.connect();
-  // Une seule session pour tout le run : BEGIN/DDL/COMMIT et le verrou
-  // consultatif doivent rester sur la même connexion.
-  const db = {
-    query: (sql, params) => client.query(sql, params === undefined ? undefined : [...params]),
-  };
-
+  let client;
   try {
+    client = await pool.connect();
+    // Une seule session pour tout le run : BEGIN/DDL/COMMIT et le verrou
+    // consultatif doivent rester sur la même connexion.
+    const db = {
+      query: (sql, params) => client.query(sql, params === undefined ? undefined : [...params]),
+    };
+    const identity = await client.query('SELECT current_user AS role');
+    console.log(`Rôle de migration : ${identity.rows[0]?.role ?? 'inconnu'}`);
+
     if (options.status) {
       const rows = await migrationStatus(db, options.dir);
       const width = Math.max(...rows.map((row) => row.version.length), 7);
@@ -175,16 +221,23 @@ async function main() {
     }
     return 0;
   } finally {
-    client.release();
+    client?.release();
     await pool.end();
   }
 }
 
-main()
-  .then((code) => {
-    process.exitCode = code ?? 0;
-  })
-  .catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-  });
+// Exécution CLI uniquement : les tests importent `resolveMigrationUrl`,
+// `parseArgs` et `assertSafeTarget` sans ouvrir de connexion PostgreSQL.
+const isDirectRun =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  main()
+    .then((code) => {
+      process.exitCode = code ?? 0;
+    })
+    .catch((error) => {
+      console.error(error instanceof Error ? error.message : error);
+      process.exitCode = 1;
+    });
+}

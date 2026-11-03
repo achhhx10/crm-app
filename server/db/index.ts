@@ -18,6 +18,23 @@ pool.on('error', (err) => {
 export const db = drizzle(pool, { schema });
 
 /**
+ * Rôle et URL des migrations au démarrage.
+ *
+ * `DATABASE_URL` reste la connexion APPLICATIVE (`crm_app` en production :
+ * LOGIN NOSUPERUSER, DML seulement). Les migrations, elles, ont besoin de DDL
+ * et utilisent donc `MIGRATION_DATABASE_URL` (`crm_migrator`) quand elle est
+ * fournie. Le repli sur `DATABASE_URL` conserve le comportement historique des
+ * environnements de développement qui n'ont qu'une seule URL.
+ *
+ * `MIGRATE_ON_START=false` délègue les migrations à une commande de release
+ * (`npm run migrate`, exécutée avec `MIGRATION_DATABASE_URL`) : l'API ne tente
+ * alors aucun DDL. La valeur est comparée sans tenir compte de la casse, mais
+ * seule la chaîne `false` désactive les migrations — pas `0`, `no` ou vide.
+ */
+const migrateOnStart = (process.env.MIGRATE_ON_START ?? '').trim().toLowerCase() !== 'false';
+const migrationConnectionString = process.env.MIGRATION_DATABASE_URL?.trim() || connectionString;
+
+/**
  * Initialisation du schéma par migrations versionnées.
  *
  * Le DDL monolithique exécuté à chaque démarrage a été extrait vers
@@ -43,24 +60,58 @@ export const db = drizzle(pool, { schema });
  * migrations, elles, sont immuables (checksum vérifié par le runner).
  */
 export const dbReady: Promise<void> = (async () => {
-  // Une connexion DÉDIÉE pour toute la migration : le pool peut sinon donner
-  // une connexion différente au BEGIN, au DDL, au COMMIT et au verrou
-  // consultatif — la transaction serait éclatée entre plusieurs sessions.
-  const client = await pool.connect();
-  try {
-    await runMigrations(
-      {
-        query: async <T = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => {
-          const result = await client.query(sql, params === undefined ? undefined : [...params]);
-          return { rows: result.rows as T[] };
-        },
-      },
-      { logger: (message) => console.log(`[migrations] ${message}`) },
+  if (migrateOnStart) {
+    // Pool de migration SÉPARÉ du pool applicatif : il porte une seule
+    // connexion, avec le rôle DDL, et il est refermé dès la fin du run. Sans
+    // `end()`, un pool résiduel garderait un timer et empêcherait le process
+    // de sortir proprement dans les scripts et tests qui importent ce module.
+    const migrationPool = new Pool({ connectionString: migrationConnectionString, max: 1 });
+    migrationPool.on('error', (err) => {
+      console.error('PG migration pool error:', err);
+    });
+    try {
+      // Une connexion DÉDIÉE pour toute la migration : le pool peut sinon
+      // donner une connexion différente au BEGIN, au DDL, au COMMIT et au
+      // verrou consultatif — la transaction serait éclatée entre plusieurs
+      // sessions.
+      const client = await migrationPool.connect();
+      try {
+        const identity = await client.query<{ role: string; is_superuser: boolean }>(
+          'SELECT current_user AS role, r.rolsuper AS is_superuser FROM pg_roles r WHERE r.rolname = current_user',
+        );
+        const migrationRole = identity.rows[0];
+        console.log(
+          `[migrations] rôle ${migrationRole?.role ?? 'inconnu'}${migrationRole?.is_superuser ? ' (SUPERUSER)' : ''}`,
+        );
+        if (migrationRole?.is_superuser) {
+          console.warn(
+            '[migrations] rôle superuser : préférer crm_migrator (NOSUPERUSER, propriétaire du schéma).',
+          );
+        }
+        await runMigrations(
+          {
+            query: async <T = Record<string, unknown>>(sql: string, params?: readonly unknown[]) => {
+              const result = await client.query(sql, params === undefined ? undefined : [...params]);
+              return { rows: result.rows as T[] };
+            },
+          },
+          { logger: (message) => console.log(`[migrations] ${message}`) },
+        );
+      } finally {
+        client.release();
+      }
+    } finally {
+      await migrationPool.end();
+    }
+  } else {
+    console.log(
+      '[migrations] MIGRATE_ON_START=false — DDL délégué à la commande de release ; ' +
+        'vérifier que schema_migrations est à jour avant de router du trafic.',
     );
-  } finally {
-    client.release();
   }
 
+  // Le contenu de formation est du DML ordinaire : il passe par le pool
+  // APPLICATIF (`DATABASE_URL`), jamais par la connexion de migration.
   const content = await applyTrainingContent(db);
   console.log(
     `[formation] contenu ${content.contentVersion} appliqué — ${content.modules} modules, ` +
