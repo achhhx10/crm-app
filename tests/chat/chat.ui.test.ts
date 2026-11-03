@@ -13,6 +13,15 @@ import {
   lastReplyLabel,
   replyCountLabel,
 } from '../../src/components/chat/MessageList';
+import {
+  ACCEPTED_IMAGE_TYPES,
+  ChatComposerContext,
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MessageComposer,
+  validateChatAttachment,
+} from '../../src/components/chat/MessageComposer';
+import { AttachmentPreview, formatAttachmentSize } from '../../src/components/chat/AttachmentPreview';
 import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
 import * as chatHook from '../../src/hooks/useChat';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
@@ -38,6 +47,7 @@ const headerSource = read('src/components/layout/Header.tsx');
 const composerSource = read('src/components/chat/MessageComposer.tsx');
 const messageListSource = read('src/components/chat/MessageList.tsx');
 const threadPanelSource = read('src/components/chat/ThreadPanel.tsx');
+const attachmentPreviewSource = read('src/components/chat/AttachmentPreview.tsx');
 const apiSource = read('src/lib/api.ts');
 
 const renderDialog = (error?: string | null) =>
@@ -672,18 +682,21 @@ describe('Lot 2 — fils de discussion', () => {
     expect(markup).toContain('Votre réponse dans le fil');
   });
 
-  it('ne propose jamais l’action de fil sur une réponse et n’ajoute aucune pièce jointe', () => {
+  it('ne propose jamais l’action de fil sur une réponse ; les pièces jointes passent par le composeur', () => {
     const markup = renderThread();
 
     // Le libellé du placeholder contient « dans le fil » : on cible l'action.
     expect(markup).not.toContain('aria-label="Répondre dans un fil"');
+    // Pas de provider dans ce rendu isolé : le trombone du composeur est absent.
     expect(markup).not.toContain('Paperclip');
+    // Le panneau ne fetch jamais les octets lui-même : il réutilise
+    // MessageComposer, qui hérite du contexte fourni par ChatPage.
     expect(threadPanelSource).not.toContain('AttachmentPreview');
     expect(threadPanelSource).not.toMatch(/<button[^>]*>\s*<button/);
     expect(messageListSource).not.toMatch(/<button[^>]*>\s*<button/);
+    expect(threadPanelSource).toContain('<MessageComposer');
 
     // La liste de réponses reçoit le toggle de réaction mais PAS onOpenThread.
-    expect(threadPanelSource).toContain('<MessageList');
     expect(threadPanelSource).toContain('onToggleReaction={onToggleReaction}');
     expect(threadPanelSource).not.toMatch(/onOpenThread=/);
   });
@@ -776,3 +789,137 @@ describe('Lot 2 — fils de discussion', () => {
     expect(apiSource).toContain('lastReplyAt: string | null');
   });
 });
+
+/**
+ * Lot 2 — pièces jointes. Toujours pas de jsdom : validation pure,
+ * rendu statique (états initiaux) et contrats de source pour le fetch
+ * authentifié + la révocation des object URLs.
+ */
+describe('Lot 2 — composeur de pièces jointes', () => {
+  const renderComposer = () =>
+    renderToStaticMarkup(
+      React.createElement(
+        ChatComposerContext.Provider,
+        { value: { uploadAttachment: async () => null } },
+        React.createElement(MessageComposer, {
+          members: [],
+          onSend: async () => {},
+          sending: false,
+          channelName: 'Général',
+        }),
+      ),
+    );
+
+  it('expose les bornes serveur et valide taille / type avant réseau', () => {
+    expect(MAX_ATTACHMENTS).toBe(3);
+    expect(MAX_ATTACHMENT_BYTES).toBe(2 * 1024 * 1024);
+    expect([...ACCEPTED_IMAGE_TYPES]).toEqual(['image/jpeg', 'image/png', 'image/webp']);
+
+    expect(validateChatAttachment({ name: 'a.png', type: 'image/png', size: 1024 })).toBeNull();
+    expect(
+      validateChatAttachment({ name: 'a.webp', type: '', size: 1024 }),
+    ).toBeNull();
+    expect(validateChatAttachment({ name: 'a.gif', type: 'image/gif', size: 10 })).toContain(
+      'JPEG, PNG ou WebP',
+    );
+    expect(
+      validateChatAttachment({ name: 'a.png', type: 'image/png', size: MAX_ATTACHMENT_BYTES + 1 }),
+    ).toContain('2 Mio');
+    expect(validateChatAttachment({ name: 'a.png', type: 'image/png', size: 0 })).toContain(
+      'vide',
+    );
+  });
+
+  it('rend le trombone, l’input caché et les limites seulement avec un contexte', () => {
+    const markup = renderComposer();
+    expect(markup).toContain('aria-label="Joindre une image"');
+    expect(markup).toContain('type="file"');
+    expect(markup).toContain('accept="image/jpeg,image/png,image/webp"');
+    expect(markup).toContain('multiple');
+    expect(markup).toContain('aria-label="Choisir des images à joindre"');
+    expect(markup).not.toContain('role="progressbar"');
+
+    // Sans provider (thread rendu isolé), aucun trombone : le composant ne
+    // devine jamais le canal.
+    const standalone = renderToStaticMarkup(
+      React.createElement(MessageComposer, {
+        members: [],
+        onSend: async () => {},
+        sending: false,
+        channelName: 'Général',
+      }),
+    );
+    expect(standalone).not.toContain('Paperclip');
+    expect(standalone).not.toContain('type="file"');
+  });
+
+  it('verrouille aperçu local, progression et révocation des object URLs', () => {
+    expect(composerSource).toContain('URL.createObjectURL(file)');
+    expect(composerSource).toContain('URL.revokeObjectURL(entry.previewUrl)');
+    expect(composerSource).toContain('role="progressbar"');
+    expect(composerSource).toContain('aria-valuenow={entry.progress}');
+    expect(composerSource).toContain('aria-valuemin={0}');
+    expect(composerSource).toContain('aria-valuemax={100}');
+    expect(composerSource).toContain('attachmentsRef.current');
+    expect(composerSource).toContain('MAX_ATTACHMENTS');
+    expect(composerSource).toContain('readyAttachments');
+    expect(composerSource).toContain('attachmentIds.length > 0 ? attachmentIds : undefined');
+    expect(composerSource).toContain('disabled={!canSend}');
+    expect(composerSource).toContain('const uploading = attachments.some');
+    // Une pièce jointe en cours d'envoi bloque le bouton Envoyer.
+    expect(composerSource).toContain('sending || submitting || uploading');
+    // L'aperçu reste local (object URL) : aucun octet dans le DTO.
+    expect(composerSource).toContain('src={entry.previewUrl}');
+  });
+
+  it('prévisualise les images reçues par fetch authentifié, pas par URL publique', () => {
+    expect(apiSource).toContain('export async function uploadChatAttachment');
+    expect(apiSource).toContain('export async function chatAttachmentBlob');
+    expect(apiSource).toContain("formData.append('file', file, file.name)");
+    expect(apiSource).toContain('uploadWithProgress<{ attachment: ChatAttachment }>');
+    expect(apiSource).toContain('`/chat/channels/${channelId}/attachments`');
+    expect(apiSource).toContain('/chat/attachments/${attachmentId}`');
+    expect(apiSource).toContain('Authorization');
+    expect(apiSource).toContain('return res.blob();');
+    expect(apiSource).toContain('attachments: ChatAttachment[]');
+    expect(apiSource).not.toContain('/api/chat/attachments/${attachmentId}');
+
+    expect(attachmentPreviewSource).toContain('chatAttachmentBlob(attachment.id)');
+    expect(attachmentPreviewSource).toContain('URL.createObjectURL(blob)');
+    expect(attachmentPreviewSource).toContain('URL.revokeObjectURL(objectUrl)');
+    expect(attachmentPreviewSource).toContain('target="_blank"');
+    expect(attachmentPreviewSource).toContain('rel="noopener noreferrer"');
+    expect(attachmentPreviewSource).toContain('data-attachment-id={attachment.id}');
+    expect(attachmentPreviewSource).toContain('Aperçu indisponible');
+    expect(attachmentPreviewSource).toContain('aria-busy="true"');
+    expect(attachmentPreviewSource).not.toContain('fetch(');
+  });
+
+  it('branche les métadonnées dans la liste sans jamais transporter data', () => {
+    expect(messageListSource).toContain("from './AttachmentPreview'");
+    expect(messageListSource).toContain('<AttachmentPreview');
+    expect(messageListSource).toContain('(message.attachments ?? []).map');
+    expect(messageListSource).toContain('aria-label="Pièces jointes"');
+    expect(messageListSource).toContain('message.body.trim().length > 0');
+    expect(apiSource).not.toContain('data: Buffer');
+  });
+
+  it('partage l’upload avec le panneau de fil via le contexte du canal actif', () => {
+    expect(pageSource).toContain('uploadAttachment,');
+    expect(pageSource).toContain('<ChatComposerContext.Provider value={composerContextValue}>');
+    expect(pageSource).toContain('uploadAttachment(activeChannelId, file, onProgress)');
+    expect(pageSource).toContain('Envoi de la pièce jointe impossible.');
+    // Le panneau de fil réutilise MessageComposer : il hérite du provider.
+    expect(threadPanelSource).toContain('<MessageComposer');
+    expect(threadPanelSource).toContain("composerId=\"chat-thread-composer\"");
+  });
+
+  it('formate les tailles et calcule un aperçu « Pièce jointe » pour un corps vide', () => {
+    expect(formatAttachmentSize(512)).toBe('512 o');
+    expect(formatAttachmentSize(2048)).toBe('2,0 Ko');
+    expect(formatAttachmentSize(2 * 1024 * 1024)).toBe('2,0 Mo');
+    expect(chatHook.chatMessagePreview('')).toBe('Pièce jointe');
+    expect(chatHook.chatMessagePreview('  Bonjour  ')).toBe('Bonjour');
+  });
+});
+

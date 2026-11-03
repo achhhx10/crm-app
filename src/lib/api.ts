@@ -2788,6 +2788,14 @@ export interface ChatReactionToggleResult {
   reactions: ChatReaction[];
 }
 
+/** Métadonnées d'une pièce jointe — les octets ne transitent jamais en JSON. */
+export interface ChatAttachment {
+  id: number;
+  filename: string;
+  mime: 'image/jpeg' | 'image/png' | 'image/webp';
+  size: number;
+}
+
 export interface ChatMessage {
   id: number;
   channelId: number;
@@ -2810,6 +2818,8 @@ export interface ChatMessage {
   lastReplyAt: string | null;
   /** Agrégat des réactions ; vide pour un message supprimé. */
   reactions: ChatReaction[];
+  /** Métadonnées des images ; vide pour un message supprimé. */
+  attachments: ChatAttachment[];
 }
 
 export interface ChatUnreadChannel {
@@ -2874,6 +2884,89 @@ export interface ChatMarkUnreadResult {
   channelId: number;
   lastReadAt: string;
   unread: number;
+}
+
+/** Taille maximale acceptée par l'API d'upload (2 Mio). */
+export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
+/** Nombre maximal de pièces jointes par message. */
+export const CHAT_ATTACHMENT_MAX = 3;
+/** Types réellement acceptés : le serveur revalide par signature binaire. */
+export const CHAT_ATTACHMENT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+
+/**
+ * Envoie UNE image (multipart, champ `file`) avec progression.
+ *
+ * Réutilise `uploadWithProgress` : quota global, refresh du jeton, 401/429 et
+ * erreurs réseau sont normalisés comme le reste du client. Le `Content-Type`
+ * du fichier n'est jamais envoyé au serveur comme preuve : il re-sniffe les
+ * octets et peut répondre 415.
+ */
+export async function uploadChatAttachment(
+  channelId: number,
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<ChatAttachment> {
+  const formData = new FormData();
+  // Troisième argument : le navigateur conserve le nom d'origine dans le
+  // multipart ; le serveur le nettoie de toute façon avant stockage.
+  formData.append('file', file, file.name);
+  const result = await uploadWithProgress<{ attachment: ChatAttachment }>(
+    `/chat/channels/${channelId}/attachments`,
+    formData,
+    { onProgress, fallbackMessage: "Envoi de l'image impossible" },
+  );
+  return result.attachment;
+}
+
+/**
+ * Récupère les octets d'une pièce jointe AVEC le jeton (fetch + Blob).
+ *
+ * Un `<img src="/api/chat/attachments/…">` ne porte pas l'en-tête
+ * Authorization et casserait derrière Vercel → Railway. L'appelant crée ensuite
+ * un object URL et le révoque au démontage.
+ */
+export async function chatAttachmentBlob(attachmentId: number): Promise<Blob> {
+  const limitedFor = rateLimitRemainingSeconds();
+  if (limitedFor > 0) throw localRateLimitApiError(limitedFor);
+
+  await refreshTokenIfNeeded();
+  const token = getToken();
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}/chat/attachments/${attachmentId}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT.ms),
+    });
+  } catch (error) {
+    if (isAbortError(error)) throw new ApiTimeoutError(REQUEST_TIMEOUT.ms);
+    throw new ApiNetworkError();
+  }
+
+  if (res.status === 429) {
+    const body = await res.json().catch(() => null);
+    throw rateLimitedApiError(res.headers.get('Retry-After'), asPayload(body));
+  }
+  if (res.status === 401) {
+    const body = await res.json().catch(() => null);
+    throw unauthorizedApiError(body);
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw httpApiError(
+      res.status,
+      data,
+      res.headers.get('Retry-After'),
+      res.status === 404 ? 'Pièce jointe introuvable.' : 'Téléchargement impossible.',
+    );
+  }
+
+  // Une page HTML signifie que l'API n'a pas été atteinte (mauvais VITE_API_URL).
+  const type = res.headers.get('Content-Type') || '';
+  if (type.includes('text/html')) {
+    throw new Error("Réponse inattendue : l'API n'a pas été atteinte (VITE_API_URL absent ?).");
+  }
+  return res.blob();
 }
 
 /* ------------------------------------------------------------------ *
@@ -5823,11 +5916,19 @@ export const api = {
       const s = q.toString();
       return request<ChatMessagesPage>(`/chat/channels/${channelId}/messages${s ? `?${s}` : ''}`);
     },
-    send: (channelId: number, data: { body: string; mentions?: number[]; parentMessageId?: number }) =>
+    send: (
+      channelId: number,
+      data: { body: string; mentions?: number[]; parentMessageId?: number; attachmentIds?: number[] },
+    ) =>
       request<{ message: ChatMessage }>(`/chat/channels/${channelId}/messages`, {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /** Upload multipart d'une image (2 Mio max, JPEG/PNG/WebP par signature). */
+    uploadAttachment: (channelId: number, file: File, onProgress?: (percent: number) => void) =>
+      uploadChatAttachment(channelId, file, onProgress),
+    /** Octets authentifiés d'une pièce jointe, pour un object URL local. */
+    attachmentBlob: (attachmentId: number) => chatAttachmentBlob(attachmentId),
     /**
      * Réponses d'un fil. `before` = id de la plus ancienne réponse déjà
      * affichée ; sans curseur, le serveur renvoie la queue du fil.

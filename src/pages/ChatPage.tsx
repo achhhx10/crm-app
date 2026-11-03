@@ -24,7 +24,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { MessageComposer } from '../components/chat/MessageComposer';
+import { MessageComposer, ChatComposerContext } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
 import { ThreadPanel } from '../components/chat/ThreadPanel';
 import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
@@ -416,6 +416,7 @@ export function ChatPage() {
     error,
     connected,
     sendMessage,
+    uploadAttachment,
     toggleReaction,
     loadOlder,
     refresh,
@@ -1041,6 +1042,26 @@ export function ChatPage() {
   const ChannelIcon = kindMeta?.icon ?? Hash;
   const members = useMemo(() => activeChannel?.members ?? [], [activeChannel]);
   const visibleError = error;
+
+  /**
+   * Contexte partagé par le composeur du canal ET celui du panneau de fil :
+   * tous deux uploadent vers le canal actif sans connaître son identifiant.
+   * Un échec est déjà exposé par le hook (bannière) ; le toast donne un retour
+   * immédiat au moment du geste.
+   */
+  const composerUpload = useCallback(
+    async (file: File, onProgress?: (percent: number) => void) => {
+      if (!activeChannelId) return null;
+      const attachment = await uploadAttachment(activeChannelId, file, onProgress);
+      if (!attachment) toast('Envoi de la pièce jointe impossible.', 'error');
+      return attachment;
+    },
+    [activeChannelId, uploadAttachment, toast],
+  );
+  const composerContextValue = useMemo(
+    () => (activeChannelId ? { uploadAttachment: composerUpload } : null),
+    [activeChannelId, composerUpload],
+  );
   // Panneau de fil : visible sur desktop dès qu'une racine est chargée, et sur
   // mobile uniquement quand `mobileView` l'a explicitement demandé.
   const threadPanelVisible =
@@ -1542,13 +1563,14 @@ export function ChatPage() {
         )}
 
         {activeChannel ? (
-          <div className="flex min-h-0 flex-1">
-            <div
-              className={cn(
-                'flex min-w-0 flex-1 flex-col',
-                threadPanelVisible && mobileView === 'thread-panel' && 'hidden md:flex',
-              )}
-            >
+          <ChatComposerContext.Provider value={composerContextValue}>
+            <div className="flex min-h-0 flex-1">
+              <div
+                className={cn(
+                  'flex min-w-0 flex-1 flex-col',
+                  threadPanelVisible && mobileView === 'thread-panel' && 'hidden md:flex',
+                )}
+              >
               <MessageList
                 messages={messages}
                 members={members}
@@ -1621,7 +1643,8 @@ export function ChatPage() {
                 )}
               </div>
             )}
-          </div>
+            </div>
+          </ChatComposerContext.Provider>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
             <MessageSquare className="h-9 w-9 text-muted-foreground/60" aria-hidden="true" />

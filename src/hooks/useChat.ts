@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   ApiError,
+  type ChatAttachment,
   type ChatCancelLeaveRequestResult,
   type ChatChannel,
   type ChatChannelPrefs,
@@ -41,6 +42,16 @@ export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]):
   for (const message of existing) byId.set(message.id, message);
   for (const message of incoming) byId.set(message.id, message);
   return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Aperçu local d'un message envoyé. Un message « pièce jointe seule » a un
+ * corps vide : l'aperçu de canal affiche `Pièce jointe`, jamais une chaîne vide.
+ */
+export function chatMessagePreview(body: string): string {
+  const singleLine = body.replace(/\s+/g, ' ').trim();
+  if (singleLine.length === 0) return 'Pièce jointe';
+  return singleLine.length > 140 ? `${singleLine.slice(0, 139)}…` : singleLine;
 }
 
 /**
@@ -118,7 +129,25 @@ export interface UseChatResult {
   unreadChannels: ChatChannel[];
   /** Somme du non-lu des canaux NON mis en sourdine (badge de navigation). */
   unreadCount: number;
-  sendMessage: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
+  /**
+   * Envoie un message. `attachmentIds` provient de `uploadAttachment` ; le
+   * corps peut être vide s'il y a au moins une pièce jointe.
+   */
+  sendMessage: (
+    body: string,
+    mentions: number[],
+    attachmentIds?: number[],
+  ) => Promise<ChatMessage | null>;
+  /**
+   * Upload d'une image déjà validée côté client. La progression est locale à
+   * l'appelant ; en cas d'échec, `error` est renseigné et `null` est renvoyé
+   * (jamais d'exception : le composeur garde le fichier et peut réessayer).
+   */
+  uploadAttachment: (
+    channelId: number,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) => Promise<ChatAttachment | null>;
   /**
    * Réponses du fil ouvert. `threadRoot` est null quand aucun fil n'est
    * affiché ; les cinq autres valeurs décrivent son chargement et son envoi.
@@ -136,7 +165,11 @@ export interface UseChatResult {
   /** Charge les réponses plus anciennes (curseur `before`). */
   loadOlderReplies: () => Promise<void>;
   /** Répond dans le fil ouvert ; renvoie le message créé ou null. */
-  sendReply: (body: string, mentions: number[]) => Promise<ChatMessage | null>;
+  sendReply: (
+    body: string,
+    mentions: number[],
+    attachmentIds?: number[],
+  ) => Promise<ChatMessage | null>;
   /**
    * Toggle optimiste d'une réaction. En cas d'échec serveur, l'état exact
    * d'AVANT le clic est restauré pour ce message et `error` est renseigné ;
@@ -197,6 +230,21 @@ export function chatActionError(err: unknown, fallback = CHAT_ERROR_FALLBACK): s
         return 'Réglage invalide : chaque préférence doit être un booléen.';
       case 'not_member':
         return 'Vous n’êtes plus membre de ce canal.';
+      case 'attachment_too_large':
+        return 'Image trop volumineuse : 2 Mio maximum.';
+      case 'unsupported_attachment_type':
+        return 'Format non supporté : JPEG, PNG ou WebP uniquement.';
+      case 'too_many_attachments':
+        return 'Trois pièces jointes maximum par message.';
+      case 'body_required':
+        return 'Écrivez un message ou joignez une image.';
+      case 'attachment_not_found':
+        return 'Cette pièce jointe n’existe plus.';
+      case 'attachment_forbidden':
+        return 'Cette pièce jointe appartient à un autre utilisateur.';
+      case 'invalid_attachment':
+      case 'invalid_attachments':
+        return 'Pièce jointe invalide.';
       default:
         return err.message || fallback;
     }
@@ -395,7 +443,11 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   }, [threadHasMore, threadLoading, threadLoadingOlder]);
 
   const sendReply = useCallback(
-    async (body: string, mentions: number[]): Promise<ChatMessage | null> => {
+    async (
+      body: string,
+      mentions: number[],
+      attachmentIds: number[] = [],
+    ): Promise<ChatMessage | null> => {
       const root = threadRootRef.current;
       if (!root) return null;
       setThreadSending(true);
@@ -404,6 +456,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
           body,
           mentions,
           parentMessageId: root.id,
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
         });
         setThreadReplies((prev) => mergeMessages(prev, [res.message]));
         // La racine affichée dans le canal et dans le panneau garde le même
@@ -426,7 +479,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
                   ...channel,
                   unread: 0,
                   lastMessageAt: res.message.createdAt,
-                  lastMessagePreview: res.message.body.slice(0, 140),
+                  lastMessagePreview: chatMessagePreview(res.message.body),
                 }
               : channel,
           ),
@@ -661,11 +714,19 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   }, [events, ready, activeChannelId, loadChannels, loadTail, loadThreadTail]);
 
   const sendMessage = useCallback(
-    async (body: string, mentions: number[]): Promise<ChatMessage | null> => {
+    async (
+      body: string,
+      mentions: number[],
+      attachmentIds: number[] = [],
+    ): Promise<ChatMessage | null> => {
       if (!activeChannelId) return null;
       setSending(true);
       try {
-        const res = await api.chat.send(activeChannelId, { body, mentions });
+        const res = await api.chat.send(activeChannelId, {
+          body,
+          mentions,
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+        });
         setMessages((prev) => mergeMessages(prev, [res.message]));
         setChannels((prev) =>
           prev.map((channel) =>
@@ -674,7 +735,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
                   ...channel,
                   unread: 0,
                   lastMessageAt: res.message.createdAt,
-                  lastMessagePreview: res.message.body.slice(0, 140),
+                  lastMessagePreview: chatMessagePreview(res.message.body),
                 }
               : channel,
           ),
@@ -690,6 +751,29 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       }
     },
     [activeChannelId],
+  );
+
+  /**
+   * Upload d'une image. Le fichier est déjà validé (taille/type) par le
+   * composeur ; le serveur reste seul juge du format réel et de l'accès.
+   * La promesse ne rejette jamais : l'erreur est exposée via `error`.
+   */
+  const uploadAttachment = useCallback(
+    async (
+      channelId: number,
+      file: File,
+      onProgress?: (percent: number) => void,
+    ): Promise<ChatAttachment | null> => {
+      try {
+        const attachment = await api.chat.uploadAttachment(channelId, file, onProgress);
+        setError(null);
+        return attachment;
+      } catch (err) {
+        setError(chatActionError(err, "Envoi de l'image impossible"));
+        return null;
+      }
+    },
+    [],
   );
 
   /**
@@ -921,6 +1005,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     unreadChannels,
     unreadCount,
     sendMessage,
+    uploadAttachment,
     threadRoot,
     threadReplies,
     threadHasMore,

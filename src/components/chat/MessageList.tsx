@@ -3,6 +3,7 @@ import { Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lu
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
+import { AttachmentPreview } from './AttachmentPreview';
 import { splitMentions, type MentionCandidate } from './mentions';
 
 /**
@@ -553,25 +554,47 @@ export function MessageList({
                     {deleted ? (
                       <p>Message supprimé</p>
                     ) : (
-                      <p className="whitespace-pre-wrap break-words">
-                        {segments.map((segment, segmentIndex) =>
-                          segment.mentionId === null ? (
-                            <React.Fragment key={segmentIndex}>{segment.text}</React.Fragment>
-                          ) : (
-                            <span
-                              key={segmentIndex}
-                              className={cn(
-                                'rounded px-0.5 font-semibold',
-                                own
-                                  ? 'bg-primary-foreground/20 text-primary-foreground'
-                                  : 'bg-primary/15 text-primary',
-                              )}
-                            >
-                              {segment.text}
-                            </span>
-                          ),
+                      <>
+                        {(message.body.trim().length > 0 ||
+                          (message.attachments ?? []).length === 0) && (
+                          <p className="whitespace-pre-wrap break-words">
+                            {segments.map((segment, segmentIndex) =>
+                              segment.mentionId === null ? (
+                                <React.Fragment key={segmentIndex}>{segment.text}</React.Fragment>
+                              ) : (
+                                <span
+                                  key={segmentIndex}
+                                  className={cn(
+                                    'rounded px-0.5 font-semibold',
+                                    own
+                                      ? 'bg-primary-foreground/20 text-primary-foreground'
+                                      : 'bg-primary/15 text-primary',
+                                  )}
+                                >
+                                  {segment.text}
+                                </span>
+                              ),
+                            )}
+                          </p>
                         )}
-                      </p>
+                        {(message.attachments ?? []).length > 0 && (
+                          <div
+                            className={cn(
+                              'flex flex-wrap gap-2',
+                              message.body.trim().length > 0 && 'mt-1.5',
+                            )}
+                            aria-label="Pièces jointes"
+                          >
+                            {(message.attachments ?? []).map((attachment) => (
+                              <AttachmentPreview
+                                key={attachment.id}
+                                attachment={attachment}
+                                own={own}
+                              />
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                   {chips.length > 0 && (

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
+  chatAttachments,
   chatChannelMembers,
   chatChannelPrefs,
   chatChannels,
@@ -140,6 +141,37 @@ export interface ToggleReactionResult {
   reactions: ChatReactionSummary[];
 }
 
+/**
+ * Pièces jointes (Lot 2). Le contrat réseau ne transporte QUE ces métadonnées :
+ * les octets restent en base (`chat_attachments.data BYTEA`) et sortent par la
+ * route authentifiée `GET /api/chat/attachments/:id`, jamais dans un DTO.
+ */
+export const CHAT_ATTACHMENT_MAX = 3;
+export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
+export const CHAT_ATTACHMENT_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export type ChatAttachmentMime = (typeof CHAT_ATTACHMENT_MIME_TYPES)[number];
+
+export interface ChatAttachmentMeta {
+  id: number;
+  filename: string;
+  mime: ChatAttachmentMime;
+  size: number;
+}
+
+/** Fichier reçu par multer (memoryStorage) avant validation/normalisation. */
+export interface ChatAttachmentUpload {
+  buffer: Buffer;
+  originalname?: string;
+  /** Taille annoncée par le client ; la taille réelle du buffer fait foi. */
+  size?: number;
+}
+
+export interface ChatAttachmentContent extends ChatAttachmentMeta {
+  data: Buffer;
+  channelId: number;
+  messageId: number | null;
+}
+
 export interface ChatMessageRow {
   id: number;
   channelId: number;
@@ -161,6 +193,8 @@ export interface ChatMessageRow {
   lastReplyAt: string | null;
   /** Réactions agrégées ; vide pour un message supprimé. */
   reactions: ChatReactionSummary[];
+  /** Métadonnées des pièces jointes ; jamais les octets. */
+  attachments: ChatAttachmentMeta[];
 }
 
 /** Personne proposée dans le sélecteur « Nouveau message ». */
@@ -452,17 +486,31 @@ function iso(value: Date | string | null | undefined): string | null {
 /** Aperçu d'un message : une ligne, bornée, jamais de HTML. */
 export function messagePreview(body: string): string {
   const singleLine = body.replace(/\s+/g, ' ').trim();
+  // Un message peut être une simple pièce jointe (Lot 2) : l'aperçu du canal
+  // et les notifications ne doivent pas afficher une ligne vide.
+  if (singleLine.length === 0) return 'Pièce jointe';
   return singleLine.length > PREVIEW_MAX ? `${singleLine.slice(0, PREVIEW_MAX - 1)}…` : singleLine;
 }
 
-/** Corps normalisé : espaces de bord retirés, bornes 1..2000. */
-export function normalizeMessageBody(raw: unknown): string {
+/**
+ * Corps normalisé : espaces de bord retirés, bornes 1..2000.
+ *
+ * `allowEmpty` n'est ouvert QUE pour un message porteur d'au moins une pièce
+ * jointe : le service vérifie d'abord la liste d'ids, puis appelle ce
+ * normaliseur. Un corps vide sans pièce jointe reste refusé (`body_required`).
+ */
+export function normalizeMessageBody(
+  raw: unknown,
+  options: { allowEmpty?: boolean } = {},
+): string {
   if (typeof raw !== 'string') {
+    if (options.allowEmpty && (raw === undefined || raw === null)) return '';
     throw new ChatError(400, 'invalid_body', 'Le message est obligatoire');
   }
   const body = raw.trim();
   if (body.length === 0) {
-    throw new ChatError(400, 'invalid_body', 'Le message ne peut pas être vide');
+    if (options.allowEmpty) return '';
+    throw new ChatError(400, 'body_required', 'Le message ne peut pas être vide');
   }
   if (body.length > BODY_MAX) {
     throw new ChatError(400, 'invalid_body', `Le message dépasse ${BODY_MAX} caractères`);
@@ -496,6 +544,93 @@ export function normalizeMentions(raw: unknown): number[] {
     ids.add(n);
   }
   return [...ids];
+}
+
+/**
+ * Identifiants de pièces jointes à rattacher à un message. Liste unique,
+ * entiers positifs, 3 maximum. Un dépassement a son propre code stable
+ * (`too_many_attachments`) pour que l'interface l'explique sans parser le texte.
+ */
+export function normalizeAttachmentIds(raw: unknown): number[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new ChatError(400, 'invalid_attachments', 'Les pièces jointes doivent être une liste d’identifiants');
+  }
+  if (raw.length > CHAT_ATTACHMENT_MAX) {
+    throw new ChatError(
+      400,
+      'too_many_attachments',
+      `Trop de pièces jointes (${CHAT_ATTACHMENT_MAX} maximum par message)`,
+    );
+  }
+  const ids = new Set<number>();
+  for (const value of raw) {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new ChatError(400, 'invalid_attachments', 'Identifiant de pièce jointe invalide');
+    }
+    ids.add(n);
+  }
+  return [...ids];
+}
+
+/**
+ * Détection du format par SIGNATURE BINAIRE, jamais par le `Content-Type` ni
+ * l'extension fournis par le client (tous deux falsifiables). GIF, SVG, HTML
+ * et tout autre format tombent donc en 415 même s'ils se déclarent PNG.
+ */
+export function sniffImageMime(data: Buffer): ChatAttachmentMime | null {
+  if (!Buffer.isBuffer(data)) return null;
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    data.length >= 8 &&
+    data[0] === 0x89 &&
+    data[1] === 0x50 &&
+    data[2] === 0x4e &&
+    data[3] === 0x47 &&
+    data[4] === 0x0d &&
+    data[5] === 0x0a &&
+    data[6] === 0x1a &&
+    data[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (
+    data.length >= 12 &&
+    data.toString('ascii', 0, 4) === 'RIFF' &&
+    data.toString('ascii', 8, 12) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+const ATTACHMENT_EXTENSION: Record<ChatAttachmentMime, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
+
+/**
+ * Nom de fichier sûr pour un en-tête `Content-Disposition` et l'affichage :
+ * basename seul (aucun séparateur de chemin), caractères de contrôle retirés,
+ * 120 caractères maximum, repli `image.<ext>` si le nom est vide ou ambigu.
+ */
+export function sanitizeAttachmentFilename(raw: unknown, mime: ChatAttachmentMime): string {
+  const fallback = `image.${ATTACHMENT_EXTENSION[mime]}`;
+  if (typeof raw !== 'string') return fallback;
+  const basename = raw.replace(/\\/g, '/').split('/').pop() ?? '';
+  const cleaned = basename
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/["\\]/g, '')
+    .trim();
+  if (cleaned.length === 0 || cleaned === '.' || cleaned === '..') return fallback;
+  if (cleaned.length <= 120) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  const extension = dot > 0 && cleaned.length - dot <= 8 ? cleaned.slice(dot) : '';
+  return `${cleaned.slice(0, Math.max(1, 120 - extension.length))}${extension}`;
 }
 
 /**
@@ -633,6 +768,44 @@ async function reactionsForMessages(
   return byMessage;
 }
 
+/**
+ * Métadonnées des pièces jointes d'un LOT de messages.
+ *
+ * Une seule requête bornée par la page (pas de N+1). La colonne `data` n'est
+ * JAMAIS sélectionnée : la liste ne doit transporter que id/filename/mime/size.
+ */
+async function attachmentsForMessages(
+  messageIds: number[],
+): Promise<Map<number, ChatAttachmentMeta[]>> {
+  const byMessage = new Map<number, ChatAttachmentMeta[]>();
+  if (messageIds.length === 0) return byMessage;
+
+  const rows = await db
+    .select({
+      id: chatAttachments.id,
+      messageId: chatAttachments.messageId,
+      filename: chatAttachments.filename,
+      mime: chatAttachments.mime,
+      size: chatAttachments.size,
+    })
+    .from(chatAttachments)
+    .where(inArray(chatAttachments.messageId, messageIds))
+    .orderBy(asc(chatAttachments.id));
+
+  for (const row of rows) {
+    if (row.messageId === null) continue;
+    const list = byMessage.get(row.messageId) ?? [];
+    list.push({
+      id: row.id,
+      filename: row.filename,
+      mime: row.mime as ChatAttachmentMime,
+      size: row.size,
+    });
+    byMessage.set(row.messageId, list);
+  }
+  return byMessage;
+}
+
 function messageRow(
   row: {
     id: number;
@@ -649,6 +822,7 @@ function messageRow(
   },
   reactions: ChatReactionSummary[] = [],
   thread: { replyCount?: number; lastReplyAt?: Date | string | null } = {},
+  attachments: ChatAttachmentMeta[] = [],
 ): ChatMessageRow {
   const deletedAt = iso(row.deletedAt);
   return {
@@ -669,6 +843,7 @@ function messageRow(
     lastReplyAt: iso(thread.lastReplyAt),
     // Les réactions d'un tombstone sont masquées comme le corps.
     reactions: deletedAt ? [] : reactions,
+    attachments: deletedAt ? [] : attachments,
   };
 }
 
@@ -754,6 +929,9 @@ export async function listChannels(
   const lastMessagePreview = sql<string | null>`(
     SELECT CASE
              WHEN m.deleted_at IS NOT NULL THEN 'Message supprimé'
+             WHEN btrim(m.body) = '' AND EXISTS (
+               SELECT 1 FROM chat_attachments a WHERE a.message_id = m.id
+             ) THEN 'Pièce jointe'
              ELSE left(replace(m.body, E'\n', ' '), ${PREVIEW_MAX})
            END
       FROM chat_messages m
@@ -1047,9 +1225,10 @@ export async function listMessages(
   // Les tombstones ne portent pas de réactions visibles : on ne les interroge
   // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
   const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
-  const [reactionsByMessage, threadSummaries] = await Promise.all([
+  const [reactionsByMessage, threadSummaries, attachmentsByMessage] = await Promise.all([
     reactionsForMessages(user.userId, reactionIds),
     threadSummariesForRoots(page.map((message) => message.id)),
+    attachmentsForMessages(page.map((message) => message.id)),
   ]);
   for (const message of page) {
     const thread = threadSummaries.get(message.id);
@@ -1058,6 +1237,7 @@ export async function listMessages(
       message.lastReplyAt = iso(thread.lastReplyAt);
     }
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
+    message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
   }
   return { messages: page, hasMore };
 }
@@ -1155,12 +1335,14 @@ export async function listReplies(
     ...page.filter((message) => message.deletedAt === null).map((message) => message.id),
     ...(rootDeleted ? [] : [rootRow.id]),
   ];
-  const [reactionsByMessage, thread] = await Promise.all([
+  const [reactionsByMessage, thread, attachmentsByMessage] = await Promise.all([
     reactionsForMessages(user.userId, reactionIds),
     threadSummariesForRoots([rootMessageId]),
+    attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
   ]);
   for (const message of page) {
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
+    message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
   }
 
   const summary = thread.get(rootMessageId);
@@ -1171,16 +1353,157 @@ export async function listReplies(
       replyCount: summary?.replyCount,
       lastReplyAt: summary?.lastReplyAt,
     },
+    rootDeleted ? [] : (attachmentsByMessage.get(rootRow.id) ?? []),
   );
 
   return { root, replies: page, hasMore };
 }
 
+/**
+ * UPLOAD D'UNE PIÈCE JOINTE — accès et archivage AVANT toute lecture d'octets.
+ *
+ * Le fichier arrive en mémoire (multer memoryStorage) : on vérifie d'abord le
+ * canal, puis la taille, puis la SIGNATURE BINAIRE. Ni le `Content-Type` ni
+ * l'extension du client ne sont utilisés pour décider du format.
+ *
+ * La ligne est insérée avec `message_id = NULL` ; elle ne devient lisible que
+ * par son uploader jusqu'à son rattachement transactionnel à un message.
+ */
+export async function createAttachment(
+  user: ChatActor,
+  channelId: number,
+  file: ChatAttachmentUpload | undefined,
+): Promise<ChatAttachmentMeta> {
+  const channel = await getChannelForUser(user, channelId);
+  if (channel.isArchived) {
+    throw new ChatError(409, 'channel_archived', 'Ce canal est archivé : upload refusé');
+  }
+
+  const buffer = file?.buffer;
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    throw new ChatError(400, 'invalid_attachment', 'Fichier vide ou invalide');
+  }
+  if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
+    throw new ChatError(
+      413,
+      'attachment_too_large',
+      `Image trop volumineuse (${CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)} Mio maximum)`,
+    );
+  }
+
+  const mime = sniffImageMime(buffer);
+  if (!mime) {
+    throw new ChatError(
+      415,
+      'unsupported_attachment_type',
+      'Format non supporté : JPEG, PNG ou WebP uniquement',
+    );
+  }
+
+  const filename = sanitizeAttachmentFilename(file?.originalname, mime);
+  const [row] = await db
+    .insert(chatAttachments)
+    .values({
+      channelId,
+      messageId: null,
+      uploaderId: user.userId,
+      filename,
+      mime,
+      size: buffer.length,
+      data: buffer,
+    })
+    .returning({
+      id: chatAttachments.id,
+      filename: chatAttachments.filename,
+      mime: chatAttachments.mime,
+      size: chatAttachments.size,
+    });
+
+  return {
+    id: row.id,
+    filename: row.filename,
+    mime: row.mime as ChatAttachmentMime,
+    size: row.size,
+  };
+}
+
+/**
+ * Lecture authentifiée des octets.
+ *
+ * - upload non rattaché : SEUL son uploader peut le lire (404 pour les autres,
+ *   afin de ne pas révéler son existence) ;
+ * - pièce jointe rattachée : `getChannelForUser` applique le périmètre du canal ;
+ * - message supprimé entre-temps : 404, les octets sont déjà purgés par le
+ *   tombstone mais le contrôle couvre la course.
+ */
+export async function getAttachmentForUser(
+  user: ChatActor,
+  attachmentId: number,
+): Promise<ChatAttachmentContent> {
+  const [row] = await db
+    .select({
+      id: chatAttachments.id,
+      channelId: chatAttachments.channelId,
+      messageId: chatAttachments.messageId,
+      uploaderId: chatAttachments.uploaderId,
+      filename: chatAttachments.filename,
+      mime: chatAttachments.mime,
+      size: chatAttachments.size,
+    })
+    .from(chatAttachments)
+    .where(eq(chatAttachments.id, attachmentId))
+    .limit(1);
+
+  if (!row) {
+    throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+  }
+
+  if (row.messageId === null) {
+    if (row.uploaderId !== user.userId) {
+      throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+    }
+  } else {
+    await getChannelForUser(user, row.channelId);
+    const [message] = await db
+      .select({ id: chatMessages.id, deletedAt: chatMessages.deletedAt })
+      .from(chatMessages)
+      .where(eq(chatMessages.id, row.messageId))
+      .limit(1);
+    if (!message || message.deletedAt) {
+      throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+    }
+  }
+
+  // Les octets ne sont lus qu'APRÈS la vérification d'accès : une requête
+  // refusée ne fait jamais remonter le BYTEA depuis PostgreSQL.
+  const [content] = await db
+    .select({ data: chatAttachments.data })
+    .from(chatAttachments)
+    .where(eq(chatAttachments.id, attachmentId))
+    .limit(1);
+  if (!content) {
+    throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+  }
+
+  return {
+    id: row.id,
+    filename: row.filename,
+    mime: row.mime as ChatAttachmentMime,
+    size: row.size,
+    data: Buffer.isBuffer(content.data) ? content.data : Buffer.from(content.data),
+    channelId: row.channelId,
+    messageId: row.messageId,
+  };
+}
+
 export interface SendMessageInput {
-  body: string;
+  /** Optionnel IFF `attachmentIds` non vide. */
+  body?: string;
   mentions?: number[];
   /** Message racine du fil (Lot 2). Absent/null = message racine. */
   parentMessageId?: number | null;
+  /** Pièces jointes déjà uploadées à rattacher (3 maximum). */
+  attachmentIds?: number[];
 }
 
 /**
@@ -1250,7 +1573,9 @@ export async function sendMessage(
   if (channel.isArchived) {
     throw new ChatError(409, 'channel_archived', 'Ce canal est archivé et ne reçoit plus de messages');
   }
-  const body = normalizeMessageBody(input.body);
+  const attachmentIds = normalizeAttachmentIds(input.attachmentIds);
+  // Un corps vide n'est accepté QUE si au moins une pièce jointe est rattachée.
+  const body = normalizeMessageBody(input.body, { allowEmpty: attachmentIds.length > 0 });
   const mentions = normalizeMentions(input.mentions);
   const parentMessageId = normalizeParentMessageId(input.parentMessageId);
   if (parentMessageId !== null) {
@@ -1268,10 +1593,73 @@ export async function sendMessage(
     );
   }
 
-  const [inserted] = await db
-    .insert(chatMessages)
-    .values({ channelId, authorId: user.userId, body, mentions, parentMessageId })
-    .returning();
+  // Lien pièces jointes + insertion du message dans UNE transaction : soit
+  // toutes les pièces jointes sont rattachées, soit aucune (rollback).
+  const { inserted, attachments } = await db.transaction(async (tx) => {
+    const [message] = await tx
+      .insert(chatMessages)
+      .values({ channelId, authorId: user.userId, body, mentions, parentMessageId })
+      .returning();
+
+    const meta: ChatAttachmentMeta[] = [];
+    if (attachmentIds.length > 0) {
+      const rows = await tx
+        .select({
+          id: chatAttachments.id,
+          channelId: chatAttachments.channelId,
+          uploaderId: chatAttachments.uploaderId,
+          messageId: chatAttachments.messageId,
+          filename: chatAttachments.filename,
+          mime: chatAttachments.mime,
+          size: chatAttachments.size,
+        })
+        .from(chatAttachments)
+        .where(inArray(chatAttachments.id, attachmentIds));
+
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      for (const attachmentId of attachmentIds) {
+        const row = byId.get(attachmentId);
+        if (!row) {
+          throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+        }
+        if (row.uploaderId !== user.userId) {
+          throw new ChatError(403, 'attachment_forbidden', 'Cette pièce jointe appartient à un autre utilisateur');
+        }
+        if (row.channelId !== channelId) {
+          throw new ChatError(400, 'invalid_attachment', 'La pièce jointe appartient à un autre canal');
+        }
+        if (row.messageId !== null) {
+          throw new ChatError(400, 'invalid_attachment', 'Cette pièce jointe est déjà rattachée à un message');
+        }
+        meta.push({
+          id: row.id,
+          filename: row.filename,
+          mime: row.mime as ChatAttachmentMime,
+          size: row.size,
+        });
+      }
+
+      // Mise à jour conditionnelle : une requête concurrente qui aurait déjà
+      // lié la ligne fait échouer TOUT le lot, jamais un rattachement partiel.
+      const linked = await tx
+        .update(chatAttachments)
+        .set({ messageId: message.id })
+        .where(
+          and(
+            inArray(chatAttachments.id, attachmentIds),
+            isNull(chatAttachments.messageId),
+            eq(chatAttachments.uploaderId, user.userId),
+            eq(chatAttachments.channelId, channelId),
+          ),
+        )
+        .returning({ id: chatAttachments.id });
+      if (linked.length !== attachmentIds.length) {
+        throw new ChatError(409, 'attachment_unavailable', 'Une pièce jointe vient d’être utilisée ailleurs');
+      }
+    }
+
+    return { inserted: message, attachments: meta };
+  });
 
   // `NOW()` côté base, jamais `new Date()` : `created_at` est posé par le même
   // horloge SQL, donc le curseur et les messages sont comparables même si le
@@ -1347,16 +1735,21 @@ export async function sendMessage(
     });
   }
 
-  return messageRow({
-    id: inserted.id,
-    channelId: inserted.channelId,
-    authorId: inserted.authorId,
-    authorName,
-    body: inserted.body,
-    mentions: inserted.mentions,
-    createdAt: inserted.createdAt,
-    parentMessageId: inserted.parentMessageId,
-  });
+  return messageRow(
+    {
+      id: inserted.id,
+      channelId: inserted.channelId,
+      authorId: inserted.authorId,
+      authorName,
+      body: inserted.body,
+      mentions: inserted.mentions,
+      createdAt: inserted.createdAt,
+      parentMessageId: inserted.parentMessageId,
+    },
+    [],
+    {},
+    attachments,
+  );
 }
 
 async function loadMessageForUser(user: ChatActor, messageId: number) {
@@ -1437,10 +1830,16 @@ export async function editMessage(
     dedupeKey: `chat-message-edit:${messageId}:${updated.editedAt?.getTime?.() ?? Date.now()}`,
   });
 
-  return messageRow({
-    ...updated,
-    authorName: await authorNameOf(updated.authorId),
-  });
+  const attachmentsByMessage = await attachmentsForMessages([messageId]);
+  return messageRow(
+    {
+      ...updated,
+      authorName: await authorNameOf(updated.authorId),
+    },
+    [],
+    {},
+    attachmentsByMessage.get(messageId) ?? [],
+  );
 }
 
 /**
@@ -1462,16 +1861,23 @@ export async function deleteMessage(
   }
 
   if (!message.deletedAt) {
-    const [updated] = await db
-      .update(chatMessages)
-      .set({
-        body: '',
-        mentions: sql`'{}'::integer[]`,
-        deletedAt: sql`NOW()`,
-        deletedBy: user.userId,
-      })
-      .where(eq(chatMessages.id, messageId))
-      .returning();
+    // Tombstone = la ligne message reste, mais les OCTETS des pièces jointes
+    // et les réactions disparaissent physiquement : aucun octet orphelin ne
+    // survit à la suppression. Les deux DELETE et l'UPDATE sont atomiques.
+    const [updated] = await db.transaction(async (tx) => {
+      await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
+      await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
+      return tx
+        .update(chatMessages)
+        .set({
+          body: '',
+          mentions: sql`'{}'::integer[]`,
+          deletedAt: sql`NOW()`,
+          deletedBy: user.userId,
+        })
+        .where(eq(chatMessages.id, messageId))
+        .returning();
+    });
 
     await audit({
       entity: 'chat_message',
@@ -1507,6 +1913,14 @@ export async function deleteMessage(
       authorName: await authorNameOf(updated.authorId),
     });
   }
+
+  // Rejouer la suppression reste idempotent : on nettoie aussi les octets et
+  // réactions d'un tombstone créé par une version antérieure, sans nouvel
+  // audit ni nouvel événement.
+  await db.transaction(async (tx) => {
+    await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
+    await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
+  });
 
   return messageRow({
     ...message,

@@ -1,16 +1,22 @@
 import { Router, type Request, type Response } from 'express';
 import { ipKeyGenerator } from 'express-rate-limit';
+import multer from 'multer';
 import { z } from 'zod';
 import { authMiddleware, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import {
+  CHAT_ATTACHMENT_MAX,
+  CHAT_ATTACHMENT_MAX_BYTES,
   ChatError,
   cancelLeaveRequest,
+  createAttachment,
   createCustomChannel,
   decideLeaveRequest,
   deleteMessage,
   editMessage,
+  getAttachmentForUser,
+  getChannelForUser,
   getOrCreateDirect,
   leaveChannel,
   listArchivedCustomChannels,
@@ -40,6 +46,8 @@ import {
  *   POST /api/chat/channels/:id/messages     → écrire + mentions + parent de fil
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
+ *   POST /api/chat/channels/:id/attachments  → upload image (multipart, 2 Mio)
+ *   GET  /api/chat/attachments/:id           → octets authentifiés (inline)
  *   POST /api/chat/channels/:id/read         → avancer le curseur
  *   GET  /api/chat/unread                    → total + détail par canal
  *   GET  /api/chat/people                    → personnes joignables en direct
@@ -116,12 +124,80 @@ const chatReactionLimiter = createLimiter({
   keyGenerator: cleUtilisateur,
 });
 
-const sendMessageSchema = z.object({
-  body: z.string().trim().min(1, 'Le message ne peut pas être vide').max(2000, 'Le message dépasse 2000 caractères'),
-  mentions: z.array(z.number().int().positive()).max(50).optional(),
-  /** Réponse de fil : identifiant du message racine, un seul niveau. */
-  parentMessageId: z.number().int().positive().optional(),
+/**
+ * Upload d'images : memoryStorage UNIQUEMENT — aucun fichier temporaire ne
+ * touche le disque, les octets partent directement dans `chat_attachments`.
+ * 2 Mio et 1 fichier, comme le service et la contrainte SQL.
+ */
+const chatAttachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: CHAT_ATTACHMENT_MAX_BYTES, files: 1 },
 });
+
+/**
+ * `authMiddleware` + accès au canal + archivage passent AVANT multer : un
+ * appelant non autorisé ne fait jamais parser de multipart, et un canal archivé
+ * refuse l'upload sans consommer les octets.
+ */
+function requireWritableChannel(req: AuthRequest, res: Response, next: () => void): void {
+  const channelId = parseId(req.params.id);
+  if (!channelId) {
+    res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+    return;
+  }
+  void getChannelForUser(actorOf(req), channelId)
+    .then((channel) => {
+      if (channel.isArchived) {
+        throw new ChatError(409, 'channel_archived', 'Ce canal est archivé : upload refusé');
+      }
+      next();
+    })
+    .catch((error) => sendError(res, error));
+}
+
+/** Multer -> JSON stable : 413 pour la taille, 400 pour le reste. */
+function uploadSingleAttachment(req: AuthRequest, res: Response, next: () => void): void {
+  chatAttachmentUpload.single('file')(req, res, (error: any) => {
+    if (!error) {
+      next();
+      return;
+    }
+    if (error?.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({
+        error: 'Image trop volumineuse (2 Mio maximum)',
+        code: 'attachment_too_large',
+      });
+      return;
+    }
+    res.status(400).json({
+      error: error?.message || 'Fichier invalide',
+      code: 'invalid_attachment',
+    });
+  });
+}
+
+const sendMessageSchema = z
+  .object({
+    // Le corps est optionnel IFF au moins une pièce jointe accompagne l'envoi.
+    body: z
+      .string()
+      .trim()
+      .max(2000, 'Le message dépasse 2000 caractères')
+      .optional(),
+    mentions: z.array(z.number().int().positive()).max(50).optional(),
+    /** Réponse de fil : identifiant du message racine, un seul niveau. */
+    parentMessageId: z.number().int().positive().optional(),
+    /** Pièces jointes déjà uploadées, rattachées transactionnellement. */
+    attachmentIds: z
+      .array(z.number().int().positive())
+      .max(CHAT_ATTACHMENT_MAX, 'Trop de pièces jointes (3 maximum par message)')
+      .optional(),
+  })
+  .refine(
+    (value) =>
+      (value.body?.length ?? 0) > 0 || (value.attachmentIds?.length ?? 0) > 0,
+    { message: 'Le message ne peut pas être vide', path: ['body'] },
+  );
 
 const editMessageSchema = z.object({
   body: z.string().trim().min(1, 'Le message ne peut pas être vide').max(2000, 'Le message dépasse 2000 caractères'),
@@ -230,6 +306,67 @@ router.post(
   }),
 );
 
+/**
+ * Upload d'une image. Le multipart n'est parsé qu'APRÈS auth + accès + contrôle
+ * d'archivage. Le service revalide tout (taille, signature binaire) : multer ne
+ * décide jamais du format.
+ */
+router.post(
+  '/channels/:id/attachments',
+  chatSendLimiter,
+  requireWritableChannel,
+  uploadSingleAttachment,
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    if (!req.file) {
+      res.status(400).json({ error: 'Fichier obligatoire', code: 'invalid_attachment' });
+      return;
+    }
+    const attachment = await createAttachment(actorOf(req), channelId, req.file);
+    res.status(201).json({ attachment });
+  }),
+);
+
+/**
+ * Sert les octets d'une pièce jointe. Aucune URL publique, aucun
+ * `express.static` : l'accès est revérifié à chaque lecture (uploader seul tant
+ * que la pièce n'est pas rattachée, puis périmètre du canal).
+ */
+router.get(
+  '/attachments/:id',
+  handle(async (req, res) => {
+    const attachmentId = parseId(req.params.id);
+    if (!attachmentId) {
+      res.status(400).json({ error: 'Identifiant de pièce jointe invalide', code: 'invalid_attachment_id' });
+      return;
+    }
+    const attachment = await getAttachmentForUser(actorOf(req), attachmentId);
+    // Repli ASCII pour les clients anciens + filename* UTF-8 pour les accents.
+    // `encodeURIComponent` n'encode pas `'`, interdit dans filename* RFC 5987.
+    const asciiName = attachment.filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+    const encodedName = encodeURIComponent(attachment.filename).replace(
+      /['()*]/g,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    res.setHeader('Content-Type', attachment.mime);
+    res.setHeader('Content-Length', String(attachment.data.length));
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    );
+    // Le navigateur ne doit jamais renifler un autre type ni exécuter un SVG
+    // déguisé : la signature binaire est la seule source du Content-Type.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.status(200).end(attachment.data);
+  }),
+);
+
 router.get(
   '/channels/:id/messages',
   handle(async (req, res) => {
@@ -282,14 +419,30 @@ router.post(
     }
     const parsed = sendMessageSchema.safeParse(req.body);
     if (!parsed.success) {
-      // Un parent mal typé a son propre code : l'interface peut distinguer un
-      // corps invalide d'un fil invalide sans lire le message serveur.
-      const invalidParent = parsed.error.issues.some(
-        (issue) => issue.path[0] === 'parentMessageId',
-      );
+      // Codes stables : parent de fil, pièces jointes, corps. L'interface peut
+      // distinguer un refus de taille (`too_many_attachments`) d'une liste mal
+      // typée sans lire le message serveur.
+      const issues = parsed.error.issues;
+      const firstPath = issues[0]?.path[0];
+      let code = 'body_required';
+      if (firstPath === 'parentMessageId') {
+        code = 'invalid_parent';
+      } else if (firstPath === 'attachmentIds') {
+        code = issues.some((issue) => issue.code === 'too_big')
+          ? 'too_many_attachments'
+          : 'invalid_attachments';
+      } else if (firstPath === 'mentions') {
+        code = 'invalid_mentions';
+      } else if (
+        issues.some((issue) => issue.code === 'too_big' || issue.code === 'invalid_type')
+      ) {
+        // Corps trop long ou d'un autre type : ce n'est pas « vide », c'est
+        // invalide — le code historique `invalid_body` reste exact.
+        code = 'invalid_body';
+      }
       res.status(400).json({
         error: parsed.error.errors.map((issue) => issue.message).join(', '),
-        code: invalidParent ? 'invalid_parent' : 'invalid_body',
+        code,
       });
       return;
     }
