@@ -3,7 +3,8 @@ import { eq } from 'drizzle-orm';
 import { verifyToken } from '../utils/jwt.js';
 import type { JwtPayload } from '../utils/jwt.js';
 import { db, dbReady } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { userTotp, users } from '../db/schema.js';
+import { isAdminMfaEnforced } from '../utils/mfaCrypto.js';
 import { normalizeRole } from './policy.js';
 
 // ---------------------------------------------------------------------------
@@ -49,6 +50,76 @@ import { normalizeRole } from './policy.js';
 // fenêtre nulle, ce qui n'est pas la même chose qu'un TTL.
 
 /**
+ * Routes qui doivent être joignables AVANT qu'une session MFA complète existe.
+ *
+ * `globalApiAuth` protège tout /api par défaut : sans cette porte, un admin
+ * soumis à l'enrôlement obligatoire ne pourrait jamais appeler `/mfa/enroll/*`
+ * (son jeton de session est antérieur à l'enrôlement), et un utilisateur muni
+ * d'un ticket MFA ne pourrait pas appeler `/mfa/verify` (le ticket n'est pas un
+ * Bearer de session). Ces chemins s'authentifient donc eux-mêmes :
+ *   - `/mfa/verify` valide un ticket `mfa` + code ;
+ *   - `/mfa/enroll/*` valide un ticket `mfa_enroll` OU une session, puis la
+ *     logique d'enrôlement ;
+ *   - `/mfa/status` valide une session et ne révèle que l'état du compte.
+ * Toute autre route /api continue d'exiger une session complète.
+ */
+const MFA_BOOTSTRAP_PATHS = new Set([
+  '/api/auth/mfa/verify',
+  '/api/auth/mfa/enroll/start',
+  '/api/auth/mfa/enroll/confirm',
+  '/api/auth/mfa/status',
+]);
+
+function normalizedRequestPath(req: Request): string {
+  const raw = (req.originalUrl || req.url || '').split('?')[0] ?? '';
+  return raw.length > 1 && raw.endsWith('/') ? raw.replace(/\/+$/, '') : raw;
+}
+
+function isMfaBootstrapPath(req: Request): boolean {
+  const path = normalizedRequestPath(req);
+  return MFA_BOOTSTRAP_PATHS.has(path) || MFA_BOOTSTRAP_PATHS.has(req.path);
+}
+
+/**
+ * Barrière MFA des sessions déjà émises.
+ *
+ * Deux refus distincts, tous deux en 401 (jamais 403 : `src/lib/api.ts` purge
+ * la session sur tout 401, un 403 laisserait l'utilisateur devant un écran
+ * mort) :
+ *   - `mfa_enrollment_required` : admin sans enrôlement alors que la politique
+ *     l'impose ;
+ *   - `mfa_required` : MFA activé mais jeton sans preuve de second facteur.
+ *
+ * Le contrôle ne s'applique qu'aux sessions déjà authentifiées. Les tickets MFA
+ * ne passent jamais par ici : `verifyToken` refuse tout jeton portant un
+ * `purpose`.
+ */
+function mfaGateRefusal(
+  role: string,
+  mfaEnabledAt: Date | null,
+  amr: unknown,
+): { error: string; code: string } | null {
+  if (mfaEnabledAt) {
+    const methods = Array.isArray(amr) ? amr : [];
+    if (!methods.includes('totp')) {
+      return {
+        error: 'Authentification MFA requise. Reconnectez-vous avec votre code.',
+        code: 'mfa_required',
+      };
+    }
+    return null;
+  }
+
+  if (role === 'admin' && isAdminMfaEnforced()) {
+    return {
+      error: 'Enrôlement MFA requis pour les administrateurs.',
+      code: 'mfa_enrollment_required',
+    };
+  }
+  return null;
+}
+
+/**
  * Message unique de rejet. Volontairement 401 et non 403 : front comme mobile
  * vident leur session et redirigent vers /login sur TOUT 401 (src/lib/api.ts et
  * mobile/src/lib/api.ts), donc un 403 laisserait un rep désactivé « connecté »
@@ -77,14 +148,23 @@ const SESSION_REVOKED_ERROR = 'Session révoquée. Reconnectez-vous.';
  * les champs applicatifs ; `iat` et `ver` sont ajoutés à la signature et ne
  * sont pas garantis sur les anciens jetons. On les relit par ce type local.
  */
-type SessionClaims = JwtPayload & { iat?: unknown; ver?: unknown };
+type SessionClaims = JwtPayload & { iat?: unknown; ver?: unknown; amr?: unknown };
 
-/** Ce que la revalidation renvoie : refus éventuel + équipe courante. */
+/** Ce que la revalidation renvoie : refus éventuel + équipe et état MFA. */
 interface SessionRevalidation {
   refusal: string | null;
   teamId: number | null;
   departmentId: number | null;
   country: string | null;
+  /** `user_totp.enabled_at` — null si MFA inactif ou jamais enrôlé. */
+  mfaEnabledAt: Date | null;
+  /**
+   * Faux si la lecture a échoué (panne de base) : la barrière MFA est alors
+   * laissée ouverte, comme le reste de cette revalidation — sinon une panne de
+   * deux secondes déconnecterait tous les administrateurs (401 interprété
+   * comme une session morte par le front).
+   */
+  mfaStateKnown: boolean;
 }
 
 /**
@@ -135,12 +215,27 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
         teamId: users.teamId,
         departmentId: users.departmentId,
         country: users.country,
+        // Une seule lecture : la ligne MFA est jointe à la revalidation de
+        // session pour que la barrière ci-dessous ne coûte aucun aller-retour
+        // supplémentaire. `leftJoin` est indispensable : la majorité des
+        // comptes n'ont aucune ligne `user_totp`.
+        mfaEnabledAt: userTotp.enabledAt,
       })
       .from(users)
+      .leftJoin(userTotp, eq(userTotp.userId, users.id))
       .where(eq(users.id, userId))
       .limit(1))[0];
 
-    if (!account) return { refusal: USER_NOT_FOUND_ERROR, teamId: null, departmentId: null, country: null };
+    if (!account) {
+      return {
+        refusal: USER_NOT_FOUND_ERROR,
+        teamId: null,
+        departmentId: null,
+        country: null,
+        mfaEnabledAt: null,
+        mfaStateKnown: true,
+      };
+    }
 
     // Actif, ou réactivé depuis : rien à révoquer. C'est aussi le cas le plus
     // fréquent (toute requête d'un compte en service), et le seul qui ne fasse
@@ -156,7 +251,14 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
 
       // Coupure STRICTEMENT postérieure à l'émission → jeton révoqué.
       if (issuedAtMs === null || revokedAtMs > issuedAtMs) {
-        return { refusal: ACCOUNT_DISABLED_ERROR, teamId: null, departmentId: null, country: null };
+        return {
+          refusal: ACCOUNT_DISABLED_ERROR,
+          teamId: null,
+          departmentId: null,
+          country: null,
+          mfaEnabledAt: null,
+          mfaStateKnown: true,
+        };
       }
       // Coupure antérieure à l'émission : le jeton est postérieur, la
       // désactivation ne le vise pas. La version de session ci-dessous reste,
@@ -168,7 +270,14 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
     // avant une révocation est donc refusé dès que le compteur a bougé.
     const tokenVersion = typeof ver === 'number' && Number.isFinite(ver) ? ver : 0;
     if (tokenVersion !== account.tokenVersion) {
-      return { refusal: SESSION_REVOKED_ERROR, teamId: null, departmentId: null, country: null };
+      return {
+        refusal: SESSION_REVOKED_ERROR,
+        teamId: null,
+        departmentId: null,
+        country: null,
+        mfaEnabledAt: null,
+        mfaStateKnown: true,
+      };
     }
 
     return {
@@ -176,6 +285,8 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
       teamId: account.teamId ?? null,
       departmentId: account.departmentId ?? null,
       country: account.country ?? null,
+      mfaEnabledAt: account.mfaEnabledAt ?? null,
+      mfaStateKnown: true,
     };
   } catch (err) {
     // PANNE TECHNIQUE → on laisse passer, et on le crie.
@@ -188,7 +299,14 @@ async function revocationRefusal(userId: number, iat: unknown, ver: unknown): Pr
     // barrière, il en est la première. Le refus par désactivation, lui, reste
     // systématique dès que la base répond.
     console.error('[auth] revalidation de désactivation impossible, requête laissée passer :', err);
-    return { refusal: null, teamId: null, departmentId: null, country: null };
+    return {
+      refusal: null,
+      teamId: null,
+      departmentId: null,
+      country: null,
+      mfaEnabledAt: null,
+      mfaStateKnown: false,
+    };
   }
 }
 
@@ -197,6 +315,8 @@ export interface AuthRequest extends Request {
     userId: number;
     email: string;
     role: string;
+    /** Méthodes d'authentification de la session (`totp` après un challenge MFA). */
+    amr?: string[];
     /** Équipe principale (F0.2), chargée en base — jamais dans le JWT. */
     teamId?: number | null;
     departmentId?: number | null;
@@ -211,6 +331,14 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
   // une route publique qui demanderait explicitement une session continue de
   // fonctionner.
   if (req.user) {
+    next();
+    return;
+  }
+
+  // Portes MFA « bootstrap » : elles s'authentifient dans le routeur (ticket
+  // MFA ou session selon l'opération). Les laisser passer ici est nécessaire
+  // pour l'admin qui doit s'enrôler avant de disposer d'une session complète.
+  if (isMfaBootstrapPath(req)) {
     next();
     return;
   }
@@ -247,9 +375,17 @@ export function authMiddleware(req: AuthRequest, res: Response, next: NextFuncti
       }
       // Rôle normalisé : un jeton historique `demarcheur` devient `agent` pour
       // toute la couche de politiques, sans invalider la session.
+      const role = normalizeRole(claims.role);
+      const mfaRefusal = result.mfaStateKnown
+        ? mfaGateRefusal(role, result.mfaEnabledAt, claims.amr)
+        : null;
+      if (mfaRefusal) {
+        res.status(401).json(mfaRefusal);
+        return;
+      }
       req.user = {
         ...claims,
-        role: normalizeRole(claims.role),
+        role,
         teamId: result.teamId,
         departmentId: result.departmentId,
         country: result.country,

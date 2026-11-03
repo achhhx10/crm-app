@@ -14,13 +14,16 @@ import {
 } from '../db/schema.js';
 import { eq, and, ne, isNull, isNotNull, count, sql, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
-import { generateToken, generateStreamToken } from '../utils/jwt.js';
+import { generateToken, generateStreamToken, generateMfaTicket, MFA_TICKET_TTL_SECONDS } from '../utils/jwt.js';
 import { authMiddleware, requireRole, requireAdmin, AuthRequest } from '../middleware/auth.js';
 import { normalizeRole } from '../middleware/policy.js';
 import { streamTokenLimiter, refreshLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import { audit } from '../utils/audit.js';
+import { isMfaEncryptionConfigured } from '../utils/mfaCrypto.js';
+import { getLoginMfaState } from '../services/mfa.js';
 import { deleteChatAttachmentObjects } from '../services/chat.js';
+import authMfaRoutes from './authMfa.js';
 
 const router = Router();
 
@@ -238,6 +241,44 @@ router.post('/login', async (req, res) => {
     }
 
     const role = normalizeRole(user.role);
+
+    // AUTHENTIFICATION FORTE — le mot de passe seul ne suffit plus dans deux cas :
+    //   - le compte a activé le MFA (ligne `user_totp.enabled_at` non nulle) ;
+    //   - c'est un admin et la politique `MFA_ENFORCE_ADMINS` l'impose, même
+    //     sans enrôlement (le ticket `mfa_enroll` mène alors à l'enrôlement).
+    // La réponse ne contient AUCUN jeton de session : le client doit passer par
+    // POST /mfa/verify (ou /mfa/enroll/*) avec le ticket court.
+    const mfaState = await getLoginMfaState(user.id, role);
+    if (mfaState.enabled || mfaState.enforced) {
+      // Sans clé de chiffrement, un enrôlement ou une vérification est
+      // impossible : mieux vaut un 503 explicite qu'un login qui semblerait
+      // réussir puis bloquerait toutes les routes MFA.
+      if (!isMfaEncryptionConfigured()) {
+        res.status(503).json({
+          error: 'MFA indisponible : configuration serveur incomplète',
+          code: 'mfa_unavailable',
+        });
+        return;
+      }
+
+      const purpose = mfaState.enabled ? 'mfa' : 'mfa_enroll';
+      const mfaToken = generateMfaTicket(
+        { userId: user.id, email: user.email, role, ver: user.tokenVersion },
+        purpose,
+      );
+
+      res.json({
+        mfaRequired: true,
+        enrollmentRequired: !mfaState.enabled,
+        mfaToken,
+        methods: mfaState.enabled
+          ? (mfaState.recoveryCodesRemaining > 0 ? ['totp', 'recovery'] : ['totp'])
+          : ['totp'],
+        expiresIn: MFA_TICKET_TTL_SECONDS,
+      });
+      return;
+    }
+
     const token = generateToken({
       userId: user.id,
       email: user.email,
@@ -597,6 +638,9 @@ router.put('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
         email: updated.email,
         role: normalizeRole(updated.role),
         ver: updated.tokenVersion,
+        // Le changement de mot de passe ne doit pas retirer le second facteur :
+        // sans `amr`, la session réémise serait refusée par la barrière MFA.
+        ...(Array.isArray(req.user!.amr) ? { amr: req.user!.amr } : {}),
       } as any);
     }
     res.json(payload);
@@ -1720,11 +1764,20 @@ router.post('/refresh', authMiddleware, refreshLimiter, async (req: AuthRequest,
       email: user.email,
       role,
       ver: user.tokenVersion,
+      // Le renouvellement conserve la preuve de second facteur déjà fournie :
+      // un jeton rafraîchi sans `amr` serait immédiatement refusé par la
+      // barrière MFA, ce qui déconnecterait l'utilisateur toutes les 7 jours.
+      ...(Array.isArray(req.user!.amr) ? { amr: req.user!.amr } : {}),
     } as any);
     res.json({ token: newToken, user: { id: user.id, email: user.email, role } });
   } catch (error) {
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
+
+// Routes MFA (challenge, enrôlement, codes de récupération, reset admin).
+// Montées ici pour que server/index.ts n'ait qu'un seul point d'entrée /api/auth
+// et que les chemins restent relatifs au routeur d'authentification.
+router.use(authMfaRoutes);
 
 export default router;

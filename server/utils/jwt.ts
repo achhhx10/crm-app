@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -50,10 +51,33 @@ export interface JwtPayload {
   userId: number;
   email: string;
   role: string;
+  /** Version de session (`users.token_version`), comparée à chaque requête. */
+  ver?: number;
+  /**
+   * Méthodes d'authentification réellement employées. Une session complète
+   * issue d'un challenge MFA porte `totp` (et éventuellement `recovery`), ce
+   * que le middleware lit pour fermer les sessions antérieures à l'enrôlement.
+   */
+  amr?: string[];
 }
 
 /** Un jeton de portée restreinte porte toujours un claim `purpose`. */
 type ScopedJwtPayload = JwtPayload & { purpose?: string };
+
+/**
+ * Durée de vie d'un ticket MFA (challenge de connexion ou enrôlement).
+ * Volontairement courte : ce jeton ne remplace pas une session, il autorise
+ * seulement UNE vérification de second facteur.
+ */
+export const MFA_TICKET_TTL_SECONDS = 5 * 60;
+
+export type MfaTicketPurpose = 'mfa' | 'mfa_enroll';
+
+export interface MfaTicketPayload extends JwtPayload {
+  purpose: MfaTicketPurpose;
+  /** Identifiant unique du ticket — trace dans `user_totp.pending_ticket_id`. */
+  jti: string;
+}
 
 export function generateToken(payload: JwtPayload): string {
   return jwt.sign(payload, secret, { expiresIn: '7d' });
@@ -91,6 +115,46 @@ export function verifyToken(token: string): JwtPayload {
  */
 export function generateStreamToken(payload: JwtPayload): string {
   return jwt.sign({ ...payload, purpose: 'stream' }, secret, { expiresIn: '10m' });
+}
+
+/**
+ * Ticket MFA court (5 min). Deux portées distinctes, jamais confondues :
+ *   - `mfa`        : le mot de passe a été validé, le second facteur reste à
+ *                    fournir par POST /mfa/verify ;
+ *   - `mfa_enroll` : un administrateur soumis à la politique MFA n'a pas encore
+ *                    d'enrôlement ; le ticket autorise uniquement les routes
+ *                    /mfa/enroll/*.
+ *
+ * Le ticket porte `ver` comme une session : une réinitialisation admin ou une
+ * révocation le périme immédiatement, sans attendre ses 5 minutes.
+ */
+export function generateMfaTicket(payload: JwtPayload, purpose: MfaTicketPurpose): string {
+  return jwt.sign({ ...payload, purpose, jti: randomUUID() }, secret, {
+    expiresIn: MFA_TICKET_TTL_SECONDS,
+  });
+}
+
+/**
+ * Vérifie un ticket MFA. `expectedPurpose` empêche un ticket d'enrôlement de
+ * servir de challenge de connexion (et inversement). Ce vérificateur n'est
+ * jamais utilisé par `verifyToken` : un ticket MFA présenté comme Bearer sur
+ * l'API reste refusé, puisque `verifyToken` rejette tout claim `purpose`.
+ */
+export function verifyMfaTicket(token: string, expectedPurpose?: MfaTicketPurpose): MfaTicketPayload {
+  const decoded = jwt.verify(token, secret) as MfaTicketPayload;
+  if (typeof decoded !== 'object' || decoded === null) {
+    throw new jwt.JsonWebTokenError('Charge utile de ticket MFA invalide');
+  }
+  if (decoded.purpose !== 'mfa' && decoded.purpose !== 'mfa_enroll') {
+    throw new jwt.JsonWebTokenError('Portée de ticket MFA invalide');
+  }
+  if (expectedPurpose && decoded.purpose !== expectedPurpose) {
+    throw new jwt.JsonWebTokenError(`Ticket MFA « ${decoded.purpose} » refusé ici`);
+  }
+  if (typeof decoded.userId !== 'number' || typeof decoded.jti !== 'string') {
+    throw new jwt.JsonWebTokenError('Ticket MFA incomplet');
+  }
+  return decoded;
 }
 
 export function verifyStreamToken(token: string): JwtPayload | null {
