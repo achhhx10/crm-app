@@ -182,7 +182,19 @@ export function connection() {
   } = process.env;
 
   const insideRailway = Boolean(RAILWAY_ENVIRONMENT);
-  const fromUrl = (u) => ({ connectionString: u, ssl: { rejectUnauthorized: false } });
+  // Sur loopback (service postgres:16 d'un job CI, base locale), le serveur est
+  // en général sans TLS : forcer `ssl` fait échouer la poignée de main. Ailleurs
+  // (Railway, R2, proxy public) on conserve le TLS permissif d'origine.
+  const fromUrl = (u) => {
+    let hostname = '';
+    try {
+      hostname = new URL(u).hostname;
+    } catch {
+      // L'URL sera revalidée par parseConnectionUrl() à la connexion.
+    }
+    const loopback = ['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(hostname);
+    return { connectionString: u, ssl: loopback ? false : { rejectUnauthorized: false } };
+  };
   const fromPg = () => ({
     host: PGHOST,
     port: Number(PGPORT || 5432),
@@ -495,7 +507,7 @@ async function buildSchemaSql(client) {
   return out.join('\n');
 }
 
-async function backup() {
+export async function backup() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dir = join(BACKUP_ROOT, `pg-${stamp}`);
   await mkdir(dir, { recursive: true });
@@ -672,7 +684,7 @@ async function analyseCoverage(client, manifest, dir) {
  * parents d'abord. Le tout dans UNE transaction, donc un echec laisse la base
  * intacte. Seules les tables reellement presentes dans le dump sont touchees.
  */
-async function restore(dir, opts = {}) {
+export async function restore(dir, opts = {}) {
   const { dryRun = false, allowDrift = false, allowPartial = false, createSchema = false, confirmed = false } = opts;
 
   const manifestPath = join(dir, 'manifest.json');

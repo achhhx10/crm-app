@@ -1,0 +1,127 @@
+name: Restore drill
+
+# Exercice mensuel de restauration d'une sauvegarde chiffrée hors site.
+#
+# Le job ne touche jamais la production : il télécharge l'archive S3/R2,
+# déchiffre et vérifie chaque fichier, restaure dans un PostgreSQL 16 jetable,
+# puis compare les comptes de lignes au manifeste.
+#
+# Garde-fou : tant que la variable de dépôt `BACKUP_DRILL_ENABLED` n'est pas
+# `true`, le job reste en dry-run (vérification de l'archive uniquement). Un
+# lancement manuel permet en plus de forcer le dry-run via l'entrée `dry_run`.
+
+on:
+  schedule:
+    # Le 1er de chaque mois à 03:00 UTC (après la fenêtre de sauvegarde 02:00).
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Vérifier l’archive sans restaurer (recommandé pour un premier essai)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: archive → postgres:16 → comptes
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: crm_drill
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d crm_drill"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: 'true'
+      # Base jetable du service ci-dessus : jamais une URL de production.
+      DRILL_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/crm_drill
+
+      # Non secrets : variables de dépôt.
+      BACKUP_S3_ENDPOINT: ${{ vars.BACKUP_S3_ENDPOINT }}
+      BACKUP_S3_BUCKET: ${{ vars.BACKUP_S3_BUCKET }}
+      BACKUP_S3_REGION: ${{ vars.BACKUP_S3_REGION || 'auto' }}
+      BACKUP_S3_FORCE_PATH_STYLE: ${{ vars.BACKUP_S3_FORCE_PATH_STYLE || 'true' }}
+      BACKUP_S3_PREFIX: ${{ vars.BACKUP_S3_PREFIX || 'crm-backups' }}
+      BACKUP_ENCRYPTION_KEY_ID: ${{ vars.BACKUP_ENCRYPTION_KEY_ID || 'v1' }}
+      BACKUP_DRILL_ENABLED: ${{ vars.BACKUP_DRILL_ENABLED || 'false' }}
+
+      # Secrets : jamais échoppés, jamais passés en argument de commande.
+      BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+      BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+      BACKUP_S3_SESSION_TOKEN: ${{ secrets.BACKUP_S3_SESSION_TOKEN }}
+      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+      BACKUP_DRILL_HEARTBEAT_URL: ${{ secrets.BACKUP_DRILL_HEARTBEAT_URL }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Déterminer le mode (dry-run par défaut)
+        id: mode
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          real=false
+          if [ "${BACKUP_DRILL_ENABLED}" = "true" ]; then
+            real=true
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${DRY_RUN_INPUT}" = "true" ]; then
+            real=false
+          fi
+          if [ "$real" = "true" ]; then
+            echo "args=--latest --create-schema --yes" >> "$GITHUB_OUTPUT"
+            echo "label=restauration réelle" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--latest --create-schema --dry-run" >> "$GITHUB_OUTPUT"
+            echo "label=dry-run (vérification de l'archive)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Exercice de restauration
+        run: |
+          set -euo pipefail
+          echo "Mode : ${{ steps.mode.outputs.label }}"
+          node scripts/restore-drill.mjs ${{ steps.mode.outputs.args }} 2>&1 | tee drill.log
+
+      - name: Résumé
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "### Restore drill — ${{ steps.mode.outputs.label }}"
+            echo
+            if [ -f drill.log ]; then
+              echo '```'
+              tail -n 60 drill.log
+              echo '```'
+            else
+              echo "_Aucun log produit._"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
