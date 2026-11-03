@@ -26,7 +26,7 @@ server/db/
 │   ├── chat.ts              # chat_channels, chat_channel_members,
 │   │                        #   chat_channel_prefs, chat_messages,
 │   │                        #   chat_message_reactions, chat_attachments,
-│   │                        #   chat_reads
+│   │                        #   chat_drafts, chat_reads
 │   ├── imports.ts           # import_jobs
 │   └── training.ts          # domaine formation (contenu, parcours, certification)
 └── migrations/
@@ -69,7 +69,8 @@ server/db/
     ├── 0035_chat_leave_requests.sql # demandes de retrait legacy
     ├── 0036_recruitment.sql # domaine recrutement
     ├── 0037_chat_user_prefs.sql # préférences chat par utilisateur et canal
-    └── 0038_chat_lot2.sql     # réactions, fils à un niveau, pièces jointes
+    ├── 0038_chat_lot2.sql     # réactions, fils à un niveau, pièces jointes
+    └── 0039_chat_lot3.sql     # brouillons, notify_level, index trigramme/orphelins
 ```
 
 `server/db/schema.ts` reste l'import public historique. Tous les imports
@@ -389,7 +390,7 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
-### 7.5 Migrations 0030 à 0038 (paiements, prospection, recrutement et chat Lot 2)
+### 7.5 Migrations 0030 à 0039 (paiements, prospection, recrutement et chat Lots 2–3)
 
 | Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
 | --- | --- | --- | --- | --- |
@@ -402,11 +403,12 @@ Points de conception à retenir :
 | `0036_recruitment` | domaine recrutement | tables `recruitment_candidates`, `recruitment_tokens` et index | oui : `CREATE TABLE/INDEX IF NOT EXISTS` | création de tables |
 | `0037_chat_user_prefs` | épingler / sourdine / masquage par utilisateur | table `chat_channel_prefs` (PK `channel_id,user_id`, `pinned_at`, `muted_at`, `archived_at`, index `user_id`) | oui : table neuve, colonnes nullables, aucune réécriture de `chat_channels` | création de table |
 | `0038_chat_lot2` | réactions, fils à un niveau, pièces jointes images | `chat_message_reactions` ; `chat_attachments` ; `chat_messages.parent_message_id` ; contrainte `chat_messages_body_check` recréée ; index racines/parent | oui : tables neuves, colonne nullable, `DROP CONSTRAINT IF EXISTS` avant `ADD`, index `IF NOT EXISTS` | création de tables + métadonnées ; aucun balayage des messages |
+| `0039_chat_lot3` | brouillons, niveau de notification, recherche trigramme, index de purge | `chat_drafts` (2 index UNIQUE partiels, 2 index de tri/purge) ; `chat_channel_prefs.notify_level` + contrainte + backfill `muted → none` ; index GIN `idx_chat_messages_body_trgm` conditionnel ; index partiel `idx_chat_attachments_orphans` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonne `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, index trigramme seulement si `pg_trgm` existe | création de table + `ALTER TABLE` court ; aucun message réécrit |
 
 Points de conception à retenir :
 
-- **Compteurs de référence.** Après `0038`, le dépôt compte **39 migrations**
-  et **79 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
+- **Compteurs de référence.** Après `0039`, le dépôt compte **40 migrations**
+  et **80 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
   et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
 - **0038 — réactions.** `chat_message_reactions` a pour clé primaire
   `(message_id, user_id, reaction)`, ce qui rend le toggle naturellement
@@ -426,20 +428,34 @@ Points de conception à retenir :
   envoi : la ligne est orpheline et lisible par son seul uploader jusqu'au
   rattachement transactionnel. Les listes ne sélectionnent jamais `data`.
   Supprimer un message supprime physiquement ses pièces jointes et réactions.
-  **Aucune purge automatique des uploads orphelins n'existe** : c'est un risque
-  de croissance de la base, documenté en `docs/operations.md` §21.5.
+  La purge des uploads orphelins est introduite au Lot 3 (index partiel dans
+  `0039`, service décrit en `docs/operations.md` §22.7).
 - **0038 — contrainte de corps.** `chat_messages_body_check` est supprimée par
   son nom exact puis recréée : `deleted_at IS NOT NULL` impose un corps vide
   (tombstone), `deleted_at IS NULL` autorise 0 à 2 000 caractères. Le service
   reste seul juge de la règle « corps OU pièce jointe » ; la base garantit la
   borne haute et l'invariant tombstone.
+- **0039 — brouillons.** Les deux index UNIQUE partiels sont indispensables :
+  PostgreSQL considère les NULL distincts, donc un index classique
+  `(user_id, channel_id, parent_message_id)` autoriserait plusieurs brouillons
+  de canal. Le prédicat `parent_message_id IS NULL` / `IS NOT NULL` porte
+  l'unicité réelle et sert aussi de cible d'UPSERT (`targetWhere`).
+- **0039 — notify_level.** Le backfill ne touche que les lignes
+  `muted_at IS NOT NULL AND notify_level = 'all'` : un choix explicite
+  `mentions` est préservé et le rejeu est strictement no-op. `muted` reste un
+  alias applicatif synchronisé, pas une seconde colonne.
+- **0039 — trigrammes.** Aucun `CREATE EXTENSION` dans la migration :
+  l'exploitant installe `pg_trgm`, et le bloc `DO` ne crée l'index GIN que si
+  l'extension est présente. Sans elle, la recherche reste fonctionnelle via
+  `ILIKE` (seule la performance change). PGlite et la CI minimale passent donc
+  sans extension.
 - **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
   script `npm run backup:db` l'inclut, octets compris. La taille des dumps et
   des restaurations augmente avec les images (voir `docs/deployment.md` §13).
-- **Rollback.** Pas de `down`. `0038` ne détruit aucune donnée historique :
-  restaurer une sauvegarde ou publier une migration compensatoire. Supprimer
-  `parent_message_id` transformerait les réponses en racines et fausserait les
-  compteurs de fil ; ne pas l'improviser en production.
+- **Rollback.** Pas de `down`. `0038` et `0039` ne détruisent aucune donnée
+  historique : restaurer une sauvegarde ou publier une migration compensatoire.
+  Supprimer `parent_message_id` transformerait les réponses en racines et
+  fausserait les compteurs de fil ; ne pas l'improviser en production.
 
 ## 8. Tests et limites de la machine
 
@@ -456,7 +472,7 @@ npm run test:watch
 
 Couverture actuelle :
 
-- `tests/unit/schema.test.ts` : les **79 tables** sont exportées, réparties dans
+- `tests/unit/schema.test.ts` : les **80 tables** sont exportées, réparties dans
   un seul module, et `schema.ts` réexporte exactement le barrel.
 - `tests/unit/migrations.test.ts` : découverte, ordre, checksum normalisé.
 - `tests/db/migrations.pglite.test.ts` : baseline complète sur une base vide,
@@ -471,7 +487,23 @@ Couverture actuelle :
   (0025), scopes manager (0026), statuts finaux (0027), puis paiements
   rejetés/annulés (0030/0031), sessions de prospection (0032/0033), canaux de
   contact (0034), demandes de retrait chat (0035), recrutement (0036),
-  préférences chat (0037) et réactions/fils/pièces jointes (0038).
+  préférences chat (0037) et réactions/fils/pièces jointes (0038), puis
+  brouillons/niveau de notification/index trigramme et index de purge (0039).
+- `tests/chat/chat.drafts.test.ts` : CRUD/UPSERT sur les deux index partiels,
+  isolation par utilisateur/canal/fil, validation du parent et suppression
+  atomique par l'envoi.
+- `tests/chat/chat.search.test.ts` : périmètre (direct invisible à l'admin),
+  tombstones exclus, pagination `before`, bornes `q`/`limit` et échappement
+  LIKE.
+- `tests/chat/chat.typing.test.ts` : accès, validation du parent, visibilité SSE
+  éphémère, payload sans corps et quota.
+- `tests/chat/chat.receipts.test.ts` : pair d'un direct, agrégat de groupe sans
+  curseurs individuels, refus 403/404.
+- `tests/chat/chat.notify.test.ts` : enum `notifyLevel`, alias `muted`, refus
+  des deux clés, exclusion `none` du badge et notifications de mention.
+- `tests/chat/chat.maintenance.test.ts` : purge des orphelins > 24 h, conservation
+  des uploads récents et des pièces rattachées, bornes `batch`/`maxBatches`,
+  suppression conditionnelle et échec silencieux.
 - `tests/chat/chat.reactions.test.ts` : toggle idempotent, agrégats
   multi-utilisateurs, `reactedByMe` par appelant, refus 400/403/404/409 et
   événement `chat.message.reaction` sans corps.

@@ -754,7 +754,7 @@ règle métier reste appliquée par le service (`body` non vide **ou**
 `attachmentIds` non vide) ; la base conserve la borne haute de 2 000 caractères
 et l'invariant tombstone (message supprimé = corps vide).
 
-État du dépôt après 0038 : **39 migrations**, **79 tables**. La migration est
+État du dépôt après 0039 : **40 migrations**, **80 tables**. La migration est
 appliquée au démarrage par `dbReady` ou via `npm run migrate`.
 
 ### 21.2 Réactions
@@ -870,11 +870,13 @@ appliquée au démarrage par `dbReady` ou via `npm run migrate`.
   d'autant ; vérifier l'espace du volume `BACKUP_ROOT` et la durée de
   restauration.
 - **Uploads orphelins** : un fichier uploadé puis jamais rattaché
-  (`message_id IS NULL`) reste en base. Il n'existe **aucune purge automatique**
-  aujourd'hui. C'est un risque de croissance silencieuse ; le nettoyage est
-  manuel et doit rester exceptionnel (voir §21.8), une tâche de rétention
-  dédiée est un chantier futur. Ne pas supprimer de lignes en SQL sans
-  sauvegarde et sans vérifier qu'elles ne sont pas rattachées.
+  (`message_id IS NULL`) reste en base. Depuis le Lot 3, une **purge
+  automatique** supprime les orphelins de plus de 24 h toutes les 6 h, par lots
+  bornés, sans toucher aux pièces rattachées (voir §22.7). Le délai de 24 h est
+  volontaire : un orphelin récent est une composition en cours, pas un déchet.
+  La purge est journalisée et ne remonte jamais d'erreur à l'utilisateur. Ne pas
+  supprimer de lignes en SQL sans sauvegarde et sans vérifier qu'elles ne sont
+  pas rattachées.
 - Surveillance utile :
 
 ```sql
@@ -886,10 +888,12 @@ SELECT COUNT(*) AS attachments,
 -- Taille réelle de la table et de son TOAST
 SELECT pg_size_pretty(pg_total_relation_size('chat_attachments')) AS table_size;
 
--- Uploads orphelins (candidats à un nettoyage manuel/futur)
-SELECT COUNT(*) AS orphans
+-- Uploads orphelins (candidats à la purge automatique de §22.7)
+SELECT COUNT(*) AS orphans,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
   FROM chat_attachments
- WHERE message_id IS NULL;
+ WHERE message_id IS NULL
+   AND created_at < NOW() - INTERVAL '24 hours';
 ```
 
 Un orphelin est légitime le temps de la composition d'un message ; ne le
@@ -944,8 +948,207 @@ npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
   supprimer `parent_message_id` transformerait les réponses en messages racines
   (et fausserait les compteurs de fil). Aucune de ces opérations ne doit être
   improvisée en production.
-- **Nettoyage d'orphelins** : manuel et exceptionnel. Identifier les lignes
-  `message_id IS NULL` assez anciennes, vérifier leur nombre, sauvegarder, puis
-  supprimer uniquement ces lignes. Aucune route ni worker ne le fait
-  automatiquement à ce jour ; ne pas créer de purge implicite dans une
-  migration.
+- **Nettoyage d'orphelins** : automatique depuis le Lot 3 (§22.7) — orphelins
+  de plus de 24 h, toutes les 6 h, lots de 200 × 10 maximum. Le SQL manuel reste
+  possible pour un incident, mais la purge planifiée est la voie normale. Ne
+  jamais supprimer une ligne `chat_attachments` encore rattachée.
+
+---
+
+## 22. Lot 3 chat — recherche, brouillons, présence et purge
+
+Le Lot 3 complète la messagerie sans réécrire le schéma historique :
+**recherche transverse**, **brouillons serveur**, **frappe éphémère**,
+**accusés de lecture**, **trois niveaux de notification** et **purge des
+pièces jointes orphelines**. Aucune nouvelle URL publique, aucun stockage
+externe, aucun corps de message ou brouillon dans les événements SSE.
+
+### 22.1 Migration 0039
+
+`0039_chat_lot3.sql` est additive et idempotente. Elle crée :
+
+| Objet | Détail |
+|---|---|
+| `chat_drafts` | brouillons par utilisateur et contexte ; `body` 1..2000 ; deux index UNIQUE partiels `chat_drafts_root_uq (user_id, channel_id) WHERE parent_message_id IS NULL` et `chat_drafts_thread_uq (user_id, channel_id, parent_message_id) WHERE parent_message_id IS NOT NULL` ; index `(user_id, updated_at DESC)` et `(updated_at)` |
+| `chat_channel_prefs.notify_level` | `TEXT NOT NULL DEFAULT 'all'`, contrainte `all \| mentions \| none` ajoutée par bloc `DO` idempotent ; backfill `muted_at IS NOT NULL → 'none'` sans écraser un choix `mentions` |
+| Index trigramme | `idx_chat_messages_body_trgm` GIN sur `chat_messages(body) WHERE deleted_at IS NULL`, créé **uniquement si `pg_trgm` existe** (PGlite/CI minimale passent sans extension) |
+| Index orphelins | `idx_chat_attachments_orphans (created_at) WHERE message_id IS NULL` pour la purge |
+
+État du dépôt : **40 migrations**, **80 tables**. La migration est appliquée au
+démarrage par `dbReady` ou via `npm run migrate`. Aucun historique n'est
+réécrit ; un rejeu est sans effet.
+
+### 22.2 Recherche transverse
+
+- **Route** : `GET /api/chat/search?q=<terme>&before=<id>&limit=<n>`.
+- **Périmètre** : le service réutilise `listChannels`, seule autorité d'accès.
+  Un message direct reste invisible aux non-participants, **admin compris** ; un
+  canal d'équipe ou admin reste fermé aux autres équipes. La recherche ne peut
+  jamais élargir le périmètre d'un agent.
+- **Contenu** : tombstones exclus (`deleted_at IS NULL`), réponses de fil
+  incluses et marquées `isReply` / `parentMessageId` / `rootMessageId`. Le corps
+  est recherché en `ILIKE` avec échappement littéral de `%`, `_` et `\`.
+- **Bornes** : `q` entre **2 et 100 caractères** ; `limit` défaut **20**, max
+  **50** ; `before` est un curseur d'id (résultats du plus récent au plus
+  ancien) ; `hasMore` indique la page suivante.
+- **Quota** : 120 recherches / 15 min / (IP + utilisateur). L'interface débounce
+  à 250 ms et n'envoie jamais le corps du message dans un log.
+- **Erreurs** : `400 invalid_query` pour `q` absent/trop court/trop long ou
+  `limit` hors bornes.
+
+### 22.3 Brouillons serveur
+
+- **Routes** : `GET`, `PUT`, `DELETE /api/chat/channels/:id/draft` avec
+  `parentMessageId` optionnel (absent/null/vide = composeur du canal).
+- **Unicité** : un seul brouillon par `(utilisateur, canal, contexte)`. Le PUT
+  est un UPSERT sur l'index partiel adapté ; deux onglets restent « dernier
+  écrivain gagne », sans doublon.
+- **Validation** : corps texte de **2000 caractères maximum**, espaces de bord
+  retirés. Un corps vide (ou blanc) **supprime** le brouillon et renvoie
+  `{draft: null}` ; le DELETE est idempotent (`{deleted: true}`).
+- **Isolation** : un brouillon est strictement personnel ; aucun autre
+  utilisateur (admin compris) ne peut le lire. Le parent de fil est validé avec
+  les mêmes règles que l'envoi (racine du même canal, active, un seul niveau).
+- **Envoi** : `sendMessage` supprime le brouillon du contexte **dans la même
+  transaction** que le message et ses pièces jointes. Un envoi refusé conserve
+  le brouillon ; l'envoi d'une réponse ne touche pas au brouillon du canal.
+- **Client** : autosave débounce ~800 ms, restauration au montage. La rétention
+  prévue est de **30 jours** (index `updated_at` en place) ; aucune purge des
+  brouillons n'est encore planifiée.
+- **Erreurs** : `400 invalid_body` (type ou longueur), `400 invalid_parent`
+  (parent invalide), `403 channel_forbidden`, `404 channel_not_found`.
+
+### 22.4 Frappe éphémère
+
+- `POST /api/chat/channels/:id/typing` avec `{parentMessageId?}` répond **204**
+  sans corps. Le parent, s'il est fourni, doit être une racine active du même
+  canal (`409 invalid_parent_level` pour une réponse, `404 parent_not_found`,
+  `400 invalid_parent` pour un identifiant mal typé).
+- Le canal doit être accessible et **non archivé** (`409 channel_archived`).
+- L'événement SSE `chat.typing` porte `{channelId, userId, name, threadRootId,
+  at}` — **jamais** le corps ni le brouillon. Il est visible des membres réels
+  du canal **sauf l'émetteur** ; un direct n'inclut aucun admin observateur.
+- **Éphémère** : aucun id, aucune persistance, aucun rejeu, aucune ligne
+  `activity_events`. Le client expire l'indicateur après **3 s** et throttled
+  les POST à **2,5 s** par contexte.
+- **Quota** : 240 signaux / 15 min / (IP + utilisateur).
+
+### 22.5 Accusés de lecture
+
+- `GET /api/chat/channels/:id/receipts?messageId=<id>`.
+- **Direct** : `{mode: 'direct', peer: {userId, lastReadAt, hasRead}}`. Seul le
+  pair est exposé ; le curseur de l'appelant est ignoré.
+- **Groupe** : `{mode: 'group', readCount, totalMembers, lastReadAt, ...}`.
+  L'appelant est exclu du dénominateur ; aucun curseur individuel, aucune liste
+  de membres n'est renvoyée.
+- Le curseur est **par canal**, pas par fil : ouvrir un fil ne marque rien comme
+  lu, seul `POST /api/chat/channels/:id/read` avance le curseur.
+- **Erreurs** : `403 channel_forbidden`, `404 message_not_found` (message d'un
+  autre canal ou tombstone), `400 invalid_message_id`.
+
+### 22.6 Niveaux de notification
+
+`PATCH /api/chat/channels/:id/prefs` accepte `notifyLevel` :
+
+| Niveau | Notifications | Badge non-lu |
+|---|---|---|
+| `all` (défaut) | mentions explicites (comportement actuel, identique à `mentions`) | oui |
+| `mentions` | mentions explicites uniquement | oui |
+| `none` | aucune | **non** — le canal reste visible dans la liste avec son non-lu |
+
+- `muted` reste un **alias legacy synchronisé** : `muted=true` vaut `none`,
+  `muted=false` vaut `all`. Envoyer `notifyLevel` **et** `muted` dans la même
+  requête est refusé (`400 invalid_prefs`) ; un niveau inconnu aussi.
+- `GET /api/chat/unread` exclut les canaux `none`/`muted` du total et du détail,
+  mais `GET /api/chat/channels` continue de les afficher (avec `unread`) pour
+  une consultation à la demande.
+- `GET /api/chat/unread` reste le contrat du badge ; les préférences par canal
+  sont renvoyées par la liste et le PATCH.
+
+### 22.7 Purge des pièces jointes orphelines
+
+- **Service** : `purgeOrphanChatAttachments({hours = 24, batch = 200,
+  maxBatches = 10})` dans `server/services/chatMaintenance.ts`.
+- **Sélection** : `message_id IS NULL AND created_at < NOW() - INTERVAL '24
+  hours'`, ordre `id ASC`, `LIMIT 200`.
+- **Suppression conditionnelle** : `DELETE ... WHERE id IN (...) AND
+  message_id IS NULL RETURNING size`. Une pièce rattachée entre le SELECT et le
+  DELETE **survit** ; aucun risque de course avec l'envoi.
+- **Boucle** : au plus **10 lots** par tick, soit 2 000 lignes. Résultat
+  `{deleted, bytes, batches}` ; un lot incomplet arrête la boucle.
+- **Planification** : intégrée au registre `startQueueWorker` / `stopQueueWorker`,
+  cadence **6 h**, premier tick au démarrage (sauf `runImmediately: false`).
+  Aucun champ ajouté à `/api/health`, à l'observabilité ou à la page Santé ;
+  l'état est disponible via `chatMaintenanceStatus()` pour les tests.
+- **Sécurité d'exploitation** : le seuil de 24 h protège les uploads en cours ;
+  la purge ne touche ni les pièces rattachées, ni les messages, ni les réactions.
+  Elle **ne lève jamais** : erreur loggée `[chat]`, résultat partiel retourné,
+  worker suivant inchangé. Un tick lent ne s'empile pas.
+- **Vérification manuelle** :
+
+```sql
+SELECT COUNT(*) AS orphans,
+       pg_size_pretty(COALESCE(SUM(size), 0)::bigint) AS logical_bytes
+  FROM chat_attachments
+ WHERE message_id IS NULL
+   AND created_at < NOW() - INTERVAL '24 hours';
+```
+
+### 22.8 Endpoints, limites et SSE
+
+| Fonction | Endpoint |
+|---|---|
+| Rechercher | `GET /api/chat/search?q&before&limit` |
+| Lire un brouillon | `GET /api/chat/channels/:id/draft?parentMessageId` |
+| Enregistrer un brouillon | `PUT /api/chat/channels/:id/draft` |
+| Supprimer un brouillon | `DELETE /api/chat/channels/:id/draft?parentMessageId` |
+| Signaler la frappe | `POST /api/chat/channels/:id/typing` |
+| Accusés de lecture | `GET /api/chat/channels/:id/receipts?messageId` |
+| Niveau de notification | `PATCH /api/chat/channels/:id/prefs` (`notifyLevel`) |
+| Badge non-lu | `GET /api/chat/unread` |
+
+| Limite | Valeur |
+|---|---|
+| Recherche `q` / `limit` | 2–100 caractères / défaut 20, max 50 |
+| Brouillon | 2 000 caractères ; rétention 30 j prévue (non purgée) |
+| Frappe | affichage 3 s, throttle 2,5 s, quota 240 / 15 min |
+| Accusés | direct = pair seul ; groupe = agrégat sans curseurs |
+| Notifications | `all`, `mentions`, `none` ; `muted` alias legacy |
+| Pièce jointe | 2 Mio, JPEG/PNG/WebP, 1–3 par message |
+| Purge orphelins | 24 h, 6 h, 200 × 10 maximum par tick |
+
+**SSE éphémère** : les événements `chat.typing` et `chat.read` sont écrits avec
+`event: <kind>` et un `data` JSON **sans `id`**. Ils ne sont jamais rejoués,
+jamais stockés dans `activity_events`, et ne passent pas par le bus PostgreSQL.
+`visibleUserIds` est strictement la liste des membres réels ; le contournement
+admin des événements persistés ne s'applique **pas** ici. Côté client,
+`useLiveEvents` expose `{events, ephemeral, connected, ready}`, borne la mémoire
+à 50 signaux et laisse le curseur de rejeu intact.
+
+### 22.9 Tests, rollback et exploitation
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+- Couverture Lot 3 : `tests/chat/chat.search.test.ts`, `chat.drafts.test.ts`,
+  `chat.typing.test.ts`, `chat.receipts.test.ts`, `chat.notify.test.ts`,
+  `chat.maintenance.test.ts` (purge : ancien orphelin supprimé, récent et
+  rattaché conservés, `batch`/`maxBatches`, suppression conditionnelle, panne DB
+  silencieuse). Les parcours E2E couvrent recherche/périmètre/pagination,
+  brouillons aller-retour et effacement par envoi, frappe, accusés direct et
+  groupe, niveaux de notification et alias `muted`.
+- **Rollback** : pas de `down`. `0039` ne détruit aucune donnée ; restaurer une
+  sauvegarde (§8) ou publier une migration additive compensatoire. Revenir à la
+  version applicative précédente arrête la purge planifiée ; les colonnes et
+  tables additives peuvent rester en place sans effet de bord.
+- **Purge** : elle ne supprime que des octets orphelins de plus de 24 h. En cas
+  de suppression accidentelle, restaurer la sauvegarde concernée ; ne jamais
+  élargir le seuil sans revue (les uploads en cours redeviendraient éligibles).
+- Surveiller le nombre d'orphelins et la taille de `chat_attachments` (§21.5) ;
+  un stock d'orphelins qui ne baisse pas après plusieurs ticks indique un worker
+  arrêté ou une base indisponible, visible dans les logs `[chat]`.
