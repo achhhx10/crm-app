@@ -57,11 +57,32 @@ export interface ChatMember {
   role: string;
 }
 
+/**
+ * Niveau de notification personnel d'un canal (migration 0039).
+ *
+ *   - `all`      : chaque message peut notifier (défaut historique) ;
+ *   - `mentions` : seules les mentions explicites notifient ;
+ *   - `none`     : aucune notification (même effet que la sourdine legacy).
+ *
+ * Aujourd'hui, le produit n'émet QUE des notifications de mention : `all` et
+ * `mentions` sont donc équivalents côté cloche. La distinction est conservée
+ * dans le contrat pour que l'ajout futur des notifications de message ne
+ * change pas les préférences déjà enregistrées.
+ */
+export const CHAT_NOTIFY_LEVELS = ['all', 'mentions', 'none'] as const;
+export type ChatNotifyLevel = (typeof CHAT_NOTIFY_LEVELS)[number];
+
+function isNotifyLevel(value: unknown): value is ChatNotifyLevel {
+  return typeof value === 'string' && (CHAT_NOTIFY_LEVELS as readonly string[]).includes(value);
+}
+
 /** Préférences personnelles d'un utilisateur sur un canal. */
 export interface ChatChannelPrefs {
   pinned: boolean;
   muted: boolean;
   archived: boolean;
+  /** Niveau demandé ; `muted` reste le reflet legacy de `notifyLevel === 'none'`. */
+  notifyLevel: ChatNotifyLevel;
   pinnedAt: string | null;
   mutedAt: string | null;
   archivedAt: string | null;
@@ -72,6 +93,7 @@ const EMPTY_PREFS: ChatChannelPrefs = {
   pinned: false,
   muted: false,
   archived: false,
+  notifyLevel: 'all',
   pinnedAt: null,
   mutedAt: null,
   archivedAt: null,
@@ -954,6 +976,7 @@ export async function listChannels(
       pinnedAt: chatChannelPrefs.pinnedAt,
       mutedAt: chatChannelPrefs.mutedAt,
       archivedAt: chatChannelPrefs.archivedAt,
+      notifyLevel: chatChannelPrefs.notifyLevel,
       unread,
       lastMessageAt,
       lastMessagePreview,
@@ -1006,16 +1029,23 @@ export async function listChannels(
   }));
 }
 
-/** Projection préférences à partir d'une ligne (jointure ou SELECT direct). */
+/**
+ * Projection préférences à partir d'une ligne (jointure ou SELECT direct).
+ *
+ * Une jointure `LEFT JOIN` renvoie `notify_level = NULL` quand l'utilisateur
+ * n'a encore aucune ligne : le défaut produit est `all`, pas `none`.
+ */
 function prefsFromRow(row: {
   pinnedAt?: Date | string | null;
   mutedAt?: Date | string | null;
   archivedAt?: Date | string | null;
+  notifyLevel?: string | null;
 }): ChatChannelPrefs {
   return {
     pinned: Boolean(row.pinnedAt),
     muted: Boolean(row.mutedAt),
     archived: Boolean(row.archivedAt),
+    notifyLevel: isNotifyLevel(row.notifyLevel) ? row.notifyLevel : 'all',
     pinnedAt: iso(row.pinnedAt),
     mutedAt: iso(row.mutedAt),
     archivedAt: iso(row.archivedAt),
@@ -1726,8 +1756,13 @@ export async function sendMessage(
   });
 
   const preview = messagePreview(body);
-  // Les destinataires en sourdine ne reçoivent AUCUNE notification de mention :
-  // le réglage « muet » couvre le badge ET la cloche.
+  // Les destinataires en sourdine (`muted_at`) ou au niveau `none` ne reçoivent
+  // AUCUNE notification de mention : le réglage couvre le badge ET la cloche.
+  //
+  // `all` et `mentions` sont volontairement traités à l'identique ici : le
+  // produit ne crée aujourd'hui que des notifications de mention. Quand des
+  // notifications de message seront ajoutées, elles devront lire `notify_level`
+  // (all) et cette boucle restera réservée aux mentions.
   const muted = await mutedUserIds(channelId, mentions);
   for (const mentionedId of mentions) {
     if (muted.has(mentionedId)) continue;
@@ -2075,11 +2110,13 @@ export interface UnreadSummary {
 /** Total et détail par canal — contrat du badge de navigation. */
 export async function unreadSummary(user: ChatActor): Promise<UnreadSummary> {
   const channels = await listChannels(user);
-  // Un canal en sourdine ne nourrit JAMAIS le badge : c'est le sens même du
-  // réglage. Il reste visible dans la liste (avec ses messages non lus) pour
-  // que l'utilisateur puisse le consulter à la demande.
+  // Un canal en sourdine (`muted`) ou au niveau `none` ne nourrit JAMAIS le
+  // badge : c'est le sens même du réglage. Il reste visible dans la liste (avec
+  // ses messages non lus) pour que l'utilisateur puisse le consulter à la
+  // demande. `mentions` conserve le badge : seules les notifications sont
+  // restreintes, pas le suivi de lecture.
   const scoped = channels
-    .filter((channel) => !channel.prefs.muted)
+    .filter((channel) => !channel.prefs.muted && channel.prefs.notifyLevel !== 'none')
     .map((channel) => ({
       channelId: channel.id,
       slug: channel.slug,
@@ -2444,7 +2481,14 @@ export async function listDirectMetadata(): Promise<AdminDirectMetadata[]> {
 // V2 Lot 1 — préférences par utilisateur, retrait, non-lu manuel
 // ---------------------------------------------------------------------------
 
-/** Ids, parmi `userIds`, qui ont mis CE canal en sourdine. */
+/**
+ * Ids, parmi `userIds`, qui ne doivent recevoir AUCUNE notification de ce canal.
+ *
+ * On teste `notify_level = 'none'` ET `muted_at` : le premier est le contrat
+ * 0039, le second reste lu pour les lignes historiques et pour tout client qui
+ * utiliserait encore l'alias `muted`. Les écritures gardent les deux colonnes
+ * synchronisées.
+ */
 async function mutedUserIds(channelId: number, userIds: number[]): Promise<Set<number>> {
   if (userIds.length === 0) return new Set();
   const rows = await db
@@ -2454,7 +2498,10 @@ async function mutedUserIds(channelId: number, userIds: number[]): Promise<Set<n
       and(
         eq(chatChannelPrefs.channelId, channelId),
         inArray(chatChannelPrefs.userId, userIds),
-        sql`${chatChannelPrefs.mutedAt} IS NOT NULL`,
+        or(
+          eq(chatChannelPrefs.notifyLevel, 'none'),
+          sql`${chatChannelPrefs.mutedAt} IS NOT NULL`,
+        ),
       ),
     );
   return new Set(rows.map((row) => row.userId));
@@ -2470,6 +2517,7 @@ export async function getChannelPrefs(
       pinnedAt: chatChannelPrefs.pinnedAt,
       mutedAt: chatChannelPrefs.mutedAt,
       archivedAt: chatChannelPrefs.archivedAt,
+      notifyLevel: chatChannelPrefs.notifyLevel,
     })
     .from(chatChannelPrefs)
     .where(
@@ -2486,25 +2534,64 @@ export interface ChannelPrefsPatch {
   pinned?: boolean;
   muted?: boolean;
   archived?: boolean;
+  /** Niveau explicite. Mutuellement exclusif avec l'alias legacy `muted`. */
+  notifyLevel?: ChatNotifyLevel;
 }
 
-/** Valide un patch de préférences : booléens stricts, au moins une clé. */
-function normalizePrefsPatch(raw: ChannelPrefsPatch): {
+interface NormalizedPrefsPatch {
   pinned?: boolean;
-  muted?: boolean;
   archived?: boolean;
-} {
-  const keys: Array<keyof ChannelPrefsPatch> = ['pinned', 'muted', 'archived'];
-  const patch: { pinned?: boolean; muted?: boolean; archived?: boolean } = {};
-  for (const key of keys) {
+  notifyLevel?: ChatNotifyLevel;
+  /** Conservé uniquement pour refléter l'alias dans l'événement. */
+  legacyMuted?: boolean;
+}
+
+/**
+ * Valide un patch de préférences : booléens stricts, niveau fermé, au moins une
+ * clé. L'envoi simultané de `notifyLevel` et de l'alias `muted` est refusé :
+ * accepter les deux rendrait la précédence ambiguë.
+ */
+function normalizePrefsPatch(raw: ChannelPrefsPatch): NormalizedPrefsPatch {
+  if (raw?.notifyLevel !== undefined && raw?.muted !== undefined) {
+    throw new ChatError(
+      400,
+      'invalid_prefs',
+      'notifyLevel et muted ne peuvent pas être envoyés dans la même requête',
+    );
+  }
+
+  const patch: NormalizedPrefsPatch = {};
+  for (const key of ['pinned', 'muted', 'archived'] as const) {
     const value = raw?.[key];
     if (value === undefined) continue;
     if (typeof value !== 'boolean') {
       throw new ChatError(400, 'invalid_prefs', 'Chaque préférence doit être un booléen');
     }
-    patch[key] = value;
+    if (key === 'muted') patch.legacyMuted = value;
+    else patch[key] = value;
   }
-  if (patch.pinned === undefined && patch.muted === undefined && patch.archived === undefined) {
+
+  if (raw?.notifyLevel !== undefined) {
+    if (!isNotifyLevel(raw.notifyLevel)) {
+      throw new ChatError(
+        400,
+        'invalid_prefs',
+        'notifyLevel doit valoir all, mentions ou none',
+      );
+    }
+    patch.notifyLevel = raw.notifyLevel;
+  } else if (patch.legacyMuted !== undefined) {
+    // Alias legacy : `muted=true` vaut `none`, `muted=false` vaut `all`. On ne
+    // peut pas envoyer `notifyLevel` en même temps, donc aucun choix explicite
+    // n'est écrasé par cette conversion.
+    patch.notifyLevel = patch.legacyMuted ? 'none' : 'all';
+  }
+
+  if (
+    patch.pinned === undefined &&
+    patch.archived === undefined &&
+    patch.notifyLevel === undefined
+  ) {
     throw new ChatError(400, 'empty_patch', 'Aucune préférence demandée');
   }
   return patch;
@@ -2517,6 +2604,10 @@ function normalizePrefsPatch(raw: ChannelPrefsPatch): {
  * que des canaux auxquels on a accès : `getChannelForUser` applique 403/404
  * avant toute écriture. Réglages strictement personnels : aucune ligne n'est
  * partagée entre utilisateurs.
+ *
+ * `notify_level` et `muted_at` restent synchronisés : `none` pose `muted_at`,
+ * `all`/`mentions` le remettent à NULL. Les anciens clients qui lisent encore
+ * `muted` voient donc toujours l'état correct.
  */
 export async function upsertChannelPrefs(
   user: ChatActor,
@@ -2529,12 +2620,17 @@ export async function upsertChannelPrefs(
   const set: Record<string, unknown> = { updatedAt: sql`NOW()` };
   const insert: Record<string, unknown> = { channelId, userId: user.userId };
   if (patch.pinned !== undefined) insert.pinnedAt = patch.pinned ? sql`NOW()` : null;
-  if (patch.muted !== undefined) insert.mutedAt = patch.muted ? sql`NOW()` : null;
   if (patch.archived !== undefined) insert.archivedAt = patch.archived ? sql`NOW()` : null;
+  if (patch.notifyLevel !== undefined) {
+    insert.notifyLevel = patch.notifyLevel;
+    insert.mutedAt = patch.notifyLevel === 'none' ? sql`NOW()` : null;
+  }
   Object.assign(set, {
     ...(patch.pinned !== undefined ? { pinnedAt: insert.pinnedAt } : {}),
-    ...(patch.muted !== undefined ? { mutedAt: insert.mutedAt } : {}),
     ...(patch.archived !== undefined ? { archivedAt: insert.archivedAt } : {}),
+    ...(patch.notifyLevel !== undefined
+      ? { notifyLevel: patch.notifyLevel, mutedAt: insert.mutedAt }
+      : {}),
   });
 
   await db
@@ -2548,7 +2644,9 @@ export async function upsertChannelPrefs(
   await emitChannelUpdated(user, channel, {
     prefs: {
       pinned: patch.pinned ?? null,
-      muted: patch.muted ?? null,
+      muted:
+        patch.notifyLevel === undefined ? null : patch.notifyLevel === 'none',
+      notifyLevel: patch.notifyLevel ?? null,
       archived: patch.archived ?? null,
     },
   });

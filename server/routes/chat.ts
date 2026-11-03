@@ -8,6 +8,7 @@ import { parseId } from '../utils/paramId.js';
 import {
   CHAT_ATTACHMENT_MAX,
   CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_NOTIFY_LEVELS,
   ChatError,
   cancelLeaveRequest,
   createAttachment,
@@ -321,20 +322,33 @@ const replaceMembersSchema = z.object({
 });
 
 /**
- * Préférences personnelles. Les trois clés sont optionnelles mais un corps
- * vide est refusé : PATCH doit modifier quelque chose. Les booléens sont
- * stricts (pas de coercition de `"true"`), le service revalide.
+ * Préférences personnelles. Les clés sont optionnelles mais un corps vide est
+ * refusé : PATCH doit modifier quelque chose. Les booléens sont stricts (pas de
+ * coercition de `"true"`), le service revalide.
+ *
+ * `notifyLevel` (0039) et l'alias legacy `muted` sont mutuellement exclusifs :
+ * les envoyer ensemble renvoie 400 `invalid_prefs` plutôt que de choisir une
+ * précédence implicite.
  */
 const prefsSchema = z
   .object({
     pinned: z.boolean().optional(),
     muted: z.boolean().optional(),
     archived: z.boolean().optional(),
+    notifyLevel: z.enum(CHAT_NOTIFY_LEVELS).optional(),
   })
   .refine(
-    (value) => value.pinned !== undefined || value.muted !== undefined || value.archived !== undefined,
+    (value) =>
+      value.pinned !== undefined ||
+      value.muted !== undefined ||
+      value.archived !== undefined ||
+      value.notifyLevel !== undefined,
     { message: 'Aucune préférence demandée' },
-  );
+  )
+  .refine((value) => !(value.notifyLevel !== undefined && value.muted !== undefined), {
+    message: 'notifyLevel et muted ne peuvent pas être envoyés ensemble',
+    path: ['notifyLevel'],
+  });
 
 const listChannelsQuerySchema = z.object({
   includeArchived: z

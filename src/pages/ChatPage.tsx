@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  AtSign,
   Bell,
   BellOff,
   CheckCheck,
@@ -44,8 +45,10 @@ import {
   type ChatAdminDirectMetadata,
   type ChatChannel,
   type ChatChannelPrefs,
+  type ChatChannelPrefsPatch,
   type ChatChannelRef,
   type ChatMessage,
+  type ChatNotifyLevel,
   type ChatPerson,
   type ChatSearchResult,
 } from '../lib/api';
@@ -183,6 +186,17 @@ export function chatChannelLink(channelId: number, origin: string): string {
   return `${origin}/chat?channel=${channelId}`;
 }
 
+/**
+ * Niveau effectif d'un canal, avec repli sur l'alias legacy `muted`.
+ *
+ * Une réponse antérieure à 0039 (ou l'état optimiste de `useChat`, qui ne
+ * connaît pas encore `notifyLevel`) n'a que `muted` : `true` signifie `none`.
+ */
+export function channelNotifyLevel(prefs: ChatChannelPrefs): ChatNotifyLevel {
+  if (prefs.notifyLevel) return prefs.notifyLevel;
+  return prefs.muted ? 'none' : 'all';
+}
+
 export interface ChannelMenuActions {
   open: () => void;
   markRead: () => void;
@@ -190,6 +204,8 @@ export interface ChannelMenuActions {
   togglePin: () => void;
   toggleMute: () => void;
   toggleArchive: () => void;
+  /** Choisit explicitement un niveau (radio « Toutes / Mentions / Aucune »). */
+  setNotifyLevel: (level: ChatNotifyLevel) => void;
   copyLink: () => void;
   leave: () => void;
 }
@@ -217,6 +233,7 @@ export function buildChannelMenuItems(args: {
   actions: ChannelMenuActions;
 }): ContextMenuItem[] {
   const { kind, prefs, unread, actions, canLeave } = args;
+  const notifyLevel = channelNotifyLevel(prefs);
   const archivedLabel =
     kind === 'direct'
       ? prefs.archived
@@ -254,11 +271,36 @@ export function buildChannelMenuItems(args: {
       onSelect: actions.togglePin,
     },
     {
+      // Raccourci historique conservé : même cible que le niveau `none`, mais
+      // sans imposer de connaître les trois niveaux. Le libellé reste lisible
+      // par les tests et les lecteurs d'écran.
       id: 'mute',
-      label: prefs.muted ? 'Réactiver les notifications' : 'Mettre en sourdine',
-      icon: prefs.muted ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />,
-      checked: prefs.muted,
+      label: notifyLevel === 'none' ? 'Réactiver les notifications' : 'Mettre en sourdine',
+      icon: notifyLevel === 'none' ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />,
+      checked: notifyLevel === 'none',
       onSelect: actions.toggleMute,
+    },
+    { type: 'separator' },
+    {
+      id: 'notify-all',
+      label: 'Toutes les notifications',
+      icon: <Bell className="h-4 w-4" />,
+      checked: notifyLevel === 'all',
+      onSelect: () => actions.setNotifyLevel('all'),
+    },
+    {
+      id: 'notify-mentions',
+      label: 'Mentions seulement',
+      icon: <AtSign className="h-4 w-4" />,
+      checked: notifyLevel === 'mentions',
+      onSelect: () => actions.setNotifyLevel('mentions'),
+    },
+    {
+      id: 'notify-none',
+      label: 'Aucune notification',
+      icon: <BellOff className="h-4 w-4" />,
+      checked: notifyLevel === 'none',
+      onSelect: () => actions.setNotifyLevel('none'),
     },
     {
       id: 'archive',
@@ -825,7 +867,7 @@ export function ChatPage() {
 
   const applyChannelPrefs = async (
     channel: ChatChannel,
-    patch: { pinned?: boolean; muted?: boolean; archived?: boolean },
+    patch: ChatChannelPrefsPatch,
     successMessage: string,
   ) => {
     const prefs = await setChannelPrefs(channel.id, patch);
@@ -843,12 +885,23 @@ export function ChatPage() {
       channel.prefs.pinned ? 'Canal désépinglé.' : 'Canal épinglé.',
     );
 
+  /**
+   * Les trois niveaux passent par le même PATCH. Aucun envoi de `muted` en
+   * parallèle : le serveur refuse les deux clés ensemble.
+   */
+  const setNotifyLevel = (channel: ChatChannel, level: ChatNotifyLevel) => {
+    const successMessage =
+      level === 'all'
+        ? 'Toutes les notifications sont activées.'
+        : level === 'mentions'
+          ? 'Notifications limitées aux mentions.'
+          : 'Notifications désactivées pour ce canal.';
+    void applyChannelPrefs(channel, { notifyLevel: level }, successMessage);
+  };
+
+  /** Raccourci « sourdine » : bascule entre `none` et `all`. */
   const toggleMute = (channel: ChatChannel) =>
-    void applyChannelPrefs(
-      channel,
-      { muted: !channel.prefs.muted },
-      channel.prefs.muted ? 'Notifications réactivées.' : 'Canal mis en sourdine.',
-    );
+    setNotifyLevel(channel, channelNotifyLevel(channel.prefs) === 'none' ? 'all' : 'none');
 
   const toggleArchive = (channel: ChatChannel) =>
     void applyChannelPrefs(
@@ -859,7 +912,7 @@ export function ChatPage() {
 
   const muteFromLeaveDialog = async () => {
     if (!leaveTarget) return;
-    const prefs = await setChannelPrefs(leaveTarget.id, { muted: true });
+    const prefs = await setChannelPrefs(leaveTarget.id, { notifyLevel: 'none' });
     if (!prefs) {
       toast('Mise en sourdine impossible. Réessayez.', 'error');
       return;
@@ -1198,6 +1251,7 @@ export function ChatPage() {
         markUnread: () => void markUnread(channel),
         togglePin: () => togglePin(channel),
         toggleMute: () => toggleMute(channel),
+        setNotifyLevel: (level) => setNotifyLevel(channel, level),
         toggleArchive: () => toggleArchive(channel),
         copyLink: () => void copyChannelLink(channel),
         leave: () => {
@@ -1207,7 +1261,7 @@ export function ChatPage() {
       },
     });
     return (
-      <li key={channel.id} data-channel-id={channel.id} data-pinned={channel.prefs.pinned || undefined} data-muted={channel.prefs.muted || undefined} data-archived={hidden || undefined}>
+      <li key={channel.id} data-channel-id={channel.id} data-pinned={channel.prefs.pinned || undefined} data-muted={channel.prefs.muted || undefined} data-notify-level={channelNotifyLevel(channel.prefs)} data-archived={hidden || undefined}>
         <ContextMenu
           label={`Actions pour ${label}`}
           items={menuItems}

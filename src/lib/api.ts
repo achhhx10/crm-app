@@ -2674,27 +2674,42 @@ export interface ChatMember {
   role: string;
 }
 
+/** Niveau de notification personnel d'un canal (migration 0039). */
+export type ChatNotifyLevel = 'all' | 'mentions' | 'none';
+
 /**
- * Préférences PERSONNELLES d'un utilisateur sur un canal (migration 0037).
+ * Préférences PERSONNELLES d'un utilisateur sur un canal (migrations 0037/0039).
  *
  * Elles ne sont jamais partagées : le serveur ne joint que la ligne de
  * l'appelant. `true` (épinglé / en sourdine / masqué) est daté, ce qui permet
  * l'ordre « épinglés d'abord » et une future expiration.
+ *
+ * `notifyLevel` est TOUJOURS renvoyé par le serveur. Il reste optionnel dans ce
+ * type client pour deux raisons : compatibilité avec les réponses d'un serveur
+ * antérieur à 0039 et avec le helper optimiste de `useChat`. Utiliser
+ * `channelNotifyLevel()` pour appliquer le repli legacy `muted` → `none`.
  */
 export interface ChatChannelPrefs {
   pinned: boolean;
   muted: boolean;
   archived: boolean;
+  notifyLevel?: ChatNotifyLevel;
   pinnedAt: string | null;
   mutedAt: string | null;
   archivedAt: string | null;
 }
 
-/** Patch accepté par `PATCH /api/chat/channels/:id/prefs` (au moins une clé). */
+/**
+ * Patch accepté par `PATCH /api/chat/channels/:id/prefs` (au moins une clé).
+ *
+ * `notifyLevel` et l'alias legacy `muted` sont mutuellement exclusifs : envoyer
+ * les deux est refusé en 400 `invalid_prefs`.
+ */
 export interface ChatChannelPrefsPatch {
   pinned?: boolean;
   muted?: boolean;
   archived?: boolean;
+  notifyLevel?: ChatNotifyLevel;
 }
 
 /** Réponse de `PATCH /api/chat/channels/:id/prefs`. */

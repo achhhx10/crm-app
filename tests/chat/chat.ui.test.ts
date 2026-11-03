@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
+import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
 import {
   MESSAGE_REACTIONS,
   buildAuthorMenuItems,
@@ -285,6 +285,7 @@ describe('C4 — menu de canal', () => {
     markUnread: noop,
     togglePin: noop,
     toggleMute: noop,
+    setNotifyLevel: noop,
     toggleArchive: noop,
     copyLink: noop,
     leave: noop,
@@ -293,6 +294,7 @@ describe('C4 — menu de canal', () => {
     pinned: false,
     muted: false,
     archived: false,
+    notifyLevel: 'all' as const,
     pinnedAt: null,
     mutedAt: null,
     archivedAt: null,
@@ -302,7 +304,7 @@ describe('C4 — menu de canal', () => {
     const items = buildChannelMenuItems({
       label: 'Équipe',
       kind: 'team',
-      prefs: { ...prefs, pinned: true, muted: true },
+      prefs: { ...prefs, pinned: true, muted: true, notifyLevel: 'none' },
       unread: 3,
       canLeave: true,
       actions,
@@ -314,6 +316,9 @@ describe('C4 — menu de canal', () => {
       'mark-unread',
       'pin',
       'mute',
+      'notify-all',
+      'notify-mentions',
+      'notify-none',
       'archive',
       'copy-link',
       'leave',
@@ -321,10 +326,43 @@ describe('C4 — menu de canal', () => {
 
     const pin = entries.find((item) => 'id' in item && item.id === 'pin');
     const mute = entries.find((item) => 'id' in item && item.id === 'mute');
+    const none = entries.find((item) => 'id' in item && item.id === 'notify-none');
     const leave = entries.find((item) => 'id' in item && item.id === 'leave');
     expect(pin && 'checked' in pin ? pin.checked : null).toBe(true);
     expect(mute && 'checked' in mute ? mute.checked : null).toBe(true);
+    expect(none && 'checked' in none ? none.checked : null).toBe(true);
     expect(leave && 'destructive' in leave ? leave.destructive : null).toBe(true);
+  });
+
+  it('rend les trois niveaux de notification comme des cases cochées exclusives', () => {
+    for (const level of ['all', 'mentions', 'none'] as const) {
+      const entries = buildChannelMenuItems({
+        label: 'Équipe',
+        kind: 'team',
+        prefs: { ...prefs, muted: level === 'none', notifyLevel: level },
+        unread: 0,
+        canLeave: true,
+        actions,
+      }).filter((item) => item.type !== 'separator');
+
+      const levels = entries.filter(
+        (item) => 'id' in item && String(item.id).startsWith('notify-'),
+      );
+      expect(levels.map((item) => ('label' in item ? item.label : ''))).toEqual([
+        'Toutes les notifications',
+        'Mentions seulement',
+        'Aucune notification',
+      ]);
+      expect(
+        levels.filter((item) => 'checked' in item && item.checked).map((item) => ('id' in item ? item.id : '')),
+      ).toEqual([`notify-${level}`]);
+    }
+  });
+
+  it('replie l’ancien état muted sur le niveau none', () => {
+    expect(channelNotifyLevel({ ...prefs, notifyLevel: undefined })).toBe('all');
+    expect(channelNotifyLevel({ ...prefs, muted: true, notifyLevel: undefined })).toBe('none');
+    expect(channelNotifyLevel({ ...prefs, muted: true, notifyLevel: 'mentions' })).toBe('mentions');
   });
 
   it('désactive « marquer comme lu » sans non-lu et adapte les libellés direct', () => {
@@ -401,6 +439,55 @@ describe('C4 — menu de canal', () => {
       'https://crm.example/chat?channel=42',
     );
     expect(pageSource).toContain('chatChannelLink(channel.id, window.location.origin)');
+  });
+
+  it('câble les niveaux sur le PATCH dédié, avec toast et sans alias muted', () => {
+    expect(pageSource).toContain("id: 'notify-all'");
+    expect(pageSource).toContain("id: 'notify-mentions'");
+    expect(pageSource).toContain("id: 'notify-none'");
+    expect(pageSource).toContain("onSelect: () => actions.setNotifyLevel('all')");
+    expect(pageSource).toContain("onSelect: () => actions.setNotifyLevel('mentions')");
+    expect(pageSource).toContain("onSelect: () => actions.setNotifyLevel('none')");
+    expect(pageSource).toContain('setNotifyLevel: (level) => setNotifyLevel(channel, level)');
+    expect(pageSource).toContain(
+      'void applyChannelPrefs(channel, { notifyLevel: level }, successMessage)',
+    );
+    expect(pageSource).toContain('Toutes les notifications sont activées.');
+    expect(pageSource).toContain('Notifications limitées aux mentions.');
+    expect(pageSource).toContain('Notifications désactivées pour ce canal.');
+    expect(pageSource).toContain("setChannelPrefs(leaveTarget.id, { notifyLevel: 'none' })");
+    expect(pageSource).toContain(
+      'data-notify-level={channelNotifyLevel(channel.prefs)}',
+    );
+    // Le raccourci mute reste branché sur le même niveau, sans envoyer l'alias
+    // en même temps que notifyLevel.
+    expect(pageSource).toContain(
+      "setNotifyLevel(channel, channelNotifyLevel(channel.prefs) === 'none' ? 'all' : 'none')",
+    );
+  });
+
+  it('expose notifyLevel dans le client API et les types de patch', () => {
+    expect(apiSource).toContain("export type ChatNotifyLevel = 'all' | 'mentions' | 'none'");
+    expect(apiSource).toContain('notifyLevel?: ChatNotifyLevel');
+    expect(apiSource).toContain('export interface ChatChannelPrefsPatch');
+    expect(apiSource).toContain('notifyLevel?: ChatNotifyLevel;');
+  });
+
+  it('documente le contrat serveur : enum, DTO, non-lu et mentions', () => {
+    expect(chatRoutesSource).toContain('notifyLevel: z.enum(CHAT_NOTIFY_LEVELS).optional()');
+    expect(chatRoutesSource).toContain(
+      'value.notifyLevel !== undefined && value.muted !== undefined',
+    );
+    expect(chatServiceSource).toContain('notifyLevel: chatChannelPrefs.notifyLevel');
+    expect(chatServiceSource).toContain(
+      "channel.prefs.notifyLevel !== 'none'",
+    );
+    expect(chatServiceSource).toContain(
+      "eq(chatChannelPrefs.notifyLevel, 'none')",
+    );
+    // all et mentions sont équivalents aujourd'hui : la seule notification
+    // émise est la mention, et elle est explicitement documentée.
+    expect(chatServiceSource).toContain('all` et `mentions` sont volontairement traités');
   });
 });
 
