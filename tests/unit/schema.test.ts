@@ -4,6 +4,7 @@ import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as legacySchema from '../../server/db/schema.js';
 import * as modularSchema from '../../server/db/schema/index.js';
 import * as usersModule from '../../server/db/schema/users.js';
+import * as authSecurityModule from '../../server/db/schema/authSecurity.js';
 import * as contactsModule from '../../server/db/schema/contacts.js';
 import * as callsModule from '../../server/db/schema/calls.js';
 import * as dealsModule from '../../server/db/schema/deals.js';
@@ -24,6 +25,7 @@ import * as recruitmentModule from '../../server/db/schema/recruitment.js';
 
 const MODULES = {
   users: usersModule,
+  authSecurity: authSecurityModule,
   contacts: contactsModule,
   calls: callsModule,
   deals: dealsModule,
@@ -50,7 +52,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 84 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d) via schema.ts', () => {
+  it('conserve les 88 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -103,6 +105,8 @@ describe('schéma modulaire', () => {
         'module_configurations',
         'notifications',
         'offers',
+        'ops_backup_runs',
+        'password_reset_tokens',
         'payments',
         'production_cases',
         'production_transitions',
@@ -141,6 +145,8 @@ describe('schéma modulaire', () => {
         'training_roleplays',
         'training_scoring_keys',
         'training_simulations',
+        'user_recovery_codes',
+        'user_totp',
         'users',
       ].sort(),
     );
@@ -305,7 +311,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(84);
+    expect(seen.size).toBe(88);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -347,6 +353,13 @@ describe('schéma modulaire', () => {
     expect(seen.get('chat_attachments')).toBe('chat');
     expect(seen.get('training_modules')).toBe('training');
     expect(seen.get('training_certifications')).toBe('training');
+    // Auth forte : les secrets et jetons vivent dans leur propre domaine,
+    // jamais dans `users` ni dans le module ops.
+    expect(seen.get('user_totp')).toBe('authSecurity');
+    expect(seen.get('user_recovery_codes')).toBe('authSecurity');
+    expect(seen.get('password_reset_tokens')).toBe('authSecurity');
+    // Exploitation : le journal des sauvegardes reste dans le module ops.
+    expect(seen.get('ops_backup_runs')).toBe('ops');
   });
 
   it('expose le chat Lot 4 (archivage, paire directe, membres explicites)', () => {
@@ -603,11 +616,11 @@ describe('schéma modulaire', () => {
     expect(retentionIndex).toBeDefined();
     expect(retentionIndex?.config.where).toBeDefined();
 
-    // Aucune table ajoutée : le Lot 4c reste additif (84 → 84).
+    // Aucune table ajoutée par le Lot 4c : le total courant reste 88.
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(84);
+    expect(names).toHaveLength(88);
   });
 
   it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
@@ -646,11 +659,123 @@ describe('schéma modulaire', () => {
     expect(storageKeyIndex?.config.unique).toBe(true);
     expect(storageKeyIndex?.config.where).toBeDefined();
 
-    // Le Lot 4d ne crée AUCUNE table : 84 avant, 84 après.
+    // Le Lot 4d ne crée AUCUNE table : le total courant reste 88.
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(84);
+    expect(names).toHaveLength(88);
+  });
+
+  it('expose l’authentification forte et le journal des sauvegardes (0044–0046)', () => {
+    // TOTP : une seule ligne par compte, la PK est aussi la FK de cascade.
+    const totp = getTableColumns(authSecurityModule.userTotp);
+    expect(Object.keys(totp).sort()).toEqual([
+      'createdAt',
+      'enabledAt',
+      'failedAttempts',
+      'lastUsedStep',
+      'lockedUntil',
+      'pendingSecretEncrypted',
+      'pendingTicketId',
+      'secretEncrypted',
+      'updatedAt',
+      'userId',
+    ]);
+    expect(totp.userId.primary).toBe(true);
+    expect(totp.lastUsedStep.columnType).toBe('PgBigInt53');
+    expect(totp.lastUsedStep.notNull).toBe(true);
+    expect(totp.lastUsedStep.default).toBe(0);
+    expect(totp.failedAttempts.notNull).toBe(true);
+    expect(totp.failedAttempts.default).toBe(0);
+    expect(totp.secretEncrypted.notNull).toBe(false);
+    expect(totp.enabledAt.notNull).toBe(false);
+    expect(totp.lockedUntil.notNull).toBe(false);
+    expect(totp.createdAt.notNull).toBe(true);
+    expect(totp.updatedAt.notNull).toBe(true);
+
+    const totpConfig = getTableConfig(authSecurityModule.userTotp);
+    expect(totpConfig.foreignKeys).toHaveLength(1);
+    expect(totpConfig.foreignKeys[0].onDelete).toBe('cascade');
+
+    // Codes de secours : hachés, à usage unique, index partiel des non utilisés.
+    const recovery = getTableColumns(authSecurityModule.userRecoveryCodes);
+    expect(Object.keys(recovery).sort()).toEqual([
+      'codeHash',
+      'createdAt',
+      'id',
+      'usedAt',
+      'userId',
+    ]);
+    expect(recovery.id.primary).toBe(true);
+    expect(recovery.userId.notNull).toBe(true);
+    expect(recovery.codeHash.notNull).toBe(true);
+    expect(recovery.usedAt.notNull).toBe(false);
+    expect(recovery.createdAt.notNull).toBe(true);
+
+    const recoveryConfig = getTableConfig(authSecurityModule.userRecoveryCodes);
+    expect(recoveryConfig.foreignKeys[0]?.onDelete).toBe('cascade');
+    const unusedCodesIndex = recoveryConfig.indexes.find(
+      (entry) => entry.config.name === 'idx_user_recovery_codes_unused',
+    );
+    expect(unusedCodesIndex).toBeDefined();
+    expect(unusedCodesIndex?.config.where).toBeDefined();
+
+    // Jetons de réinitialisation : empreinte unique, expiration obligatoire.
+    const resetColumns = getTableColumns(authSecurityModule.passwordResetTokens);
+    expect(Object.keys(resetColumns).sort()).toEqual([
+      'createdAt',
+      'expiresAt',
+      'id',
+      'requestedIpHash',
+      'tokenHash',
+      'usedAt',
+      'userId',
+    ]);
+    expect(resetColumns.tokenHash.notNull).toBe(true);
+    expect(resetColumns.tokenHash.isUnique).toBe(true);
+    expect(resetColumns.expiresAt.notNull).toBe(true);
+    expect(resetColumns.usedAt.notNull).toBe(false);
+    expect(resetColumns.requestedIpHash.notNull).toBe(false);
+    expect(resetColumns.createdAt.notNull).toBe(true);
+
+    const resetConfig = getTableConfig(authSecurityModule.passwordResetTokens);
+    expect(resetConfig.foreignKeys[0]?.onDelete).toBe('cascade');
+    expect(resetConfig.indexes.map((entry) => entry.config.name)).toContain(
+      'idx_password_reset_tokens_user_expires',
+    );
+
+    // Journal des sauvegardes : vocabulaires fermés + dernier run par type.
+    const runs = getTableColumns(opsModule.opsBackupRuns);
+    expect(Object.keys(runs).sort()).toEqual([
+      'createdAt',
+      'error',
+      'finishedAt',
+      'id',
+      'kind',
+      'objectPrefix',
+      'sha256',
+      'sizeBytes',
+      'startedAt',
+      'status',
+    ]);
+    expect(runs.kind.notNull).toBe(true);
+    expect(runs.status.notNull).toBe(true);
+    expect(runs.startedAt.notNull).toBe(true);
+    expect(runs.finishedAt.notNull).toBe(false);
+    expect(runs.sizeBytes.columnType).toBe('PgBigInt53');
+    expect(runs.sizeBytes.notNull).toBe(false);
+    expect(runs.createdAt.notNull).toBe(true);
+
+    const runsConfig = getTableConfig(opsModule.opsBackupRuns);
+    expect(runsConfig.checks.map((entry) => entry.name)).toEqual(
+      expect.arrayContaining([
+        'ops_backup_runs_kind_check',
+        'ops_backup_runs_status_check',
+      ]),
+    );
+    expect(runsConfig.indexes.map((entry) => entry.config.name)).toContain(
+      'idx_ops_backup_runs_kind_started',
+    );
   });
 
   it('expose le domaine formation (contenu, parcours, certification)', () => {

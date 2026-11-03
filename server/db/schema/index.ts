@@ -10,6 +10,7 @@
  * sans re-gonfler un module existant.
  */
 export * from './users';
+export * from './authSecurity';
 export * from './contacts';
 export * from './calls';
 export * from './deals';

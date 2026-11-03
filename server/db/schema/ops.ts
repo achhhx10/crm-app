@@ -1,4 +1,15 @@
-import { integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+  bigint,
+  check,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
 import { users } from './users';
 import { contacts } from './contacts';
 import { deals } from './deals';
@@ -110,3 +121,43 @@ export const repTargets = pgTable('rep_targets', {
   createdBy: integer('created_by'),
   createdAt: timestamp('created_at').defaultNow(),
 });
+
+/**
+ * Journal des sauvegardes et des exercices de restauration (migration 0046).
+ *
+ * Une ligne par exécution : `kind` sépare la sauvegarde réelle (`database`) de
+ * l'exercice de restauration (`restore_drill`), `status` trace `running` →
+ * `success` | `failed`. `object_prefix`, `size_bytes` et `sha256` décrivent
+ * l'artefact produit ; `error` conserve le motif d'échec. L'index
+ * `(kind, started_at DESC)` sert le dernier run par type sur l'écran
+ * d'exploitation.
+ */
+export const opsBackupRuns = pgTable(
+  'ops_backup_runs',
+  {
+    id: serial('id').primaryKey(),
+    kind: text('kind').notNull(),
+    status: text('status').notNull(),
+    startedAt: timestamp('started_at').notNull().defaultNow(),
+    finishedAt: timestamp('finished_at'),
+    objectPrefix: text('object_prefix'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    sha256: text('sha256'),
+    error: text('error'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    kindStartedIdx: index('idx_ops_backup_runs_kind_started').on(
+      table.kind,
+      sql`${table.startedAt} DESC`,
+    ),
+    kindCheck: check(
+      'ops_backup_runs_kind_check',
+      sql`${table.kind} IN ('database', 'restore_drill')`,
+    ),
+    statusCheck: check(
+      'ops_backup_runs_status_check',
+      sql`${table.status} IN ('running', 'success', 'failed')`,
+    ),
+  }),
+);

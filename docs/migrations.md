@@ -13,12 +13,15 @@ server/db/
 ├── schema/
 │   ├── index.ts             # barrel de tous les domaines
 │   ├── users.ts             # users
+│   ├── authSecurity.ts      # user_totp, user_recovery_codes,
+│   │                        #   password_reset_tokens
 │   ├── contacts.ts          # contacts, contact_stage_history, referrals,
 │   │                        #   contact_preferences, contact_saved_views
 │   ├── calls.ts             # calls, meetings
 │   ├── deals.ts             # deals, stage_probabilities, quote_links, quote_views
 │   ├── ops.ts               # activity_events, alert_rules, alerts, audit_log,
-│   │                        #   admin_requests, rep_presence, rep_targets
+│   │                        #   admin_requests, rep_presence, rep_targets,
+│   │                        #   ops_backup_runs
 │   ├── collab.ts            # contact_notes, briefs, brief_acks, notifications
 │   ├── queue.ts             # email_outbox (+ futures files de jobs)
 │   ├── scripts.ts           # scripts d'appel
@@ -74,7 +77,10 @@ server/db/
     ├── 0040_chat_lot4a.sql    # curseurs de fil, signets, épingles, index de recherche
     ├── 0041_chat_lot4b.sql    # signalements, préférence de notification globale, flag explicite
     ├── 0042_chat_lot4c.sql    # provenance de transfert, notes vocales, rétention des signalements
-    └── 0043_chat_lot4d.sql    # stockage db/s3, type, sha256 et index des pièces jointes
+    ├── 0043_chat_lot4d.sql    # stockage db/s3, type, sha256 et index des pièces jointes
+    ├── 0044_mfa.sql           # secret TOTP, enrôlement en attente, codes de récupération
+    ├── 0045_password_reset.sql # jetons de réinitialisation hachés et à expiration
+    └── 0046_ops_backup_runs.sql # journal des sauvegardes et exercices de restauration
 ```
 
 `server/db/schema.ts` reste l'import public historique. Tous les imports
@@ -394,7 +400,7 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
-### 7.5 Migrations 0030 à 0043 (paiements, prospection, recrutement et chat Lots 2–4d)
+### 7.5 Migrations 0030 à 0046 (paiements, prospection, recrutement, chat Lots 2–4d, auth forte et exploitation)
 
 | Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
 | --- | --- | --- | --- | --- |
@@ -412,11 +418,14 @@ Points de conception à retenir :
 | `0041_chat_lot4b` | signalements de messages, préférence de notification globale, marqueur de choix explicite | `chat_message_reports` (id SERIAL, `message_id` CASCADE, `reporter_id`/`resolved_by` SET NULL, motifs et statuts CHECK, notes ≤ 500, index UNIQUE partiel `pending` `(reporter_id,message_id)`, index `status,created_at`, index message) ; `users.chat_notify_default` (`NOT NULL DEFAULT 'all'`, CHECK) ; `chat_channel_prefs.notify_level_explicit` (`NOT NULL DEFAULT FALSE`, backfill `notify_level <> 'all' OR muted_at IS NOT NULL`) | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, backfill limité aux lignes déjà personnalisées | création de table + `ALTER TABLE` court ; aucun message ni historique réécrit |
 | `0042_chat_lot4c` | provenance de transfert, notes vocales et index de rétention des signalements traités | `chat_messages.forwarded_from_message_id` (auto-FK `ON DELETE SET NULL`) et `forwarded_from_author_id` (FK `users` SET NULL) ; index partiel `idx_chat_messages_forwarded_from_message` ; `chat_attachments_mime_check` remplacée pour ajouter `audio/webm`, `audio/mp4`, `audio/ogg` ; index partiel `idx_chat_message_reports_status_resolved (status,resolved_at) WHERE status IN ('resolved','dismissed')` | oui : `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` puis `ADD`, aucune table créée ou supprimée | `ALTER TABLE` court + métadonnées ; aucune ligne réécrite, aucun balayage |
 | `0043_chat_lot4d` | stockage des pièces jointes : base ou bucket S3 privé | `chat_attachments.storage_driver` (`NOT NULL DEFAULT 'db'`, CHECK `db|s3`), `storage_key`, `sha256`, `kind` (`NOT NULL DEFAULT 'image'`, CHECK `image|audio|file`) ; `data` devient **nullable** ; contrainte de cohérence db/s3 ; CHECK SHA-256 hex ; taille dépendante du type (2 Mio image/audio, 10 Mio fichier) ; MIME élargi à `application/pdf` et `application/zip` ; index `(uploader_id, created_at)` et UNIQUE partiel `storage_key` | oui : `ADD COLUMN IF NOT EXISTS`, `ALTER COLUMN data DROP NOT NULL`, backfill `kind` idempotent (`IS DISTINCT FROM`), `DROP CONSTRAINT IF EXISTS` puis `ADD`, index `IF NOT EXISTS` ; aucune table créée ou supprimée | `ALTER TABLE` court + backfill borné aux pièces jointes dont le type diffère ; index partiel sans coût sur les lignes db |
+| `0044_mfa` | authentification forte : secret TOTP et codes de récupération | `user_totp` (PK **et** FK `user_id` CASCADE, `secret_encrypted`, `pending_secret_encrypted`, `pending_ticket_id`, `enabled_at`, `last_used_step BIGINT NOT NULL DEFAULT 0`, `failed_attempts`, `locked_until`, horodatages) ; `user_recovery_codes` (id SERIAL, FK CASCADE, `code_hash`, `used_at`, index partiel `(user_id) WHERE used_at IS NULL`) | oui : deux tables neuves, `CREATE TABLE/INDEX IF NOT EXISTS`, aucune colonne ajoutée à `users` | création de tables + index partiel ; aucun compte modifié |
+| `0045_password_reset` | réinitialisation de mot de passe | table `password_reset_tokens` (id SERIAL, FK CASCADE, `token_hash UNIQUE`, `expires_at`, `used_at`, `requested_ip_hash`, index `(user_id, expires_at)`) | oui : table neuve, `CREATE TABLE/INDEX IF NOT EXISTS` | création de table + index |
+| `0046_ops_backup_runs` | journal des sauvegardes et exercices de restauration | table `ops_backup_runs` (`kind` CHECK `database|restore_drill`, `status` CHECK `running|success|failed`, `started_at` défaut `NOW()`, `finished_at`, `object_prefix`, `size_bytes BIGINT`, `sha256`, `error`, index `(kind, started_at DESC)`) | oui : table neuve, `CREATE TABLE/INDEX IF NOT EXISTS`, contraintes CHECK fermées | création de table + index ; aucun historique touché |
 
 Points de conception à retenir :
 
-- **Compteurs de référence.** Après `0043`, le dépôt compte **44 migrations**
-  et **84 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
+- **Compteurs de référence.** Après `0046`, le dépôt compte **47 migrations**
+  et **88 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
   et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
 - **0038 — réactions.** `chat_message_reactions` a pour clé primaire
   `(message_id, user_id, reaction)`, ce qui rend le toggle naturellement
@@ -537,16 +546,44 @@ Points de conception à retenir :
   retombe sur `db` pour les **nouveaux** uploads. La lecture et la suppression
   sont toujours routées par le `storage_driver` de la ligne ; une panne S3
   remonte une erreur (503 côté service), jamais un repli silencieux vers la base.
+- **0044 — TOTP.** `user_totp` est une table dédiée, avec une seule ligne par
+  compte : la clé primaire EST la clé étrangère `user_id` (`ON DELETE CASCADE`).
+  Aucune colonne n'est ajoutée à `users`, donc les lectures de compte existantes
+  ne transportent jamais de matériel cryptographique. L'enrôlement en attente
+  (`pending_secret_encrypted`, `pending_ticket_id`) reste inactif tant que
+  `enabled_at` est NULL ; `last_used_step` (pas de 30 s) interdit le rejeu d'un
+  même code et `failed_attempts`/`locked_until` portent le verrouillage.
+- **0044 — codes de récupération.** `user_recovery_codes` ne stocke que
+  l'empreinte bcrypt (`code_hash`) : un code en clair n'est jamais relisible.
+  `used_at` rend la consommation unique et l'index partiel
+  `(user_id) WHERE used_at IS NULL` sert le comptage des codes restants sans
+  indexer l'historique ; les lignes consommées restent pour l'audit.
+- **0045 — jetons de réinitialisation.** Seule l'empreinte SHA-256 du jeton est
+  stockée (`token_hash UNIQUE`) ; `expires_at` est obligatoire, `used_at` daté
+  et `requested_ip_hash` ne conserve qu'une empreinte d'adresse. L'index
+  `(user_id, expires_at)` sert l'invalidation par compte et la purge des jetons
+  expirés. Aucun jeton en clair ne peut être relu depuis une sauvegarde.
+- **0046 — journal des sauvegardes.** `ops_backup_runs` trace chaque exécution
+  (`kind` = `database` | `restore_drill`, `status` = `running` | `success` |
+  `failed`). `started_at` est posé par la base, `finished_at` reste NULL tant
+  que le run tourne ; `object_prefix`, `size_bytes` et `sha256` décrivent
+  l'artefact. L'index `(kind, started_at DESC)` sert le dernier run par type.
+  La table n'a aucune FK : supprimer un compte ne doit jamais effacer l'audit
+  d'exploitation.
 - **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
   script `npm run backup:db` l'inclut, octets compris. En mode `s3`, les octets
   ne sont plus dans le dump PostgreSQL : le bucket doit être sauvegardé
   séparément (versioning/objets), et `storage_key` reste la référence.
-- **Rollback.** Pas de `down`. `0038` à `0043` ne détruisent aucune donnée
+- **Rollback.** Pas de `down`. `0038` à `0046` ne détruisent aucune donnée
   historique : restaurer une sauvegarde ou publier une migration compensatoire.
   Supprimer `parent_message_id` transformerait les réponses en racines et
   fausserait les compteurs de fil ; supprimer `forwarded_from_*` perdrait la
   provenance des copies et l'index de rétention ; supprimer
   `storage_driver`/`storage_key` rendrait les objets S3 orphelins et illisibles.
+  Supprimer `user_totp`, `user_recovery_codes` ou `password_reset_tokens`
+  déconnecterait la double authentification et invaliderait toutes les
+  réinitialisations en cours ; supprimer `ops_backup_runs` effacerait la preuve
+  des sauvegardes et exercices de restauration.
   Ne pas l'improviser en production.
 
 ## 8. Tests et limites de la machine
@@ -564,7 +601,7 @@ npm run test:watch
 
 Couverture actuelle :
 
-- `tests/unit/schema.test.ts` : les **84 tables** sont exportées, réparties dans
+- `tests/unit/schema.test.ts` : les **88 tables** sont exportées, réparties dans
   un seul module, et `schema.ts` réexporte exactement le barrel.
 - `tests/unit/migrations.test.ts` : découverte, ordre, checksum normalisé.
 - `tests/db/migrations.pglite.test.ts` : baseline complète sur une base vide,
@@ -584,7 +621,9 @@ Couverture actuelle :
   enfin curseurs de fil/signets/épingles/index de recherche (0040), puis
   signalements/préférence de notification globale/marqueur explicite (0041),
   provenance de transfert/notes vocales (0042) et enfin stockage db/s3,
-  type, SHA-256 et index des pièces jointes (0043).
+  type, SHA-256 et index des pièces jointes (0043), puis authentification
+  forte TOTP/codes de récupération (0044), jetons de réinitialisation (0045)
+  et journal des sauvegardes/exercices de restauration (0046).
 - `tests/chat/chat.storage.test.ts` : driver base par défaut sans variable,
   sélection S3 (endpoint/bucket/région/préfixe), clé
   `chat/<channelId>/<uuid>`, SHA-256, repli averti sur la base si les

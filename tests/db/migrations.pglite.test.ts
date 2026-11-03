@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 44 migrations : un run complet prend ~48-50 s sur une base neuve.
+// PGlite + 47 migrations : un run complet prend ~50-55 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -78,7 +78,8 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       'contact_preferences', 'contact_saved_views', 'prospecting_sessions', 'contact_channels', 'chat_leave_requests',
       'chat_channel_prefs', 'chat_drafts',
       'chat_thread_reads', 'chat_message_bookmarks', 'chat_channel_pins',
-      'chat_message_reports',
+      'chat_message_reports', 'user_totp', 'user_recovery_codes',
+      'password_reset_tokens', 'ops_backup_runs',
     ]) {
       expect(tables, `table manquante : ${table}`).toContain(table);
     }
@@ -490,7 +491,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     await runMigrations(db, { lock: false });
 
     const tables = Object.values(schema).filter((value) => isTable(value));
-    expect(tables.length).toBe(84);
+    expect(tables.length).toBe(88);
 
     for (const table of tables) {
       const tableName = getTableName(table as never);
@@ -536,13 +537,16 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0041_chat_lot4b',
       '0042_chat_lot4c',
       '0043_chat_lot4d',
+      '0044_mfa',
+      '0045_password_reset',
+      '0046_ops_backup_runs',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(44);
+    expect(count.rows[0].count).toBe(47);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(44).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(47).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -568,6 +572,9 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0041_chat_lot4b',
       '0042_chat_lot4c',
       '0043_chat_lot4d',
+      '0044_mfa',
+      '0045_password_reset',
+      '0046_ops_backup_runs',
     ]);
   });
 
@@ -600,7 +607,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -636,7 +643,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -2520,5 +2527,271 @@ describe('V2.3 — production, catalogue, paiements, manager (0023-0026)', { tim
     await expect(
       db.query(`UPDATE production_cases SET status = 'inventé' WHERE deal_id = $1`, [deal.rows[0].id]),
     ).rejects.toThrow(/production_cases_status_check/);
+  });
+});
+
+describe('Auth forte et exploitation — fondations (0044 à 0046)', { timeout: MIGRATION_TIMEOUT }, () => {
+  it('crée les tables, contraintes et index puis respecte les invariants', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const columnsOf = async (table: string): Promise<string[]> => {
+      const result = await db.query<{ column_name: string }>(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = $1
+          ORDER BY column_name`,
+        [table],
+      );
+      return result.rows.map((row) => row.column_name);
+    };
+
+    // -----------------------------------------------------------------------
+    // Colonnes exactes des quatre tables additives.
+    // -----------------------------------------------------------------------
+    expect(await columnsOf('user_totp')).toEqual([
+      'created_at',
+      'enabled_at',
+      'failed_attempts',
+      'last_used_step',
+      'locked_until',
+      'pending_secret_encrypted',
+      'pending_ticket_id',
+      'secret_encrypted',
+      'updated_at',
+      'user_id',
+    ]);
+    expect(await columnsOf('user_recovery_codes')).toEqual([
+      'code_hash',
+      'created_at',
+      'id',
+      'used_at',
+      'user_id',
+    ]);
+    expect(await columnsOf('password_reset_tokens')).toEqual([
+      'created_at',
+      'expires_at',
+      'id',
+      'requested_ip_hash',
+      'token_hash',
+      'used_at',
+      'user_id',
+    ]);
+    expect(await columnsOf('ops_backup_runs')).toEqual([
+      'created_at',
+      'error',
+      'finished_at',
+      'id',
+      'kind',
+      'object_prefix',
+      'sha256',
+      'size_bytes',
+      'started_at',
+      'status',
+    ]);
+
+    // -----------------------------------------------------------------------
+    // Types, nullabilité et defaults du TOTP.
+    // -----------------------------------------------------------------------
+    const totpColumns = await db.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'user_totp'`,
+    );
+    const totpByColumn = new Map(totpColumns.rows.map((row) => [row.column_name, row]));
+    expect(totpByColumn.get('user_id')?.is_nullable).toBe('NO');
+    expect(totpByColumn.get('secret_encrypted')?.is_nullable).toBe('YES');
+    expect(totpByColumn.get('pending_secret_encrypted')?.is_nullable).toBe('YES');
+    expect(totpByColumn.get('pending_ticket_id')?.is_nullable).toBe('YES');
+    expect(totpByColumn.get('enabled_at')?.is_nullable).toBe('YES');
+    expect(totpByColumn.get('locked_until')?.is_nullable).toBe('YES');
+    expect(totpByColumn.get('last_used_step')?.data_type).toBe('bigint');
+    expect(totpByColumn.get('last_used_step')?.is_nullable).toBe('NO');
+    expect(totpByColumn.get('last_used_step')?.column_default).toBe('0');
+    expect(totpByColumn.get('failed_attempts')?.data_type).toBe('integer');
+    expect(totpByColumn.get('failed_attempts')?.is_nullable).toBe('NO');
+    expect(totpByColumn.get('failed_attempts')?.column_default).toBe('0');
+    expect(totpByColumn.get('created_at')?.is_nullable).toBe('NO');
+    expect(totpByColumn.get('updated_at')?.is_nullable).toBe('NO');
+    expect(totpByColumn.get('created_at')?.column_default).toContain('now()');
+
+    // PK = FK vers users en cascade.
+    const totpConstraints = await db.query<{ contype: string; def: string }>(
+      `SELECT contype, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'user_totp'::regclass`,
+    );
+    const totpPk = totpConstraints.rows.find((row) => row.contype === 'p');
+    expect(totpPk?.def).toBe('PRIMARY KEY (user_id)');
+    const totpFk = totpConstraints.rows.find((row) => row.contype === 'f');
+    expect(totpFk?.def).toContain('FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE');
+
+    // -----------------------------------------------------------------------
+    // Contraintes des trois autres tables.
+    // -----------------------------------------------------------------------
+    const recoveryConstraints = await db.query<{ contype: string; def: string }>(
+      `SELECT contype, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'user_recovery_codes'::regclass`,
+    );
+    expect(recoveryConstraints.rows.find((row) => row.contype === 'p')?.def).toBe(
+      'PRIMARY KEY (id)',
+    );
+    expect(recoveryConstraints.rows.find((row) => row.contype === 'f')?.def).toContain(
+      'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE',
+    );
+
+    const resetConstraints = await db.query<{ contype: string; def: string }>(
+      `SELECT contype, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'password_reset_tokens'::regclass`,
+    );
+    expect(resetConstraints.rows.find((row) => row.contype === 'p')?.def).toBe(
+      'PRIMARY KEY (id)',
+    );
+    expect(resetConstraints.rows.find((row) => row.contype === 'f')?.def).toContain(
+      'FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE',
+    );
+    const tokenUnique = resetConstraints.rows.find((row) => row.contype === 'u');
+    expect(tokenUnique?.def).toBe('UNIQUE (token_hash)');
+
+    const runConstraints = await db.query<{ conname: string; def: string }>(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'ops_backup_runs'::regclass AND contype = 'c'`,
+    );
+    const checksByName = new Map(runConstraints.rows.map((row) => [row.conname, row.def]));
+    expect(checksByName.get('ops_backup_runs_kind_check')).toContain("'database'");
+    expect(checksByName.get('ops_backup_runs_kind_check')).toContain("'restore_drill'");
+    expect(checksByName.get('ops_backup_runs_status_check')).toContain("'running'");
+    expect(checksByName.get('ops_backup_runs_status_check')).toContain("'success'");
+    expect(checksByName.get('ops_backup_runs_status_check')).toContain("'failed'");
+
+    // -----------------------------------------------------------------------
+    // Index : partiel des codes, jetons par compte et dernier run par type.
+    // -----------------------------------------------------------------------
+    const indexDef = async (name: string): Promise<string | undefined> => {
+      const result = await db.query<{ indexdef: string }>(
+        `SELECT indexdef
+           FROM pg_indexes
+          WHERE schemaname = 'public' AND indexname = $1`,
+        [name],
+      );
+      return result.rows[0]?.indexdef;
+    };
+    const unusedCodesIndex = await indexDef('idx_user_recovery_codes_unused');
+    expect(unusedCodesIndex).toContain('(user_id)');
+    expect(unusedCodesIndex).toContain('WHERE (used_at IS NULL)');
+    expect(await indexDef('idx_password_reset_tokens_user_expires')).toContain(
+      '(user_id, expires_at)',
+    );
+    expect(await indexDef('idx_ops_backup_runs_kind_started')).toContain(
+      '(kind, started_at DESC)',
+    );
+
+    // -----------------------------------------------------------------------
+    // Comportement : defaults, unicité, vocabulaires, cascade et rejeu.
+    // -----------------------------------------------------------------------
+    const user = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('MFA Fondation', 'mfa-0044@test.ch', 'x', 'admin')
+       RETURNING id`,
+    );
+    const userId = user.rows[0].id;
+
+    const totp = await db.query<{ last_used_step: number; failed_attempts: number }>(
+      `INSERT INTO user_totp (user_id) VALUES ($1)
+       RETURNING last_used_step::int AS last_used_step, failed_attempts`,
+      [userId],
+    );
+    expect(totp.rows[0]).toEqual({ last_used_step: 0, failed_attempts: 0 });
+    await expect(
+      db.query('INSERT INTO user_totp (user_id) VALUES ($1)', [userId]),
+    ).rejects.toThrow(/user_totp_pkey/);
+
+    await db.query(
+      `INSERT INTO user_recovery_codes (user_id, code_hash)
+       VALUES ($1, 'hash-1'), ($1, 'hash-2')`,
+      [userId],
+    );
+    await db.query(
+      "UPDATE user_recovery_codes SET used_at = NOW() WHERE user_id = $1 AND code_hash = 'hash-1'",
+      [userId],
+    );
+    const unused = await db.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+         FROM user_recovery_codes
+        WHERE user_id = $1 AND used_at IS NULL`,
+      [userId],
+    );
+    expect(unused.rows[0].count).toBe(1);
+
+    await db.query(
+      `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+       VALUES ($1, 'sha256-token-1', NOW() + INTERVAL '30 minutes')`,
+      [userId],
+    );
+    await expect(
+      db.query(
+        `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+         VALUES ($1, 'sha256-token-1', NOW() + INTERVAL '30 minutes')`,
+        [userId],
+      ),
+    ).rejects.toThrow(/password_reset_tokens_token_hash_key/);
+
+    const run = await db.query<{
+      kind: string;
+      status: string;
+      size_bytes: number;
+      started: boolean;
+    }>(
+      `INSERT INTO ops_backup_runs (kind, status, object_prefix, size_bytes, sha256)
+       VALUES ('database', 'success', 'backups/2026-11-03', 1024, repeat('a', 64))
+       RETURNING kind, status, size_bytes::int AS size_bytes, started_at IS NOT NULL AS started`,
+    );
+    expect(run.rows[0]).toEqual({
+      kind: 'database',
+      status: 'success',
+      size_bytes: 1024,
+      started: true,
+    });
+    const drill = await db.query<{ kind: string; status: string }>(
+      `INSERT INTO ops_backup_runs (kind, status)
+       VALUES ('restore_drill', 'running') RETURNING kind, status`,
+    );
+    expect(drill.rows[0]).toEqual({ kind: 'restore_drill', status: 'running' });
+    await expect(
+      db.query("INSERT INTO ops_backup_runs (kind, status) VALUES ('other', 'running')"),
+    ).rejects.toThrow(/ops_backup_runs_kind_check/);
+    await expect(
+      db.query("INSERT INTO ops_backup_runs (kind, status) VALUES ('database', 'other')"),
+    ).rejects.toThrow(/ops_backup_runs_status_check/);
+
+    // Rejeu strictement idempotent des trois fichiers.
+    for (const version of ['0044_mfa', '0045_password_reset', '0046_ops_backup_runs']) {
+      const migration = (await loadMigrations()).find((item) => item.version === version);
+      expect(migration).toBeDefined();
+      await db.exec?.(migration!.sql);
+    }
+    const totpCount = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM user_totp WHERE user_id = $1',
+      [userId],
+    );
+    expect(totpCount.rows[0].count).toBe(1);
+
+    // Cascade : supprimer le compte efface secret, codes et jetons.
+    await db.query('DELETE FROM users WHERE id = $1', [userId]);
+    const leftovers = await db.query<{ totp: number; codes: number; tokens: number }>(
+      `SELECT
+         (SELECT COUNT(*)::int FROM user_totp) AS totp,
+         (SELECT COUNT(*)::int FROM user_recovery_codes) AS codes,
+         (SELECT COUNT(*)::int FROM password_reset_tokens) AS tokens`,
+    );
+    expect(leftovers.rows[0]).toEqual({ totp: 0, codes: 0, tokens: 0 });
   });
 });

@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     const statements = last!.sql
       .split('\n')
@@ -472,7 +472,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0039_chat_lot3');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Une seule déclaration, immédiatement après 0038.
     const versions = migrations.map((item) => item.version);
@@ -549,7 +549,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0040_chat_lot4a');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Une seule déclaration, immédiatement après 0039.
     const versions = migrations.map((item) => item.version);
@@ -620,7 +620,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0041_chat_lot4b');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Une seule déclaration, immédiatement après 0040.
     const versions = migrations.map((item) => item.version);
@@ -694,7 +694,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0042_chat_lot4c');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Une seule déclaration, immédiatement après 0041.
     const versions = migrations.map((item) => item.version);
@@ -758,7 +758,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0043_chat_lot4d');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(44);
+    expect(migrations).toHaveLength(47);
 
     // Une seule déclaration, immédiatement après 0042.
     const versions = migrations.map((item) => item.version);
@@ -1047,5 +1047,140 @@ describe('V2.3 — migrations 0017 et 0018', () => {
     expect(statuses).toContain("module = 'after_sales'");
     expect(statuses).toContain("SET status = 'disabled'");
     expect(statuses).toContain("module = 'commissions'");
+  });
+});
+
+describe('Authentification forte et exploitation — migrations 0044 à 0046', () => {
+  const statementsOf = (migrations: Awaited<ReturnType<typeof loadMigrations>>, version: string) =>
+    migrations
+      .find((item) => item.version === version)!
+      .sql.split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+  it('0044_mfa crée le secret TOTP et les codes de récupération à usage unique', async () => {
+    const migrations = await loadMigrations();
+    expect(migrations).toHaveLength(47);
+
+    // Trois fichiers uniques, dans l'ordre, après 0043.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0044_mfa')).toHaveLength(1);
+    expect(versions.indexOf('0044_mfa')).toBe(versions.indexOf('0043_chat_lot4d') + 1);
+
+    const statements = statementsOf(migrations, '0044_mfa');
+
+    // Une seule ligne par compte : la PK est la FK vers users, en cascade.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS user_totp');
+    expect(statements).toContain(
+      'user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('secret_encrypted TEXT');
+    expect(statements).toContain('pending_secret_encrypted TEXT');
+    expect(statements).toContain('pending_ticket_id TEXT');
+    expect(statements).toContain('enabled_at TIMESTAMP');
+    expect(statements).toContain('last_used_step BIGINT NOT NULL DEFAULT 0');
+    expect(statements).toContain('failed_attempts INTEGER NOT NULL DEFAULT 0');
+    expect(statements).toContain('locked_until TIMESTAMP');
+    expect(statements).toContain('created_at TIMESTAMP NOT NULL DEFAULT NOW()');
+    expect(statements).toContain('updated_at TIMESTAMP NOT NULL DEFAULT NOW()');
+
+    // Codes de secours : hachés, jamais en clair, cascade avec le compte.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS user_recovery_codes');
+    expect(statements).toContain('id SERIAL PRIMARY KEY');
+    expect(statements).toContain(
+      'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE',
+    );
+    expect(statements).toContain('code_hash TEXT NOT NULL');
+    expect(statements).toContain('used_at TIMESTAMP');
+
+    // Index partiel : les codes consommés sortent de l'index.
+    expect(statements).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_user_recovery_codes_unused',
+    );
+    expect(statements).toContain('ON user_recovery_codes (user_id)');
+    expect(statements).toContain('WHERE used_at IS NULL');
+
+    // Additif et idempotent : aucun objet supprimé, aucune donnée effacée.
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0045_password_reset crée des jetons hachés, bornés et purgeables', async () => {
+    const migrations = await loadMigrations();
+    expect(migrations).toHaveLength(47);
+
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0045_password_reset')).toHaveLength(1);
+    expect(versions.indexOf('0045_password_reset')).toBe(versions.indexOf('0044_mfa') + 1);
+
+    const statements = statementsOf(migrations, '0045_password_reset');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS password_reset_tokens');
+    expect(statements).toContain('id SERIAL PRIMARY KEY');
+    expect(statements).toContain(
+      'user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE',
+    );
+    // Un jeton ne peut désigner qu'une seule ligne, et seule son empreinte
+    // SHA-256 est stockée (jamais le jeton en clair).
+    expect(statements).toContain('token_hash TEXT NOT NULL UNIQUE');
+    expect(statements).toContain('expires_at TIMESTAMP NOT NULL');
+    expect(statements).toContain('used_at TIMESTAMP');
+    expect(statements).toContain('requested_ip_hash TEXT');
+    expect(statements).toContain('created_at TIMESTAMP NOT NULL DEFAULT NOW()');
+
+    // Invalidation d'un compte et purge par expiration.
+    expect(statements).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_expires',
+    );
+    expect(statements).toContain('ON password_reset_tokens (user_id, expires_at)');
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0046_ops_backup_runs journalise sauvegardes et exercices de restauration', async () => {
+    const migrations = await loadMigrations();
+    expect(migrations).toHaveLength(47);
+
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0046_ops_backup_runs')).toHaveLength(1);
+    expect(versions.indexOf('0046_ops_backup_runs')).toBe(
+      versions.indexOf('0045_password_reset') + 1,
+    );
+
+    const statements = statementsOf(migrations, '0046_ops_backup_runs');
+
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS ops_backup_runs');
+    expect(statements).toContain('id SERIAL PRIMARY KEY');
+    expect(statements).toContain('kind TEXT NOT NULL');
+    expect(statements).toContain('status TEXT NOT NULL');
+    expect(statements).toContain('started_at TIMESTAMP NOT NULL DEFAULT NOW()');
+    expect(statements).toContain('finished_at TIMESTAMP');
+    expect(statements).toContain('object_prefix TEXT');
+    expect(statements).toContain('size_bytes BIGINT');
+    expect(statements).toContain('sha256 TEXT');
+    expect(statements).toContain('error TEXT');
+    expect(statements).toContain('created_at TIMESTAMP NOT NULL DEFAULT NOW()');
+
+    // Vocabulaires fermés : type d'exécution et cycle de statut.
+    expect(statements).toContain('ops_backup_runs_kind_check');
+    expect(statements).toContain("kind IN ('database', 'restore_drill')");
+    expect(statements).toContain('ops_backup_runs_status_check');
+    expect(statements).toContain("status IN ('running', 'success', 'failed')");
+
+    // Dernier run par type : index composite ordonné.
+    expect(statements).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_ops_backup_runs_kind_started',
+    );
+    expect(statements).toContain('ON ops_backup_runs (kind, started_at DESC)');
+
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
   });
 });
