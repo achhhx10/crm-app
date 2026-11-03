@@ -14,7 +14,7 @@ import {
   teams,
   users,
 } from '../db/schema.js';
-import { emitEvent, notify } from '../utils/events.js';
+import { emitEphemeral, emitEvent, notify } from '../utils/events.js';
 import { audit } from '../utils/audit.js';
 import { deleteDraftForSend } from './chatDrafts.js';
 
@@ -2022,12 +2022,21 @@ export async function toggleReaction(
   };
 }
 
-/** Avance le curseur de lecture. Upsert : la première lecture crée la ligne. */
+/**
+ * Avance le curseur de lecture, puis signale l'accusé aux autres participants.
+ *
+ * L'UPSERT est la seule source de vérité (`chat_reads.last_read_at`) ; l'émission
+ * éphémère vient APRÈS, pour qu'un client ne puisse jamais afficher « Lu » sur
+ * un curseur que la base n'a pas encore accepté. On ne diffuse que les canaux à
+ * fanout borné (`direct`, `custom`, `team`) : `general` et `admin` peuvent
+ * compter des centaines de membres et n'affichent pas d'accusé nominatif — les
+ * inonder d'un événement par lecture serait du bruit sans valeur produit.
+ */
 export async function markChannelRead(
   user: ChatActor,
   channelId: number,
 ): Promise<{ channelId: number; lastReadAt: string; unread: number }> {
-  await getChannelForUser(user, channelId);
+  const channel = await getChannelForUser(user, channelId);
   const [row] = await db
     .insert(chatReads)
     .values({ channelId, userId: user.userId, lastReadAt: sql`NOW()` })
@@ -2036,9 +2045,24 @@ export async function markChannelRead(
       set: { lastReadAt: sql`NOW()` },
     })
     .returning({ lastReadAt: chatReads.lastReadAt });
+
+  const lastReadAt = iso(row?.lastReadAt) ?? new Date().toISOString();
+  const receiptKind = channel.kind === 'direct' || channel.kind === 'custom' || channel.kind === 'team';
+  if (receiptKind) {
+    const members = await channelMembers(channel);
+    emitEphemeral({
+      kind: 'chat.read',
+      actorUserId: user.userId,
+      payload: { channelId, userId: user.userId, lastReadAt },
+      // `channelMembers` est déjà la liste exacte : deux participants pour un
+      // direct, membres + admins pour un custom/équipe. Aucun bypass admin.
+      visibleUserIds: members.map((member) => member.id),
+    });
+  }
+
   return {
     channelId,
-    lastReadAt: iso(row?.lastReadAt) ?? new Date().toISOString(),
+    lastReadAt,
     unread: 0,
   };
 }

@@ -38,6 +38,7 @@ import {
   type ChatActor,
 } from '../services/chat.js';
 import { deleteDraft, getDraft, upsertDraft } from '../services/chatDrafts.js';
+import { getChannelReceipts, signalTyping } from '../services/chatPresence.js';
 import { searchChatMessages } from '../services/chatSearch.js';
 
 /**
@@ -142,6 +143,20 @@ const chatSearchLimiter = createLimiter({
 });
 
 /**
+ * Frappe : 240 signaux / 15 min / (IP + utilisateur).
+ *
+ * Un client émet au plus un signal toutes les 2,5 s (throttle du hook), soit
+ * ~24 signaux pour 15 minutes de frappe CONTINUE. 240 laisse une marge de dix
+ * fois supérieure (plusieurs onglets, corrections, réseau lent) tout en fermant
+ * la boucle de script. La réponse est 204 : aucun corps à parser côté client.
+ */
+const chatTypingLimiter = createLimiter({
+  limit: 240,
+  message: 'Trop de signaux de frappe, veuillez réessayer dans 15 minutes',
+  keyGenerator: cleUtilisateur,
+});
+
+/**
  * Upload d'images : memoryStorage UNIQUEMENT — aucun fichier temporaire ne
  * touche le disque, les octets partent directement dans `chat_attachments`.
  * 2 Mio et 1 fichier, comme le service et la contrainte SQL.
@@ -233,6 +248,20 @@ const directSchema = z.object({
 const messagesQuerySchema = z.object({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().positive().max(100).optional(),
+});
+
+/**
+ * Frappe : le parent est OPTIONNEL (composeur du canal) mais, s'il est fourni,
+ * doit être un entier positif. Le service revalide qu'il s'agit d'une RACINE
+ * du même canal : la route ne fait jamais confiance au typage seul.
+ */
+const typingSchema = z.object({
+  parentMessageId: z.number().int().positive().optional(),
+});
+
+/** Accusés : un message précis et obligatoire. */
+const receiptsQuerySchema = z.object({
+  messageId: z.coerce.number().int().positive('Identifiant de message invalide'),
 });
 
 /**
@@ -459,6 +488,54 @@ router.get(
     }
     const result = await listMessages(actorOf(req), channelId, parsed.data);
     res.json(result);
+  }),
+);
+
+/**
+ * Accusés de lecture d'un message.
+ *
+ * Le service applique le périmètre du canal AVANT de lire le message, puis
+ * n'expose qu'un pair (direct) ou un agrégat (groupe). Aucun curseur par membre
+ * n'est renvoyé pour un canal de groupe : le contrat est volontairement borné.
+ */
+router.get(
+  '/channels/:id/receipts',
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = receiptsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    res.json(await getChannelReceipts(actorOf(req), channelId, parsed.data.messageId));
+  }),
+);
+
+/**
+ * Signal de frappe éphémère. 204 sans corps : le client n'attend aucun état,
+ * seulement la diffusion SSE aux autres membres. Le quota est appliqué AVANT
+ * l'accès au canal pour qu'un script ne puisse pas sonder les 403/404 en boucle.
+ */
+router.post(
+  '/channels/:id/typing',
+  chatTypingLimiter,
+  handle(async (req, res) => {
+    const channelId = parseId(req.params.id);
+    if (!channelId) {
+      res.status(400).json({ error: 'Identifiant de canal invalide', code: 'invalid_channel_id' });
+      return;
+    }
+    const parsed = typingSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Message parent invalide', code: 'invalid_parent' });
+      return;
+    }
+    await signalTyping(actorOf(req), channelId, parsed.data.parentMessageId ?? null);
+    res.status(204).end();
   }),
 );
 

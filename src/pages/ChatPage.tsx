@@ -28,12 +28,13 @@ import {
 import { MessageComposer, ChatComposerContext } from '../components/chat/MessageComposer';
 import { MessageList } from '../components/chat/MessageList';
 import { ThreadPanel } from '../components/chat/ThreadPanel';
+import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { ChatSearchPanel } from '../components/chat/ChatSearchPanel';
 import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
-import { useChat } from '../hooks/useChat';
+import { chatReadReceiptLabel, useChat } from '../hooks/useChat';
 import { useChatDraft } from '../hooks/useChatDraft';
 import { useAuth } from '../lib/auth';
 import { useToast } from '../components/ui/toast';
@@ -390,6 +391,9 @@ export function ChatPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const isAdmin = role === 'admin';
+  // Identité courante : utilisée par les composants (bulles, brouillons,
+  // accusés) et lue AVANT les hooks dérivés, jamais après.
+  const currentUserId = user?.id ?? null;
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedId = parseChannelId(searchParams.get('channel'));
   // Lien profond de fil optionnel : résolu contre les racines déjà chargées
@@ -445,7 +449,61 @@ export function ChatPage() {
     closeThread,
     loadOlderReplies,
     sendReply,
+    typingLabel: channelTypingLabel,
+    threadTypingLabel,
+    sendTyping,
+    receipts,
+    loadReceipts,
   } = useChat(activeChannelId);
+
+  // Dernière bulle de l'appelant : seule porteuse d'un accusé de lecture. On
+  // cherche dans les messages du canal ET dans les réponses du fil ouvert (deux
+  // contextes distincts, deux libellés). Fonction purement dérivée : aucun état
+  // supplémentaire n'est nécessaire.
+  const lastOwnChannelMessage = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (
+        message.authorId !== null &&
+        message.authorId === currentUserId &&
+        message.deletedAt === null
+      ) {
+        return message;
+      }
+    }
+    return null;
+  }, [messages, currentUserId]);
+
+  const lastOwnThreadReply = useMemo(() => {
+    for (let index = threadReplies.length - 1; index >= 0; index -= 1) {
+      const message = threadReplies[index];
+      if (
+        message.authorId !== null &&
+        message.authorId === currentUserId &&
+        message.deletedAt === null
+      ) {
+        return message;
+      }
+    }
+    return null;
+  }, [threadReplies, currentUserId]);
+
+  useEffect(() => {
+    if (!activeChannelId || !lastOwnChannelMessage) return;
+    void loadReceipts(lastOwnChannelMessage.id);
+  }, [activeChannelId, lastOwnChannelMessage?.id, loadReceipts]);
+
+  useEffect(() => {
+    if (!activeChannelId || !threadRoot || !lastOwnThreadReply) return;
+    void loadReceipts(lastOwnThreadReply.id);
+  }, [activeChannelId, threadRoot?.id, lastOwnThreadReply?.id, loadReceipts]);
+
+  const channelReadReceiptLabel = lastOwnChannelMessage
+    ? chatReadReceiptLabel(receipts[lastOwnChannelMessage.id])
+    : null;
+  const threadReadReceiptLabel = lastOwnThreadReply
+    ? chatReadReceiptLabel(receipts[lastOwnThreadReply.id])
+    : null;
 
   // Erreur d'action rattachée à UNE modale : elle s'affiche dans le panneau
   // concerné (au-dessus du voile z-50), pas dans la bannière de page cachée.
@@ -1067,7 +1125,6 @@ export function ChatPage() {
   const unreadChannels = useMemo(() => unreadInSection(channelSection), [channelSection]);
   const unreadDirects = useMemo(() => unreadInSection(directSection), [directSection]);
 
-  const currentUserId = user?.id ?? null;
   // Brouillon du composeur de canal. Le changement de `activeChannelId`
   // annule le timer et recharge le brouillon du nouveau canal : aucun texte ne
   // fuit d'une conversation à l'autre.
@@ -1645,7 +1702,10 @@ export function ChatPage() {
                 onMentionAuthor={mentionAuthor}
                 onDirectAuthor={(member) => void directWithAuthor(member)}
                 onViewProfile={isAdmin ? viewAuthorProfile : undefined}
+                readReceiptLabel={channelReadReceiptLabel}
               />
+
+              <TypingIndicator label={channelTypingLabel} />
 
               <MessageComposer
                 // La clé remet le composeur à zéro quand on change de canal : un
@@ -1660,6 +1720,7 @@ export function ChatPage() {
                 onDraftChange={channelDraft.onChange}
                 onDraftSave={() => void channelDraft.saveNow()}
                 onDraftClear={channelDraft.clear}
+                onTyping={() => void sendTyping()}
               />
             </div>
 
@@ -1691,6 +1752,9 @@ export function ChatPage() {
                     onEdit={openEdit}
                     onDelete={openDelete}
                     onToggleReaction={toggleReaction}
+                    typingLabel={threadTypingLabel}
+                    readReceiptLabel={threadReadReceiptLabel}
+                    onTyping={() => void sendTyping(threadRoot.id)}
                   />
                 ) : (
                   <div

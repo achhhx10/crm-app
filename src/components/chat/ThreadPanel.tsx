@@ -5,6 +5,7 @@ import { useChatDraft } from '../../hooks/useChatDraft';
 import { cn } from '../../lib/utils';
 import { MessageComposer } from './MessageComposer';
 import { MessageList, lastReplyLabel, replyCountLabel } from './MessageList';
+import { TypingIndicator } from './TypingIndicator';
 import { splitMentions, type MentionCandidate } from './mentions';
 
 /**
@@ -52,6 +53,12 @@ export interface ThreadPanelProps {
   onEdit?: (message: ChatMessage) => void;
   onDelete?: (message: ChatMessage) => void;
   onToggleReaction?: (messageId: number, reaction: ChatReactionCode) => void;
+  /** Frappe des autres participants DU FIL (jamais celle du canal). */
+  typingLabel?: string | null;
+  /** Accusé de lecture de la dernière réponse de l'appelant. */
+  readReceiptLabel?: string | null;
+  /** Signale la frappe dans ce fil (throttlé par `useChat`). */
+  onTyping?: () => void;
 }
 
 export function ThreadPanel({
@@ -74,6 +81,9 @@ export function ThreadPanel({
   onEdit,
   onDelete,
   onToggleReaction,
+  typingLabel = null,
+  readReceiptLabel = null,
+  onTyping,
 }: ThreadPanelProps) {
   const deleted = root.deletedAt !== null;
   const own = root.authorId !== null && root.authorId === currentUserId;
@@ -189,8 +199,11 @@ export function ThreadPanel({
           onEdit={onEdit}
           onDelete={onDelete}
           onToggleReaction={onToggleReaction}
+          readReceiptLabel={readReceiptLabel}
         />
       )}
+
+      <TypingIndicator label={typingLabel} />
 
       <MessageComposer
         key={root.id}
@@ -206,6 +219,7 @@ export function ThreadPanel({
         onDraftChange={draft.onChange}
         onDraftSave={() => void draft.saveNow()}
         onDraftClear={draft.clear}
+        onTyping={onTyping}
       />
     </aside>
   );

@@ -109,6 +109,12 @@ interface MessageComposerProps {
   onDraftSave?: () => void;
   /** Appelé UNIQUEMENT après un envoi réussi (suppression du brouillon). */
   onDraftClear?: () => void | Promise<void>;
+  /**
+   * Frappe : appelé à CHAQUE changement du textarea. Le throttle (2,5 s) et le
+   * filtrage canal/fil vivent dans `useChat` : le composeur reste bête et ne
+   * connaît ni le réseau ni l'identité de l'utilisateur.
+   */
+  onTyping?: () => void;
 }
 
 export function MessageComposer({
@@ -124,6 +130,7 @@ export function MessageComposer({
   onDraftChange,
   onDraftSave,
   onDraftClear,
+  onTyping,
 }: MessageComposerProps) {
   const [body, setBody] = useState('');
   const [caret, setCaret] = useState(0);
@@ -398,6 +405,7 @@ export function MessageComposer({
     setCaret(event.target.selectionStart ?? next.length);
     setDismissedKey(null);
     onDraftChange?.(next);
+    onTyping?.();
   };
 
   const handleSelect = (event: React.SyntheticEvent<HTMLTextAreaElement>) => {

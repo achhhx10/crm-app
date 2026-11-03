@@ -31,7 +31,15 @@ import {
   highlightChatSearchSnippet,
 } from '../../src/components/chat/ChatSearchPanel';
 import { ThreadPanel } from '../../src/components/chat/ThreadPanel';
+import { TypingIndicator } from '../../src/components/chat/TypingIndicator';
 import * as chatHook from '../../src/hooks/useChat';
+import {
+  TYPING_EXPIRY_MS,
+  TYPING_SWEEP_INTERVAL_MS,
+  TYPING_THROTTLE_MS,
+  chatReadReceiptLabel,
+  typingLabel,
+} from '../../src/hooks/useChat';
 import { DRAFT_DEBOUNCE_MS, chatDraftKey } from '../../src/hooks/useChatDraft';
 import { NAV_MATRIX, pageTitleForPath } from '../../src/lib/permissions';
 
@@ -59,7 +67,12 @@ const threadPanelSource = read('src/components/chat/ThreadPanel.tsx');
 const draftHookSource = read('src/hooks/useChatDraft.ts');
 const attachmentPreviewSource = read('src/components/chat/AttachmentPreview.tsx');
 const searchPanelSource = read('src/components/chat/ChatSearchPanel.tsx');
+const typingIndicatorSource = read('src/components/chat/TypingIndicator.tsx');
 const apiSource = read('src/lib/api.ts');
+const chatPresenceSource = read('server/services/chatPresence.ts');
+const chatServiceSource = read('server/services/chat.ts');
+const chatRoutesSource = read('server/routes/chat.ts');
+const liveEventsSource = read('src/hooks/useLiveEvents.ts');
 
 const renderDialog = (error?: string | null) =>
   renderToStaticMarkup(
@@ -1067,6 +1080,219 @@ describe('Recherche chat — panneau et aperçu', () => {
  * appels API, fonction pure pour la règle « ne jamais écraser une frappe », et
  * rendu statique pour vérifier que le composeur reste utilisable.
  */
+describe('Lot 3 — frappe et accusés de lecture', () => {
+  it('formate la frappe : une, deux, puis N personnes', () => {
+    expect(typingLabel([])).toBeNull();
+    expect(typingLabel(['  '])).toBeNull();
+    expect(typingLabel(['Alice'])).toBe('Alice écrit…');
+    expect(typingLabel(['Alice', 'Bob'])).toBe('Alice et Bob écrivent…');
+    expect(typingLabel(['Alice', 'Bob', 'Carol'])).toBe('3 personnes écrivent…');
+    // Deux onglets d'une même personne ne comptent qu'une fois.
+    expect(typingLabel(['Alice', 'Alice'])).toBe('Alice écrit…');
+    expect(TYPING_EXPIRY_MS).toBe(3_000);
+    expect(TYPING_SWEEP_INTERVAL_MS).toBe(1_000);
+    expect(TYPING_THROTTLE_MS).toBe(2_500);
+  });
+
+  it('formate les accusés : « Lu » en direct, « Lu par N/M » en groupe', () => {
+    expect(chatReadReceiptLabel(null)).toBeNull();
+    expect(
+      chatReadReceiptLabel({
+        mode: 'direct',
+        channelId: 1,
+        messageId: 2,
+        lastMessageAt: '2026-01-01T10:00:00.000Z',
+        peer: { userId: 3, lastReadAt: null, hasRead: false },
+      }),
+    ).toBeNull();
+    expect(
+      chatReadReceiptLabel({
+        mode: 'direct',
+        channelId: 1,
+        messageId: 2,
+        lastMessageAt: '2026-01-01T10:00:00.000Z',
+        peer: { userId: 3, lastReadAt: '2026-01-01T10:01:00.000Z', hasRead: true },
+      }),
+    ).toBe('Lu');
+    expect(
+      chatReadReceiptLabel({
+        mode: 'group',
+        channelId: 1,
+        messageId: 2,
+        readCount: 0,
+        totalMembers: 3,
+        lastMessageId: 2,
+        lastMessageAt: '2026-01-01T10:00:00.000Z',
+        lastReadAt: null,
+      }),
+    ).toBeNull();
+    expect(
+      chatReadReceiptLabel({
+        mode: 'group',
+        channelId: 1,
+        messageId: 2,
+        readCount: 2,
+        totalMembers: 3,
+        lastMessageId: 2,
+        lastMessageAt: '2026-01-01T10:00:00.000Z',
+        lastReadAt: '2026-01-01T10:01:00.000Z',
+      }),
+    ).toBe('Lu par 2/3');
+    // Un compteur incohérent ne produit jamais « Lu par 4/3 ».
+    expect(
+      chatReadReceiptLabel({
+        mode: 'group',
+        channelId: 1,
+        messageId: 2,
+        readCount: 4,
+        totalMembers: 3,
+        lastMessageId: 2,
+        lastMessageAt: '2026-01-01T10:00:00.000Z',
+        lastReadAt: null,
+      }),
+    ).toBe('Lu par 3/3');
+  });
+
+  it('rend l’indicateur avec aria-live polite et sans libellé vide', () => {
+    const empty = renderToStaticMarkup(
+      React.createElement(TypingIndicator, { label: null }),
+    );
+    expect(empty).toContain('aria-live="polite"');
+    expect(empty).toContain('role="status"');
+    expect(empty).not.toContain('écrit');
+
+    const markup = renderToStaticMarkup(
+      React.createElement(TypingIndicator, { label: 'Alice écrit…' }),
+    );
+    expect(markup).toContain('aria-live="polite"');
+    expect(markup).toContain('Alice écrit…');
+    expect(typingIndicatorSource).not.toContain('dangerouslySetInnerHTML');
+    expect(typingIndicatorSource).not.toContain('body');
+  });
+
+  it('consomme les événements éphémères sans marquer lu', () => {
+    expect(liveEventsSource).toContain("'chat.typing'");
+    expect(liveEventsSource).toContain("'chat.read'");
+    expect(hookSource).toContain('const { events, ephemeral, connected, ready }');
+    expect(hookSource).toContain('ephemeralSeenRef');
+    expect(hookSource).toContain('TYPING_EXPIRY_MS');
+    expect(hookSource).toContain('TYPING_SWEEP_INTERVAL_MS');
+    expect(hookSource).toContain('setInterval(');
+    expect(hookSource).toContain('entry.channelId === activeChannelId');
+    expect(hookSource).toContain('entry.threadRootId === activeThreadId');
+    expect(hookSource).toContain('TYPING_THROTTLE_MS');
+    expect(hookSource).toContain('typingThrottleRef');
+    expect(hookSource).toContain('parentMessageId');
+    expect(hookSource).toContain('api.chat.sendTyping');
+    expect(hookSource).toContain('api.chat.receipts');
+    expect(hookSource).toContain('loadReceipts');
+    // Le bloc éphémère ne doit jamais appeler markRead : seule une lecture
+    // réelle (ouverture, polling, SSE message) avance le curseur.
+    const ephemeralStart = hookSource.indexOf('Flux éphémère : frappe et lecture.');
+    const ephemeralEnd = hookSource.indexOf('const channelTypingUsers');
+    expect(ephemeralStart).toBeGreaterThan(-1);
+    expect(ephemeralEnd).toBeGreaterThan(ephemeralStart);
+    expect(hookSource.slice(ephemeralStart, ephemeralEnd)).not.toContain('api.chat.markRead');
+  });
+
+  it('expose les routes et les contrats API de frappe / accusés', () => {
+    expect(apiSource).toContain('sendTyping: (channelId: number');
+    expect(apiSource).toContain('receipts: (channelId: number, messageId: number)');
+    expect(apiSource).toContain('/chat/channels/${channelId}/typing');
+    expect(apiSource).toContain('/chat/channels/${channelId}/receipts?messageId=');
+    expect(apiSource).toContain("mode: 'direct'");
+    expect(apiSource).toContain("mode: 'group'");
+    expect(apiSource).toContain('ChatMessageReceipts');
+
+    expect(chatRoutesSource).toContain("'/channels/:id/receipts'");
+    expect(chatRoutesSource).toContain("'/channels/:id/typing'");
+    expect(chatRoutesSource).toContain('limit: 240');
+    expect(chatRoutesSource).toContain('res.status(204).end()');
+
+    expect(chatPresenceSource).toContain('export async function signalTyping');
+    expect(chatPresenceSource).toContain('export async function getChannelReceipts');
+    expect(chatPresenceSource).toContain('channelMembers(channel)');
+    expect(chatPresenceSource).toContain('inArray(');
+    expect(chatPresenceSource).toContain('threadRootId');
+    // Le payload de frappe ne porte jamais de corps.
+    expect(chatPresenceSource).not.toContain('body:');
+    expect(chatPresenceSource).not.toContain('draft');
+
+    // chat.read : après l'UPSERT, et seulement direct/custom/team.
+    const readStart = chatServiceSource.indexOf('export async function markChannelRead');
+    const readEnd = chatServiceSource.indexOf('export interface UnreadSummary');
+    const readBlock = chatServiceSource.slice(readStart, readEnd);
+    expect(readBlock).toContain("channel.kind === 'direct'");
+    expect(readBlock).toContain("channel.kind === 'custom'");
+    expect(readBlock).toContain("channel.kind === 'team'");
+    expect(readBlock).toContain("kind: 'chat.read'");
+    expect(readBlock.indexOf('returning({ lastReadAt')).toBeLessThan(
+      readBlock.indexOf("kind: 'chat.read'"),
+    );
+  });
+
+  it('insère l’indicateur entre la liste et le composeur, dans le canal et le fil', () => {
+    const listAt = pageSource.indexOf('<MessageList');
+    const typingAt = pageSource.indexOf('<TypingIndicator label={channelTypingLabel}');
+    const composerAt = pageSource.indexOf('<MessageComposer', typingAt);
+    expect(listAt).toBeGreaterThan(-1);
+    expect(typingAt).toBeGreaterThan(listAt);
+    expect(composerAt).toBeGreaterThan(typingAt);
+    expect(pageSource).toContain('onTyping={() => void sendTyping()}');
+    expect(pageSource).toContain('readReceiptLabel={channelReadReceiptLabel}');
+    expect(pageSource).toContain('typingLabel={threadTypingLabel}');
+    expect(pageSource).toContain('readReceiptLabel={threadReadReceiptLabel}');
+    expect(pageSource).toContain('onTyping={() => void sendTyping(threadRoot.id)}');
+
+    expect(threadPanelSource).toContain('<TypingIndicator label={typingLabel} />');
+    const threadMessagesAt = threadPanelSource.indexOf('<MessageList');
+    const threadTypingAt = threadPanelSource.indexOf('<TypingIndicator');
+    const threadComposerAt = threadPanelSource.indexOf('<MessageComposer', threadTypingAt);
+    expect(threadTypingAt).toBeGreaterThan(threadMessagesAt);
+    expect(threadComposerAt).toBeGreaterThan(threadTypingAt);
+    expect(threadPanelSource).toContain('readReceiptLabel={readReceiptLabel}');
+    expect(threadPanelSource).toContain('onTyping={onTyping}');
+  });
+
+  it('appelle onTyping à chaque changement et n’affiche l’accusé que sous la dernière bulle', () => {
+    expect(composerSource).toContain('onTyping?: () => void');
+    const changeStart = composerSource.indexOf('const handleChange =');
+    const changeEnd = composerSource.indexOf('const handleSelect');
+    const changeBlock = composerSource.slice(changeStart, changeEnd);
+    expect(changeBlock).toContain('onTyping?.()');
+
+    expect(messageListSource).toContain('readReceiptLabel?: string | null');
+    expect(messageListSource).toContain('lastOwnMessageId');
+    expect(messageListSource).toContain('message.id === lastOwnMessageId');
+    expect(messageListSource).toContain('readReceiptLabel &&');
+    expect(messageListSource).toContain('data-read-receipt');
+  });
+
+  it('laisse intacte la matrice des 11 portées de modale', () => {
+    const scopes = [
+      'new-direct',
+      'new-channel',
+      'rename',
+      'archive',
+      'edit',
+      'delete',
+      'members',
+      'archived',
+      'admin-directs',
+      'leave',
+      'leave-requests',
+    ];
+    expect(scopes).toHaveLength(11);
+    for (const scope of scopes) {
+      expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
+    }
+    const wired =
+      pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g) ??
+      [];
+    expect(wired).toHaveLength(scopes.length);
+  });
+});
+
 describe('Lot 3 — brouillons de message', () => {
   it('expose le type et les trois opérations du client API', () => {
     expect(apiSource).toContain('export interface ChatDraft');

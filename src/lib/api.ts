@@ -2875,6 +2875,41 @@ export interface ChatSearchPage {
   hasMore: boolean;
 }
 
+/**
+ * Accusés de lecture (Lot 3).
+ *
+ * - Direct : le curseur de L'AUTRE participant, jamais une liste.
+ * - Groupe : un agrégat (`readCount` / `totalMembers`) et le curseur le plus
+ *   récent, jamais les curseurs individuels. L'appelant est exclu des deux
+ *   compteurs : « Lu par 2/3 » compte les autres membres du canal.
+ */
+export interface ChatDirectPeerReceipt {
+  userId: number;
+  lastReadAt: string | null;
+  hasRead: boolean;
+}
+
+export interface ChatDirectReceipts {
+  mode: 'direct';
+  channelId: number;
+  messageId: number;
+  lastMessageAt: string;
+  peer: ChatDirectPeerReceipt;
+}
+
+export interface ChatGroupReceipts {
+  mode: 'group';
+  channelId: number;
+  messageId: number;
+  readCount: number;
+  totalMembers: number;
+  lastMessageId: number;
+  lastMessageAt: string;
+  lastReadAt: string | null;
+}
+
+export type ChatMessageReceipts = ChatDirectReceipts | ChatGroupReceipts;
+
 /** Réponse de `GET /api/chat/messages/:id/replies`. */
 export interface ChatMessageRepliesPage {
   /** Le message racine, même s'il a été supprimé entre-temps (tombstone). */
@@ -5972,6 +6007,32 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    /**
+     * Signal de frappe éphémère (204, aucun corps). `parentMessageId` cible le
+     * composeur d'un fil ; absent = composeur du canal. Le hook applique le
+     * throttle de 2,5 s, le serveur garde son propre quota anti-rafale.
+     */
+    sendTyping: (channelId: number, parentMessageId?: number | null) =>
+      request<null>(
+        `/chat/channels/${channelId}/typing`,
+        {
+          method: 'POST',
+          body: JSON.stringify(
+            typeof parentMessageId === 'number' && parentMessageId > 0
+              ? { parentMessageId }
+              : {},
+          ),
+        },
+        { allowEmpty: true },
+      ),
+    /**
+     * Accusés de lecture d'un message. Le serveur applique le périmètre puis
+     * renvoie un pair (direct) ou un agrégat (groupe), jamais tous les curseurs.
+     */
+    receipts: (channelId: number, messageId: number) =>
+      request<ChatMessageReceipts>(
+        `/chat/channels/${channelId}/receipts?messageId=${encodeURIComponent(String(messageId))}`,
+      ),
     /**
      * Brouillon du canal (`parentMessageId` absent) ou du fil. Le serveur
      * renvoie toujours la ligne de l'appelant, jamais celle d'un collègue.

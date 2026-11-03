@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api,
   ApiError,
+  currentUser,
   type ChatAttachment,
   type ChatCancelLeaveRequestResult,
   type ChatChannel,
@@ -9,10 +10,11 @@ import {
   type ChatChannelPrefsPatch,
   type ChatMarkUnreadResult,
   type ChatMessage,
+  type ChatMessageReceipts,
   type ChatReactionCode,
   type LeaveChannelResult,
 } from '../lib/api';
-import { useLiveEvents } from './useLiveEvents';
+import { useLiveEvents, type EphemeralLiveEvent } from './useLiveEvents';
 
 /**
  * État du chat interne (P2.1).
@@ -34,6 +36,70 @@ export const CHAT_UNREAD_EVENT = 'crm:chat-unread';
 
 /** Cadence du repli quand le flux SSE n'est pas connecté. */
 export const CHAT_POLL_INTERVAL_MS = 30_000;
+
+/**
+ * Présence éphémère (Lot 3).
+ *
+ * - `TYPING_EXPIRY_MS` : un signal de frappe sans renouvellement disparaît au
+ *   bout de 3 s. Le serveur n'en rejoue aucun, c'est donc la seule borne qui
+ *   empêche un indicateur fantôme après une coupure réseau.
+ * - `TYPING_SWEEP_INTERVAL_MS` : balayage local toutes les secondes (assez
+ *   précis pour un libellé, sans rendu par frappe).
+ * - `TYPING_THROTTLE_MS` : au plus un POST toutes les 2,5 s par contexte
+ *   (canal ou fil), ce qui laisse l'indicateur vivant sans inonder l'API.
+ */
+export const TYPING_EXPIRY_MS = 3_000;
+export const TYPING_SWEEP_INTERVAL_MS = 1_000;
+export const TYPING_THROTTLE_MS = 2_500;
+
+/** Signal de frappe normalisé côté client, filtré par canal et par fil. */
+export interface ChatTypingUser {
+  userId: number;
+  name: string;
+  channelId: number;
+  threadRootId: number | null;
+  /** Horodatage local (ms) : sert au balayage d'expiration, pas à l'affichage. */
+  at: number;
+}
+
+/**
+ * Libellé accessible de la frappe — fonction pure, sans DOM.
+ *
+ * Les doublons de nom sont fusionnés : deux onglets d'une même personne ne
+ * doivent pas produire « Alice et Alice écrivent… ».
+ */
+export function typingLabel(names: string[]): string | null {
+  const clean = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (clean.length === 0) return null;
+  if (clean.length === 1) return `${clean[0]} écrit…`;
+  if (clean.length === 2) return `${clean[0]} et ${clean[1]} écrivent…`;
+  return `${clean.length} personnes écrivent…`;
+}
+
+/**
+ * Libellé d'accusé de lecture.
+ *
+ * Direct : « Lu » dès que le pair a un curseur >= au message.
+ * Groupe : « Lu par N/M » uniquement quand au moins un autre membre a lu ; le
+ * dénominateur exclut l'appelant (contrat serveur). `null` = rien à afficher,
+ * ce qui laisse la bulle sans bruit visuel tant que personne n'a lu.
+ */
+export function chatReadReceiptLabel(
+  receipts: ChatMessageReceipts | null | undefined,
+): string | null {
+  if (!receipts) return null;
+  if (receipts.mode === 'direct') return receipts.peer.hasRead ? 'Lu' : null;
+  if (receipts.totalMembers <= 0 || receipts.readCount <= 0) return null;
+  const read = Math.min(receipts.readCount, receipts.totalMembers);
+  return `Lu par ${read}/${receipts.totalMembers}`;
+}
+
+/** `threadRootId` d'un payload éphémère : null, entier positif, ou invalide. */
+function normalizeThreadRootId(raw: unknown): number | null | undefined {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
+}
 
 /** Fusionne deux pages par id, ordre chronologique, sans doublon. */
 export function mergeMessages(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
@@ -202,6 +268,26 @@ export interface UseChatResult {
   markChannelUnread: (channelId: number) => Promise<ChatMarkUnreadResult | null>;
   /** Marque le canal comme lu (curseur serveur) et remet son badge à zéro. */
   markChannelRead: (channelId: number) => Promise<void>;
+  /** Signaux de frappe du canal actif, hors fil (triés du plus ancien au plus récent). */
+  typingUsers: ChatTypingUser[];
+  /** Signaux de frappe du fil OUVERT uniquement. */
+  threadTypingUsers: ChatTypingUser[];
+  /** Libellé prêt à rendre pour le composeur du canal (« Alice écrit… »). */
+  typingLabel: string | null;
+  /** Libellé prêt à rendre pour le composeur du fil ouvert. */
+  threadTypingLabel: string | null;
+  /**
+   * Émet un signal de frappe, throttlé à 2,5 s par canal/fil. Ne rejette
+   * jamais : un échec de présence ne doit pas gêner l'écriture du message.
+   */
+  sendTyping: (parentMessageId?: number | null) => Promise<void>;
+  /**
+   * Accusés indexés par id de message. Un seul état par message : le canal et
+   * le fil peuvent afficher deux libellés différents sans se voler la place.
+   */
+  receipts: Record<number, ChatMessageReceipts>;
+  /** Charge (ou recharge) les accusés d'un message du canal actif. */
+  loadReceipts: (messageId: number) => Promise<ChatMessageReceipts | null>;
 }
 
 const CHAT_ERROR_FALLBACK = 'Action impossible sur ce canal';
@@ -274,7 +360,7 @@ function applyPrefsPatch(prefs: ChatChannelPrefs, patch: ChatChannelPrefsPatch):
 }
 
 export function useChat(activeChannelId: number | null): UseChatResult {
-  const { events, connected, ready } = useLiveEvents(40);
+  const { events, ephemeral, connected, ready } = useLiveEvents(40);
 
   const [channels, setChannels] = useState<ChatChannel[]>([]);
   const [includeArchived, setIncludeArchivedState] = useState(false);
@@ -310,6 +396,23 @@ export function useChat(activeChannelId: number | null): UseChatResult {
   const threadRepliesRef = useRef<ChatMessage[]>([]);
   const threadRequestRef = useRef(0);
 
+  // Présence éphémère : map userId -> dernier signal (canal + fil + horodatage).
+  // Un même utilisateur ne peut avoir qu'un signal actif à la fois ; le balayage
+  // de 1 s retire les entrées de plus de 3 s.
+  const [typingUsers, setTypingUsers] = useState<Record<number, ChatTypingUser>>({});
+  const [receipts, setReceipts] = useState<Record<number, ChatMessageReceipts>>({});
+  const receiptsRef = useRef<Record<number, ChatMessageReceipts>>({});
+  // Identité figée au montage : l'écran de chat est déjà derrière l'auth et un
+  // changement de compte provoque un remontage complet.
+  const [selfUserId] = useState<number | null>(() => currentUser()?.id ?? null);
+  // Throttle du signal de frappe, PAR contexte (canal:racine). Changer de fil
+  // autorise immédiatement un premier signal sans attendre la fenêtre.
+  const typingThrottleRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  // Objets déjà traités du flux éphémère : `useLiveEvents` ne fournit pas d'id,
+  // donc on s'appuie sur l'identité des objets (WeakSet) plutôt que sur la
+  // longueur du tableau borné à 50.
+  const ephemeralSeenRef = useRef<WeakSet<EphemeralLiveEvent>>(new WeakSet());
+
   useEffect(() => {
     channelsRef.current = channels;
   }, [channels]);
@@ -326,6 +429,31 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     threadRepliesRef.current = threadReplies;
   }, [threadReplies]);
 
+  useEffect(() => {
+    receiptsRef.current = receipts;
+  }, [receipts]);
+
+  // Expiration : un signal de frappe n'est jamais « annulé » par le serveur ;
+  // sans ce balayage, une coupure réseau laisserait « Alice écrit… » à vie.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) => {
+        let changed = false;
+        const next: Record<number, ChatTypingUser> = {};
+        for (const [key, entry] of Object.entries(prev)) {
+          if (now - entry.at < TYPING_EXPIRY_MS) {
+            next[Number(key)] = entry;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, TYPING_SWEEP_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
+
   // Changement de canal : le fil appartenait au canal précédent, on le ferme
   // avant que ses réponses ne puissent se mélanger au nouveau contexte.
   useEffect(() => {
@@ -338,6 +466,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     setThreadLoading(false);
     setThreadLoadingOlder(false);
     setThreadSending(false);
+    // Les accusés sont indexés par message : on repart d'une table vide pour
+    // ne pas conserver de libellés d'un canal déjà quitté. Les signaux de
+    // frappe restent filtrés par `channelId` au rendu et expirent seuls.
+    receiptsRef.current = {};
+    setReceipts({});
+    typingThrottleRef.current = { key: '', at: 0 };
   }, [activeChannelId]);
 
   /**
@@ -971,6 +1105,182 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     }
   }, []);
 
+  /**
+   * Accusés d'un message du canal actif. Les erreurs sont silencieuses : un
+   * libellé « Lu » manquant ne doit jamais transformer un fil lisible en écran
+   * d'erreur, et un 429 ne doit pas être entretenu par des re-tentatives.
+   */
+  const loadReceipts = useCallback(async (messageId: number): Promise<ChatMessageReceipts | null> => {
+    const channelId = activeChannelRef.current;
+    if (!channelId || api.isRateLimited()) return null;
+    try {
+      const receipt = await api.chat.receipts(channelId, messageId);
+      if (activeChannelRef.current !== channelId || receipt.channelId !== channelId) {
+        return receipt;
+      }
+      setReceipts((prev) => {
+        const next = { ...prev, [messageId]: receipt };
+        receiptsRef.current = next;
+        return next;
+      });
+      return receipt;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  /**
+   * Throttle de frappe (leading edge) : le PREMIER changement part tout de
+   * suite, les suivants dans la même fenêtre de 2,5 s sont ignorés. Le serveur
+   * n'est jamais appelé pour un simple accusé de lecture ou une frappe déjà
+   * expirée. Aucun `error` n'est renseigné : la présence est non critique.
+   */
+  const sendTyping = useCallback(async (parentMessageId?: number | null): Promise<void> => {
+    const channelId = activeChannelRef.current;
+    if (!channelId || api.isRateLimited()) return;
+    const parent =
+      typeof parentMessageId === 'number' && parentMessageId > 0 ? parentMessageId : null;
+    const key = `${channelId}:${parent ?? 'root'}`;
+    const now = Date.now();
+    const previous = typingThrottleRef.current;
+    if (previous.key === key && now - previous.at < TYPING_THROTTLE_MS) return;
+    typingThrottleRef.current = { key, at: now };
+    try {
+      await api.chat.sendTyping(channelId, parent);
+    } catch {
+      /* signal éphémère : un échec ne bloque jamais la saisie */
+    }
+  }, []);
+
+  /**
+   * Flux éphémère : frappe et lecture.
+   *
+   * On ne traite QUE les nouveaux objets (WeakSet) : la liste est bornée à 50
+   * côté `useLiveEvents`, donc une progression par index perdrait des signaux
+   * quand elle sature. Aucun de ces événements ne déclenche `markRead` — la
+   * frappe et l'accusé d'un pair ne sont pas une lecture locale.
+   */
+  useEffect(() => {
+    const fresh = ephemeral.filter((event) => !ephemeralSeenRef.current.has(event));
+    if (fresh.length === 0) return;
+    for (const event of fresh) ephemeralSeenRef.current.add(event);
+
+    setTypingUsers((prev) => {
+      let next: Record<number, ChatTypingUser> | null = null;
+      for (const event of fresh) {
+        if (event.kind !== 'chat.typing') continue;
+        const payload = event.payload ?? {};
+        const channelId = Number(payload.channelId);
+        const userId = Number(payload.userId ?? event.actorUserId);
+        if (!Number.isInteger(channelId) || channelId <= 0) continue;
+        if (!Number.isInteger(userId) || userId <= 0) continue;
+        if (selfUserId !== null && userId === selfUserId) continue;
+        const threadRootId = normalizeThreadRootId(payload.threadRootId);
+        if (threadRootId === undefined) continue;
+        const parsedAt = Date.parse(String(payload.at ?? event.createdAt));
+        const at = Number.isFinite(parsedAt) ? parsedAt : Date.now();
+        const rawName = typeof payload.name === 'string' ? payload.name.trim() : '';
+        next = next ?? { ...prev };
+        next[userId] = {
+          userId,
+          name: rawName.slice(0, 80) || 'Quelqu’un',
+          channelId,
+          threadRootId,
+          at,
+        };
+      }
+      return next ?? prev;
+    });
+
+    const readEvents = fresh.filter((event) => event.kind === 'chat.read');
+    if (readEvents.length === 0) return;
+
+    // Direct : le curseur du pair suffit à basculer « Lu » sans requête.
+    setReceipts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const event of readEvents) {
+        const payload = event.payload ?? {};
+        const channelId = Number(payload.channelId);
+        const userId = Number(payload.userId ?? event.actorUserId);
+        const lastReadAt = typeof payload.lastReadAt === 'string' ? payload.lastReadAt : event.createdAt;
+        if (!Number.isInteger(channelId) || (selfUserId !== null && userId === selfUserId)) continue;
+        for (const [key, receipt] of Object.entries(next)) {
+          if (receipt.channelId !== channelId) continue;
+          if (receipt.mode !== 'direct' || receipt.peer.userId !== userId) continue;
+          next[Number(key)] = {
+            ...receipt,
+            peer: {
+              ...receipt.peer,
+              lastReadAt,
+              hasRead: Date.parse(lastReadAt) >= Date.parse(receipt.lastMessageAt),
+            },
+          };
+          changed = true;
+        }
+      }
+      if (changed) receiptsRef.current = next;
+      return changed ? next : prev;
+    });
+
+    // Groupe : le serveur ne donne pas la liste des lecteurs (confidentialité),
+    // donc seul un refetch de l'agrégat peut incrémenter `readCount` sans
+    // double comptage si le même pair relit deux fois.
+    const activeId = activeChannelRef.current;
+    if (activeId === null) return;
+    const activeRead = readEvents.some(
+      (event) => Number(event.payload?.channelId) === activeId,
+    );
+    if (!activeRead) return;
+    const groupMessageIds = [
+      ...new Set(
+        Object.values(receiptsRef.current)
+          .filter((receipt) => receipt.channelId === activeId && receipt.mode === 'group')
+          .map((receipt) => receipt.messageId),
+      ),
+    ];
+    for (const messageId of groupMessageIds) {
+      void loadReceipts(messageId);
+    }
+  }, [ephemeral, loadReceipts, selfUserId]);
+
+  const channelTypingUsers = useMemo(
+    () =>
+      Object.values(typingUsers)
+        .filter(
+          (entry) =>
+            entry.channelId === activeChannelId &&
+            entry.threadRootId === null &&
+            (selfUserId === null || entry.userId !== selfUserId),
+        )
+        .sort((a, b) => a.at - b.at),
+    [typingUsers, activeChannelId, selfUserId],
+  );
+
+  const activeThreadId = threadRoot?.id ?? null;
+  const threadTypingUsers = useMemo(
+    () =>
+      Object.values(typingUsers)
+        .filter(
+          (entry) =>
+            activeThreadId !== null &&
+            entry.channelId === activeChannelId &&
+            entry.threadRootId === activeThreadId &&
+            (selfUserId === null || entry.userId !== selfUserId),
+        )
+        .sort((a, b) => a.at - b.at),
+    [typingUsers, activeChannelId, activeThreadId, selfUserId],
+  );
+
+  const channelTypingLabel = useMemo(
+    () => typingLabel(channelTypingUsers.map((entry) => entry.name)),
+    [channelTypingUsers],
+  );
+  const threadTypingText = useMemo(
+    () => typingLabel(threadTypingUsers.map((entry) => entry.name)),
+    [threadTypingUsers],
+  );
+
   // Le serveur exclut déjà les canaux en sourdine de `/chat/unread` ; la liste
   // des canaux, elle, porte encore leur non-lu. Le badge de navigation doit
   // donc filtrer ici pour ne pas compter deux fois ni réveiller l'utilisateur
@@ -1025,5 +1335,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     cancelLeaveRequest,
     markChannelUnread,
     markChannelRead,
+    typingUsers: channelTypingUsers,
+    threadTypingUsers,
+    typingLabel: channelTypingLabel,
+    threadTypingLabel: threadTypingText,
+    sendTyping,
+    receipts,
+    loadReceipts,
   };
 }

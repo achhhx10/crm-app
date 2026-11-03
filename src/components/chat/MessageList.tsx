@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
@@ -47,6 +47,13 @@ interface MessageListProps {
   onMentionAuthor?: (member: MentionCandidate) => void;
   /** Uniquement si une vraie route profil existe (admin). */
   onViewProfile?: (member: MentionCandidate) => void;
+  /**
+   * Accusé de lecture de l'appelant (« Lu », « Lu par 2/3 »). Affiché
+   * UNIQUEMENT sous la DERNIÈRE bulle de l'appelant : répéter « Lu » sous
+   * chaque message noierait le fil et suggérerait un statut par message alors
+   * que le curseur serveur est celui du canal.
+   */
+  readReceiptLabel?: string | null;
 }
 
 const timeFormatter = new Intl.DateTimeFormat('fr-FR', {
@@ -328,11 +335,28 @@ export function MessageList({
   onDirectAuthor,
   onMentionAuthor,
   onViewProfile,
+  readReceiptLabel = null,
 }: MessageListProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const previousCountRef = useRef(0);
   const prependRef = useRef<{ height: number; top: number } | null>(null);
+
+  // Dernière bulle active de l'appelant : seule celle-ci porte l'accusé. Un
+  // message supprimé ne reçoit jamais de libellé (le curseur ne le concerne pas).
+  const lastOwnMessageId = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (
+        message.authorId !== null &&
+        message.authorId === currentUserId &&
+        message.deletedAt === null
+      ) {
+        return message.id;
+      }
+    }
+    return null;
+  }, [messages, currentUserId]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -597,6 +621,14 @@ export function MessageList({
                       </>
                     )}
                   </div>
+                  {own && !deleted && message.id === lastOwnMessageId && readReceiptLabel && (
+                    <span
+                      className="px-1 pt-0.5 text-[11px] text-muted-foreground"
+                      data-read-receipt={message.id}
+                    >
+                      {readReceiptLabel}
+                    </span>
+                  )}
                   {chips.length > 0 && (
                     <div
                       className={cn(
