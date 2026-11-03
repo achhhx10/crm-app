@@ -8,10 +8,12 @@ import { describe, expect, it } from 'vitest';
 import { CHAT_PAGE_TITLE, ChatDialog, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, leaveBehaviorFor } from '../../src/pages/ChatPage';
 import {
   MESSAGE_REACTIONS,
+  MessageList,
   buildAuthorMenuItems,
   buildReactionChips,
   lastReplyLabel,
   replyCountLabel,
+  threadUnreadLabel,
 } from '../../src/components/chat/MessageList';
 import {
   ACCEPTED_IMAGE_TYPES,
@@ -1491,4 +1493,152 @@ function ExpectNoPiiLogs(source: string) {
   expect(source).not.toContain('localStorage');
   expect(source).not.toContain('sessionStorage');
 }
+
+/**
+ * Lot 4a — BADGES DE FIL NON LU.
+ *
+ * Toujours sans jsdom : rendu statique d'une racine et du panneau, puis
+ * verrouillage des contrats de source qui relient le hook, l'API et la page.
+ */
+describe('Lot 4a — badges de fil non lu', () => {
+  const rootMessage = {
+    id: 41,
+    channelId: 7,
+    authorId: 2,
+    authorName: 'Bob',
+    body: 'Message racine du fil',
+    mentions: [],
+    createdAt: '2026-11-03T10:00:00.000Z',
+    editedAt: null,
+    deletedAt: null,
+    deletedBy: null,
+    parentMessageId: null,
+    replyCount: 5,
+    lastReplyAt: '2026-11-03T10:15:00.000Z',
+    threadUnread: 3,
+    reactions: [],
+    attachments: [],
+  };
+
+  const renderRoots = (messages: unknown[]) =>
+    renderToStaticMarkup(
+      React.createElement(MessageList, {
+        messages,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        loading: false,
+        loadingOlder: false,
+        hasMore: false,
+        onLoadOlder: () => {},
+        onOpenThread: () => {},
+      } as any),
+    );
+
+  it('formate un libellé distinct du compteur de réponses', () => {
+    expect(threadUnreadLabel(0)).toBe('Aucune réponse non lue');
+    expect(threadUnreadLabel(1)).toBe('1 réponse non lue');
+    expect(threadUnreadLabel(3)).toBe('3 réponses non lues');
+    expect(threadUnreadLabel(Number.NaN)).toBe('Aucune réponse non lue');
+    expect(threadUnreadLabel(3)).not.toBe(replyCountLabel(3));
+  });
+
+  it('affiche le badge de fil à côté du compteur de réponses', () => {
+    const markup = renderRoots([rootMessage]);
+
+    expect(markup).toContain('data-thread-unread="3"');
+    expect(markup).toContain('aria-label="3 réponses non lues"');
+    // Le compteur total du fil reste visible et indépendant du badge.
+    expect(markup).toContain('5 réponses');
+    expect(markup).toContain('Ouvrir le fil');
+  });
+
+  it('n’affiche aucun badge quand toutes les réponses sont lues', () => {
+    const markup = renderRoots([{ ...rootMessage, threadUnread: 0 }]);
+    expect(markup).not.toContain('data-thread-unread');
+    expect(markup).not.toContain('réponse non lue');
+    expect(markup).toContain('5 réponses');
+  });
+
+  it('affiche le non-lu et l’action de lecture dans l’en-tête du panneau', () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(ThreadPanel, {
+        root: { ...rootMessage, threadUnread: 2 },
+        channelId: 7,
+        replies: [],
+        hasMore: false,
+        loading: false,
+        loadingOlder: false,
+        sending: false,
+        members: [],
+        currentUserId: 2,
+        channelName: 'Général',
+        onLoadOlder: () => {},
+        onSend: async () => {},
+        onClose: () => {},
+        onMarkThreadRead: () => {},
+      } as any),
+    );
+
+    expect(markup).toContain('2 réponses non lues');
+    expect(markup).toContain('aria-label="Marquer le fil comme lu"');
+    expect(markup).toContain('Marquer comme lu');
+    // Le compteur de réponses n'est pas remplacé par le badge.
+    expect(markup).toContain('5 réponses');
+  });
+
+  it('câble openThread → markThreadRead sans marquer le canal lu', () => {
+    expect(hookSource).toContain('const markThreadRead = useCallback');
+    expect(hookSource).toContain('api.chat.markThreadRead(rootId)');
+    expect(hookSource).toContain("threadUnread: 0");
+
+    const start = hookSource.indexOf('const openThread = useCallback');
+    const end = hookSource.indexOf('const closeThread', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const openBlock = hookSource.slice(start, end);
+    expect(openBlock).toContain('void markThreadRead(rootId)');
+    // Lire un fil ne doit jamais appeler le marquage lu du CANAL.
+    expect(openBlock).not.toContain('markChannelRead');
+    expect(openBlock).not.toContain('api.chat.markRead');
+
+    expect(pageSource).toContain('markThreadRead');
+    expect(pageSource).toContain('onMarkThreadRead={() => void markThreadRead(threadRoot.id)}');
+    expect(threadPanelSource).toContain('onMarkThreadRead?: () => void');
+    expect(threadPanelSource).toContain('root.threadUnread');
+    expect(messageListSource).toContain('message.threadUnread');
+    expect(messageListSource).toContain('data-thread-unread');
+    expect(apiSource).toContain('export interface ChatThreadReadResult');
+    expect(apiSource).toContain('markThreadRead: (rootId: number)');
+    expect(apiSource).toContain('`/chat/messages/${rootId}/read`');
+    expect(apiSource).toContain('threadUnread: number');
+  });
+
+  it('laisse intactes les 11 portées de modale de la page', () => {
+    const scopes = [
+      'new-direct',
+      'new-channel',
+      'rename',
+      'archive',
+      'edit',
+      'delete',
+      'members',
+      'archived',
+      'admin-directs',
+      'leave',
+      'leave-requests',
+    ];
+    expect(scopes).toHaveLength(11);
+    for (const scope of scopes) {
+      expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
+      expect(pageSource).toContain(
+        `error={modalError?.scope === '${scope}' ? modalError.message : null}`,
+      );
+    }
+    const wired =
+      pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g) ??
+      [];
+    expect(wired).toHaveLength(scopes.length);
+  });
+});
 

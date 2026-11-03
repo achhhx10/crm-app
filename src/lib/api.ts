@@ -2841,6 +2841,11 @@ export interface ChatMessage {
   replyCount: number;
   /** Date de la dernière réponse du fil ; null si aucune réponse. */
   lastReplyAt: string | null;
+  /**
+   * Réponses non lues du fil pour l'appelant (Lot 4a). Toujours 0 sur une
+   * réponse ; le serveur l'agrège pour la page de racines en une requête.
+   */
+  threadUnread: number;
   /** Agrégat des réactions ; vide pour un message supprimé. */
   reactions: ChatReaction[];
   /** Métadonnées des images ; vide pour un message supprimé. */
@@ -2970,6 +2975,17 @@ export interface ChatMarkUnreadResult {
   channelId: number;
   lastReadAt: string;
   unread: number;
+}
+
+/**
+ * Résultat de `POST /api/chat/messages/:rootId/read` (Lot 4a).
+ * Le serveur calcule lui-même le dernier id de réponse ; le client ne peut
+ * donc pas avancer le curseur au-delà de ce qu'il a réellement reçu.
+ */
+export interface ChatThreadReadResult {
+  rootMessageId: number;
+  lastReadMessageId: number;
+  threadUnread: number;
 }
 
 /** Taille maximale acceptée par l'API d'upload (2 Mio). */
@@ -6104,6 +6120,12 @@ export const api = {
       const s = q.toString();
       return request<ChatMessageRepliesPage>(`/chat/messages/${messageId}/replies${s ? `?${s}` : ''}`);
     },
+    /**
+     * Marque le fil comme lu (Lot 4a). Aucun id de réponse n'est envoyé : le
+     * serveur calcule `MAX(reply.id)` et ne fait jamais reculer le curseur.
+     */
+    markThreadRead: (rootId: number) =>
+      request<ChatThreadReadResult>(`/chat/messages/${rootId}/read`, { method: 'POST' }),
     /** Modification par l'auteur uniquement, tant que le message est actif. */
     editMessage: (messageId: number, body: string) =>
       request<{ message: ChatMessage }>(`/chat/messages/${messageId}`, {

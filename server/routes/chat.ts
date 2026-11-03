@@ -29,6 +29,7 @@ import {
   listReplies,
   markChannelRead,
   markChannelUnread,
+  markThreadRead,
   replaceCustomChannelMembers,
   requestChannelLeave,
   sendMessage,
@@ -53,6 +54,7 @@ import { searchChatMessages } from '../services/chatSearch.js';
  *   PUT  /api/chat/channels/:id/draft        → upsert (corps vide = suppression)
  *   DELETE /api/chat/channels/:id/draft      → supprime le brouillon
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
+ *   POST /api/chat/messages/:id/read         → marque le fil lu (curseur id)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
  *   POST /api/chat/channels/:id/attachments  → upload image (multipart, 2 Mio)
  *   GET  /api/chat/attachments/:id           → octets authentifiés (inline)
@@ -643,6 +645,24 @@ router.get(
       return;
     }
     res.json(await listReplies(actorOf(req), messageId, parsed.data));
+  }),
+);
+
+/**
+ * Marque un fil comme lu. Le client ne fournit AUCUN id de réponse : le
+ * serveur calcule `MAX(reply.id)` et applique un `GREATEST` avec le curseur
+ * existant, donc deux lectures concurrentes ne peuvent pas le faire reculer.
+ * La racine doit être une racine accessible ; une réponse est refusée en 400.
+ */
+router.post(
+  '/messages/:id/read',
+  handle(async (req, res) => {
+    const messageId = parseId(req.params.id);
+    if (!messageId) {
+      res.status(400).json({ error: 'Identifiant de message invalide', code: 'invalid_message_id' });
+      return;
+    }
+    res.json(await markThreadRead(actorOf(req), messageId));
   }),
 );
 

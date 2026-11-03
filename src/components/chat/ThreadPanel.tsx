@@ -4,7 +4,7 @@ import type { ChatMessage, ChatReactionCode } from '../../lib/api';
 import { useChatDraft } from '../../hooks/useChatDraft';
 import { cn } from '../../lib/utils';
 import { MessageComposer } from './MessageComposer';
-import { MessageList, lastReplyLabel, replyCountLabel } from './MessageList';
+import { MessageList, lastReplyLabel, replyCountLabel, threadUnreadLabel } from './MessageList';
 import { TypingIndicator } from './TypingIndicator';
 import { splitMentions, type MentionCandidate } from './mentions';
 
@@ -57,6 +57,8 @@ export interface ThreadPanelProps {
   typingLabel?: string | null;
   /** Accusé de lecture de la dernière réponse de l'appelant. */
   readReceiptLabel?: string | null;
+  /** Marque le fil ouvert comme lu (Lot 4a), sans toucher au canal. */
+  onMarkThreadRead?: () => void;
   /** Signale la frappe dans ce fil (throttlé par `useChat`). */
   onTyping?: () => void;
 }
@@ -83,6 +85,7 @@ export function ThreadPanel({
   onToggleReaction,
   typingLabel = null,
   readReceiptLabel = null,
+  onMarkThreadRead,
   onTyping,
 }: ThreadPanelProps) {
   const deleted = root.deletedAt !== null;
@@ -91,6 +94,7 @@ export function ThreadPanel({
   const segments = deleted ? [] : splitMentions(root.body, members);
   const lastReply = lastReplyLabel(root.lastReplyAt);
   const replyCount = Math.max(0, Math.trunc(Number(root.replyCount) || 0));
+  const threadUnread = Math.max(0, Math.trunc(Number(root.threadUnread) || 0));
   const composerDisabled = deleted || channelArchived;
   // Brouillon propre au fil : même utilisateur + même racine. Le composeur est
   // keyé par `root.id`, donc changer de fil repart d'un état vierge.
@@ -111,8 +115,20 @@ export function ThreadPanel({
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             {replyCountLabel(replyCount)}
             {lastReply ? ` · ${lastReply}` : ''}
+            {threadUnread > 0 ? ` · ${threadUnreadLabel(threadUnread)}` : ''}
           </p>
         </div>
+        {threadUnread > 0 && onMarkThreadRead && (
+          <button
+            type="button"
+            onClick={onMarkThreadRead}
+            aria-label="Marquer le fil comme lu"
+            title="Marquer le fil comme lu"
+            className="min-h-[36px] shrink-0 rounded-md border border-input bg-background px-2.5 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Marquer comme lu
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}

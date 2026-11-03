@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lucide-react';
+import { Bell, Loader2, MessageSquare, Pencil, SmilePlus, Trash2, UserRound } from 'lucide-react';
 import type { ChatMessage, ChatReaction, ChatReactionCode } from '../../lib/api';
 import { ContextMenu, type ContextMenuItem } from '../ui/context-menu';
 import { cn } from '../../lib/utils';
@@ -101,6 +101,17 @@ export function replyCountLabel(count: number): string {
   const value = Math.max(0, Math.trunc(Number(count) || 0));
   if (value === 0) return 'Aucune réponse';
   return value === 1 ? '1 réponse' : `${value} réponses`;
+}
+
+/**
+ * Libellé accessible du badge de fil non lu. Distinct de `replyCountLabel` :
+ * le compteur de réponses décrit tout le fil, ce badge ne décrit que les
+ * réponses postérieures au curseur de lecture de l'appelant.
+ */
+export function threadUnreadLabel(count: number): string {
+  const value = Math.max(0, Math.trunc(Number(count) || 0));
+  if (value === 0) return 'Aucune réponse non lue';
+  return value === 1 ? '1 réponse non lue' : `${value} réponses non lues`;
 }
 
 /** Résumé court de la dernière réponse, affiché sous la racine du fil. */
@@ -477,6 +488,7 @@ export function MessageList({
             // niveau d'imbrication, décidé par le serveur et reflété ici.
             const isReply = message.parentMessageId !== null;
             const replyCount = Math.max(0, Math.trunc(Number(message.replyCount) || 0));
+            const threadUnread = Math.max(0, Math.trunc(Number(message.threadUnread) || 0));
             const lastReply = lastReplyLabel(message.lastReplyAt);
             const canReply = !isReply && !deleted && Boolean(onOpenThread);
             const segments = deleted ? [] : splitMentions(message.body, members);
@@ -697,6 +709,19 @@ export function MessageList({
                           {lastReply && <span>· {lastReply}</span>}
                         </span>
                       )}
+                    </div>
+                  )}
+                  {!isReply && threadUnread > 0 && (
+                    <div className={cn('px-1 pt-0.5', own && 'self-end')}>
+                      <span
+                        data-thread-unread={threadUnread}
+                        aria-label={threadUnreadLabel(threadUnread)}
+                        title={threadUnreadLabel(threadUnread)}
+                        className="inline-flex min-h-[24px] items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-[11px] font-semibold tabular-nums text-primary-foreground"
+                      >
+                        <Bell className="h-3 w-3" aria-hidden="true" />
+                        {threadUnread}
+                      </span>
                     </div>
                   )}
                   {(canReact || canEdit || canDelete || canReply) && (

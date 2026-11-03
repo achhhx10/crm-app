@@ -488,6 +488,7 @@ export function ChatPage() {
     threadLoadingOlder,
     threadSending,
     openThread,
+    markThreadRead,
     closeThread,
     loadOlderReplies,
     sendReply,
@@ -1808,6 +1809,7 @@ export function ChatPage() {
                     onToggleReaction={toggleReaction}
                     typingLabel={threadTypingLabel}
                     readReceiptLabel={threadReadReceiptLabel}
+                    onMarkThreadRead={() => void markThreadRead(threadRoot.id)}
                     onTyping={() => void sendTyping(threadRoot.id)}
                   />
                 ) : (

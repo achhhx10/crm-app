@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   chatAttachments,
@@ -10,6 +10,7 @@ import {
   chatMessageReactions,
   chatMessages,
   chatReads,
+  chatThreadReads,
   teamMembers,
   teams,
   users,
@@ -214,6 +215,11 @@ export interface ChatMessageRow {
   replyCount: number;
   /** Date de la dernière réponse du fil ; null si aucune réponse. */
   lastReplyAt: string | null;
+  /**
+   * Réponses non lues de CE fil pour l'appelant (Lot 4a). Toujours 0 sur une
+   * réponse ; calculé en une requête pour toute la page de racines.
+   */
+  threadUnread: number;
   /** Réactions agrégées ; vide pour un message supprimé. */
   reactions: ChatReactionSummary[];
   /** Métadonnées des pièces jointes ; jamais les octets. */
@@ -844,7 +850,11 @@ function messageRow(
     parentMessageId?: number | null;
   },
   reactions: ChatReactionSummary[] = [],
-  thread: { replyCount?: number; lastReplyAt?: Date | string | null } = {},
+  thread: {
+    replyCount?: number;
+    lastReplyAt?: Date | string | null;
+    threadUnread?: number;
+  } = {},
   attachments: ChatAttachmentMeta[] = [],
 ): ChatMessageRow {
   const deletedAt = iso(row.deletedAt);
@@ -864,6 +874,7 @@ function messageRow(
     parentMessageId: row.parentMessageId ?? null,
     replyCount: Math.max(0, Number(thread.replyCount) || 0),
     lastReplyAt: iso(thread.lastReplyAt),
+    threadUnread: Math.max(0, Number(thread.threadUnread) || 0),
     // Les réactions d'un tombstone sont masquées comme le corps.
     reactions: deletedAt ? [] : reactions,
     attachments: deletedAt ? [] : attachments,
@@ -884,6 +895,32 @@ function channelRef(row: {
     kind: row.kind as ChatChannelKind,
     isArchived: row.isArchived,
   };
+}
+
+/**
+ * Plancher de lecture d'un canal exprimé en ID de message.
+ *
+ * `chat_reads` reste volontairement horodaté (voir `schema/chat.ts`), alors
+ * qu'un curseur de fil est un id. Pour comparer les deux sans changer le
+ * schéma, on convertit le curseur de canal en « plus grand id créé au plus
+ * tard à `last_read_at` ». Un fil ne fait donc jamais reculer le canal, et
+ * `GREATEST(plancher canal, curseur fil)` est le seul floor utilisé par les
+ * deux calculs de non-lu (canal et fil).
+ *
+ * L'argument peut être un id littéral ou `sql`chat_channels.id`` : la même
+ * expression sert ainsi dans une sous-requête corrélée de `listChannels` et
+ * dans la requête groupée de `listMessages`, sans divergence de sémantique.
+ */
+function channelReadFloorSql(channelRef: SQL | number, userId: number): SQL<number> {
+  const ref = typeof channelRef === 'number' ? sql`${channelRef}` : channelRef;
+  return sql<number>`COALESCE((
+    SELECT MAX(floor_message.id) FROM chat_messages floor_message
+     WHERE floor_message.channel_id = ${ref}
+       AND floor_message.created_at <= COALESCE((
+         SELECT floor_read.last_read_at FROM chat_reads floor_read
+          WHERE floor_read.channel_id = ${ref} AND floor_read.user_id = ${userId}
+       ), TIMESTAMP 'epoch')
+  ), 0)`;
 }
 
 /**
@@ -932,14 +969,37 @@ export async function listChannels(
   // pas interpolée : Drizzle rendrait `${chatChannels.id}` en `"id"` et la
   // sous-requête résoudrait ce nom contre `chat_messages.id`. Le non-lu ne
   // compterait alors que les messages dont l'id coïncide avec celui du canal.
+  //
+  // Deux populations distinctes (Lot 4a) :
+  //   - les RACINES suivent le curseur horodaté du canal ;
+  //   - les RÉPONSES suivent `GREATEST(plancher canal, curseur de leur fil)`.
+  // Une réponse lue dans son fil n'est donc plus comptée par le canal, sans
+  // jamais avancer `chat_reads` (lire un fil ne marque pas le canal lu).
   const unread = sql<number>`(
-    SELECT COUNT(*)::int FROM chat_messages m
-     WHERE m.channel_id = chat_channels.id
-       AND (m.author_id IS NULL OR m.author_id <> ${user.userId})
-       AND m.created_at > COALESCE(
-         (SELECT r.last_read_at FROM chat_reads r
-           WHERE r.channel_id = chat_channels.id AND r.user_id = ${user.userId}),
-         TIMESTAMP 'epoch'
+    SELECT COUNT(*)::int FROM chat_messages unread_message
+     WHERE unread_message.channel_id = chat_channels.id
+       AND (unread_message.author_id IS NULL OR unread_message.author_id <> ${user.userId})
+       AND (
+         (
+           unread_message.parent_message_id IS NULL
+           AND unread_message.created_at > COALESCE(
+             (SELECT channel_read.last_read_at FROM chat_reads channel_read
+               WHERE channel_read.channel_id = chat_channels.id
+                 AND channel_read.user_id = ${user.userId}),
+             TIMESTAMP 'epoch'
+           )
+         )
+         OR (
+           unread_message.parent_message_id IS NOT NULL
+           AND unread_message.id > GREATEST(
+             ${channelReadFloorSql(sql`chat_channels.id`, user.userId)},
+             COALESCE((
+               SELECT thread_read.last_read_message_id FROM chat_thread_reads thread_read
+                WHERE thread_read.user_id = ${user.userId}
+                  AND thread_read.root_message_id = unread_message.parent_message_id
+             ), 0)
+           )
+         )
        )
   )`;
 
@@ -1198,6 +1258,55 @@ async function threadSummariesForRoots(rootIds: number[]): Promise<Map<number, T
 }
 
 /**
+ * Réponses non lues par racine pour UN LOT de racines (Lot 4a).
+ *
+ * Une seule requête `GROUP BY` avec jointure sur `chat_thread_reads` : pas de
+ * sous-requête par message, donc pas de N+1 quand la page contient 50 racines.
+ * Le floor est exactement celui du non-lu de canal :
+ * `GREATEST(plancher du curseur canal, curseur du fil)`. L'auteur n'est jamais
+ * compté comme non-lu par sa propre réponse.
+ */
+async function threadUnreadForRoots(
+  userId: number,
+  channelId: number,
+  rootIds: number[],
+): Promise<Map<number, number>> {
+  const byRoot = new Map<number, number>();
+  if (rootIds.length === 0) return byRoot;
+
+  const rows = await db
+    .select({
+      rootId: chatMessages.parentMessageId,
+      unread: sql<number>`COUNT(*)::int`,
+    })
+    .from(chatMessages)
+    .leftJoin(
+      chatThreadReads,
+      and(
+        eq(chatThreadReads.userId, userId),
+        eq(chatThreadReads.rootMessageId, chatMessages.parentMessageId),
+      ),
+    )
+    .where(
+      and(
+        inArray(chatMessages.parentMessageId, rootIds),
+        sql`(${chatMessages.authorId} IS NULL OR ${chatMessages.authorId} <> ${userId})`,
+        sql`${chatMessages.id} > GREATEST(
+          ${channelReadFloorSql(channelId, userId)},
+          COALESCE(chat_thread_reads.last_read_message_id, 0)
+        )`,
+      ),
+    )
+    .groupBy(chatMessages.parentMessageId);
+
+  for (const row of rows) {
+    if (row.rootId === null) continue;
+    byRoot.set(row.rootId, Number(row.unread) || 0);
+  }
+  return byRoot;
+}
+
+/**
  * Messages d'un canal, ordre chronologique croissant.
  *
  * Depuis le Lot 2, la liste principale ne contient QUE les messages racines :
@@ -1256,17 +1365,20 @@ export async function listMessages(
   // Les tombstones ne portent pas de réactions visibles : on ne les interroge
   // même pas. Une seule paire de requêtes pour toute la page (pas de N+1).
   const reactionIds = page.filter((message) => message.deletedAt === null).map((message) => message.id);
-  const [reactionsByMessage, threadSummaries, attachmentsByMessage] = await Promise.all([
-    reactionsForMessages(user.userId, reactionIds),
-    threadSummariesForRoots(page.map((message) => message.id)),
-    attachmentsForMessages(page.map((message) => message.id)),
-  ]);
+  const [reactionsByMessage, threadSummaries, attachmentsByMessage, threadUnreadByRoot] =
+    await Promise.all([
+      reactionsForMessages(user.userId, reactionIds),
+      threadSummariesForRoots(page.map((message) => message.id)),
+      attachmentsForMessages(page.map((message) => message.id)),
+      threadUnreadForRoots(user.userId, channelId, page.map((message) => message.id)),
+    ]);
   for (const message of page) {
     const thread = threadSummaries.get(message.id);
     if (thread) {
       message.replyCount = thread.replyCount;
       message.lastReplyAt = iso(thread.lastReplyAt);
     }
+    message.threadUnread = threadUnreadByRoot.get(message.id) ?? 0;
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
   }
@@ -1366,11 +1478,13 @@ export async function listReplies(
     ...page.filter((message) => message.deletedAt === null).map((message) => message.id),
     ...(rootDeleted ? [] : [rootRow.id]),
   ];
-  const [reactionsByMessage, thread, attachmentsByMessage] = await Promise.all([
-    reactionsForMessages(user.userId, reactionIds),
-    threadSummariesForRoots([rootMessageId]),
-    attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
-  ]);
+  const [reactionsByMessage, thread, attachmentsByMessage, threadUnreadByRoot] =
+    await Promise.all([
+      reactionsForMessages(user.userId, reactionIds),
+      threadSummariesForRoots([rootMessageId]),
+      attachmentsForMessages([...page.map((message) => message.id), rootRow.id]),
+      threadUnreadForRoots(user.userId, rootRow.channelId, [rootMessageId]),
+    ]);
   for (const message of page) {
     message.reactions = message.deletedAt ? [] : (reactionsByMessage.get(message.id) ?? []);
     message.attachments = message.deletedAt ? [] : (attachmentsByMessage.get(message.id) ?? []);
@@ -1383,6 +1497,7 @@ export async function listReplies(
     {
       replyCount: summary?.replyCount,
       lastReplyAt: summary?.lastReplyAt,
+      threadUnread: threadUnreadByRoot.get(rootMessageId) ?? 0,
     },
     rootDeleted ? [] : (attachmentsByMessage.get(rootRow.id) ?? []),
   );
@@ -2081,6 +2196,17 @@ export async function markChannelRead(
     })
     .returning({ lastReadAt: chatReads.lastReadAt });
 
+  // Lire le canal efface les badges de fil : toutes les réponses présentes
+  // sont désormais couvertes par le curseur horodaté. On supprime les curseurs
+  // de fil de CE canal (et de lui seul) pour que le prochain non-lu reparte
+  // d'une base propre. Cette suppression ne touche jamais `chat_reads`.
+  await db.delete(chatThreadReads).where(
+    sql`chat_thread_reads.root_message_id IN (
+      SELECT root.id FROM chat_messages root
+       WHERE root.channel_id = ${channelId} AND root.parent_message_id IS NULL
+    )`,
+  );
+
   const lastReadAt = iso(row?.lastReadAt) ?? new Date().toISOString();
   const receiptKind = channel.kind === 'direct' || channel.kind === 'custom' || channel.kind === 'team';
   if (receiptKind) {
@@ -2099,6 +2225,87 @@ export async function markChannelRead(
     channelId,
     lastReadAt,
     unread: 0,
+  };
+}
+
+export interface ThreadReadResult {
+  rootMessageId: number;
+  /** Dernier id de réponse couvert par le curseur (0 si le fil est vide). */
+  lastReadMessageId: number;
+  /** Après un marquage réussi, le fil n'a plus de réponse non lue. */
+  threadUnread: number;
+}
+
+/**
+ * Marque un FIL comme lu pour l'appelant (Lot 4a).
+ *
+ * Le serveur calcule lui-même `MAX(reply.id)` : le client ne peut ni inventer
+ * un curseur, ni marquer « lu » une réponse qu'il n'a jamais reçue. L'UPSERT
+ * utilise `GREATEST(existant, nouveau)` : deux onglets qui lisent le même fil
+ * ne peuvent pas faire reculer le curseur.
+ *
+ * L'accès au canal de la racine est vérifié AVANT le niveau d'imbrication,
+ * comme `listReplies` : un non-membre n'apprend rien de l'existence du fil.
+ * Une réponse (et non une racine) est refusée en 400 `invalid_parent_level`.
+ */
+export async function markThreadRead(
+  user: ChatActor,
+  rootMessageId: number,
+): Promise<ThreadReadResult> {
+  const [root] = await db
+    .select({
+      id: chatMessages.id,
+      channelId: chatMessages.channelId,
+      parentMessageId: chatMessages.parentMessageId,
+    })
+    .from(chatMessages)
+    .where(eq(chatMessages.id, rootMessageId))
+    .limit(1);
+
+  if (!root) {
+    throw new ChatError(404, 'message_not_found', 'Message introuvable');
+  }
+
+  await getChannelForUser(user, root.channelId);
+
+  if (root.parentMessageId !== null) {
+    throw new ChatError(
+      400,
+      'invalid_parent_level',
+      'Un fil ne peut être marqué lu que depuis un message racine',
+    );
+  }
+
+  const [latest] = await db
+    .select({ lastReadMessageId: sql<number>`COALESCE(MAX(${chatMessages.id}), 0)::int` })
+    .from(chatMessages)
+    .where(eq(chatMessages.parentMessageId, rootMessageId));
+
+  const maxReplyId = Number(latest?.lastReadMessageId ?? 0);
+
+  const [row] = await db
+    .insert(chatThreadReads)
+    .values({
+      userId: user.userId,
+      rootMessageId,
+      lastReadMessageId: maxReplyId,
+      updatedAt: sql`NOW()`,
+    })
+    .onConflictDoUpdate({
+      target: [chatThreadReads.userId, chatThreadReads.rootMessageId],
+      set: {
+        // Référence de table écrite en dur : dans `DO UPDATE`, Drizzle rendrait
+        // la colonne sans qualification et l'expression pourrait être ambiguë.
+        lastReadMessageId: sql`GREATEST(chat_thread_reads.last_read_message_id, ${maxReplyId})`,
+        updatedAt: sql`NOW()`,
+      },
+    })
+    .returning({ lastReadMessageId: chatThreadReads.lastReadMessageId });
+
+  return {
+    rootMessageId,
+    lastReadMessageId: Number(row?.lastReadMessageId ?? maxReplyId),
+    threadUnread: 0,
   };
 }
 
@@ -2872,6 +3079,16 @@ export async function markChannelUnread(
       set: { lastReadAt: beforeLatest },
     })
     .returning({ lastReadAt: chatReads.lastReadAt });
+
+  // Marquer le canal non lu doit aussi rendre les fils à nouveau éligibles :
+  // sans cette purge, un curseur de fil plus récent que le curseur reculé
+  // masquerait des réponses que l'utilisateur vient de redemander à voir.
+  await db.delete(chatThreadReads).where(
+    sql`chat_thread_reads.root_message_id IN (
+      SELECT root.id FROM chat_messages root
+       WHERE root.channel_id = ${channelId} AND root.parent_message_id IS NULL
+    )`,
+  );
 
   const lastReadAt = iso(row?.lastReadAt) ?? new Date().toISOString();
   const [count] = await db

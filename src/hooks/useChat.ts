@@ -12,6 +12,7 @@ import {
   type ChatMessage,
   type ChatMessageReceipts,
   type ChatReactionCode,
+  type ChatThreadReadResult,
   type LeaveChannelResult,
 } from '../lib/api';
 import { useLiveEvents, type EphemeralLiveEvent } from './useLiveEvents';
@@ -226,6 +227,11 @@ export interface UseChatResult {
   threadSending: boolean;
   /** Ouvre un fil (recharge la queue des réponses). */
   openThread: (rootId: number) => Promise<void>;
+  /**
+   * Marque le fil comme lu (Lot 4a) et remet à zéro `threadUnread` sur la
+   * racine locale. Ne touche JAMAIS au curseur du canal.
+   */
+  markThreadRead: (rootId: number) => Promise<ChatThreadReadResult | null>;
   /** Ferme le fil et annule tout chargement en vol. */
   closeThread: () => void;
   /** Charge les réponses plus anciennes (curseur `before`). */
@@ -523,6 +529,32 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     return page;
   }, []);
 
+  /**
+   * Marque un fil lu côté serveur et répercute le zéro localement sur la
+   * racine (liste du canal ET panneau). Aucun appel à `markRead` de canal :
+   * lire un fil ne déplace jamais le curseur horodaté du canal.
+   */
+  const markThreadRead = useCallback(
+    async (rootId: number): Promise<ChatThreadReadResult | null> => {
+      try {
+        const result = await api.chat.markThreadRead(rootId);
+        const clearUnread = (message: ChatMessage): ChatMessage =>
+          message.id === rootId ? { ...message, threadUnread: 0 } : message;
+        setMessages((prev) => prev.map(clearUnread));
+        setThreadRoot((prev) => (prev && prev.id === rootId ? clearUnread(prev) : prev));
+        setError(null);
+        // Le non-lu du canal peut baisser (les réponses lues ne comptent plus),
+        // même si son curseur n'a pas bougé : le badge de navigation se recharge.
+        window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        return result;
+      } catch (err) {
+        setError(chatActionError(err, 'Marquage du fil lu impossible'));
+        return null;
+      }
+    },
+    [],
+  );
+
   const openThread = useCallback(async (rootId: number) => {
     const requestId = ++threadRequestRef.current;
     threadRootRef.current = null;
@@ -537,6 +569,9 @@ export function useChat(activeChannelId: number | null): UseChatResult {
       setThreadReplies(page.replies);
       setThreadHasMore(page.hasMore);
       setError(null);
+      // SEULEMENT après un chargement réussi : un 403/404 ne doit pas écrire
+      // de curseur. Le serveur recalcule `MAX(reply.id)` au moment de l'appel.
+      void markThreadRead(rootId);
     } catch (err) {
       if (threadRequestRef.current !== requestId) return;
       setThreadRoot(null);
@@ -545,7 +580,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     } finally {
       if (threadRequestRef.current === requestId) setThreadLoading(false);
     }
-  }, []);
+  }, [markThreadRead]);
 
   const closeThread = useCallback(() => {
     threadRequestRef.current += 1;
@@ -1079,6 +1114,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
             channel.id === channelId ? { ...channel, unread: res.unread } : channel,
           ),
         );
+        // Le serveur purge les curseurs de fil du canal : les badges locaux
+        // repartent de zéro, cohérents avec le prochain chargement.
+        setMessages((prev) =>
+          prev.map((message) => (message.threadUnread > 0 ? { ...message, threadUnread: 0 } : message)),
+        );
+        setThreadRoot((prev) => (prev ? { ...prev, threadUnread: 0 } : prev));
         setError(null);
         window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
         return res;
@@ -1098,6 +1139,12 @@ export function useChat(activeChannelId: number | null): UseChatResult {
           channel.id === channelId ? { ...channel, unread: res.unread ?? 0 } : channel,
         ),
       );
+      // Lire le canal efface aussi les badges de fil côté serveur : on aligne
+      // immédiatement la liste et le panneau sur ce contrat.
+      setMessages((prev) =>
+        prev.map((message) => (message.threadUnread > 0 ? { ...message, threadUnread: 0 } : message)),
+      );
+      setThreadRoot((prev) => (prev ? { ...prev, threadUnread: 0 } : prev));
       setError(null);
       window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
     } catch (err) {
@@ -1323,6 +1370,7 @@ export function useChat(activeChannelId: number | null): UseChatResult {
     threadLoadingOlder,
     threadSending,
     openThread,
+    markThreadRead,
     closeThread,
     loadOlderReplies,
     sendReply,
