@@ -1859,6 +1859,12 @@ export async function getAttachmentForUser(
   if (!content) {
     throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
   }
+  // Lot 4d : `data` devient NULLABLE pour les lignes stockées en S3. Cette
+  // route ne sert encore que les lignes db ; une ligne db sans octets est
+  // incohérente et reste un 404, jamais un Buffer vide.
+  if (!content.data) {
+    throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+  }
 
   return {
     id: row.id,

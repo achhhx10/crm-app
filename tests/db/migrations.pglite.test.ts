@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 43 migrations : un run complet prend ~48-50 s sur une base neuve.
+// PGlite + 44 migrations : un run complet prend ~48-50 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -172,9 +172,13 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       'data',
       'filename',
       'id',
+      'kind',
       'message_id',
       'mime',
+      'sha256',
       'size',
+      'storage_driver',
+      'storage_key',
       'uploader_id',
     ]);
 
@@ -212,7 +216,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       attachmentChecks.rows.map((row) => [row.conname, row.def]),
     );
     expect(attachmentChecksByName.get('chat_attachments_size_check')).toContain('2097152');
+    expect(attachmentChecksByName.get('chat_attachments_size_check')).toContain('10485760');
     expect(attachmentChecksByName.get('chat_attachments_mime_check')).toContain('image/webp');
+    expect(attachmentChecksByName.get('chat_attachments_mime_check')).toContain('application/pdf');
+    expect(attachmentChecksByName.get('chat_attachments_mime_check')).toContain('application/zip');
+    expect(attachmentChecksByName.get('chat_attachments_storage_driver_check')).toContain("'s3'");
+    expect(attachmentChecksByName.get('chat_attachments_kind_check')).toContain("'file'");
+    expect(attachmentChecksByName.get('chat_attachments_storage_check')).toContain('storage_key');
+    expect(attachmentChecksByName.get('chat_attachments_sha256_check')).toContain('64');
 
     // La contrainte de corps a bien été remplacée (plus de borne basse 1).
     const bodyCheck = await db.query<{ def: string }>(
@@ -524,13 +535,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a',
       '0041_chat_lot4b',
       '0042_chat_lot4c',
+      '0043_chat_lot4d',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(43);
+    expect(count.rows[0].count).toBe(44);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(43).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(44).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -555,6 +567,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a',
       '0041_chat_lot4b',
       '0042_chat_lot4c',
+      '0043_chat_lot4d',
     ]);
   });
 
@@ -587,7 +600,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -623,7 +636,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -1947,6 +1960,273 @@ describe('Lot 4c — fondations messagerie (0042)', { timeout: MIGRATION_TIMEOUT
       'SELECT COUNT(*)::int AS count FROM chat_attachments',
     );
     expect(attachmentsAfter.rows[0].count).toBe(3);
+  });
+});
+
+describe('Lot 4d — fondations stockage (0043)', { timeout: MIGRATION_TIMEOUT }, () => {
+  it('ajoute le support db/s3, le type, les métadonnées et les index', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    // -----------------------------------------------------------------------
+    // Colonnes : defaults historiques et `data` désormais nullable.
+    // -----------------------------------------------------------------------
+    const columns = await db.query<{
+      column_name: string;
+      data_type: string;
+      is_nullable: string;
+      column_default: string | null;
+    }>(
+      `SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'chat_attachments'
+          AND column_name IN ('data', 'kind', 'sha256', 'storage_driver', 'storage_key')
+        ORDER BY column_name`,
+    );
+    const byColumn = new Map(columns.rows.map((row) => [row.column_name, row]));
+    expect(byColumn.get('data')?.data_type).toBe('bytea');
+    expect(byColumn.get('data')?.is_nullable).toBe('YES');
+    expect(byColumn.get('kind')?.data_type).toBe('text');
+    expect(byColumn.get('kind')?.is_nullable).toBe('NO');
+    expect(byColumn.get('kind')?.column_default).toContain("'image'");
+    expect(byColumn.get('storage_driver')?.data_type).toBe('text');
+    expect(byColumn.get('storage_driver')?.is_nullable).toBe('NO');
+    expect(byColumn.get('storage_driver')?.column_default).toContain("'db'");
+    expect(byColumn.get('storage_key')?.is_nullable).toBe('YES');
+    expect(byColumn.get('sha256')?.is_nullable).toBe('YES');
+
+    // -----------------------------------------------------------------------
+    // Contraintes : vocabulaires, cohérence et intégrité.
+    // -----------------------------------------------------------------------
+    const checks = await db.query<{ conname: string; def: string }>(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint
+        WHERE conrelid = 'chat_attachments'::regclass AND contype = 'c'`,
+    );
+    const checkByName = new Map(checks.rows.map((row) => [row.conname, row.def]));
+    expect(checkByName.get('chat_attachments_storage_driver_check')).toContain("'s3'");
+    expect(checkByName.get('chat_attachments_kind_check')).toContain("'file'");
+    const storageCheck = checkByName.get('chat_attachments_storage_check');
+    expect(storageCheck).toContain("storage_driver = 'db'");
+    expect(storageCheck).toContain('data IS NOT NULL');
+    expect(storageCheck).toContain("storage_driver = 's3'");
+    expect(storageCheck).toContain('storage_key IS NOT NULL');
+    expect(checkByName.get('chat_attachments_sha256_check')).toContain('{64}');
+    const sizeCheck = checkByName.get('chat_attachments_size_check');
+    expect(sizeCheck).toContain('2097152');
+    expect(sizeCheck).toContain('10485760');
+    const mimeCheck = checkByName.get('chat_attachments_mime_check');
+    expect(mimeCheck).toContain('application/pdf');
+    expect(mimeCheck).toContain('application/zip');
+
+    // -----------------------------------------------------------------------
+    // Index : quota par uploader + unicité PARTIELLE des clés S3.
+    // -----------------------------------------------------------------------
+    const indexes = await db.query<{ indexname: string; indexdef: string }>(
+      `SELECT indexname, indexdef
+         FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'chat_attachments'
+          AND indexname IN (
+            'idx_chat_attachments_uploader_created',
+            'chat_attachments_storage_key_uq'
+          )`,
+    );
+    const indexByName = new Map(indexes.rows.map((row) => [row.indexname, row.indexdef]));
+    expect(indexByName.get('idx_chat_attachments_uploader_created')).toContain(
+      '(uploader_id, created_at)',
+    );
+    expect(indexByName.get('chat_attachments_storage_key_uq')).toContain('UNIQUE');
+    expect(indexByName.get('chat_attachments_storage_key_uq')).toContain('(storage_key)');
+    expect(indexByName.get('chat_attachments_storage_key_uq')).toContain(
+      'WHERE (storage_key IS NOT NULL)',
+    );
+
+    // -----------------------------------------------------------------------
+    // Comportement : défauts, backfill kind, cohérence db/s3, bornes.
+    // -----------------------------------------------------------------------
+    const uploader = await db.query<{ id: number }>(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ('Lot4d Uploader', 'lot4d-uploader@test.ch', 'x', 'agent')
+       RETURNING id`,
+    );
+    const uploaderId = uploader.rows[0].id;
+    const SHA = 'a'.repeat(64);
+
+    // Ligne db par défaut : storage_driver/kind sont posés par la base.
+    const image = await db.query<{
+      id: number;
+      storage_driver: string;
+      kind: string;
+      has_data: boolean;
+    }>(
+      `INSERT INTO chat_attachments
+         (channel_id, uploader_id, filename, mime, size, data)
+       VALUES (1, $1, 'photo.png', 'image/png', 4, decode('89504e47', 'hex'))
+       RETURNING id, storage_driver, kind, data IS NOT NULL AS has_data`,
+      [uploaderId],
+    );
+    expect(image.rows[0]).toMatchObject({
+      storage_driver: 'db',
+      kind: 'image',
+      has_data: true,
+    });
+
+    // Backfill : une ligne mal typée est réalignée sur son MIME au rejeu.
+    const audio = await db.query<{ id: number }>(
+      `INSERT INTO chat_attachments
+         (channel_id, uploader_id, filename, mime, kind, size, data)
+       VALUES (1, $1, 'note.webm', 'audio/webm', 'image', 4, decode('1a45dfa3', 'hex'))
+       RETURNING id`,
+      [uploaderId],
+    );
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0043_chat_lot4d',
+    );
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+    const backfilled = await db.query<{ kind: string }>(
+      'SELECT kind FROM chat_attachments WHERE id = $1',
+      [audio.rows[0].id],
+    );
+    expect(backfilled.rows[0].kind).toBe('audio');
+
+    // Fichier PDF de 3 Mio : accepté en kind 'file' (borne 10 Mio).
+    const file = await db.query<{ id: number; kind: string }>(
+      `INSERT INTO chat_attachments
+         (channel_id, uploader_id, filename, mime, kind, size, data)
+       VALUES (1, $1, 'contrat.pdf', 'application/pdf', 'file', 3000000, decode('25504446', 'hex'))
+       RETURNING id, kind`,
+      [uploaderId],
+    );
+    expect(file.rows[0].kind).toBe('file');
+
+    // Ligne S3 : data NULL + clé + sha256 hex valide.
+    await db.query(
+      `INSERT INTO chat_attachments
+         (channel_id, uploader_id, filename, mime, kind, size,
+          storage_driver, storage_key, sha256)
+       VALUES (1, $1, 'contrat.pdf', 'application/pdf', 'file', 3000000,
+               's3', 'chat/1/objet-1', $2)`,
+      [uploaderId, SHA],
+    );
+
+    // Une même clé S3 ne peut pas appartenir à deux lignes.
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, kind, size,
+            storage_driver, storage_key, sha256)
+         VALUES (1, $1, 'autre.pdf', 'application/pdf', 'file', 4,
+                 's3', 'chat/1/objet-1', $2)`,
+        [uploaderId, SHA],
+      ),
+    ).rejects.toThrow(/chat_attachments_storage_key_uq/);
+
+    // db sans octets, s3 avec octets, s3 sans clé : cohérence refusée.
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, storage_driver)
+         VALUES (1, $1, 'vide.png', 'image/png', 4, 'db')`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_storage_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, data, storage_driver, storage_key)
+         VALUES (1, $1, 'double.png', 'image/png', 4, decode('00', 'hex'), 's3', 'chat/1/objet-2')`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_storage_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, storage_driver)
+         VALUES (1, $1, 'sans-cle.png', 'image/png', 4, 's3')`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_storage_check/);
+
+    // Vocabulaires et empreinte.
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, storage_driver, storage_key)
+         VALUES (1, $1, 'ftp.png', 'image/png', 4, 'ftp', 'chat/1/objet-3')`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_(storage_driver|storage)_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, kind, size, data)
+         VALUES (1, $1, 'video.mp4', 'image/png', 'video', 4, decode('00', 'hex'))`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_kind_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, data, sha256)
+         VALUES (1, $1, 'photo.png', 'image/png', 4, decode('00', 'hex'), 'pas-un-sha')`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_sha256_check/);
+
+    // Bornes dépendantes du type : image 2 Mio, fichier 10 Mio.
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, data)
+         VALUES (1, $1, 'trop.png', 'image/png', 2097153, decode('00', 'hex'))`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_size_check/);
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, kind, size, data)
+         VALUES (1, $1, 'trop.pdf', 'application/pdf', 'file', 10485761, decode('00', 'hex'))`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_size_check/);
+
+    // ZIP accepté, format inconnu refusé.
+    await db.query(
+      `INSERT INTO chat_attachments
+         (channel_id, uploader_id, filename, mime, kind, size, data)
+       VALUES (1, $1, 'archive.zip', 'application/zip', 'file', 4, decode('504b0304', 'hex'))`,
+      [uploaderId],
+    );
+    await expect(
+      db.query(
+        `INSERT INTO chat_attachments
+           (channel_id, uploader_id, filename, mime, size, data)
+         VALUES (1, $1, 'image.gif', 'image/gif', 4, decode('47494638', 'hex'))`,
+        [uploaderId],
+      ),
+    ).rejects.toThrow(/chat_attachments_mime_check/);
+
+    // Rejeu idempotent : aucune ligne perdue, kind déjà correct inchangé.
+    const countBefore = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM chat_attachments',
+    );
+    await db.exec?.(migration!.sql);
+    const countAfter = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM chat_attachments',
+    );
+    expect(countAfter.rows[0].count).toBe(countBefore.rows[0].count);
+    const finalKinds = await db.query<{ id: number; kind: string }>(
+      'SELECT id, kind FROM chat_attachments ORDER BY id',
+    );
+    expect(finalKinds.rows).toEqual(
+      expect.arrayContaining([
+        { id: image.rows[0].id, kind: 'image' },
+        { id: audio.rows[0].id, kind: 'audio' },
+        { id: file.rows[0].id, kind: 'file' },
+      ]),
+    );
   });
 });
 

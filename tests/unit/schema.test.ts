@@ -50,7 +50,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 84 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 3–4b) via schema.ts', () => {
+  it('conserve les 84 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -400,14 +400,28 @@ describe('schéma modulaire', () => {
       'data',
       'filename',
       'id',
+      'kind',
       'messageId',
       'mime',
+      'sha256',
       'size',
+      'storageDriver',
+      'storageKey',
       'uploaderId',
     ]);
     // NULL = upload effectué mais pas encore rattaché à un message.
     expect(attachments.messageId.notNull).toBe(false);
     expect(attachments.data.columnType).toBe('PgCustomColumn');
+    // Lot 4d : en mode s3, les octets ne sont PAS en base.
+    expect(attachments.data.notNull).toBe(false);
+    expect(attachments.storageDriver.columnType).toBe('PgText');
+    expect(attachments.storageDriver.notNull).toBe(true);
+    expect(attachments.storageDriver.default).toBe('db');
+    expect(attachments.storageKey.notNull).toBe(false);
+    expect(attachments.sha256.notNull).toBe(false);
+    expect(attachments.kind.columnType).toBe('PgText');
+    expect(attachments.kind.notNull).toBe(true);
+    expect(attachments.kind.default).toBe('image');
     expect(attachments.size.columnType).toBe('PgInteger');
     expect(attachments.channelId.notNull).toBe(true);
     expect(attachments.uploaderId.notNull).toBe(true);
@@ -590,6 +604,49 @@ describe('schéma modulaire', () => {
     expect(retentionIndex?.config.where).toBeDefined();
 
     // Aucune table ajoutée : le Lot 4c reste additif (84 → 84).
+    const names = Object.values(modularSchema)
+      .filter((value) => isTable(value))
+      .map((table) => getTableName(table as never));
+    expect(names).toHaveLength(84);
+  });
+
+  it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
+    const columns = getTableColumns(chatModule.chatAttachments);
+
+    // Les quatre colonnes du Lot 4d. `data` devient nullable : une ligne s3
+    // ne porte pas ses octets en base.
+    expect(Object.keys(columns).sort()).toEqual(
+      expect.arrayContaining(['storageDriver', 'storageKey', 'sha256', 'kind']),
+    );
+    expect(columns.data.notNull).toBe(false);
+
+    const config = getTableConfig(chatModule.chatAttachments);
+    const checkNames = config.checks.map((entry) => entry.name);
+    expect(checkNames).toEqual(
+      expect.arrayContaining([
+        'chat_attachments_storage_driver_check',
+        'chat_attachments_kind_check',
+        'chat_attachments_storage_check',
+        'chat_attachments_sha256_check',
+        'chat_attachments_size_check',
+        'chat_attachments_mime_check',
+      ]),
+    );
+
+    const indexNames = config.indexes.map((entry) => entry.config.name);
+    expect(indexNames).toEqual(
+      expect.arrayContaining([
+        'idx_chat_attachments_uploader_created',
+        'chat_attachments_storage_key_uq',
+      ]),
+    );
+    const storageKeyIndex = config.indexes.find(
+      (entry) => entry.config.name === 'chat_attachments_storage_key_uq',
+    );
+    expect(storageKeyIndex?.config.unique).toBe(true);
+    expect(storageKeyIndex?.config.where).toBeDefined();
+
+    // Le Lot 4d ne crée AUCUNE table : 84 avant, 84 après.
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));

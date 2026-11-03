@@ -72,7 +72,9 @@ server/db/
     ├── 0038_chat_lot2.sql     # réactions, fils à un niveau, pièces jointes
     ├── 0039_chat_lot3.sql     # brouillons, notify_level, index trigramme/orphelins
     ├── 0040_chat_lot4a.sql    # curseurs de fil, signets, épingles, index de recherche
-    └── 0041_chat_lot4b.sql    # signalements, préférence de notification globale, flag explicite
+    ├── 0041_chat_lot4b.sql    # signalements, préférence de notification globale, flag explicite
+    ├── 0042_chat_lot4c.sql    # provenance de transfert, notes vocales, rétention des signalements
+    └── 0043_chat_lot4d.sql    # stockage db/s3, type, sha256 et index des pièces jointes
 ```
 
 `server/db/schema.ts` reste l'import public historique. Tous les imports
@@ -392,7 +394,7 @@ Points de conception à retenir :
   `crm_pre_multilocale.dump` (`0029` + `crm-n1` + `fr-CH`). Procédure :
   `~/Desktop/CRM-V2.3-backups/2026-10-24-formation/ROLLBACK.md`.
 
-### 7.5 Migrations 0030 à 0042 (paiements, prospection, recrutement et chat Lots 2–4c)
+### 7.5 Migrations 0030 à 0043 (paiements, prospection, recrutement et chat Lots 2–4d)
 
 | Migration | Objet | Tables / colonnes | Additive et idempotente | Coût de verrou |
 | --- | --- | --- | --- | --- |
@@ -409,10 +411,11 @@ Points de conception à retenir :
 | `0040_chat_lot4a` | curseurs de lecture de fil, signets personnels, épingles de canal, index de recherche | `chat_thread_reads` (PK `user_id,root_message_id`, index racine) ; `chat_message_bookmarks` (PK `user_id,message_id`, index keyset `created_at DESC,message_id DESC`, index message) ; `chat_channel_pins` (PK `channel_id,message_id`, `pinned_by` SET NULL, index `channel_id,pinned_at DESC`, index message) ; index `chat_messages(author_id,id DESC)` et `(channel_id,created_at)` | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, aucune réécriture | création de tables + index ; aucun balayage des messages |
 | `0041_chat_lot4b` | signalements de messages, préférence de notification globale, marqueur de choix explicite | `chat_message_reports` (id SERIAL, `message_id` CASCADE, `reporter_id`/`resolved_by` SET NULL, motifs et statuts CHECK, notes ≤ 500, index UNIQUE partiel `pending` `(reporter_id,message_id)`, index `status,created_at`, index message) ; `users.chat_notify_default` (`NOT NULL DEFAULT 'all'`, CHECK) ; `chat_channel_prefs.notify_level_explicit` (`NOT NULL DEFAULT FALSE`, backfill `notify_level <> 'all' OR muted_at IS NOT NULL`) | oui : `CREATE TABLE/INDEX IF NOT EXISTS`, colonnes `NOT NULL DEFAULT`, contrainte ajoutée par bloc `DO`, backfill limité aux lignes déjà personnalisées | création de table + `ALTER TABLE` court ; aucun message ni historique réécrit |
 | `0042_chat_lot4c` | provenance de transfert, notes vocales et index de rétention des signalements traités | `chat_messages.forwarded_from_message_id` (auto-FK `ON DELETE SET NULL`) et `forwarded_from_author_id` (FK `users` SET NULL) ; index partiel `idx_chat_messages_forwarded_from_message` ; `chat_attachments_mime_check` remplacée pour ajouter `audio/webm`, `audio/mp4`, `audio/ogg` ; index partiel `idx_chat_message_reports_status_resolved (status,resolved_at) WHERE status IN ('resolved','dismissed')` | oui : `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, `DROP CONSTRAINT IF EXISTS` puis `ADD`, aucune table créée ou supprimée | `ALTER TABLE` court + métadonnées ; aucune ligne réécrite, aucun balayage |
+| `0043_chat_lot4d` | stockage des pièces jointes : base ou bucket S3 privé | `chat_attachments.storage_driver` (`NOT NULL DEFAULT 'db'`, CHECK `db|s3`), `storage_key`, `sha256`, `kind` (`NOT NULL DEFAULT 'image'`, CHECK `image|audio|file`) ; `data` devient **nullable** ; contrainte de cohérence db/s3 ; CHECK SHA-256 hex ; taille dépendante du type (2 Mio image/audio, 10 Mio fichier) ; MIME élargi à `application/pdf` et `application/zip` ; index `(uploader_id, created_at)` et UNIQUE partiel `storage_key` | oui : `ADD COLUMN IF NOT EXISTS`, `ALTER COLUMN data DROP NOT NULL`, backfill `kind` idempotent (`IS DISTINCT FROM`), `DROP CONSTRAINT IF EXISTS` puis `ADD`, index `IF NOT EXISTS` ; aucune table créée ou supprimée | `ALTER TABLE` court + backfill borné aux pièces jointes dont le type diffère ; index partiel sans coût sur les lignes db |
 
 Points de conception à retenir :
 
-- **Compteurs de référence.** Après `0042`, le dépôt compte **43 migrations**
+- **Compteurs de référence.** Après `0043`, le dépôt compte **44 migrations**
   et **84 tables** ; `tests/unit/migrations.test.ts`, `tests/unit/schema.test.ts`
   et `tests/db/migrations.pglite.test.ts` verrouillent ces nombres.
 - **0038 — réactions.** `chat_message_reactions` a pour clé primaire
@@ -510,16 +513,41 @@ Points de conception à retenir :
   `(status, resolved_at) WHERE status IN ('resolved','dismissed')` sert la purge
   `purgeStaleChatReports` (365 jours après `resolved_at`). Les `pending` n'ont
   pas de `resolved_at` et restent hors index ; ils ne sont jamais purgés.
+- **0043 — stockage db/s3.** `chat_attachments` reste l'unique table : le Lot 4d
+  n'ajoute aucune table (84 → 84). `storage_driver` vaut `db` par défaut, ce qui
+  conserve les octets historiques dans `data BYTEA`. En `s3`, `data` est NULL et
+  `storage_key` porte `chat/<channel_id>/<uuid>` ; le bucket est privé, sans URL
+  présignée ni ACL publique. La contrainte de cohérence interdit les états
+  hybrides (db sans octets, s3 avec octets ou sans clé). `sha256` reste nullable
+  pour l'historique mais, s'il est présent, doit être un hex de 64 caractères.
+- **0043 — type et bornes.** `kind` est rétro-rempli depuis le MIME
+  (`image/*`, `audio/*`, sinon `file`) avec un `UPDATE ... WHERE kind IS
+  DISTINCT FROM`, donc un rejeu est no-op. La taille est contrôlée par type :
+  2 Mio pour image/audio, 10 Mio pour un fichier. Le MIME accepte désormais
+  `application/pdf` et `application/zip` en plus des images et de l'audio de
+  `0042`. L'index UNIQUE partiel `chat_attachments_storage_key_uq` empêche deux
+  lignes de pointer le même objet S3, sans indexer les NULL des lignes db.
+- **0043 — configuration du driver.** Le service `server/services/chatStorage.ts`
+  lit l'environnement **à la première utilisation** (jamais à l'import) :
+  `CHAT_STORAGE_DRIVER` (`db` par défaut, ou `s3`), puis pour S3
+  `CHAT_S3_ENDPOINT`, `CHAT_S3_BUCKET`, `CHAT_S3_REGION` (défaut `auto`),
+  `CHAT_S3_ACCESS_KEY_ID`, `CHAT_S3_SECRET_ACCESS_KEY`, `CHAT_S3_SESSION_TOKEN`
+  (optionnel), `CHAT_S3_FORCE_PATH_STYLE` (défaut `true`) et `CHAT_S3_PREFIX`
+  (défaut `chat`). Si `s3` est demandé sans identifiants, le service avertit et
+  retombe sur `db` pour les **nouveaux** uploads. La lecture et la suppression
+  sont toujours routées par le `storage_driver` de la ligne ; une panne S3
+  remonte une erreur (503 côté service), jamais un repli silencieux vers la base.
 - **Sauvegarde.** `chat_attachments` est une table USER comme les autres : le
-  script `npm run backup:db` l'inclut, octets compris. La taille des dumps et
-  des restaurations augmente avec les images et les notes vocales (voir
-  `docs/deployment.md` §13).
-- **Rollback.** Pas de `down`. `0038` à `0042` ne détruisent aucune donnée
+  script `npm run backup:db` l'inclut, octets compris. En mode `s3`, les octets
+  ne sont plus dans le dump PostgreSQL : le bucket doit être sauvegardé
+  séparément (versioning/objets), et `storage_key` reste la référence.
+- **Rollback.** Pas de `down`. `0038` à `0043` ne détruisent aucune donnée
   historique : restaurer une sauvegarde ou publier une migration compensatoire.
   Supprimer `parent_message_id` transformerait les réponses en racines et
   fausserait les compteurs de fil ; supprimer `forwarded_from_*` perdrait la
-  provenance des copies et l'index de rétention. Ne pas l'improviser en
-  production.
+  provenance des copies et l'index de rétention ; supprimer
+  `storage_driver`/`storage_key` rendrait les objets S3 orphelins et illisibles.
+  Ne pas l'improviser en production.
 
 ## 8. Tests et limites de la machine
 
@@ -554,7 +582,14 @@ Couverture actuelle :
   préférences chat (0037) et réactions/fils/pièces jointes (0038), puis
   brouillons/niveau de notification/index trigramme et index de purge (0039),
   enfin curseurs de fil/signets/épingles/index de recherche (0040), puis
-  signalements/préférence de notification globale/marqueur explicite (0041).
+  signalements/préférence de notification globale/marqueur explicite (0041),
+  provenance de transfert/notes vocales (0042) et enfin stockage db/s3,
+  type, SHA-256 et index des pièces jointes (0043).
+- `tests/chat/chat.storage.test.ts` : driver base par défaut sans variable,
+  sélection S3 (endpoint/bucket/région/préfixe), clé
+  `chat/<channelId>/<uuid>`, SHA-256, repli averti sur la base si les
+  identifiants S3 manquent, routage `get`/`delete` par `storage_driver` de la
+  ligne, panne S3 remontée en erreur 503 et suppression idempotente.
 - `tests/chat/chat.drafts.test.ts` : CRUD/UPSERT sur les deux index partiels,
   isolation par utilisateur/canal/fil, validation du parent et suppression
   atomique par l'envoi.

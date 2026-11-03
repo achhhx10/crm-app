@@ -237,13 +237,20 @@ export const chatMessageReactions = pgTable(
 );
 
 /**
- * Pièces jointes images (Lot 2, migration 0038).
+ * Pièces jointes (Lot 2, migrations 0038/0042, stockage Lot 4d / 0043).
  *
- * Les octets vivent en base (`data BYTEA`, plafond 2 Mio) : aucune URL
- * publique, la lecture passe par une route qui vérifie l'accès au canal.
- * `message_id` est NULLABLE le temps de l'upload, puis rattaché au message
- * dans la même transaction. Seules les méta (id, filename, mime, size) sont
- * renvoyées par les listes : `data` n'est jamais sélectionnée.
+ * Deux supports sont possibles, décrits par `storage_driver` :
+ *   - `db` : les octets vivent dans `data BYTEA` (historique) ;
+ *   - `s3` : les octets vivent dans un bucket privé, `data` est NULL et
+ *     `storage_key` porte la clé de l'objet (`chat/<channel_id>/<uuid>`).
+ *
+ * Aucune URL publique : la lecture passe par une route qui vérifie l'accès au
+ * canal puis délègue au driver de la ligne (`chatStorage`). `sha256` porte
+ * l'empreinte hexadécimale des octets, `kind` le type métier qui décide de la
+ * borne de taille (image/audio 2 Mio, fichier 10 Mio). `message_id` est
+ * NULLABLE le temps de l'upload, puis rattaché au message dans la même
+ * transaction. Seules les méta (id, filename, mime, size) sont renvoyées par
+ * les listes : `data` n'est jamais sélectionnée.
  */
 export const chatAttachments = pgTable(
   'chat_attachments',
@@ -259,9 +266,18 @@ export const chatAttachments = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     filename: text('filename').notNull(),
     mime: text('mime').notNull(),
-    /** 1 octet .. 2 Mio, borné aussi par la base. */
+    /** Support effectif de la ligne : base (`db`) ou bucket S3 (`s3`). */
+    storageDriver: text('storage_driver').notNull().default('db'),
+    /** Clé de l'objet S3 ; NULL pour une ligne stockée en base. */
+    storageKey: text('storage_key'),
+    /** SHA-256 hexadécimal minuscule ; NULL pour les lignes historiques. */
+    sha256: text('sha256'),
+    /** Type métier qui décide de la borne de taille. */
+    kind: text('kind').notNull().default('image'),
+    /** 1 octet .. 2 Mio (image/audio) ou 10 Mio (fichier), borné en base. */
     size: integer('size').notNull(),
-    data: bytea('data').notNull(),
+    /** NULL en mode s3 : les octets vivent dans le bucket, pas en base. */
+    data: bytea('data'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
   (table) => ({
@@ -270,13 +286,42 @@ export const chatAttachments = pgTable(
       table.channelId,
       table.messageId,
     ),
+    // Quota et liste des uploads d'un utilisateur.
+    uploaderCreatedIdx: index('idx_chat_attachments_uploader_created').on(
+      table.uploaderId,
+      table.createdAt,
+    ),
+    // Une clé S3 n'appartient qu'à une ligne ; index PARTIEL pour ignorer les
+    // lignes db dont `storage_key` est NULL.
+    storageKeyUq: uniqueIndex('chat_attachments_storage_key_uq')
+      .on(table.storageKey)
+      .where(sql`${table.storageKey} IS NOT NULL`),
+    storageDriverCheck: check(
+      'chat_attachments_storage_driver_check',
+      sql`${table.storageDriver} IN ('db', 's3')`,
+    ),
+    kindCheck: check(
+      'chat_attachments_kind_check',
+      sql`${table.kind} IN ('image', 'audio', 'file')`,
+    ),
+    // db ⇒ octets présents et aucune clé ; s3 ⇒ aucun octet et une clé.
+    storageCheck: check(
+      'chat_attachments_storage_check',
+      sql`(${table.storageDriver} = 'db' AND ${table.data} IS NOT NULL AND ${table.storageKey} IS NULL)
+          OR (${table.storageDriver} = 's3' AND ${table.data} IS NULL AND ${table.storageKey} IS NOT NULL)`,
+    ),
+    sha256Check: check(
+      'chat_attachments_sha256_check',
+      sql`${table.sha256} IS NULL OR ${table.sha256} ~ '^[0-9a-f]{64}$'`,
+    ),
     sizeCheck: check(
       'chat_attachments_size_check',
-      sql`${table.size} BETWEEN 1 AND 2097152`,
+      sql`(${table.kind} IN ('image', 'audio') AND ${table.size} BETWEEN 1 AND 2097152)
+          OR (${table.kind} = 'file' AND ${table.size} BETWEEN 1 AND 10485760)`,
     ),
     mimeCheck: check(
       'chat_attachments_mime_check',
-      sql`${table.mime} IN ('image/jpeg', 'image/png', 'image/webp', 'audio/webm', 'audio/mp4', 'audio/ogg')`,
+      sql`${table.mime} IN ('image/jpeg', 'image/png', 'image/webp', 'audio/webm', 'audio/mp4', 'audio/ogg', 'application/pdf', 'application/zip')`,
     ),
   }),
 );

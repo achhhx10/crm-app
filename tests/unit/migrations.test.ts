@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     const statements = last!.sql
       .split('\n')
@@ -472,7 +472,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0039_chat_lot3');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     // Une seule déclaration, immédiatement après 0038.
     const versions = migrations.map((item) => item.version);
@@ -549,7 +549,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0040_chat_lot4a');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     // Une seule déclaration, immédiatement après 0039.
     const versions = migrations.map((item) => item.version);
@@ -620,7 +620,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0041_chat_lot4b');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     // Une seule déclaration, immédiatement après 0040.
     const versions = migrations.map((item) => item.version);
@@ -694,7 +694,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0042_chat_lot4c');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(43);
+    expect(migrations).toHaveLength(44);
 
     // Une seule déclaration, immédiatement après 0041.
     const versions = migrations.map((item) => item.version);
@@ -748,6 +748,88 @@ describe('runner de migrations — fonctions pures', () => {
 
     // Additif et idempotent : aucune table/colonne/index supprimé, aucune
     // donnée effacée, aucun CONCURRENTLY (le runner exécute en transaction).
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+    expect(statements).not.toMatch(/\bCONCURRENTLY\b/i);
+  });
+
+  it('0043_chat_lot4d ajoute le support db/s3, le type et les métadonnées d’intégrité', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0043_chat_lot4d');
+    expect(migration).toBeDefined();
+    expect(migrations).toHaveLength(44);
+
+    // Une seule déclaration, immédiatement après 0042.
+    const versions = migrations.map((item) => item.version);
+    expect(versions.filter((version) => version === '0043_chat_lot4d')).toHaveLength(1);
+    expect(versions.indexOf('0043_chat_lot4d')).toBe(versions.indexOf('0042_chat_lot4c') + 1);
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // Colonnes additives : les lignes existantes restent en base (`db`).
+    expect(statements).toContain(
+      "ADD COLUMN IF NOT EXISTS storage_driver TEXT NOT NULL DEFAULT 'db'",
+    );
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS storage_key TEXT');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS sha256 TEXT');
+    expect(statements).toContain(
+      "ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'image'",
+    );
+    expect(statements).toContain('ALTER COLUMN data DROP NOT NULL');
+
+    // Backfill idempotent du type depuis le MIME.
+    expect(statements).toMatch(
+      /UPDATE chat_attachments[\s\S]*WHEN mime LIKE 'image\/%' THEN 'image'[\s\S]*WHEN mime LIKE 'audio\/%' THEN 'audio'[\s\S]*ELSE 'file'/,
+    );
+    expect(statements).toContain('WHERE kind IS DISTINCT FROM');
+
+    // Vocabulaires fermés et cohérence support / octets / clé.
+    expect(statements).toContain('chat_attachments_storage_driver_check');
+    expect(statements).toContain("storage_driver IN ('db', 's3')");
+    expect(statements).toContain('chat_attachments_kind_check');
+    expect(statements).toContain("kind IN ('image', 'audio', 'file')");
+    expect(statements).toContain('chat_attachments_storage_check');
+    expect(statements).toContain("storage_driver = 'db' AND data IS NOT NULL AND storage_key IS NULL");
+    expect(statements).toContain("storage_driver = 's3' AND data IS NULL AND storage_key IS NOT NULL");
+    expect(statements).toContain('chat_attachments_sha256_check');
+    expect(statements).toContain("sha256 ~ '^[0-9a-f]{64}$'");
+
+    // Bornes de taille dépendantes du type.
+    expect(statements).toContain('chat_attachments_size_check');
+    expect(statements).toContain('2097152');
+    expect(statements).toContain('10485760');
+
+    // MIME : images + audio + PDF/ZIP, sans retirer les formats de 0042.
+    expect(statements).toContain('chat_attachments_mime_check');
+    for (const mime of [
+      "'image/jpeg'",
+      "'image/png'",
+      "'image/webp'",
+      "'audio/webm'",
+      "'audio/mp4'",
+      "'audio/ogg'",
+      "'application/pdf'",
+      "'application/zip'",
+    ]) {
+      expect(statements, mime).toContain(mime);
+    }
+
+    // Index de quota et unicité partielle des clés S3.
+    expect(statements).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_chat_attachments_uploader_created',
+    );
+    expect(statements).toContain('ON chat_attachments (uploader_id, created_at)');
+    expect(statements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS chat_attachments_storage_key_uq',
+    );
+    expect(statements).toContain('WHERE storage_key IS NOT NULL');
+
+    // Aucune nouvelle table, aucune donnée effacée, aucun CONCURRENTLY.
+    expect(statements).not.toMatch(/CREATE\s+TABLE/i);
     expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
     expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
