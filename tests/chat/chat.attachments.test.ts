@@ -64,6 +64,27 @@ const GIF = Buffer.concat([Buffer.from('GIF89a', 'ascii'), Buffer.from([0x01, 0x
 const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
 const HTML = Buffer.from('<!doctype html><script>alert(1)</script>');
 
+// Lot 4c — conteneurs audio produits par MediaRecorder. Seule la signature
+// binaire compte : le client peut mentir sur son Content-Type.
+const WEBM_AUDIO = Buffer.concat([
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+  Buffer.from('fake-webm-opus-payload'),
+]);
+const MP4_AUDIO = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypM4A ', 'ascii'),
+  Buffer.from([0x00, 0x00, 0x00, 0x00]),
+  Buffer.from('fake-m4a-payload'),
+]);
+const OGG_AUDIO = Buffer.concat([
+  Buffer.from('OggS', 'ascii'),
+  Buffer.from([0x00, 0x02]),
+  Buffer.from('fake-ogg-opus-payload'),
+]);
+// MPEG/MP3 : en-tête de trame valide pour un décodeur, mais aucun conteneur
+// accepté par l'API (ni EBML, ni ftyp, ni OggS).
+const MPEG_AUDIO = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.from('fake-mp3')]);
+
 let app: any;
 let pg: PGlite;
 let db: any;
@@ -126,8 +147,14 @@ function upload(
   );
 }
 
-async function uploadOk(token: string, channelId: number, data: Buffer, filename?: string) {
-  const res = await upload(token, channelId, data, filename);
+async function uploadOk(
+  token: string,
+  channelId: number,
+  data: Buffer,
+  filename?: string,
+  contentType = 'image/png',
+) {
+  const res = await upload(token, channelId, data, filename, contentType);
   expect(res.status, JSON.stringify(res.body)).toBe(201);
   return res.body.attachment as { id: number; filename: string; mime: string; size: number };
 }
@@ -279,6 +306,51 @@ describe('Lot 2 — upload : taille, signature binaire, nom', () => {
     );
     expect(sanitizeAttachmentFilename('///', 'image/png')).toBe('image.png');
     expect(sanitizeAttachmentFilename('', 'image/webp')).toBe('image.webp');
+  });
+});
+
+describe('Lot 4c — notes vocales : signature binaire audio', () => {
+  it('accepte WebM, MP4/M4A et OGG et stocke les octets sans les exposer', async () => {
+    const webm = await uploadOk(
+      aliceToken,
+      generalId,
+      WEBM_AUDIO,
+      'note-vocale.webm',
+      'audio/webm',
+    );
+    expect(webm).toEqual({
+      id: expect.any(Number),
+      filename: 'note-vocale.webm',
+      mime: 'audio/webm',
+      size: WEBM_AUDIO.length,
+    });
+    expect(webm).not.toHaveProperty('data');
+
+    const mp4 = await uploadOk(aliceToken, generalId, MP4_AUDIO, 'note-vocale.m4a', 'audio/mp4');
+    expect(mp4.mime).toBe('audio/mp4');
+
+    const ogg = await uploadOk(aliceToken, generalId, OGG_AUDIO, 'note-vocale.ogg', 'audio/ogg');
+    expect(ogg.mime).toBe('audio/ogg');
+
+    const rows = await db
+      .select({ data: schema.chatAttachments.data, mime: schema.chatAttachments.mime })
+      .from(schema.chatAttachments)
+      .where(eq(schema.chatAttachments.id, webm.id));
+    expect(Buffer.from(rows[0].data).equals(WEBM_AUDIO)).toBe(true);
+    expect(rows[0].mime).toBe('audio/webm');
+  });
+
+  it('refuse audio/mpeg (415) malgré un Content-Type et une extension crédibles', async () => {
+    const res = await upload(aliceToken, generalId, MPEG_AUDIO, 'note.mp3', 'audio/mpeg');
+    expect(res.status, JSON.stringify(res.body)).toBe(415);
+    expect(res.body.code).toBe('unsupported_attachment_type');
+  });
+
+  it('applique la limite de 2 Mio aux notes vocales (413)', async () => {
+    const tooBig = Buffer.concat([OGG_AUDIO, Buffer.alloc(2 * 1024 * 1024)]);
+    const res = await upload(aliceToken, generalId, tooBig, 'note.ogg', 'audio/ogg');
+    expect(res.status).toBe(413);
+    expect(res.body.code).toBe('attachment_too_large');
   });
 });
 

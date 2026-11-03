@@ -114,6 +114,9 @@ export function createApp(): express.Express {
         scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
         imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+        // Notes vocales : le <audio> reçoit un object URL local (blob:) issu
+        // d'un fetch authentifié, jamais une URL publique de l'API.
+        mediaSrc: ["'self'", 'blob:'],
         fontSrc: ["'self'", 'data:'],
         connectSrc: cspConnect,
         objectSrc: ["'none'"],

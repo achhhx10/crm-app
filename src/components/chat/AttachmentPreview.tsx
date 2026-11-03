@@ -25,6 +25,18 @@ export function formatAttachmentSize(bytes: number): string {
   return `${(value / (1024 * 1024)).toFixed(1).replace('.', ',')} Mo`;
 }
 
+export type AttachmentPreviewKind = 'image' | 'audio' | 'file';
+
+/** Branche d'aperçu choisie à partir du MIME servi par l'API (pur, SSR-safe). */
+export function attachmentPreviewKind(
+  mime: string | null | undefined,
+): AttachmentPreviewKind {
+  const normalized = (mime ?? '').toLowerCase();
+  if (normalized.startsWith('image/')) return 'image';
+  if (normalized.startsWith('audio/')) return 'audio';
+  return 'file';
+}
+
 export interface AttachmentPreviewProps {
   attachment: ChatAttachment;
   /** Message de l'utilisateur courant : bordure/alignement différents. */
@@ -61,8 +73,10 @@ export function AttachmentPreview({ attachment, own = false }: AttachmentPreview
     };
   }, [attachment.id, attempt]);
 
-  const isImage = attachment.mime.startsWith('image/');
-  const label = attachment.filename || 'Image';
+  const kind = attachmentPreviewKind(attachment.mime);
+  const isImage = kind === 'image';
+  const isAudio = kind === 'audio';
+  const label = attachment.filename || (isAudio ? 'Note vocale' : 'Image');
 
   return (
     <figure
@@ -115,6 +129,26 @@ export function AttachmentPreview({ attachment, own = false }: AttachmentPreview
               className="max-h-64 w-full max-w-xs object-cover"
             />
           </a>
+        ) : isAudio ? (
+          <div className="flex w-64 max-w-full flex-col gap-1 p-2">
+            <audio
+              src={state.url}
+              controls
+              preload="metadata"
+              aria-label={`Écouter ${label}`}
+              className="w-full"
+            >
+              Votre navigateur ne peut pas lire cette note vocale.
+            </audio>
+            <a
+              href={state.url}
+              download={attachment.filename}
+              className="inline-flex items-center gap-1.5 self-start rounded-md px-1.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              Télécharger
+            </a>
+          </div>
         ) : (
           <a
             href={state.url}

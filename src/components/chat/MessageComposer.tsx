@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AtSign, Check, Loader2, Paperclip, Send, X } from 'lucide-react';
+import { AtSign, Check, Loader2, Mic, Paperclip, Send, Square, X } from 'lucide-react';
 import {
   CHAT_ATTACHMENT_MAX,
   CHAT_ATTACHMENT_MAX_BYTES,
@@ -14,6 +14,16 @@ import {
   findMentionQuery,
   type MentionCandidate,
 } from './mentions';
+import {
+  VOICE_NOTE_MAX_SECONDS,
+  canRecordAudio,
+  formatVoiceDuration,
+  normalizeAudioMime,
+  pickAudioMimeType,
+  shouldAutoStop,
+  voiceNoteFilename,
+  voiceRecorderErrorMessage,
+} from './voiceNotes';
 
 /**
  * Composeur de message.
@@ -87,6 +97,10 @@ interface PendingAttachment {
   status: 'uploading' | 'ready' | 'error';
   attachment?: ChatAttachment;
   error?: string;
+  /** Une note vocale et une image n'ont ni le même aperçu ni les mêmes erreurs. */
+  kind: 'image' | 'audio';
+  /** Durée annoncée au moment de l'arrêt (secondes), uniquement pour l'audio. */
+  durationSeconds?: number;
 }
 
 interface MessageComposerProps {
@@ -139,10 +153,28 @@ export function MessageComposer({
   const [submitting, setSubmitting] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   const attachmentKeyRef = useRef(0);
+  // L'enregistrement audio vit hors du state React pour les ressources
+  // impératives (flux, MediaRecorder, timers). Le state ne sert qu'à l'UI.
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recorderMimeRef = useRef<string>('audio/webm');
+  const recordingStartedAtRef = useRef(0);
+  const recordingDurationRef = useRef(0);
+  const elapsedTimerRef = useRef<number | null>(null);
+  const autoStopTimerRef = useRef<number | null>(null);
+  const cancelRecordingRef = useRef(false);
+  const stoppingRecorderRef = useRef(false);
+  const startingRecorderRef = useRef(false);
+  const mountedRef = useRef(true);
+  const stopRecordingRef = useRef<(cancel?: boolean) => void>(() => {});
   // `false` jusqu'à la première frappe : seul cet état autorise `initialBody`
   // à remplacer le textarea. Une restauration tardive n'écrase jamais du texte
   // déjà saisi.
@@ -162,7 +194,10 @@ export function MessageComposer({
   const readyAttachments = attachments
     .filter((entry) => entry.status === 'ready' && entry.attachment)
     .map((entry) => entry.attachment as ChatAttachment);
-  const busy = sending || submitting || uploading;
+  const busy = sending || submitting || uploading || recording;
+  // `canRecordAudio` est un helper SSR-safe : en rendu statique (tests Node) il
+  // répond false et le micro n'apparaît pas, sans jamais toucher à getUserMedia.
+  const recorderSupported = canRecordAudio();
   const canSend =
     !disabled &&
     !busy &&
@@ -175,14 +210,53 @@ export function MessageComposer({
   };
 
   // Les object URLs vivent jusqu'au retrait ou au démontage : sans cette
-  // révocation, chaque aperçu fuit un blob entier en mémoire.
+  // révocation, chaque aperçu fuit un blob entier en mémoire. Le démontage
+  // coupe aussi le micro : quitter le canal pendant un enregistrement ne doit
+  // jamais laisser une piste active en arrière-plan.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      cancelRecordingRef.current = true;
+      clearRecordingTimers();
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch {
+          // Recorder déjà arrêté : rien à libérer de plus.
+        }
+      }
+      mediaRecorderRef.current = null;
+      stopMediaStream();
       for (const entry of attachmentsRef.current) {
         URL.revokeObjectURL(entry.previewUrl);
       }
     };
   }, []);
+
+  // Le timeout de 60 s et l'intervalle d'affichage sont créés dans le handler
+  // de clic ; ils appellent toujours la version courante de `stopRecording`.
+  useEffect(() => {
+    stopRecordingRef.current = stopRecording;
+  });
+
+  // Un onglet passé en arrière-plan peut voir ses timers throttlés : on arrête
+  // explicitement à la perte de visibilité, ce qui borne aussi la durée réelle.
+  useEffect(() => {
+    if (!recording) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') stopRecordingRef.current(false);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [recording]);
+
+  // Perte du droit d'écrire (canal désélectionné, envoi en cours) : on
+  // n'enregistre pas dans le vide.
+  useEffect(() => {
+    if (disabled && recording) stopRecordingRef.current(false);
+  }, [disabled, recording]);
 
   // Remise à zéro de la sélection à chaque nouvelle requête : le premier
   // candidat est celui que la touche Entrée choisira.
@@ -253,6 +327,11 @@ export function MessageComposer({
     setAttachmentError(null);
   };
 
+  const uploadErrorMessage = (entry: PendingAttachment) =>
+    entry.kind === 'audio'
+      ? 'Envoi de la note vocale impossible.'
+      : 'Envoi de l’image impossible.';
+
   const startUpload = async (entry: PendingAttachment) => {
     const upload = composerContext?.uploadAttachment;
     if (!upload) {
@@ -278,7 +357,7 @@ export function MessageComposer({
           item.key === entry.key
             ? attachment
               ? { ...item, status: 'ready', progress: 100, attachment }
-              : { ...item, status: 'error', error: 'Envoi de l’image impossible.' }
+              : { ...item, status: 'error', error: uploadErrorMessage(entry) }
             : item,
         ),
       );
@@ -286,12 +365,192 @@ export function MessageComposer({
       updateAttachments((current) =>
         current.map((item) =>
           item.key === entry.key
-            ? { ...item, status: 'error', error: 'Envoi de l’image impossible.' }
+            ? { ...item, status: 'error', error: uploadErrorMessage(entry) }
             : item,
         ),
       );
     }
   };
+
+  /** Timers d'enregistrement : arrêt idempotent, comme les pistes du flux. */
+  function clearRecordingTimers() {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+    if (autoStopTimerRef.current !== null) {
+      window.clearTimeout(autoStopTimerRef.current);
+      autoStopTimerRef.current = null;
+    }
+  }
+
+  function stopMediaStream() {
+    const stream = mediaStreamRef.current;
+    mediaStreamRef.current = null;
+    stream?.getTracks().forEach((track) => track.stop());
+  }
+
+  /**
+   * Fin d'enregistrement : libère micro/timers, puis crée la pièce jointe
+   * audio et lance son upload. `cancel` jette les chunks sans rien ajouter.
+   */
+  function finalizeRecording() {
+    const recorder = mediaRecorderRef.current;
+    const cancelled = cancelRecordingRef.current;
+    const mime = normalizeAudioMime(recorder?.mimeType || recorderMimeRef.current) || 'audio/webm';
+    const chunks = audioChunksRef.current;
+    audioChunksRef.current = [];
+
+    clearRecordingTimers();
+    stopMediaStream();
+    mediaRecorderRef.current = null;
+    stoppingRecorderRef.current = false;
+    cancelRecordingRef.current = false;
+    if (mountedRef.current) setRecording(false);
+
+    if (cancelled || !mountedRef.current) return;
+
+    const blob = new Blob(chunks, { type: mime });
+    const measured = Math.round((Date.now() - recordingStartedAtRef.current) / 1000);
+    const duration = Math.max(
+      1,
+      Math.min(VOICE_NOTE_MAX_SECONDS, recordingDurationRef.current || measured),
+    );
+    recordingDurationRef.current = 0;
+
+    if (blob.size <= 0) {
+      setRecordingError('L’enregistrement est vide. Réessayez.');
+      return;
+    }
+    if (blob.size > MAX_ATTACHMENT_BYTES) {
+      setRecordingError('Note vocale trop volumineuse : 2 Mio maximum.');
+      return;
+    }
+    if (attachmentsRef.current.length >= MAX_ATTACHMENTS) {
+      setRecordingError('Trois pièces jointes maximum par message.');
+      return;
+    }
+
+    const file = new File([blob], voiceNoteFilename(mime), { type: mime });
+    const entry: PendingAttachment = {
+      key: `attachment-${++attachmentKeyRef.current}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      progress: 0,
+      status: 'uploading',
+      kind: 'audio',
+      durationSeconds: duration,
+    };
+    updateAttachments((list) => [...list, entry]);
+    void startUpload(entry);
+  }
+
+  /** Arrêt demandé par l'utilisateur, le timer de 60 s ou la perte de focus. */
+  function stopRecording(cancel = false) {
+    if (cancel) cancelRecordingRef.current = true;
+    if (stoppingRecorderRef.current) return;
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) {
+      clearRecordingTimers();
+      stopMediaStream();
+      if (mountedRef.current) setRecording(false);
+      return;
+    }
+    stoppingRecorderRef.current = true;
+    try {
+      if (recorder.state === 'inactive') finalizeRecording();
+      else recorder.stop();
+    } catch {
+      finalizeRecording();
+    }
+  }
+
+  /**
+   * Démarre un enregistrement. `getUserMedia` n'est appelé QUE depuis ce
+   * handler de clic : aucune permission n'est demandée au montage ni au rendu.
+   */
+  async function startRecording() {
+    if (disabled || busy || recording || startingRecorderRef.current) return;
+    setRecordingError(null);
+    if (!composerContext) {
+      setRecordingError('Enregistrement indisponible pour ce canal.');
+      return;
+    }
+    if (attachmentsRef.current.length >= MAX_ATTACHMENTS) {
+      setRecordingError('Trois pièces jointes maximum par message.');
+      return;
+    }
+    if (!canRecordAudio()) {
+      setRecordingError('L’enregistrement audio n’est pas disponible dans ce navigateur.');
+      return;
+    }
+    const mimeType = pickAudioMimeType(
+      typeof MediaRecorder === 'undefined' ? null : MediaRecorder,
+    );
+    if (!mimeType) {
+      setRecordingError('Aucun format audio compatible n’est pris en charge par ce navigateur.');
+      return;
+    }
+
+    startingRecorderRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recorderMimeRef.current = mimeType;
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
+      stoppingRecorderRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => finalizeRecording();
+      recorder.onerror = (event) => {
+        const error = (event as ErrorEvent).error ?? event;
+        if (mountedRef.current) setRecordingError(voiceRecorderErrorMessage(error));
+        // Un enregistrement en erreur est jeté : on ne téléverse pas un
+        // conteneur potentiellement tronqué.
+        stopRecordingRef.current(true);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      recordingStartedAtRef.current = Date.now();
+      recordingDurationRef.current = 0;
+      setElapsedSeconds(0);
+      setRecording(true);
+
+      elapsedTimerRef.current = window.setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordingStartedAtRef.current) / 1000);
+        const capped = Math.min(VOICE_NOTE_MAX_SECONDS, elapsed);
+        recordingDurationRef.current = capped;
+        if (!mountedRef.current) return;
+        setElapsedSeconds(capped);
+        if (shouldAutoStop(elapsed)) stopRecordingRef.current(false);
+      }, 250);
+      // Filet de sécurité indépendant de l'intervalle (onglets throttlés) :
+      // la note ne dépasse jamais 60 s de contenu.
+      autoStopTimerRef.current = window.setTimeout(
+        () => stopRecordingRef.current(false),
+        VOICE_NOTE_MAX_SECONDS * 1000,
+      );
+    } catch (error) {
+      stopMediaStream();
+      mediaRecorderRef.current = null;
+      if (mountedRef.current) setRecordingError(voiceRecorderErrorMessage(error));
+    } finally {
+      startingRecorderRef.current = false;
+    }
+  }
+
+  /** Annule sans uploader (bouton Annuler de la barre d'enregistrement). */
+  function cancelRecording() {
+    setRecordingError(null);
+    stopRecording(true);
+  }
 
   /**
    * Ajoute et valide les fichiers choisis. Le plafond de 3 est compté sur les
@@ -322,6 +581,7 @@ export function MessageComposer({
         previewUrl: URL.createObjectURL(file),
         progress: 0,
         status: 'uploading',
+        kind: 'image',
       });
     }
     if (entries.length === 0) return;
@@ -457,13 +717,26 @@ export function MessageComposer({
           {attachments.map((entry) => (
             <li
               key={entry.key}
-              className="relative w-24 overflow-hidden rounded-xl border bg-background"
+              className={cn(
+                'relative overflow-hidden rounded-xl border bg-background',
+                entry.kind === 'audio' ? 'w-56' : 'w-24',
+              )}
             >
-              <img
-                src={entry.previewUrl}
-                alt={`Aperçu de ${entry.file.name}`}
-                className="h-20 w-full object-cover"
-              />
+              {entry.kind === 'audio' ? (
+                <audio
+                  src={entry.previewUrl}
+                  controls
+                  preload="metadata"
+                  aria-label={`Aperçu de ${entry.file.name}`}
+                  className="h-20 w-full px-1 py-2"
+                />
+              ) : (
+                <img
+                  src={entry.previewUrl}
+                  alt={`Aperçu de ${entry.file.name}`}
+                  className="h-20 w-full object-cover"
+                />
+              )}
               <button
                 type="button"
                 onClick={() => removeAttachment(entry.key)}
@@ -478,6 +751,11 @@ export function MessageComposer({
                 <p className="truncate" title={entry.file.name}>
                   {entry.file.name}
                 </p>
+                {entry.kind === 'audio' && entry.durationSeconds ? (
+                  <p className="tabular-nums text-muted-foreground">
+                    {formatVoiceDuration(entry.durationSeconds)}
+                  </p>
+                ) : null}
                 {entry.status === 'uploading' ? (
                   <p className="flex items-center gap-1 text-muted-foreground" aria-live="polite">
                     <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -522,6 +800,36 @@ export function MessageComposer({
         </p>
       )}
 
+      {recording && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-destructive" aria-hidden="true" />
+          <span className="font-medium text-destructive">Enregistrement…</span>
+          <span className="tabular-nums text-muted-foreground">
+            {formatVoiceDuration(elapsedSeconds)} / {formatVoiceDuration(VOICE_NOTE_MAX_SECONDS)}
+          </span>
+          <button
+            type="button"
+            onClick={cancelRecording}
+            aria-label="Annuler l’enregistrement"
+            title="Annuler et supprimer la note vocale"
+            className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-background hover:text-destructive"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            Annuler
+          </button>
+        </div>
+      )}
+
+      {recordingError && (
+        <p role="alert" className="mb-2 px-1 text-[11px] text-destructive">
+          {recordingError}
+        </p>
+      )}
+
       <div className="flex items-end gap-2">
         {composerContext && (
           <>
@@ -544,6 +852,36 @@ export function MessageComposer({
             >
               <Paperclip className="h-4 w-4" aria-hidden="true" />
             </button>
+            {recorderSupported && (
+              <button
+                type="button"
+                onClick={() => (recording ? stopRecording(false) : void startRecording())}
+                disabled={disabled || (!recording && busy)}
+                aria-label={
+                  recording
+                    ? 'Arrêter et joindre la note vocale'
+                    : 'Enregistrer une note vocale'
+                }
+                aria-pressed={recording}
+                title={
+                  recording
+                    ? `Arrêter et joindre (${formatVoiceDuration(VOICE_NOTE_MAX_SECONDS)} max)`
+                    : `Enregistrer une note vocale (${formatVoiceDuration(VOICE_NOTE_MAX_SECONDS)} max)`
+                }
+                className={cn(
+                  'flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-50',
+                  recording
+                    ? 'bg-destructive/10 text-destructive hover:bg-destructive/20'
+                    : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                )}
+              >
+                {recording ? (
+                  <Square className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </>
         )}
 
@@ -597,12 +935,14 @@ export function MessageComposer({
           aria-label="Envoyer le message"
           className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 sm:px-4"
         >
-          {busy ? (
+          {sending || submitting || uploading ? (
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           ) : (
             <Send className="h-4 w-4" aria-hidden="true" />
           )}
-          <span className="hidden sm:inline">{busy ? 'Envoi…' : 'Envoyer'}</span>
+          <span className="hidden sm:inline">
+            {sending || submitting || uploading ? 'Envoi…' : 'Envoyer'}
+          </span>
         </button>
       </div>
 
