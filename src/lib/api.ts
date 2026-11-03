@@ -6062,14 +6062,23 @@ export const api = {
     },
     /**
      * Recherche dans les messages des canaux accessibles. `before` pagine vers
-     * les résultats plus anciens (id décroissant) ; le serveur applique le
-     * périmètre et échappe les jokers LIKE.
+     * les résultats plus anciens (id décroissant) ; `channelId`, `authorId`,
+     * `from` et `to` (AAAA-MM-JJ, bornes incluses) restreignent la recherche.
+     * Le serveur applique le périmètre et échappe les jokers LIKE.
      */
-    search: (params: { q: string; before?: number; limit?: number }) => {
+    search: (params: { q: string; before?: number; limit?: number; channelId?: number; authorId?: number; from?: string; to?: string }) => {
       const q = new URLSearchParams();
       q.set('q', params.q);
       if (typeof params.before === 'number' && params.before > 0) q.set('before', String(params.before));
       if (typeof params.limit === 'number' && params.limit > 0) q.set('limit', String(params.limit));
+      if (typeof params.channelId === 'number' && params.channelId > 0) {
+        q.set('channelId', String(params.channelId));
+      }
+      if (typeof params.authorId === 'number' && params.authorId > 0) {
+        q.set('authorId', String(params.authorId));
+      }
+      if (params.from) q.set('from', params.from);
+      if (params.to) q.set('to', params.to);
       return request<ChatSearchPage>(`/chat/search?${q.toString()}`);
     },
     /**

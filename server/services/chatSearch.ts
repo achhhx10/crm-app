@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { chatChannels, chatMessages, users } from '../db/schema.js';
 import {
   ChatError,
+  getChannelForUser,
   listChannels,
   type ChatActor,
   type ChatChannelKind,
@@ -53,6 +54,43 @@ export interface ChatSearchOptions {
   q: string;
   before?: number;
   limit?: number;
+  /** Restreint à un canal accessible ; validé par `getChannelForUser`. */
+  channelId?: number;
+  /** Restreint à un auteur (id utilisateur positif). */
+  authorId?: number;
+  /** Borne basse INCLUSE, au format `YYYY-MM-DD` (date serveur). */
+  from?: string;
+  /** Borne haute INCLUSE, au format `YYYY-MM-DD` (jour entier). */
+  to?: string;
+}
+
+const CHAT_SEARCH_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Valide une date `YYYY-MM-DD` réelle (pas seulement 4-2-2 chiffres) :
+ * `2026-02-30` doit être refusée avant d'atteindre `::date` en SQL.
+ */
+export function isValidChatSearchDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !CHAT_SEARCH_DATE_RE.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function normalizePositiveId(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new ChatError(400, 'invalid_query', `${label} invalide`);
+  }
+  return parsed;
+}
+
+function normalizeDate(value: unknown, label: string): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (!isValidChatSearchDate(value)) {
+    throw new ChatError(400, 'invalid_query', `${label} doit être au format AAAA-MM-JJ`);
+  }
+  return value;
 }
 
 /**
@@ -94,6 +132,27 @@ export async function searchChatMessages(
     );
   }
 
+  // Filtres avancés : typage et dates revalidés ici, même si la route le fait
+  // déjà — le service reste la dernière barrière avant le SQL.
+  const channelFilter = normalizePositiveId(options.channelId, 'Identifiant de canal');
+  const authorFilter = normalizePositiveId(options.authorId, 'Identifiant d’auteur');
+  const from = normalizeDate(options.from, 'La date de début');
+  const to = normalizeDate(options.to, 'La date de fin');
+  if (from && to && from > to) {
+    throw new ChatError(
+      400,
+      'invalid_date_range',
+      'La date de début doit précéder ou égaler la date de fin',
+    );
+  }
+
+  // Un canal explicitement filtré doit d'abord être accessible. `listChannels`
+  // reste néanmoins la seule autorité : on ne retire jamais un id de la liste
+  // filtrée, on intersecte.
+  if (channelFilter !== undefined) {
+    await getChannelForUser(user, channelFilter);
+  }
+
   // Autorité d'accès unique : aucun canal hors de cette liste ne peut être lu.
   // `includeArchived` conserve l'historique relisible des canaux archivés.
   const channels = await listChannels(user, { includeArchived: true });
@@ -106,6 +165,20 @@ export async function searchChatMessages(
     isNull(chatMessages.deletedAt),
     sql`${chatMessages.body} ILIKE ${buildChatSearchLike(q)} ESCAPE '\\'`,
   ];
+  if (channelFilter !== undefined) {
+    conditions.push(eq(chatMessages.channelId, channelFilter));
+  }
+  if (authorFilter !== undefined) {
+    conditions.push(eq(chatMessages.authorId, authorFilter));
+  }
+  // Dates calculées par PostgreSQL : `to` est INCLUSIF via le jour suivant.
+  // Aucune conversion JS ne peut décaler le fuseau du serveur.
+  if (from) {
+    conditions.push(sql`${chatMessages.createdAt} >= ${from}::date`);
+  }
+  if (to) {
+    conditions.push(sql`${chatMessages.createdAt} < (${to}::date + INTERVAL '1 day')`);
+  }
   if (
     typeof options.before === 'number' &&
     Number.isInteger(options.before) &&

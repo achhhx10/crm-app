@@ -1,9 +1,10 @@
 import { and, asc, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { chatAttachments } from '../db/schema.js';
+import { chatAttachments, chatDrafts } from '../db/schema.js';
 
 /**
- * MAINTENANCE DU CHAT — purge des pièces jointes orphelines.
+ * MAINTENANCE DU CHAT — purge des brouillons inactifs et des pièces jointes
+ * orphelines.
  *
  * Un upload crée une ligne `chat_attachments.message_id = NULL`; l'envoi la
  * rattache dans la MÊME transaction que le message. Si l'utilisateur abandonne
@@ -52,6 +53,106 @@ const defaultLogger = (message: string, detail?: unknown): void => {
   if (detail === undefined) console.error(message);
   else console.error(message, detail);
 };
+
+/**
+ * BROUILLONS INACTIFS (Lot 3, rétention 30 jours).
+ *
+ * Un brouillon est sauvé côté serveur à chaque frappe (autosave débouncé). Il
+ * n'est supprimé que par un envoi réussi ou un corps vide : sans balayage, les
+ * brouillons abandonnés restent indéfiniment. La purge est volontairement
+ * conservatrice (30 jours) et bornée par lot pour ne jamais bloquer un tick.
+ *
+ * La suppression revalide le seuil (`updated_at < cutoff`) : une sauvegarde
+ * concurrente entre le SELECT et le DELETE fait SURVIVRE le brouillon. Un
+ * onglet resté ouvert ne perd donc jamais le texte en cours d'écriture.
+ */
+
+/** Rétention par défaut d'un brouillon inactif. */
+export const DRAFT_PURGE_DAYS = 30;
+/** Nombre de brouillons sélectionnés/supprimés par lot. */
+export const DRAFT_PURGE_BATCH = 200;
+/** Nombre maximal de lots par tick (borne le travail d'un worker). */
+export const DRAFT_PURGE_MAX_BATCHES = 10;
+
+export interface PurgeStaleChatDraftsOptions {
+  /** Rétention en jours (défaut 30). */
+  days?: number;
+  /** Taille d'un lot (défaut 200). */
+  batch?: number;
+  /** Nombre maximal de lots par appel (défaut 10). */
+  maxBatches?: number;
+  /** Journalisation d'erreur (console par défaut, injectable en test). */
+  logger?: (message: string, detail?: unknown) => void;
+}
+
+export interface PurgeStaleChatDraftsResult {
+  /** Lignes réellement supprimées. */
+  deleted: number;
+  /** Nombre de lots exécutés (SELECT + DELETE). */
+  batches: number;
+}
+
+/** Une purge lente ne doit pas s'empiler avec le tick suivant. */
+let purgingDrafts = false;
+
+/**
+ * Supprime par lots les brouillons dont `updated_at` dépasse la rétention.
+ * Retourne toujours un résultat (jamais d'exception).
+ */
+export async function purgeStaleChatDrafts(
+  options: PurgeStaleChatDraftsOptions = {},
+): Promise<PurgeStaleChatDraftsResult> {
+  const logger = options.logger ?? defaultLogger;
+  const rawDays = Number(options.days ?? DRAFT_PURGE_DAYS);
+  const days = Number.isFinite(rawDays) && rawDays >= 0 ? rawDays : DRAFT_PURGE_DAYS;
+  const batch = normalizePositiveInteger(options.batch, DRAFT_PURGE_BATCH);
+  const maxBatches = normalizePositiveInteger(options.maxBatches, DRAFT_PURGE_MAX_BATCHES);
+
+  const result: PurgeStaleChatDraftsResult = { deleted: 0, batches: 0 };
+
+  if (purgingDrafts) {
+    logger('[chat] purge des brouillons déjà en cours, tick ignoré');
+    return result;
+  }
+  purgingDrafts = true;
+
+  try {
+    // Seuil calculé par PostgreSQL : aucune dérive avec l'horloge applicative.
+    const cutoff = sql`NOW() - make_interval(days => ${days})`;
+
+    while (result.batches < maxBatches) {
+      const rows = await db
+        .select({ id: chatDrafts.id })
+        .from(chatDrafts)
+        .where(lt(chatDrafts.updatedAt, cutoff))
+        .orderBy(asc(chatDrafts.updatedAt), asc(chatDrafts.id))
+        .limit(batch);
+
+      if (rows.length === 0) break;
+
+      result.batches += 1;
+      const ids = rows.map((row) => row.id);
+
+      // Revalidation du seuil : un autosave entre SELECT et DELETE doit gagner.
+      const removed = await db
+        .delete(chatDrafts)
+        .where(and(inArray(chatDrafts.id, ids), lt(chatDrafts.updatedAt, cutoff)))
+        .returning({ id: chatDrafts.id });
+
+      result.deleted += removed.length;
+
+      // Le lot était incomplet : il n'y a plus de brouillon assez ancien.
+      if (rows.length < batch) break;
+    }
+
+    return result;
+  } catch (error) {
+    logger('[chat] purge des brouillons impossible (non bloquant)', error);
+    return result;
+  } finally {
+    purgingDrafts = false;
+  }
+}
 
 function normalizePositiveInteger(value: unknown, fallback: number): number {
   const parsed = Number(value);

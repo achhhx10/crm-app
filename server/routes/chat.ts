@@ -316,8 +316,18 @@ const draftBodySchema = z.object({
 
 /**
  * Recherche transverse. Le corps du message n'apparaît JAMAIS dans un log :
- * seuls `q`, `before` et `limit` sont validés puis passés au service.
+ * seuls `q`, `before`, `limit` et les filtres avancés sont validés puis passés
+ * au service.
+ *
+ * Les dates sont contrôlées au format `AAAA-MM-JJ` ici ; leur validité réelle
+ * et l'ordre `from <= to` sont revalidés par le service, qui renvoie
+ * `invalid_date_range` pour une plage inversée.
  */
+const searchDateSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'La date doit être au format AAAA-MM-JJ')
+  .optional();
+
 const searchQuerySchema = z.object({
   q: z.string().trim().min(2, 'La recherche doit contenir au moins 2 caractères').max(
     100,
@@ -325,6 +335,10 @@ const searchQuerySchema = z.object({
   ),
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().positive().max(50).optional(),
+  channelId: z.coerce.number().int().positive().optional(),
+  authorId: z.coerce.number().int().positive().optional(),
+  from: searchDateSchema,
+  to: searchDateSchema,
 });
 
 const memberIdsSchema = z.array(z.number().int().positive()).max(200);

@@ -5,6 +5,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
+import { purgeStaleChatDrafts } from '../../server/services/chatMaintenance.js';
 import { hashPassword } from '../../server/utils/password.js';
 
 /**
@@ -188,6 +189,8 @@ async function channelMessagesOk(token: string, channelId: number, query = '?lim
     deletedAt: string | null;
     replyCount: number;
     lastReplyAt: string | null;
+    threadUnread: number;
+    bookmarked: boolean;
     reactions: Array<{ reaction: string; count: number; reactedByMe: boolean }>;
     attachments: Array<{ id: number; filename: string; mime: string; size: number }>;
   }>;
@@ -1772,6 +1775,47 @@ function setChannelPrefs(token: string, channelId: number, prefs: Record<string,
   return auth(request(app).patch(`/api/chat/channels/${channelId}/prefs`), token).send(prefs);
 }
 
+function markThreadReadOf(token: string, rootMessageId: number) {
+  return auth(request(app).post(`/api/chat/messages/${rootMessageId}/read`), token);
+}
+
+function toggleBookmark(token: string, messageId: number) {
+  return auth(request(app).post(`/api/chat/messages/${messageId}/bookmark`), token);
+}
+
+async function bookmarksOf(token: string, query = '') {
+  const res = await auth(request(app).get(`/api/chat/bookmarks${query}`), token);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return res.body as {
+    bookmarks: Array<{
+      messageId: number;
+      rootMessageId: number;
+      body: string | null;
+      deleted: boolean;
+      channel: { id: number; name: string; kind: string };
+    }>;
+    hasMore: boolean;
+  };
+}
+
+function listPinsOf(token: string, channelId: number) {
+  return auth(request(app).get(`/api/chat/channels/${channelId}/pins`), token);
+}
+
+function pinChatMessage(token: string, channelId: number, messageId: number) {
+  return auth(
+    request(app).post(`/api/chat/channels/${channelId}/pins/${messageId}`),
+    token,
+  );
+}
+
+function unpinChatMessage(token: string, channelId: number, messageId: number) {
+  return auth(
+    request(app).delete(`/api/chat/channels/${channelId}/pins/${messageId}`),
+    token,
+  );
+}
+
 function signalTyping(token: string, channelId: number, payload: Record<string, unknown> = {}) {
   return auth(request(app).post(`/api/chat/channels/${channelId}/typing`), token).send(payload);
 }
@@ -2206,5 +2250,351 @@ describe('Chat Lot 3 — niveaux de notification', () => {
     const unmuted = await setChannelPrefs(user.token, channelId, { muted: false });
     expect(unmuted.status).toBe(200);
     expect(unmuted.body.prefs).toMatchObject({ notifyLevel: 'all', muted: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lot 4a — lecture par fil, signets, épingles, filtres et purge des brouillons
+// ---------------------------------------------------------------------------
+
+describe('Chat Lot 4a — lecture par fil et invariant du canal', () => {
+  it('lit un fil sans toucher au canal, puis la lecture du canal purge les curseurs de fil', async () => {
+    const alice = await createUser('L4a Lecture Alice');
+    const bob = await createUser('L4a Lecture Bob');
+    const channelId = await createCustomChannel('L4a lecture', [alice.id, bob.id]);
+
+    const before = await unreadTotal(alice.token);
+    const root = await postMessageOk(bob.token, channelId, { body: 'Racine à lire' });
+    const reply = await postMessageOk(bob.token, channelId, {
+      body: 'Réponse non lue',
+      parentMessageId: root.id,
+    });
+    // Racine + réponse de Bob : deux non-lus de canal, un seul de fil.
+    expect(await unreadTotal(alice.token)).toBe(before + 2);
+
+    let roots = await channelMessagesOk(alice.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.threadUnread).toBe(1);
+
+    const marked = await markThreadReadOf(alice.token, root.id);
+    expect(marked.status, JSON.stringify(marked.body)).toBe(200);
+    expect(marked.body).toEqual({
+      rootMessageId: root.id,
+      lastReadMessageId: reply.id,
+      threadUnread: 0,
+    });
+
+    // Lire le fil ne remet PAS le badge du canal à zéro : la racine de Bob
+    // reste non lue, seul le compteur de fil est consommé.
+    roots = await channelMessagesOk(alice.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.threadUnread).toBe(0);
+    expect(await unreadTotal(alice.token)).toBe(before + 1);
+
+    // Lire le canal efface le badge de fil ET supprime le curseur de fil.
+    const read = await markChannelRead(alice.token, channelId);
+    expect(read.status, JSON.stringify(read.body)).toBe(200);
+    expect(await unreadTotal(alice.token)).toBe(0);
+    roots = await channelMessagesOk(alice.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.threadUnread).toBe(0);
+    const cursors = await db
+      .select()
+      .from(schema.chatThreadReads)
+      .where(
+        and(
+          eq(schema.chatThreadReads.userId, alice.id),
+          eq(schema.chatThreadReads.rootMessageId, root.id),
+        ),
+      );
+    expect(cursors).toEqual([]);
+
+    // Une nouvelle réponse redevient un badge de fil, sans remettre le canal
+    // à zéro rétroactivement.
+    await postMessageOk(bob.token, channelId, {
+      body: 'Réponse après lecture du canal',
+      parentMessageId: root.id,
+    });
+    roots = await channelMessagesOk(alice.token, channelId);
+    expect(roots.find((message) => message.id === root.id)!.threadUnread).toBe(1);
+    expect(await unreadTotal(alice.token)).toBe(1);
+
+    // Une réponse n'est pas une racine : on ne peut pas marquer son fil lu.
+    const replyRead = await markThreadReadOf(alice.token, reply.id);
+    expect(replyRead.status).toBe(400);
+    expect(replyRead.body.code).toBe('invalid_parent_level');
+  });
+});
+
+describe('Chat Lot 4a — signets personnels', () => {
+  it('bascule, liste et conserve le signet après un tombstone', async () => {
+    const alice = await createUser('L4a Signet Alice');
+    const bob = await createUser('L4a Signet Bob');
+    const channelId = await createCustomChannel('L4a signets', [alice.id, bob.id]);
+    const message = await postMessageOk(alice.token, channelId, { body: 'Message à signer' });
+
+    const added = await toggleBookmark(alice.token, message.id);
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    expect(added.body).toEqual({ messageId: message.id, bookmarked: true });
+
+    const mine = await channelMessagesOk(alice.token, channelId);
+    expect(mine.find((entry) => entry.id === message.id)!.bookmarked).toBe(true);
+    const theirs = await channelMessagesOk(bob.token, channelId);
+    expect(theirs.find((entry) => entry.id === message.id)!.bookmarked).toBe(false);
+
+    const page = await bookmarksOf(alice.token);
+    expect(page.bookmarks).toEqual([
+      expect.objectContaining({
+        messageId: message.id,
+        rootMessageId: message.id,
+        body: 'Message à signer',
+        deleted: false,
+        channel: expect.objectContaining({ id: channelId }),
+      }),
+    ]);
+    expect((await bookmarksOf(bob.token)).bookmarks).toEqual([]);
+
+    // La suppression logique ne supprime pas le signet : le corps devient nul.
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${message.id}`),
+      alice.token,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+    const afterDelete = await bookmarksOf(alice.token);
+    expect(afterDelete.bookmarks).toEqual([
+      expect.objectContaining({
+        messageId: message.id,
+        rootMessageId: message.id,
+        body: null,
+        deleted: true,
+      }),
+    ]);
+
+    const removed = await toggleBookmark(alice.token, message.id);
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body).toEqual({ messageId: message.id, bookmarked: false });
+    expect((await bookmarksOf(alice.token)).bookmarks).toEqual([]);
+  });
+});
+
+describe('Chat Lot 4a — épingles de canal', () => {
+  it('épingle une racine, refuse une réponse, isole les directs et désépingle', async () => {
+    const alice = await createUser('L4a Épingle Alice');
+    const bob = await createUser('L4a Épingle Bob');
+    const outsider = await createUser('L4a Épingle Outsider');
+    const channelId = await createCustomChannel('L4a épingles', [alice.id, bob.id]);
+
+    const root = await postMessageOk(alice.token, channelId, { body: 'Racine épinglée' });
+    const reply = await postMessageOk(bob.token, channelId, {
+      body: 'Réponse non épinglable',
+      parentMessageId: root.id,
+    });
+
+    const pinned = await pinChatMessage(bob.token, channelId, root.id);
+    expect(pinned.status, JSON.stringify(pinned.body)).toBe(201);
+    expect(pinned.body).toMatchObject({ channelId, messageId: root.id, pinned: true, count: 1 });
+
+    const replay = await pinChatMessage(alice.token, channelId, root.id);
+    expect(replay.status, JSON.stringify(replay.body)).toBe(201);
+    expect(replay.body).toMatchObject({ pinned: true, count: 1 });
+
+    const list = await listPinsOf(alice.token, channelId);
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    expect(list.body.pins.map((pin: { messageId: number }) => pin.messageId)).toEqual([root.id]);
+
+    const replyPin = await pinChatMessage(alice.token, channelId, reply.id);
+    expect(replyPin.status).toBe(400);
+    expect(replyPin.body.code).toBe('pin_requires_root');
+
+    const forbidden = await pinChatMessage(outsider.token, channelId, root.id);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    // Direct : l'admin n'est pas participant, il ne peut ni lire ni écrire.
+    const direct = await auth(request(app).post('/api/chat/direct'), alice.token).send({
+      userId: bob.id,
+    });
+    expect(direct.status, JSON.stringify(direct.body)).toBe(201);
+    const directChannelId = direct.body.channel.id as number;
+    const directRoot = await postMessageOk(alice.token, directChannelId, {
+      body: 'Racine du direct',
+    });
+    const adminPins = await listPinsOf(adminToken, directChannelId);
+    expect(adminPins.status).toBe(403);
+    expect(adminPins.body.code).toBe('channel_forbidden');
+    const adminPin = await pinChatMessage(adminToken, directChannelId, directRoot.id);
+    expect(adminPin.status).toBe(403);
+    expect(adminPin.body.code).toBe('channel_forbidden');
+
+    const unpinned = await unpinChatMessage(alice.token, channelId, root.id);
+    expect(unpinned.status, JSON.stringify(unpinned.body)).toBe(200);
+    expect(unpinned.body).toMatchObject({ pinned: false, count: 0 });
+    expect((await listPinsOf(alice.token, channelId)).body.pins).toEqual([]);
+
+    const replayUnpin = await unpinChatMessage(alice.token, channelId, root.id);
+    expect(replayUnpin.status, JSON.stringify(replayUnpin.body)).toBe(200);
+    expect(replayUnpin.body).toMatchObject({ pinned: false, count: 0 });
+  });
+
+  it('plafonne à 50 épingles et audite sans diffuser le corps', async () => {
+    const owner = await createUser('L4a Plafond');
+    const outsider = await createUser('L4a Plafond Outsider');
+    const channelId = await createCustomChannel('L4a plafond', [owner.id]);
+    const rows = await db
+      .insert(schema.chatMessages)
+      .values(
+        Array.from({ length: 51 }, (_, index) => ({
+          channelId,
+          authorId: owner.id,
+          body: `Message plafond ${index + 1}`,
+        })),
+      )
+      .returning({ id: schema.chatMessages.id });
+
+    for (let index = 0; index < 50; index += 1) {
+      const response = await pinChatMessage(owner.token, channelId, rows[index].id);
+      expect(response.status, `épingle ${index + 1}: ${JSON.stringify(response.body)}`).toBe(201);
+    }
+
+    const overflow = await pinChatMessage(owner.token, channelId, rows[50].id);
+    expect(overflow.status).toBe(409);
+    expect(overflow.body.code).toBe('pin_limit');
+
+    const list = await listPinsOf(owner.token, channelId);
+    expect(list.body.pins).toHaveLength(50);
+    expect(list.body.limit).toBe(50);
+
+    const [event] = await db
+      .select()
+      .from(schema.activityEvents)
+      .where(eq(schema.activityEvents.kind, 'chat.channel.pin'))
+      .orderBy(desc(schema.activityEvents.id))
+      .limit(1);
+    expect(event).toBeTruthy();
+    expect(event.payload).toMatchObject({
+      channelId,
+      messageId: rows[49].id,
+      pinned: true,
+      byUserId: owner.id,
+    });
+    expect(event.payload).not.toHaveProperty('body');
+    expect(event.visibleUserIds).toEqual(expect.arrayContaining([owner.id, adminId]));
+    expect(event.visibleUserIds).not.toContain(outsider.id);
+  });
+});
+
+describe('Chat Lot 4a — filtres de recherche', () => {
+  it('filtre par canal, auteur et date, rejoue les filtres et valide les bornes', async () => {
+    const alice = await createUser('L4a Filtre Alice');
+    const bob = await createUser('L4a Filtre Bob');
+    const outsider = await createUser('L4a Filtre Outsider');
+    const channelA = await createCustomChannel('L4a filtre A', [alice.id, bob.id]);
+    const channelB = await createCustomChannel('L4a filtre B', [alice.id, bob.id]);
+    const marker = `filtre-l4a-${channelA}`;
+
+    const a1 = await postMessageOk(alice.token, channelA, { body: `${marker} A1` });
+    const a2 = await postMessageOk(alice.token, channelA, { body: `${marker} A2` });
+    const a3 = await postMessageOk(bob.token, channelA, { body: `${marker} A3 Bob` });
+    const b1 = await postMessageOk(alice.token, channelB, { body: `${marker} B1` });
+
+    expect(
+      (await searchOk(alice.token, marker, `&channelId=${channelA}`)).results.map((row) => row.id),
+    ).toEqual([a3.id, a2.id, a1.id]);
+    expect(
+      (await searchOk(alice.token, marker, `&authorId=${alice.id}`)).results.map((row) => row.id),
+    ).toEqual([b1.id, a2.id, a1.id]);
+    expect(
+      (
+        await searchOk(
+          alice.token,
+          marker,
+          `&channelId=${channelA}&authorId=${alice.id}`,
+        )
+      ).results.map((row) => row.id),
+    ).toEqual([a2.id, a1.id]);
+
+    // Pagination : les filtres sont rejoués, B1 ne doit jamais apparaître.
+    const first = await searchOk(
+      alice.token,
+      marker,
+      `&channelId=${channelA}&authorId=${alice.id}&limit=1`,
+    );
+    expect(first.results.map((row) => row.id)).toEqual([a2.id]);
+    expect(first.hasMore).toBe(true);
+    const second = await searchOk(
+      alice.token,
+      marker,
+      `&channelId=${channelA}&authorId=${alice.id}&limit=1&before=${a2.id}`,
+    );
+    expect(second.results.map((row) => row.id)).toEqual([a1.id]);
+    expect(second.hasMore).toBe(false);
+
+    // Dates bornées côté serveur (jour entier inclus).
+    await db
+      .update(schema.chatMessages)
+      .set({ createdAt: new Date('2026-01-15T10:00:00.000Z') })
+      .where(eq(schema.chatMessages.id, a1.id));
+    await db
+      .update(schema.chatMessages)
+      .set({ createdAt: new Date('2026-01-16T10:00:00.000Z') })
+      .where(eq(schema.chatMessages.id, a2.id));
+    const dated = await searchOk(
+      alice.token,
+      marker,
+      '&from=2026-01-15&to=2026-01-15',
+    );
+    expect(dated.results.map((row) => row.id)).toEqual([a1.id]);
+
+    // Un canal inaccessible reste refusé même avec le filtre explicite.
+    const forbidden = await searchChat(outsider.token, marker, `&channelId=${channelA}`);
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.code).toBe('channel_forbidden');
+
+    const reversed = await searchChat(alice.token, marker, '&from=2026-02-01&to=2026-01-01');
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.code).toBe('invalid_date_range');
+
+    const malformed = await searchChat(alice.token, marker, '&from=2026-02-30');
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.code).toBe('invalid_query');
+
+    const badChannel = await searchChat(alice.token, marker, '&channelId=abc');
+    expect(badChannel.status).toBe(400);
+    expect(badChannel.body.code).toBe('invalid_query');
+  });
+});
+
+describe('Chat Lot 4a — purge des brouillons', () => {
+  it('supprime les brouillons de plus de 30 jours et conserve le récent', async () => {
+    const user = await createUser('L4a Purge');
+    const channelId = await createCustomChannel('L4a purge', [user.id]);
+    const root = await postMessageOk(user.token, channelId, { body: 'Contexte de fil' });
+
+    const staleAt = new Date(Date.now() - 31 * 86_400_000);
+    const freshAt = new Date(Date.now() - 86_400_000);
+    await db.insert(schema.chatDrafts).values([
+      {
+        userId: user.id,
+        channelId,
+        parentMessageId: null,
+        body: 'Brouillon abandonné',
+        createdAt: staleAt,
+        updatedAt: staleAt,
+      },
+      {
+        userId: user.id,
+        channelId,
+        parentMessageId: root.id,
+        body: 'Brouillon récent',
+        createdAt: freshAt,
+        updatedAt: freshAt,
+      },
+    ]);
+
+    const result = await purgeStaleChatDrafts();
+    expect(result).toEqual({ deleted: 1, batches: 1 });
+
+    const remaining = await db
+      .select({ body: schema.chatDrafts.body })
+      .from(schema.chatDrafts)
+      .where(eq(schema.chatDrafts.userId, user.id));
+    expect(remaining).toEqual([{ body: 'Brouillon récent' }]);
   });
 });

@@ -2523,6 +2523,17 @@ export function ChatPage() {
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onSelect={handleSearchSelect}
+        channels={channels.map((channel) => ({
+          id: channel.id,
+          name: channel.name,
+          kind: channel.kind,
+          isArchived: channel.isArchived,
+        }))}
+        currentUser={
+          user && typeof user.id === 'number' && user.name
+            ? { id: user.id, name: user.name }
+            : null
+        }
       />
     </div>
   );

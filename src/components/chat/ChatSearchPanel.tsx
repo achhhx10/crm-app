@@ -3,6 +3,7 @@ import { AlertCircle, Loader2, MessageSquare, Search, X } from 'lucide-react';
 import {
   api,
   userFacingErrorMessage,
+  type ChatPerson,
   type ChatSearchPage,
   type ChatSearchResult,
 } from '../../lib/api';
@@ -274,13 +275,49 @@ export function ChatSearchResults({
   );
 }
 
+export interface ChatSearchChannelOption {
+  id: number;
+  name: string;
+  kind: ChatSearchResult['channelKind'];
+  isArchived?: boolean;
+}
+
+/** Filtres avancés transmis au serveur et rejoués à chaque page. */
+export interface ChatSearchFilters {
+  channelId?: number;
+  authorId?: number;
+  /** AAAA-MM-JJ, borne basse incluse. */
+  from?: string;
+  /** AAAA-MM-JJ, borne haute incluse (jour entier côté serveur). */
+  to?: string;
+}
+
 export interface ChatSearchPanelProps {
   open: boolean;
   onClose: () => void;
   onSelect: (result: ChatSearchResult) => void;
+  /** Canaux accessibles proposés dans le select (liste déjà filtrée). */
+  channels?: ChatSearchChannelOption[];
+  /** Identité courante pour proposer « moi » dans le filtre auteur. */
+  currentUser?: { id: number; name: string } | null;
 }
 
-export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProps) {
+function channelOptionLabel(channel: ChatSearchChannelOption): string {
+  return channel.kind === 'direct' ? `Direct · ${channel.name}` : `# ${channel.name}`;
+}
+
+function positiveFilter(value: string): number | undefined {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+export function ChatSearchPanel({
+  open,
+  onClose,
+  onSelect,
+  channels = [],
+  currentUser = null,
+}: ChatSearchPanelProps) {
   const [query, setQuery] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [status, setStatus] = useState<ChatSearchStatus>('idle');
@@ -288,17 +325,59 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [channelFilter, setChannelFilter] = useState('');
+  const [authorFilter, setAuthorFilter] = useState('');
+  const [fromFilter, setFromFilter] = useState('');
+  const [toFilter, setToFilter] = useState('');
+  const [authors, setAuthors] = useState<ChatPerson[]>([]);
   const requestRef = useRef(0);
+  const lastFilterKeyRef = useRef('|||');
   const inputId = useId();
   const helpId = useId();
+  const channelId = useId();
+  const authorId = useId();
+  const fromId = useId();
+  const toId = useId();
 
-  const execute = useCallback(async (value: string) => {
+  // Liste des auteurs : endpoint déjà utilisé par les modales de composition.
+  // Une erreur silencieuse laisse simplement le select sur « Tous les auteurs ».
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void api.chat
+      .people()
+      .then((result) => {
+        if (!cancelled) setAuthors(result.people || []);
+      })
+      .catch(() => {
+        if (!cancelled) setAuthors([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const currentFilters = useCallback(
+    (): ChatSearchFilters => ({
+      channelId: positiveFilter(channelFilter),
+      authorId: positiveFilter(authorFilter),
+      from: fromFilter || undefined,
+      to: toFilter || undefined,
+    }),
+    [channelFilter, authorFilter, fromFilter, toFilter],
+  );
+
+  const execute = useCallback(async (value: string, filters: ChatSearchFilters) => {
     const requestId = ++requestRef.current;
     setSearchTerm(value);
     setStatus('loading');
     setError(null);
     try {
-      const page: ChatSearchPage = await api.chat.search({ q: value, limit: SEARCH_LIMIT });
+      const page: ChatSearchPage = await api.chat.search({
+        q: value,
+        limit: SEARCH_LIMIT,
+        ...filters,
+      });
       if (requestRef.current !== requestId) return;
       setResults(page.results);
       setHasMore(page.hasMore);
@@ -312,9 +391,24 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
     }
   }, []);
 
+  const filterKey = `${channelFilter}|${authorFilter}|${fromFilter}|${toFilter}`;
+
   useEffect(() => {
     if (!open) return;
+    const filters = currentFilters();
     const value = query.trim();
+
+    // Toute modification de filtre invalide la pagination en cours : on repart
+    // de zéro plutôt que d'afficher des résultats issus de l'ancien filtre.
+    if (lastFilterKeyRef.current !== filterKey) {
+      lastFilterKeyRef.current = filterKey;
+      requestRef.current += 1;
+      setResults([]);
+      setHasMore(false);
+      setLoadingMore(false);
+      setError(null);
+    }
+
     if (!shouldSearch(value)) {
       requestRef.current += 1;
       setStatus('idle');
@@ -324,16 +418,26 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
       return;
     }
 
+    if (filters.from && filters.to && filters.from > filters.to) {
+      requestRef.current += 1;
+      setSearchTerm(value);
+      setResults([]);
+      setHasMore(false);
+      setError('La date de début doit précéder ou égaler la date de fin.');
+      setStatus('error');
+      return;
+    }
+
     // Une nouvelle frappe invalide immédiatement la requête précédente : une
     // réponse lente ne doit pas afficher des résultats pour l'ancien terme.
     requestRef.current += 1;
     setStatus('loading');
     const task = createDebouncedTask<string>(SEARCH_DEBOUNCE_MS);
     task.schedule(value, (term) => {
-      void execute(term);
+      void execute(term, filters);
     });
     return () => task.cancel();
-  }, [query, open, execute]);
+  }, [query, open, execute, filterKey, currentFilters]);
 
   useEffect(() => {
     if (open) return;
@@ -345,6 +449,11 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
     setHasMore(false);
     setLoadingMore(false);
     setError(null);
+    setChannelFilter('');
+    setAuthorFilter('');
+    setFromFilter('');
+    setToFilter('');
+    lastFilterKeyRef.current = '|||';
   }, [open]);
 
   const handleLoadMore = async () => {
@@ -358,6 +467,9 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
         q: searchTerm,
         before: oldest,
         limit: SEARCH_LIMIT,
+        // Les filtres doivent être rejoués : `before` seul élargirait la page
+        // aux messages que les filtres courants excluent.
+        ...currentFilters(),
       });
       if (requestRef.current !== requestId) return;
       setResults((previous) => {
@@ -378,8 +490,21 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
 
   const retry = () => {
     const value = (searchTerm || query).trim();
-    if (shouldSearch(value)) void execute(value);
+    if (shouldSearch(value)) void execute(value, currentFilters());
   };
+
+  const resetFilters = () => {
+    setChannelFilter('');
+    setAuthorFilter('');
+    setFromFilter('');
+    setToFilter('');
+  };
+
+  const hasFilters = Boolean(channelFilter || authorFilter || fromFilter || toFilter);
+  const authorOptions = [
+    ...(currentUser ? [{ id: currentUser.id, name: currentUser.name, role: '' }] : []),
+    ...authors.filter((author) => author.id !== currentUser?.id),
+  ].sort((left, right) => left.name.localeCompare(right.name, 'fr'));
 
   return (
     <Dialog
@@ -439,6 +564,97 @@ export function ChatSearchPanel({ open, onClose, onSelect }: ChatSearchPanelProp
         <p id={helpId} className="mt-1.5 text-[11px] text-muted-foreground">
           {MIN_SEARCH_LENGTH} caractères minimum. Entrée ouvre le premier résultat.
         </p>
+
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+            <span>Canal</span>
+            <select
+              id={channelId}
+              value={channelFilter}
+              onChange={(event) => setChannelFilter(event.target.value)}
+              aria-label="Filtrer par canal"
+              className={cn(
+                'min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              <option value="">Tous les canaux</option>
+              {channels.map((channel) => (
+                <option key={channel.id} value={channel.id}>
+                  {channelOptionLabel(channel)}
+                  {channel.isArchived ? ' (archivé)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+            <span>Auteur</span>
+            <select
+              id={authorId}
+              value={authorFilter}
+              onChange={(event) => setAuthorFilter(event.target.value)}
+              aria-label="Filtrer par auteur"
+              className={cn(
+                'min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              <option value="">Tous les auteurs</option>
+              {authorOptions.map((author) => (
+                <option key={author.id} value={author.id}>
+                  {author.name}
+                  {currentUser?.id === author.id ? ' (moi)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+            <span>Du</span>
+            <input
+              id={fromId}
+              type="date"
+              value={fromFilter}
+              max={toFilter || undefined}
+              onChange={(event) => setFromFilter(event.target.value)}
+              aria-label="Date de début"
+              className={cn(
+                'min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground',
+                FOCUS_RING,
+              )}
+            />
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+            <span>Au</span>
+            <input
+              id={toId}
+              type="date"
+              value={toFilter}
+              min={fromFilter || undefined}
+              onChange={(event) => setToFilter(event.target.value)}
+              aria-label="Date de fin"
+              className={cn(
+                'min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground',
+                FOCUS_RING,
+              )}
+            />
+          </label>
+        </div>
+
+        {hasFilters && (
+          <button
+            type="button"
+            onClick={resetFilters}
+            className={cn(
+              'mt-2 min-h-11 rounded-md border border-input px-3 text-xs font-medium hover:bg-accent hover:text-accent-foreground',
+              FOCUS_RING,
+            )}
+          >
+            Réinitialiser les filtres
+          </button>
+        )}
 
         <ChatSearchResults
           status={status}

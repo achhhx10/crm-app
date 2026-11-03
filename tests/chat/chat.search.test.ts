@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
+import { readFileSync } from 'node:fs';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -107,6 +108,19 @@ async function insertMessages(
   return Promise.all(bodies.map((body) => insertMessage(channelId, authorId, body)));
 }
 
+async function insertMessageAt(
+  channelId: number,
+  authorId: number,
+  body: string,
+  createdAt: Date,
+): Promise<number> {
+  const [row] = await db
+    .insert(schema.chatMessages)
+    .values({ channelId, authorId, body, createdAt })
+    .returning({ id: schema.chatMessages.id });
+  return row.id as number;
+}
+
 interface SearchBody {
   results: Array<{
     id: number;
@@ -128,7 +142,14 @@ interface SearchBody {
 async function searchOf(
   token: string,
   q: string,
-  extra: { before?: number; limit?: number } = {},
+  extra: {
+    before?: number;
+    limit?: number;
+    channelId?: number;
+    authorId?: number;
+    from?: string;
+    to?: string;
+  } = {},
 ): Promise<SearchBody> {
   const res = await auth(request(app).get('/api/chat/search').query({ q, ...extra }), token);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -365,6 +386,213 @@ describe('Recherche chat — tombstones, fils et pagination', () => {
   });
 });
 
+describe('Recherche chat — filtres avancés', () => {
+  it('restreint par canal accessible et refuse un canal hors périmètre', async () => {
+    const generalMessage = await insertMessage(
+      generalId,
+      aliceId,
+      'channelfilterneedle message général',
+    );
+    const teamMessage = await insertMessage(
+      teamAChannelId,
+      aliceId,
+      'channelfilterneedle message équipe',
+    );
+    const directMessage = await insertMessage(
+      directAliceBobId,
+      aliceId,
+      'channelfilterneedle message direct',
+    );
+
+    const all = await searchOf(aliceToken, 'channelfilterneedle');
+    expect(all.results.map((result) => result.id)).toEqual([
+      directMessage,
+      teamMessage,
+      generalMessage,
+    ]);
+
+    expect(
+      (await searchOf(aliceToken, 'channelfilterneedle', { channelId: generalId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([generalMessage]);
+    expect(
+      (await searchOf(aliceToken, 'channelfilterneedle', { channelId: teamAChannelId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([teamMessage]);
+    expect(
+      (await searchOf(aliceToken, 'channelfilterneedle', { channelId: directAliceBobId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([directMessage]);
+
+    // L'admin n'est pas participant du direct : le filtre ne contourne pas
+    // `listChannels` et renvoie le refus d'accès au canal.
+    const adminDirect = await auth(
+      request(app).get('/api/chat/search').query({ q: 'channelfilterneedle', channelId: directAliceBobId }),
+      adminToken,
+    );
+    expect(adminDirect.status).toBe(403);
+    expect(adminDirect.body.code).toBe('channel_forbidden');
+
+    const carolTeam = await auth(
+      request(app).get('/api/chat/search').query({ q: 'channelfilterneedle', channelId: teamAChannelId }),
+      carolToken,
+    );
+    expect(carolTeam.status).toBe(403);
+    expect(carolTeam.body.code).toBe('channel_forbidden');
+  });
+
+  it('restreint par auteur sans élargir le périmètre', async () => {
+    const aliceMessage = await insertMessage(
+      generalId,
+      aliceId,
+      'authorfilterneedle par Alice',
+    );
+    const bobMessage = await insertMessage(generalId, bobId, 'authorfilterneedle par Bob');
+    const aliceTeamMessage = await insertMessage(
+      teamAChannelId,
+      aliceId,
+      'authorfilterneedle équipe Alice',
+    );
+
+    expect(
+      (await searchOf(aliceToken, 'authorfilterneedle', { authorId: aliceId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([aliceTeamMessage, aliceMessage]);
+    expect(
+      (await searchOf(aliceToken, 'authorfilterneedle', { authorId: bobId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([bobMessage]);
+    expect(
+      (await searchOf(aliceToken, 'authorfilterneedle', { authorId: 9_999_999 })).results,
+    ).toEqual([]);
+
+    // Carol voit le général mais pas le canal d'équipe Alpha, même en ciblant
+    // son auteure : le filtre auteur ne contourne pas le périmètre des canaux.
+    expect(
+      (await searchOf(carolToken, 'authorfilterneedle', { authorId: aliceId })).results.map(
+        (result) => result.id,
+      ),
+    ).toEqual([aliceMessage]);
+  });
+
+  it('borne les dates côté serveur, bornes incluses, sans décalage JS', async () => {
+    const before = await insertMessageAt(
+      generalId,
+      aliceId,
+      'datefilterneedle avant',
+      new Date('2026-01-14T12:00:00.000Z'),
+    );
+    const start = await insertMessageAt(
+      generalId,
+      aliceId,
+      'datefilterneedle début',
+      new Date('2026-01-15T08:00:00.000Z'),
+    );
+    const end = await insertMessageAt(
+      generalId,
+      aliceId,
+      'datefilterneedle fin',
+      new Date('2026-01-15T20:00:00.000Z'),
+    );
+    const after = await insertMessageAt(
+      generalId,
+      aliceId,
+      'datefilterneedle après',
+      new Date('2026-01-16T12:00:00.000Z'),
+    );
+
+    const day = await searchOf(aliceToken, 'datefilterneedle', {
+      from: '2026-01-15',
+      to: '2026-01-15',
+    });
+    expect(day.results.map((result) => result.id)).toEqual([end, start]);
+
+    const fromOnly = await searchOf(aliceToken, 'datefilterneedle', { from: '2026-01-15' });
+    expect(fromOnly.results.map((result) => result.id)).toEqual([after, end, start]);
+
+    const toOnly = await searchOf(aliceToken, 'datefilterneedle', { to: '2026-01-15' });
+    expect(toOnly.results.map((result) => result.id)).toEqual([end, start, before]);
+
+    const combined = await searchOf(aliceToken, 'datefilterneedle', {
+      channelId: generalId,
+      authorId: aliceId,
+      from: '2026-01-15',
+      to: '2026-01-16',
+    });
+    expect(combined.results.map((result) => result.id)).toEqual([after, end, start]);
+  });
+
+  it('rejette une plage inversée (invalid_date_range) et les filtres mal typés', async () => {
+    const reversed = await auth(
+      request(app).get('/api/chat/search').query({
+        q: 'bonjour',
+        from: '2026-02-01',
+        to: '2026-01-01',
+      }),
+      aliceToken,
+    );
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.code).toBe('invalid_date_range');
+
+    for (const query of [
+      { q: 'bonjour', from: '2026-1-05' },
+      { q: 'bonjour', to: '15/01/2026' },
+      // Format correct mais date inexistante : refusée avant `::date`.
+      { q: 'bonjour', from: '2026-02-30' },
+      { q: 'bonjour', channelId: 'abc' },
+      { q: 'bonjour', channelId: '0' },
+      { q: 'bonjour', authorId: '-2' },
+      { q: 'bonjour', authorId: '1.5' },
+    ]) {
+      const res = await auth(request(app).get('/api/chat/search').query(query), aliceToken);
+      expect(res.status, JSON.stringify({ query, body: res.body })).toBe(400);
+      expect(res.body.code).toBe('invalid_query');
+    }
+  });
+
+  it('rejoue les filtres à chaque page de pagination', async () => {
+    const kept = await insertMessages(
+      generalId,
+      aliceId,
+      Array.from({ length: 5 }, (_, index) => `filterpaginationneedle ${index + 1}`),
+    );
+    // Même terme, autres canaux/auteurs : ils ne doivent jamais apparaître.
+    await insertMessage(teamAChannelId, aliceId, 'filterpaginationneedle équipe');
+    await insertMessage(generalId, bobId, 'filterpaginationneedle Bob');
+
+    const first = await searchOf(aliceToken, 'filterpaginationneedle', {
+      channelId: generalId,
+      authorId: aliceId,
+      limit: 2,
+    });
+    expect(first.results.map((result) => result.id)).toEqual([kept[4], kept[3]]);
+    expect(first.hasMore).toBe(true);
+
+    const second = await searchOf(aliceToken, 'filterpaginationneedle', {
+      channelId: generalId,
+      authorId: aliceId,
+      limit: 2,
+      before: first.results[1].id,
+    });
+    expect(second.results.map((result) => result.id)).toEqual([kept[2], kept[1]]);
+    expect(second.hasMore).toBe(true);
+
+    const third = await searchOf(aliceToken, 'filterpaginationneedle', {
+      channelId: generalId,
+      authorId: aliceId,
+      limit: 2,
+      before: second.results[1].id,
+    });
+    expect(third.results.map((result) => result.id)).toEqual([kept[0]]);
+    expect(third.hasMore).toBe(false);
+  });
+});
+
 describe('Recherche chat — échappement LIKE', () => {
   it('traite %, _ et \\ comme des caractères littéraux', async () => {
     await insertMessages(generalId, aliceId, [
@@ -405,5 +633,24 @@ describe('Recherche chat — quota de la route', () => {
     expect(blocked.status).toBe(429);
     expect(blocked.body.code).toBe('rate_limited');
     expect(blocked.body.scope).toBe('route');
+  });
+});
+
+describe('Recherche chat — contrat de l’interface', () => {
+  const panelSource = readFileSync(
+    new URL('../../src/components/chat/ChatSearchPanel.tsx', import.meta.url),
+    'utf8',
+  );
+
+  it('expose canal, auteur, dates, reset et rejoue les filtres en pagination', () => {
+    expect(panelSource).toContain('Filtrer par canal');
+    expect(panelSource).toContain('Filtrer par auteur');
+    expect(panelSource).toContain('Date de début');
+    expect(panelSource).toContain('Date de fin');
+    expect(panelSource).toContain('Réinitialiser les filtres');
+    // `handleLoadMore` doit renvoyer les filtres courants, pas seulement `before`.
+    expect(panelSource).toMatch(/\.\.\.currentFilters\(\),/);
+    // Un changement de filtre vide les résultats de l'ancien filtre.
+    expect(panelSource).toContain('lastFilterKeyRef.current !== filterKey');
   });
 });

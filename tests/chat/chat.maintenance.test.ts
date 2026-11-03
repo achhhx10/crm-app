@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
-import { purgeOrphanChatAttachments } from '../../server/services/chatMaintenance.js';
+import { purgeOrphanChatAttachments, purgeStaleChatDrafts } from '../../server/services/chatMaintenance.js';
 
 /**
  * Purge des pièces jointes orphelines (Lot 3) — PGlite réelle.
@@ -80,6 +80,34 @@ async function attachmentIds(): Promise<number[]> {
   return rows.map((row: { id: number }) => row.id);
 }
 
+async function insertDraft(options: {
+  ageDays: number;
+  body?: string;
+  parentMessageId?: number | null;
+}): Promise<number> {
+  const touchedAt = new Date(Date.now() - options.ageDays * 86_400_000);
+  const [row] = await db
+    .insert(schema.chatDrafts)
+    .values({
+      userId: uploaderId,
+      channelId,
+      parentMessageId: options.parentMessageId ?? null,
+      body: options.body ?? 'Brouillon de purge',
+      createdAt: touchedAt,
+      updatedAt: touchedAt,
+    })
+    .returning({ id: schema.chatDrafts.id });
+  return row.id as number;
+}
+
+async function draftIds(): Promise<number[]> {
+  const rows = await db
+    .select({ id: schema.chatDrafts.id })
+    .from(schema.chatDrafts)
+    .orderBy(schema.chatDrafts.id);
+  return rows.map((row: { id: number }) => row.id);
+}
+
 beforeAll(async () => {
   pg = new PGlite();
   await pg.waitReady;
@@ -127,6 +155,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.delete(schema.chatAttachments);
+  await db.delete(schema.chatDrafts);
 });
 
 afterAll(async () => {
@@ -211,6 +240,79 @@ describe('Purge des pièces jointes orphelines', () => {
       expect(result).toEqual({ deleted: 0, bytes: 0, batches: 0 });
       expect(logger).toHaveBeenCalledTimes(1);
       expect(String(logger.mock.calls[0][0])).toContain('purge');
+    } finally {
+      state.db = realDb;
+    }
+  });
+});
+
+describe('Purge des brouillons inactifs', () => {
+  it('supprime les brouillons de plus de 30 jours et conserve les récents', async () => {
+    const stale = await insertDraft({ ageDays: 31, body: 'Vieux brouillon' });
+    const fresh = await insertDraft({
+      ageDays: 29,
+      body: 'Brouillon récent',
+      parentMessageId: linkedMessageId,
+    });
+
+    const result = await purgeStaleChatDrafts();
+
+    expect(result).toEqual({ deleted: 1, batches: 1 });
+    expect(await draftIds()).toEqual([fresh]);
+    expect(await draftIds()).not.toContain(stale);
+  });
+
+  it('revalide updated_at : un autosave pendant la purge est conservé', async () => {
+    const draftId = await insertDraft({ ageDays: 45, body: 'En cours de rédaction' });
+
+    // PGlite sérialise : le SELECT de la purge est enfilé avant l'autosave,
+    // le DELETE conditionnel après. Le brouillon doit survivre.
+    const purgePromise = purgeStaleChatDrafts({ batch: 200, maxBatches: 1 });
+    const autosavePromise = db
+      .update(schema.chatDrafts)
+      .set({ updatedAt: new Date() })
+      .where(eq(schema.chatDrafts.id, draftId));
+
+    const [purge] = await Promise.all([purgePromise, autosavePromise]);
+
+    expect(purge).toEqual({ deleted: 0, batches: 1 });
+    expect(await draftIds()).toEqual([draftId]);
+  });
+
+  it('respecte batch et maxBatches, puis reprend au tick suivant', async () => {
+    for (let index = 0; index < 5; index += 1) {
+      const [context] = await db
+        .insert(schema.chatMessages)
+        .values({ channelId, authorId: uploaderId, body: `Contexte ${index}` })
+        .returning({ id: schema.chatMessages.id });
+      await insertDraft({ ageDays: 40, parentMessageId: context.id });
+    }
+
+    const first = await purgeStaleChatDrafts({ batch: 2, maxBatches: 2 });
+    expect(first).toEqual({ deleted: 4, batches: 2 });
+    expect(await draftIds()).toHaveLength(1);
+
+    const second = await purgeStaleChatDrafts();
+    expect(second).toEqual({ deleted: 1, batches: 1 });
+    expect(await draftIds()).toEqual([]);
+  });
+
+  it('respecte le seuil `days` injecté', async () => {
+    await insertDraft({ ageDays: 2 });
+
+    expect(await purgeStaleChatDrafts({ days: 30 })).toEqual({ deleted: 0, batches: 0 });
+    expect(await purgeStaleChatDrafts({ days: 1 })).toEqual({ deleted: 1, batches: 1 });
+  });
+
+  it('ne lève jamais : une base indisponible retourne un résultat vide', async () => {
+    const logger = vi.fn();
+    const realDb = state.db;
+    state.db = null;
+    try {
+      const result = await purgeStaleChatDrafts({ logger });
+      expect(result).toEqual({ deleted: 0, batches: 0 });
+      expect(logger).toHaveBeenCalledTimes(1);
+      expect(String(logger.mock.calls[0][0])).toContain('brouillons');
     } finally {
       state.db = realDb;
     }

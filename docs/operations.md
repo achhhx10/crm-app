@@ -754,7 +754,7 @@ règle métier reste appliquée par le service (`body` non vide **ou**
 `attachmentIds` non vide) ; la base conserve la borne haute de 2 000 caractères
 et l'invariant tombstone (message supprimé = corps vide).
 
-État du dépôt après 0039 : **40 migrations**, **80 tables**. La migration est
+État du dépôt après 0040 : **41 migrations**, **83 tables**. La migration est
 appliquée au démarrage par `dbReady` ou via `npm run migrate`.
 
 ### 21.2 Réactions
@@ -974,9 +974,9 @@ externe, aucun corps de message ou brouillon dans les événements SSE.
 | Index trigramme | `idx_chat_messages_body_trgm` GIN sur `chat_messages(body) WHERE deleted_at IS NULL`, créé **uniquement si `pg_trgm` existe** (PGlite/CI minimale passent sans extension) |
 | Index orphelins | `idx_chat_attachments_orphans (created_at) WHERE message_id IS NULL` pour la purge |
 
-État du dépôt : **40 migrations**, **80 tables**. La migration est appliquée au
-démarrage par `dbReady` ou via `npm run migrate`. Aucun historique n'est
-réécrit ; un rejeu est sans effet.
+État du dépôt : **41 migrations**, **83 tables** (après `0040`). La migration
+est appliquée au démarrage par `dbReady` ou via `npm run migrate`. Aucun
+historique n'est réécrit ; un rejeu est sans effet.
 
 ### 22.2 Recherche transverse
 
@@ -1013,8 +1013,9 @@ réécrit ; un rejeu est sans effet.
   transaction** que le message et ses pièces jointes. Un envoi refusé conserve
   le brouillon ; l'envoi d'une réponse ne touche pas au brouillon du canal.
 - **Client** : autosave débounce ~800 ms, restauration au montage. La rétention
-  prévue est de **30 jours** (index `updated_at` en place) ; aucune purge des
-  brouillons n'est encore planifiée.
+  est de **30 jours** : les brouillons dont `updated_at` dépasse ce seuil sont
+  purgés par le worker de maintenance toutes les 6 h (voir §23.4). Un autosave
+  concurrent entre le SELECT et le DELETE fait survivre le brouillon.
 - **Erreurs** : `400 invalid_body` (type ou longueur), `400 invalid_parent`
   (parent invalide), `403 channel_forbidden`, `404 channel_not_found`.
 
@@ -1098,7 +1099,7 @@ SELECT COUNT(*) AS orphans,
 
 | Fonction | Endpoint |
 |---|---|
-| Rechercher | `GET /api/chat/search?q&before&limit` |
+| Rechercher | `GET /api/chat/search?q&before&limit&channelId&authorId&from&to` |
 | Lire un brouillon | `GET /api/chat/channels/:id/draft?parentMessageId` |
 | Enregistrer un brouillon | `PUT /api/chat/channels/:id/draft` |
 | Supprimer un brouillon | `DELETE /api/chat/channels/:id/draft?parentMessageId` |
@@ -1109,13 +1110,14 @@ SELECT COUNT(*) AS orphans,
 
 | Limite | Valeur |
 |---|---|
-| Recherche `q` / `limit` | 2–100 caractères / défaut 20, max 50 |
-| Brouillon | 2 000 caractères ; rétention 30 j prévue (non purgée) |
+| Recherche `q` / `limit` | 2–100 caractères / défaut 20, max 50 ; filtres canal, auteur et dates `AAAA-MM-JJ` |
+| Brouillon | 2 000 caractères ; rétention 30 j, purge toutes les 6 h |
 | Frappe | affichage 3 s, throttle 2,5 s, quota 240 / 15 min |
 | Accusés | direct = pair seul ; groupe = agrégat sans curseurs |
 | Notifications | `all`, `mentions`, `none` ; `muted` alias legacy |
 | Pièce jointe | 2 Mio, JPEG/PNG/WebP, 1–3 par message |
 | Purge orphelins | 24 h, 6 h, 200 × 10 maximum par tick |
+| Purge brouillons | 30 j, 6 h, 200 × 10 maximum par tick |
 
 **SSE éphémère** : les événements `chat.typing` et `chat.read` sont écrits avec
 `event: <kind>` et un `data` JSON **sans `id`**. Ils ne sont jamais rejoués,
@@ -1152,3 +1154,178 @@ npm test
 - Surveiller le nombre d'orphelins et la taille de `chat_attachments` (§21.5) ;
   un stock d'orphelins qui ne baisse pas après plusieurs ticks indique un worker
   arrêté ou une base indisponible, visible dans les logs `[chat]`.
+
+## 23. Lot 4a chat — lectures de fil, signets, épingles et recherche avancée
+
+Le Lot 4a ajoute des **curseurs de lecture par fil**, des **signets personnels**,
+des **épingles de canal**, la **purge des brouillons inactifs** et des **filtres
+de recherche**. Rien n'est réécrit : la migration `0040` est strictement
+additive et les contrats existants (badge canal, recherche, brouillons) restent
+compatibles.
+
+### 23.1 Migration 0040
+
+`0040_chat_lot4a.sql` est additive et idempotente (`CREATE TABLE/INDEX IF NOT
+EXISTS`). Elle crée :
+
+| Objet | Détail |
+|---|---|
+| `chat_thread_reads` | PK `(user_id, root_message_id)` ; `last_read_message_id` est un **id de message** (0 = aucun message lu), `updated_at` ; index `idx_chat_thread_reads_root` pour le non-lu d'une page de fils |
+| `chat_message_bookmarks` | PK `(user_id, message_id)` (toggle idempotent) ; index keyset `(user_id, created_at DESC, message_id DESC)` et index `(message_id)` |
+| `chat_channel_pins` | PK `(channel_id, message_id)` ; `pinned_by` `ON DELETE SET NULL` (purger un compte ne retire pas l'épingle) ; index `(channel_id, pinned_at DESC)` et `(message_id)` |
+| Index de recherche | `idx_chat_messages_author_id_desc (author_id, id DESC)` et `idx_chat_messages_channel_created (channel_id, created_at)` |
+
+État du dépôt après `0040` : **41 migrations**, **83 tables**. Un rejeu est
+sans effet ; aucun message, brouillon ou réaction n'est réécrit.
+
+### 23.2 Curseurs de lecture par fil
+
+- **Deux curseurs distincts** : le curseur de canal (`chat_reads.last_read_at`,
+  historique) et le curseur de fil (`chat_thread_reads.last_read_message_id`).
+  Lire un fil ne déplace **jamais** le curseur du canal.
+- **Marquage** : `POST /api/chat/messages/:rootId/read`. Le client ne fournit
+  aucun id de réponse : le serveur calcule `MAX(reply.id)` puis applique
+  `GREATEST(existant, nouveau)`. Deux onglets ne peuvent pas faire reculer le
+  curseur. Une réponse (non-racine) est refusée en `400
+  invalid_parent_level` ; un non-membre en `403 channel_forbidden`.
+- **Non-lu d'un fil** : `threadUnread` par racine, exclut les réponses de
+  l'appelant ; toujours 0 sur une réponse. Il est calculé pour toute la page en
+  une requête groupée.
+- **Non-lu du canal** : racines + réponses au-dessus de
+  `max(curseur canal, curseur fil de la racine)`, propres messages exclus.
+  Invariant vérifié par les tests : `sum(threadUnread) <= channel.unread`.
+- **Lecture du canal** : `POST /api/chat/channels/:id/read` avance le curseur
+  canal et **supprime les curseurs de fil** du canal ; le marquage « non lu »
+  les supprime aussi. Une réponse envoyée par l'appelant ne se marque jamais
+  non lue pour lui-même.
+
+### 23.3 Signets et épingles
+
+**Signets personnels**
+
+- `POST /api/chat/messages/:id/bookmark` bascule le signet (idempotent, PK
+  `(user_id, message_id)`, aucun compteur public, aucune notification).
+- `GET /api/chat/bookmarks?before&beforeId&limit` pagine par keyset
+  `(created_at DESC, message_id DESC)`, défaut 50, max 100.
+- La liste est filtrée à chaque lecture par `listChannels(includeArchived:
+  true)` : un signet d'un canal quitté disparaît sans être supprimé, et
+  réapparaît si l'accès revient. Un admin non participant ne voit jamais un
+  direct.
+- Un **tombstone survit** au signet : l'élément reste listé avec `body: null`
+  et `deleted: true`. Aucun corps supprimé ne sort de l'API.
+
+**Épingles de canal**
+
+- `POST` / `DELETE /api/chat/channels/:id/pins/:messageId` ; lecture
+  `GET /api/chat/channels/:id/pins` ouverte à tout membre, y compris sur un
+  canal archivé.
+- **Racines uniquement** : épingler une réponse renvoie `400
+  pin_requires_root`. Tout membre lecteur peut épingler ; un non-membre reçoit
+  `403 channel_forbidden` (admin compris sur un direct non participant).
+- **Plafond 50** par canal : la 51e renvoie `409 pin_limit`. Rejouer une
+  épingle/unpin existant est idempotent (`pinned` inchangé, count stable).
+- **Écriture sur canal archivé** : `409 channel_archived` ; la lecture reste
+  possible.
+- **Audit** : chaque changement réel écrit `audit_log.entity =
+  'chat_channel_pin'` (création/retrait, acteur, canal, message). Aucun corps
+  n'est journalisé.
+- **SSE** : événement persistant `chat.channel.pin` avec
+  `visibleUserIds` = membres réels du canal. Un direct n'inclut jamais un admin
+  observateur non participant.
+- **Tombstone** : `deleteMessage` retire physiquement les épingles du message
+  dans la même transaction ; le bandeau ne pointe jamais vers un message
+  supprimé.
+
+### 23.4 Purge des brouillons inactifs
+
+- **Service** : `purgeStaleChatDrafts({days = 30, batch = 200, maxBatches = 10})`
+  dans `server/services/chatMaintenance.ts`.
+- **Sélection** : `updated_at < NOW() - make_interval(days => 30)`, ordre
+  `updated_at ASC, id ASC`, `LIMIT 200`.
+- **Suppression conditionnelle** : `DELETE ... WHERE id IN (...) AND
+  updated_at < cutoff`. Un autosave concurrent entre le SELECT et le DELETE
+  fait **survivre** le brouillon (aucune perte de texte en cours d'écriture).
+- **Boucle** : au plus 10 lots par tick (2 000 brouillons), arrêt sur lot
+  incomplet. Résultat `{deleted, batches}`.
+- **Planification** : intégrée au tick `runChatMaintenance` toutes les **6 h**
+  (premier tick au démarrage sauf `runImmediately: false`), aux côtés de la
+  purge des pièces jointes orphelines. `ChatMaintenanceStatus.lastResult`
+  expose `{attachments, drafts}` ; `/api/health`, l'observabilité et la page
+  Santé ne changent pas.
+- **Sûreté** : single-flight séparé, ne lève jamais, erreur loggée `[chat]`,
+  résultat partiel retourné. Le seuil de 30 jours est le seul contrat de
+  rétention ; ne pas l'élargir sans revue.
+
+### 23.5 Recherche avancée
+
+`GET /api/chat/search?q=<terme>&before=<id>&limit=<n>&channelId=<id>&authorId=<id>&from=AAAA-MM-JJ&to=AAAA-MM-JJ`.
+
+- **Périmètre** : `listChannels` reste la seule autorité. Un `channelId`
+  explicite passe d'abord par `getChannelForUser` (`403`/`404`) puis
+  **intersecte** la liste accessible ; il ne peut jamais l'élargir. Un admin
+  non participant d'un direct est refusé.
+- **Auteur** : `authorId` est un entier positif ; le filtre ne contourne pas le
+  périmètre des canaux.
+- **Dates** : format strict `AAAA-MM-JJ` ; une date inexistante (`2026-02-30`)
+  est refusée. Bornes **incluses côté PostgreSQL** :
+  `created_at >= from::date` et `created_at < to::date + INTERVAL '1 day'`.
+  Aucune conversion JS, donc aucun décalage de fuseau. `from > to` renvoie
+  `400 invalid_date_range`.
+- **Pagination** : `before` (id décroissant) est conservé ; le client renvoie
+  les mêmes filtres à chaque page. `hasMore` reste la source de vérité.
+- **UI** : `ChatSearchPanel` propose canal, auteur, dates et un bouton
+  « Réinitialiser les filtres ». Tout changement de filtre vide les résultats
+  et la pagination en cours ; le chargement suivant rejoue les filtres.
+- **Erreurs** : `400 invalid_query` (format/typage), `400 invalid_date_range`
+  (plage inversée), `403 channel_forbidden`, `404 channel_not_found`.
+
+### 23.6 Endpoints et limites
+
+| Fonction | Endpoint |
+|---|---|
+| Lire un fil | `POST /api/chat/messages/:rootId/read` |
+| Basculer un signet | `POST /api/chat/messages/:id/bookmark` |
+| Lister les signets | `GET /api/chat/bookmarks?before&beforeId&limit` |
+| Lister les épingles | `GET /api/chat/channels/:id/pins` |
+| Épingler / retirer | `POST` / `DELETE /api/chat/channels/:id/pins/:messageId` |
+| Rechercher (filtres) | `GET /api/chat/search?q&before&limit&channelId&authorId&from&to` |
+
+| Limite | Valeur |
+|---|---|
+| Signets | défaut 50, max 100 par page ; strictement personnels |
+| Épingles | 50 par canal ; racines uniquement ; écriture refusée si archivé |
+| Thread read | curseur id, `GREATEST`, un POST par ouverture de fil |
+| Recherche | `q` 2–100 ; `limit` défaut 20 max 50 ; dates `AAAA-MM-JJ` incluses |
+| Purge brouillons | 30 j, 6 h, 200 × 10 maximum par tick |
+
+### 23.7 Tests, exploitation et rollback
+
+```bash
+npm run typecheck
+npx vitest run tests/chat tests/db/migrations.pglite.test.ts tests/unit/migrations.test.ts tests/unit/schema.test.ts
+npm run build
+npx vitest run --config vitest.e2e.config.ts tests/e2e/chat.spec.ts
+npm test
+```
+
+- Couverture Lot 4a : `tests/chat/chat.threads.read.test.ts`,
+  `chat.bookmarks.test.ts`, `chat.pins.test.ts`, `chat.search.test.ts` (filtres
+  canal/auteur/dates, plage inversée, pagination filtrée),
+  `chat.maintenance.test.ts` (brouillons ancien/récent, course d'autosave,
+  `batch`/`maxBatches`, panne silencieuse) et `tests/e2e/chat.spec.ts`
+  (lecture de fil + invariant canal, signets/tombstone, épingles/plafond/audit/
+  visibilité directe, filtres, purge des brouillons).
+- **Rollback** : pas de `down`. `0040` ne détruit aucune donnée ; restaurer une
+  sauvegarde (§8) ou publier une migration additive compensatoire. Revenir à
+  l'application précédente arrête les nouveaux gestes et la purge ; les tables
+  additives peuvent rester sans effet de bord.
+- **Vérification manuelle des brouillons** :
+
+```sql
+SELECT COUNT(*) AS stale_drafts
+  FROM chat_drafts
+ WHERE updated_at < NOW() - INTERVAL '30 days';
+```
+
+Un stock qui ne baisse pas après plusieurs ticks indique un worker arrêté ou
+une base indisponible, visible dans les logs `[chat]`.
