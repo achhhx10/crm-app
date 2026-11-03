@@ -14,10 +14,12 @@ import { emitEvent } from '../utils/events.js';
 import {
   ChatError,
   channelMembers,
+  deleteChatAttachmentObjects,
   getChannelForUser,
   type ChatActor,
   type ChatChannelKind,
 } from './chat.js';
+import type { ChatStorage } from './chatStorage.js';
 
 /**
  * SIGNALEMENTS DE MESSAGES (Lot 4b) — service de modération.
@@ -456,6 +458,9 @@ export interface ChatReportDecision {
 
 interface DecisionOptions {
   resolutionNote?: unknown;
+  /** Driver injectable : le tombstone nettoie les objets S3 après le commit. */
+  storage?: ChatStorage;
+  logger?: (message: string, detail?: unknown) => void;
 }
 
 async function decideReport(
@@ -625,7 +630,16 @@ export async function tombstoneReportedMessage(
     }
 
     // Mêmes nettoyages physiques que la suppression auteur/admin, mais sans
-    // passer par la garde d'accès du canal.
+    // passer par la garde d'accès du canal. Les clés S3 sont collectées AVANT
+    // le DELETE : elles servent au nettoyage best-effort après le commit.
+    const removedAttachments = await tx
+      .select({
+        storageDriver: chatAttachments.storageDriver,
+        storageKey: chatAttachments.storageKey,
+        data: chatAttachments.data,
+      })
+      .from(chatAttachments)
+      .where(eq(chatAttachments.messageId, message.id));
     await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, message.id));
     await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, message.id));
     await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, message.id));
@@ -671,7 +685,15 @@ export async function tombstoneReportedMessage(
         deletedBy,
       },
       channel,
+      removedAttachments,
     };
+  });
+
+  // Les objets S3 sont supprimés APRÈS le commit de la transaction : une
+  // panne de bucket est loggée et n'annule ni le tombstone ni le signalement.
+  await deleteChatAttachmentObjects(outcome.removedAttachments, {
+    storage: options.storage,
+    logger: options.logger,
   });
 
   // Audits HORS transaction. Aucun corps, aucune note de signalement.

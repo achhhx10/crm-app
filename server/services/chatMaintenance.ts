@@ -1,6 +1,8 @@
 import { and, asc, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { chatAttachments, chatDrafts, chatMessageReports } from '../db/schema.js';
+import type { ChatStorage } from './chatStorage.js';
+import { deleteChatAttachmentObjects } from './chat.js';
 
 /**
  * MAINTENANCE DU CHAT — purge des brouillons inactifs et des pièces jointes
@@ -38,6 +40,8 @@ export interface PurgeOrphanChatAttachmentsOptions {
   maxBatches?: number;
   /** Journalisation d'erreur (console par défaut, injectable en test). */
   logger?: (message: string, detail?: unknown) => void;
+  /** Driver de stockage injectable (tests S3, futur worker dédié). */
+  storage?: ChatStorage;
 }
 
 export interface PurgeOrphanChatAttachmentsResult {
@@ -47,6 +51,10 @@ export interface PurgeOrphanChatAttachmentsResult {
   bytes: number;
   /** Nombre de lots exécutés (SELECT + DELETE). */
   batches: number;
+  /** Objets S3 réellement supprimés après le commit des lignes. */
+  objectsDeleted: number;
+  /** Objets S3 dont la suppression a échoué (best-effort, ligne déjà purgée). */
+  objectErrors: number;
 }
 
 const defaultLogger = (message: string, detail?: unknown): void => {
@@ -178,7 +186,13 @@ export async function purgeOrphanChatAttachments(
     ORPHAN_ATTACHMENT_MAX_BATCHES,
   );
 
-  const result: PurgeOrphanChatAttachmentsResult = { deleted: 0, bytes: 0, batches: 0 };
+  const result: PurgeOrphanChatAttachmentsResult = {
+    deleted: 0,
+    bytes: 0,
+    batches: 0,
+    objectsDeleted: 0,
+    objectErrors: 0,
+  };
 
   if (purging) {
     logger('[chat] purge des orphelins déjà en cours, tick ignoré');
@@ -209,10 +223,24 @@ export async function purgeOrphanChatAttachments(
       const removed = await db
         .delete(chatAttachments)
         .where(and(inArray(chatAttachments.id, ids), isNull(chatAttachments.messageId)))
-        .returning({ size: chatAttachments.size });
+        .returning({
+          size: chatAttachments.size,
+          storageDriver: chatAttachments.storageDriver,
+          storageKey: chatAttachments.storageKey,
+        });
 
       result.deleted += removed.length;
       result.bytes += removed.reduce((sum, row) => sum + Number(row.size ?? 0), 0);
+
+      // Les objets S3 sont supprimés APRÈS le DELETE SQL : la ligne purgée ne
+      // doit jamais survivre à un objet devenu inaccessible, et une panne S3
+      // ne doit pas annuler une purge déjà commitée.
+      const cleanup = await deleteChatAttachmentObjects(removed, {
+        storage: options.storage,
+        logger,
+      });
+      result.objectsDeleted += cleanup.objectsDeleted;
+      result.objectErrors += cleanup.objectErrors;
 
       // Le lot était incomplet : il n'y a plus d'orphelin assez ancien.
       if (rows.length < batch) break;

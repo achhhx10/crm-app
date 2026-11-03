@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { Readable } from 'node:stream';
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   chatAttachments,
@@ -20,6 +21,22 @@ import {
 import { emitEphemeral, emitEvent, notify } from '../utils/events.js';
 import { audit } from '../utils/audit.js';
 import { deleteDraftForSend } from './chatDrafts.js';
+import {
+  ChatStorageConfigurationError,
+  ChatStorageUnavailableError,
+  computeChatAttachmentSha256,
+  getChatStorage,
+  isChatStorageDriver,
+  type ChatStorage,
+  type ChatStorageDriver,
+  type StoredChatAttachment,
+} from './chatStorage.js';
+import {
+  buildChatS3ObjectUrl,
+  createChatS3Client,
+  readChatS3Config,
+  type ChatS3FetchClient,
+} from './chatStorageS3.js';
 
 /**
  * CHAT INTERNE (P2.1, étendu V2 Lot 4) — service.
@@ -168,30 +185,54 @@ export interface ToggleReactionResult {
 }
 
 /**
- * Pièces jointes (Lot 2). Le contrat réseau ne transporte QUE ces métadonnées :
- * les octets restent en base (`chat_attachments.data BYTEA`) et sortent par la
- * route authentifiée `GET /api/chat/attachments/:id`, jamais dans un DTO.
+ * Pièces jointes (Lot 2, étendues Lot 4d). Le contrat réseau ne transporte QUE
+ * ces métadonnées : les octets restent en base ou dans un bucket privé et
+ * sortent par la route authentifiée `GET /api/chat/attachments/:id`, jamais
+ * dans un DTO.
+ *
+ * Trois types métier décident de la borne :
+ *   - `image` : 2 Mio, JPEG/PNG/WebP ;
+ *   - `audio` : 2 Mio, WebM/MP4/OGG ;
+ *   - `file`  : 10 Mio, PDF ou ZIP (docx/xlsx sont des ZIP).
  */
 export const CHAT_ATTACHMENT_MAX = 3;
+/** Borne historique des images et notes vocales. */
 export const CHAT_ATTACHMENT_MAX_BYTES = 2 * 1024 * 1024;
+/** Borne des pièces jointes documentaires. */
+export const CHAT_ATTACHMENT_FILE_MAX_BYTES = 10 * 1024 * 1024;
+/** Plafond dur de multer : aucun octet au-delà n'entre en mémoire. */
+export const CHAT_ATTACHMENT_UPLOAD_MAX_BYTES = CHAT_ATTACHMENT_FILE_MAX_BYTES;
+/** Quota glissant par uploader (tous types confondus). */
+export const CHAT_ATTACHMENT_QUOTA_BYTES_DEFAULT = 50 * 1024 * 1024;
+export const CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS_DEFAULT = 24;
+/** Délai maximal pour obtenir les en-têtes d'un objet S3. */
+export const CHAT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS = 15_000;
+
 /** Formats images reconnus par signature binaire (Lot 2). */
 export const CHAT_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 /** Notes vocales (Lot 4c) : conteneurs produits par MediaRecorder. */
 export const CHAT_AUDIO_MIME_TYPES = ['audio/webm', 'audio/mp4', 'audio/ogg'] as const;
-/** Contrat complet accepté par l'upload (images + audio). */
+/** Documents (Lot 4d) : PDF et archives ZIP (dont docx/xlsx). */
+export const CHAT_FILE_MIME_TYPES = ['application/pdf', 'application/zip'] as const;
+/** Contrat complet accepté par l'upload (images + audio + documents). */
 export const CHAT_ATTACHMENT_MIME_TYPES = [
   ...CHAT_IMAGE_MIME_TYPES,
   ...CHAT_AUDIO_MIME_TYPES,
+  ...CHAT_FILE_MIME_TYPES,
 ] as const;
+export const CHAT_ATTACHMENT_KINDS = ['image', 'audio', 'file'] as const;
 export type ChatImageMime = (typeof CHAT_IMAGE_MIME_TYPES)[number];
 export type ChatAudioMime = (typeof CHAT_AUDIO_MIME_TYPES)[number];
-export type ChatAttachmentMime = ChatImageMime | ChatAudioMime;
+export type ChatFileMime = (typeof CHAT_FILE_MIME_TYPES)[number];
+export type ChatAttachmentMime = ChatImageMime | ChatAudioMime | ChatFileMime;
+export type ChatAttachmentKind = (typeof CHAT_ATTACHMENT_KINDS)[number];
 
 export interface ChatAttachmentMeta {
   id: number;
   filename: string;
   mime: ChatAttachmentMime;
   size: number;
+  kind: ChatAttachmentKind;
 }
 
 /** Fichier reçu par multer (memoryStorage) avant validation/normalisation. */
@@ -202,10 +243,26 @@ export interface ChatAttachmentUpload {
   size?: number;
 }
 
+/** Dépendances injectables des opérations de pièces jointes (tests, workers). */
+export interface ChatAttachmentServiceDeps {
+  storage?: ChatStorage;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Contenu servi par `GET /api/chat/attachments/:id`.
+ *
+ * `data` n'est renseigné que pour le driver base ; une ligne S3 expose un
+ * `stream` (le routeur le PIPE vers la réponse, sans URL présignée). Les deux
+ * ne sont jamais simultanément non nuls.
+ */
 export interface ChatAttachmentContent extends ChatAttachmentMeta {
-  data: Buffer;
   channelId: number;
   messageId: number | null;
+  storageDriver: ChatStorageDriver;
+  storageKey: string | null;
+  data: Buffer | null;
+  stream: Readable | null;
 }
 
 export interface ChatMessageRow {
@@ -278,6 +335,8 @@ export class ChatError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    /** Renseigné pour les refus qui demandent un `Retry-After` (quota). */
+    public readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'ChatError';
@@ -698,9 +757,49 @@ export function sniffAudioMime(data: Buffer): ChatAudioMime | null {
   return null;
 }
 
-/** Signature combinée de l'upload : image d'abord, puis note vocale. */
+/**
+ * Détection d'un DOCUMENT par signature binaire (Lot 4d) :
+ *   - PDF : le fichier commence par `%PDF-` ;
+ *   - ZIP : `PK\x03\x04` (archive standard, y compris docx/xlsx),
+ *     `PK\x05\x06` (archive vide) ou `PK\x07\x08` (archive fragmentée).
+ *
+ * Les signatures sont testées au DÉBUT du fichier. Un HTML/SVG/XML, un
+ * exécutable `MZ`/ELF ou un PDF précédé d'un préambule ne correspondent à
+ * aucune signature et sont refusés en 415.
+ */
+export function sniffFileMime(data: Buffer): ChatFileMime | null {
+  if (!Buffer.isBuffer(data)) return null;
+  if (data.length >= 5 && data.toString('ascii', 0, 5) === '%PDF-') {
+    return 'application/pdf';
+  }
+  if (
+    data.length >= 4 &&
+    data[0] === 0x50 &&
+    data[1] === 0x4b &&
+    ((data[2] === 0x03 && data[3] === 0x04) ||
+      (data[2] === 0x05 && data[3] === 0x06) ||
+      (data[2] === 0x07 && data[3] === 0x08))
+  ) {
+    return 'application/zip';
+  }
+  return null;
+}
+
+/** Signature combinée de l'upload : image, puis audio, puis document. */
 export function sniffAttachmentMime(data: Buffer): ChatAttachmentMime | null {
-  return sniffImageMime(data) ?? sniffAudioMime(data);
+  return sniffImageMime(data) ?? sniffAudioMime(data) ?? sniffFileMime(data);
+}
+
+/** Type métier d'un MIME déjà validé par signature. */
+export function attachmentKindForMime(mime: ChatAttachmentMime): ChatAttachmentKind {
+  if ((CHAT_IMAGE_MIME_TYPES as readonly string[]).includes(mime)) return 'image';
+  if ((CHAT_AUDIO_MIME_TYPES as readonly string[]).includes(mime)) return 'audio';
+  return 'file';
+}
+
+/** Borne de taille associée au type métier. */
+export function attachmentMaxBytesForKind(kind: ChatAttachmentKind): number {
+  return kind === 'file' ? CHAT_ATTACHMENT_FILE_MAX_BYTES : CHAT_ATTACHMENT_MAX_BYTES;
 }
 
 const ATTACHMENT_EXTENSION: Record<ChatAttachmentMime, string> = {
@@ -710,16 +809,23 @@ const ATTACHMENT_EXTENSION: Record<ChatAttachmentMime, string> = {
   'audio/webm': 'webm',
   'audio/mp4': 'm4a',
   'audio/ogg': 'ogg',
+  'application/pdf': 'pdf',
+  'application/zip': 'zip',
 };
 
 /**
  * Nom de fichier sûr pour un en-tête `Content-Disposition` et l'affichage :
  * basename seul (aucun séparateur de chemin), caractères de contrôle retirés,
- * 120 caractères maximum, repli `image.<ext>`/`audio.<ext>` si le nom est vide
- * ou ambigu. Les notes vocales reçoivent un repli `audio.*` explicite.
+ * 120 caractères maximum, repli `image.<ext>`/`audio.<ext>`/`file.pdf|zip` si
+ * le nom est vide ou ambigu. Les notes vocales reçoivent un repli `audio.*`.
  */
 export function sanitizeAttachmentFilename(raw: unknown, mime: ChatAttachmentMime): string {
-  const fallback = `${mime.startsWith('audio/') ? 'audio' : 'image'}.${ATTACHMENT_EXTENSION[mime]}`;
+  const prefix = mime.startsWith('audio/')
+    ? 'audio'
+    : mime.startsWith('image/')
+      ? 'image'
+      : 'file';
+  const fallback = `${prefix}.${ATTACHMENT_EXTENSION[mime]}`;
   if (typeof raw !== 'string') return fallback;
   const basename = raw.replace(/\\/g, '/').split('/').pop() ?? '';
   const cleaned = basename
@@ -731,6 +837,198 @@ export function sanitizeAttachmentFilename(raw: unknown, mime: ChatAttachmentMim
   const dot = cleaned.lastIndexOf('.');
   const extension = dot > 0 && cleaned.length - dot <= 8 ? cleaned.slice(dot) : '';
   return `${cleaned.slice(0, Math.max(1, 120 - extension.length))}${extension}`;
+}
+
+/**
+ * QUOTA D'UPLOAD (Lot 4d) — 50 Mio glissants sur 24 h par uploader, tous types
+ * et tous canaux confondus. `created_at` est comparé à `NOW()` côté PostgreSQL
+ * pour ne pas dépendre de l'horloge du process Node.
+ *
+ * Le comptage inclut les pièces rattachées ET les orphelins : un upload
+ * abandonné consomme le quota jusqu'à sa purge, sinon un script pourrait
+ * remplir le bucket en n'envoyant jamais de message.
+ */
+export interface ChatAttachmentQuotaConfig {
+  quotaBytes: number;
+  windowHours: number;
+}
+
+function positiveIntegerEnv(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const raw = env[name];
+  if (typeof raw !== 'string' || raw.trim().length === 0) return fallback;
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+export function readChatAttachmentQuotaConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): ChatAttachmentQuotaConfig {
+  return {
+    quotaBytes: positiveIntegerEnv(
+      env,
+      'CHAT_ATTACHMENT_QUOTA_BYTES',
+      CHAT_ATTACHMENT_QUOTA_BYTES_DEFAULT,
+    ),
+    windowHours: positiveIntegerEnv(
+      env,
+      'CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS',
+      CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS_DEFAULT,
+    ),
+  };
+}
+
+/** Secondes avant qu'un octet du plus ancien upload ne sorte de la fenêtre. */
+function quotaRetryAfterSeconds(
+  oldest: Date | string | null,
+  windowHours: number,
+): number {
+  const fallback = Math.max(1, Math.ceil(windowHours * 3600));
+  if (oldest === null) return fallback;
+  const startedAt = oldest instanceof Date ? oldest.getTime() : Date.parse(oldest);
+  if (!Number.isFinite(startedAt)) return fallback;
+  const expiresAt = startedAt + windowHours * 3_600_000;
+  return Math.max(1, Math.ceil((expiresAt - Date.now()) / 1_000));
+}
+
+function attachmentQuotaError(
+  config: ChatAttachmentQuotaConfig,
+  oldest: Date | string | null,
+): ChatError {
+  const quotaMio = Math.max(1, Math.round(config.quotaBytes / (1024 * 1024)));
+  return new ChatError(
+    429,
+    'attachment_quota_exceeded',
+    `Quota de pièces jointes atteint (${quotaMio} Mio sur ${config.windowHours} h)`,
+    quotaRetryAfterSeconds(oldest, config.windowHours),
+  );
+}
+
+async function attachmentQuotaUsage(
+  executor: Pick<typeof db, 'select'>,
+  userId: number,
+  windowHours: number,
+): Promise<{ used: number; oldest: Date | string | null }> {
+  const [row] = await executor
+    .select({
+      used: sql<string>`COALESCE(SUM(${chatAttachments.size}), 0)::bigint`,
+      oldest: sql<Date | string | null>`MIN(${chatAttachments.createdAt})`,
+    })
+    .from(chatAttachments)
+    .where(
+      and(
+        eq(chatAttachments.uploaderId, userId),
+        gte(
+          chatAttachments.createdAt,
+          sql`NOW() - make_interval(hours => ${windowHours})`,
+        ),
+      ),
+    );
+  return {
+    used: Math.max(0, Number(row?.used ?? 0) || 0),
+    oldest: row?.oldest ?? null,
+  };
+}
+
+/**
+ * PRÉ-CONTRÔLE appelé par la route AVANT multer : si le quota est déjà épuisé,
+ * aucun octet multipart n'est parsé. La vérification exacte (taille du fichier
+ * comprise) est refaite sous verrou dans `createAttachment`.
+ */
+export async function assertAttachmentUploadQuota(
+  user: ChatActor,
+  incomingBytes = 0,
+  options: { env?: NodeJS.ProcessEnv } = {},
+): Promise<void> {
+  const config = readChatAttachmentQuotaConfig(options.env ?? process.env);
+  const usage = await attachmentQuotaUsage(db, user.userId, config.windowHours);
+  const requested = Number.isFinite(incomingBytes) && incomingBytes > 0 ? incomingBytes : 0;
+  if (
+    usage.used >= config.quotaBytes ||
+    (requested > 0 && usage.used + requested > config.quotaBytes)
+  ) {
+    throw attachmentQuotaError(config, usage.oldest);
+  }
+}
+
+/** Ligne minimale nécessaire pour supprimer un objet externe. */
+export interface ChatAttachmentObjectRow {
+  storageDriver: string | null;
+  storageKey: string | null;
+  data?: Buffer | Uint8Array | null;
+}
+
+export interface ChatAttachmentCleanupOptions {
+  storage?: ChatStorage;
+  logger?: (message: string, detail?: unknown) => void;
+}
+
+export interface ChatAttachmentObjectCleanupResult {
+  /** Objets S3 réellement supprimés (les lignes db ne comptent pas). */
+  objectsDeleted: number;
+  /** Objets dont la suppression a échoué (la ligne reste supprimée). */
+  objectErrors: number;
+}
+
+/**
+ * Supprime les objets EXTERNES après le commit de la suppression des lignes.
+ * Best-effort : une panne S3 est loggée et comptée, jamais propagée, car la
+ * ligne est déjà supprimée et rejouer la suppression la retrouve absente.
+ */
+export async function deleteChatAttachmentObjects(
+  rows: ChatAttachmentObjectRow[],
+  options: ChatAttachmentCleanupOptions = {},
+): Promise<ChatAttachmentObjectCleanupResult> {
+  const result: ChatAttachmentObjectCleanupResult = {
+    objectsDeleted: 0,
+    objectErrors: 0,
+  };
+  const targets = rows.filter((row) => row.storageDriver === 's3');
+  if (targets.length === 0) return result;
+
+  const logger = options.logger ?? ((message, detail) => console.error(message, detail));
+  const storage = options.storage ?? getChatStorage();
+
+  for (const row of targets) {
+    try {
+      await storage.delete({
+        storageDriver: row.storageDriver,
+        storageKey: row.storageKey,
+        data: row.data ?? null,
+      });
+      result.objectsDeleted += 1;
+    } catch (error) {
+      result.objectErrors += 1;
+      logger(
+        `[chat] suppression de l’objet S3 impossible (${row.storageKey ?? 'sans clé'})`,
+        error,
+      );
+    }
+  }
+  return result;
+}
+
+function toAttachmentStorageError(error: unknown): ChatError {
+  if (error instanceof ChatError) return error;
+  if (
+    error instanceof ChatStorageUnavailableError ||
+    error instanceof ChatStorageConfigurationError
+  ) {
+    return new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      'Stockage des pièces jointes indisponible',
+    );
+  }
+  console.error('[chat] erreur de stockage inattendue:', error);
+  return new ChatError(
+    503,
+    'attachment_storage_unavailable',
+    'Stockage des pièces jointes indisponible',
+  );
 }
 
 /**
@@ -925,6 +1223,7 @@ async function attachmentsForMessages(
       filename: chatAttachments.filename,
       mime: chatAttachments.mime,
       size: chatAttachments.size,
+      kind: chatAttachments.kind,
     })
     .from(chatAttachments)
     .where(inArray(chatAttachments.messageId, messageIds))
@@ -938,6 +1237,7 @@ async function attachmentsForMessages(
       filename: row.filename,
       mime: row.mime as ChatAttachmentMime,
       size: row.size,
+      kind: row.kind as ChatAttachmentKind,
     });
     byMessage.set(row.messageId, list);
   }
@@ -1738,8 +2038,13 @@ export async function listReplies(
  * UPLOAD D'UNE PIÈCE JOINTE — accès et archivage AVANT toute lecture d'octets.
  *
  * Le fichier arrive en mémoire (multer memoryStorage) : on vérifie d'abord le
- * canal, puis la taille, puis la SIGNATURE BINAIRE. Ni le `Content-Type` ni
- * l'extension du client ne sont utilisés pour décider du format.
+ * canal, puis le plafond dur, puis la SIGNATURE BINAIRE, puis la borne du type
+ * métier. Ni le `Content-Type` ni l'extension du client ne décident du format.
+ *
+ * Les octets sont écrits dans le driver AVANT la transaction. Si le quota ou
+ * l'insertion échoue, l'objet S3 déjà écrit est supprimé : une panne de base
+ * ne laisse jamais d'objet orphelin dans le bucket. Inversement, une panne de
+ * stockage ne crée aucune ligne.
  *
  * La ligne est insérée avec `message_id = NULL` ; elle ne devient lisible que
  * par son uploader jusqu'à son rattachement transactionnel à un message.
@@ -1748,6 +2053,7 @@ export async function createAttachment(
   user: ChatActor,
   channelId: number,
   file: ChatAttachmentUpload | undefined,
+  deps: ChatAttachmentServiceDeps = {},
 ): Promise<ChatAttachmentMeta> {
   const channel = await getChannelForUser(user, channelId);
   if (channel.isArchived) {
@@ -1758,11 +2064,11 @@ export async function createAttachment(
   if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new ChatError(400, 'invalid_attachment', 'Fichier vide ou invalide');
   }
-  if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
+  if (buffer.length > CHAT_ATTACHMENT_UPLOAD_MAX_BYTES) {
     throw new ChatError(
       413,
       'attachment_too_large',
-      `Pièce jointe trop volumineuse (${CHAT_ATTACHMENT_MAX_BYTES / (1024 * 1024)} Mio maximum)`,
+      `Pièce jointe trop volumineuse (${CHAT_ATTACHMENT_UPLOAD_MAX_BYTES / (1024 * 1024)} Mio maximum)`,
     );
   }
 
@@ -1771,35 +2077,170 @@ export async function createAttachment(
     throw new ChatError(
       415,
       'unsupported_attachment_type',
-      'Format non supporté : JPEG, PNG, WebP, WebM, MP4 ou OGG uniquement',
+      'Format non supporté : JPEG, PNG, WebP, WebM, MP4, OGG, PDF ou ZIP uniquement',
+    );
+  }
+
+  const kind = attachmentKindForMime(mime);
+  const maxBytes = attachmentMaxBytesForKind(kind);
+  if (buffer.length > maxBytes) {
+    throw new ChatError(
+      413,
+      'attachment_too_large',
+      `Pièce jointe trop volumineuse (${maxBytes / (1024 * 1024)} Mio maximum pour ce format)`,
     );
   }
 
   const filename = sanitizeAttachmentFilename(file?.originalname, mime);
-  const [row] = await db
-    .insert(chatAttachments)
-    .values({
-      channelId,
-      messageId: null,
-      uploaderId: user.userId,
-      filename,
-      mime,
-      size: buffer.length,
-      data: buffer,
-    })
-    .returning({
-      id: chatAttachments.id,
-      filename: chatAttachments.filename,
-      mime: chatAttachments.mime,
-      size: chatAttachments.size,
+  const sha256 = computeChatAttachmentSha256(buffer);
+  const storage = deps.storage ?? getChatStorage();
+
+  let stored: StoredChatAttachment;
+  try {
+    stored = await storage.put(buffer, mime, channelId, sha256);
+  } catch (error) {
+    throw toAttachmentStorageError(error);
+  }
+
+  const quota = readChatAttachmentQuotaConfig(deps.env ?? process.env);
+  try {
+    const [row] = await db.transaction(async (tx) => {
+      // Verrou utilisateur : sérialise le comptage et l'insertion de TOUS les
+      // uploads de cet utilisateur, y compris deux onglets simultanés. Sans ce
+      // verrou, deux transactions pourraient lire le même usage et dépasser le
+      // quota ensemble.
+      const [locked] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, user.userId))
+        .for('update');
+      if (!locked) {
+        throw new ChatError(403, 'user_unavailable', 'Compte utilisateur indisponible');
+      }
+
+      const usage = await attachmentQuotaUsage(tx, user.userId, quota.windowHours);
+      if (usage.used + buffer.length > quota.quotaBytes) {
+        throw attachmentQuotaError(quota, usage.oldest);
+      }
+
+      return tx
+        .insert(chatAttachments)
+        .values({
+          channelId,
+          messageId: null,
+          uploaderId: user.userId,
+          filename,
+          mime,
+          kind,
+          size: buffer.length,
+          data: stored.data,
+          storageDriver: stored.storageDriver,
+          storageKey: stored.storageKey,
+          sha256: stored.sha256,
+        })
+        .returning({
+          id: chatAttachments.id,
+          filename: chatAttachments.filename,
+          mime: chatAttachments.mime,
+          size: chatAttachments.size,
+          kind: chatAttachments.kind,
+        });
     });
 
-  return {
-    id: row.id,
-    filename: row.filename,
-    mime: row.mime as ChatAttachmentMime,
-    size: row.size,
-  };
+    return {
+      id: row.id,
+      filename: row.filename,
+      mime: row.mime as ChatAttachmentMime,
+      size: row.size,
+      kind: row.kind as ChatAttachmentKind,
+    };
+  } catch (error) {
+    // Quota refusé ou insertion échouée : l'objet S3 déjà écrit n'a plus de
+    // ligne qui le référence. La suppression est best-effort ; l'erreur
+    // d'origine (429/409/500) reste celle rendue au client.
+    await deleteChatAttachmentObjects(
+      [
+        {
+          storageDriver: stored.storageDriver,
+          storageKey: stored.storageKey,
+          data: stored.data,
+        },
+      ],
+      { storage },
+    );
+    throw error;
+  }
+}
+
+export interface ChatAttachmentReadDeps {
+  env?: NodeJS.ProcessEnv;
+  /** Client S3 injectable (tests, futur proxy) ; jamais une URL présignée. */
+  s3Client?: ChatS3FetchClient;
+}
+
+/**
+ * Ouvre un flux de lecture S3 signé côté serveur. Aucune URL présignée n'est
+ * générée : la réponse S3 reste privée et le routeur la PIPE vers le client
+ * authentifié. Le timeout ne couvre que l'obtention des en-têtes ; une fois le
+ * corps ouvert, un téléchargement lent n'est pas coupé arbitrairement.
+ */
+async function openChatAttachmentStream(
+  storageKey: string,
+  deps: ChatAttachmentReadDeps,
+): Promise<Readable> {
+  const { config, missing } = readChatS3Config(deps.env ?? process.env);
+  if (!config) {
+    throw new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      `Stockage des pièces jointes indisponible (${missing.join(', ') || 'configuration S3 absente'})`,
+    );
+  }
+
+  let client: ChatS3FetchClient;
+  try {
+    client = deps.s3Client ?? createChatS3Client(config);
+  } catch {
+    throw new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      'Stockage des pièces jointes indisponible',
+    );
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    CHAT_ATTACHMENT_DOWNLOAD_TIMEOUT_MS,
+  );
+  let response: Response;
+  try {
+    response = await client.fetch(buildChatS3ObjectUrl(config, storageKey), {
+      method: 'GET',
+      signal: controller.signal,
+    });
+  } catch {
+    throw new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      'Stockage des pièces jointes injoignable',
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (response.status === 404) {
+    throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
+  }
+  if (!response.ok || !response.body) {
+    throw new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      'Stockage des pièces jointes indisponible',
+    );
+  }
+
+  return Readable.fromWeb(response.body as never);
 }
 
 /**
@@ -1809,11 +2250,14 @@ export async function createAttachment(
  *   afin de ne pas révéler son existence) ;
  * - pièce jointe rattachée : `getChannelForUser` applique le périmètre du canal ;
  * - message supprimé entre-temps : 404, les octets sont déjà purgés par le
- *   tombstone mais le contrôle couvre la course.
+ *   tombstone mais le contrôle couvre la course ;
+ * - ligne `db` : les octets sont lus APRÈS l'autorisation et rendus en Buffer ;
+ * - ligne `s3` : un flux signé est ouvert, jamais une URL présignée.
  */
 export async function getAttachmentForUser(
   user: ChatActor,
   attachmentId: number,
+  deps: ChatAttachmentReadDeps = {},
 ): Promise<ChatAttachmentContent> {
   const [row] = await db
     .select({
@@ -1824,6 +2268,9 @@ export async function getAttachmentForUser(
       filename: chatAttachments.filename,
       mime: chatAttachments.mime,
       size: chatAttachments.size,
+      kind: chatAttachments.kind,
+      storageDriver: chatAttachments.storageDriver,
+      storageKey: chatAttachments.storageKey,
     })
     .from(chatAttachments)
     .where(eq(chatAttachments.id, attachmentId))
@@ -1849,6 +2296,39 @@ export async function getAttachmentForUser(
     }
   }
 
+  const storageDriverRaw = row.storageDriver ?? 'db';
+  if (!isChatStorageDriver(storageDriverRaw)) {
+    throw new ChatError(
+      503,
+      'attachment_storage_unavailable',
+      'Support de stockage de la pièce jointe inconnu',
+    );
+  }
+
+  const base = {
+    id: row.id,
+    channelId: row.channelId,
+    messageId: row.messageId,
+    filename: row.filename,
+    mime: row.mime as ChatAttachmentMime,
+    size: row.size,
+    kind: row.kind as ChatAttachmentKind,
+    storageDriver: storageDriverRaw as ChatStorageDriver,
+  };
+
+  if (storageDriverRaw === 's3') {
+    const storageKey = row.storageKey?.trim();
+    if (!storageKey) {
+      throw new ChatError(
+        503,
+        'attachment_storage_unavailable',
+        'Pièce jointe S3 sans clé de stockage',
+      );
+    }
+    const stream = await openChatAttachmentStream(storageKey, deps);
+    return { ...base, storageKey, data: null, stream };
+  }
+
   // Les octets ne sont lus qu'APRÈS la vérification d'accès : une requête
   // refusée ne fait jamais remonter le BYTEA depuis PostgreSQL.
   const [content] = await db
@@ -1856,24 +2336,16 @@ export async function getAttachmentForUser(
     .from(chatAttachments)
     .where(eq(chatAttachments.id, attachmentId))
     .limit(1);
-  if (!content) {
-    throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
-  }
-  // Lot 4d : `data` devient NULLABLE pour les lignes stockées en S3. Cette
-  // route ne sert encore que les lignes db ; une ligne db sans octets est
-  // incohérente et reste un 404, jamais un Buffer vide.
-  if (!content.data) {
+  if (!content?.data) {
+    // Une ligne `db` sans octets est incohérente : jamais un Buffer vide.
     throw new ChatError(404, 'attachment_not_found', 'Pièce jointe introuvable');
   }
 
   return {
-    id: row.id,
-    filename: row.filename,
-    mime: row.mime as ChatAttachmentMime,
-    size: row.size,
+    ...base,
+    storageKey: null,
     data: Buffer.isBuffer(content.data) ? content.data : Buffer.from(content.data),
-    channelId: row.channelId,
-    messageId: row.messageId,
+    stream: null,
   };
 }
 
@@ -1998,6 +2470,7 @@ export async function sendMessage(
           filename: chatAttachments.filename,
           mime: chatAttachments.mime,
           size: chatAttachments.size,
+          kind: chatAttachments.kind,
         })
         .from(chatAttachments)
         .where(inArray(chatAttachments.id, attachmentIds));
@@ -2022,6 +2495,7 @@ export async function sendMessage(
           filename: row.filename,
           mime: row.mime as ChatAttachmentMime,
           size: row.size,
+          kind: row.kind as ChatAttachmentKind,
         });
       }
 
@@ -2457,9 +2931,12 @@ export async function editMessage(
  * `deleted_by` restent : le fil garde la place du message, l'audit garde la
  * trace de l'action. Rejouer la suppression est idempotent.
  */
+export interface DeleteMessageOptions extends ChatAttachmentCleanupOptions {}
+
 export async function deleteMessage(
   user: ChatActor,
   messageId: number,
+  options: DeleteMessageOptions = {},
 ): Promise<ChatMessageRow> {
   const { message, channel } = await loadMessageForUser(user, messageId);
   const isAuthor = message.authorId === user.userId;
@@ -2470,14 +2947,23 @@ export async function deleteMessage(
   if (!message.deletedAt) {
     // Tombstone = la ligne message reste, mais les OCTETS des pièces jointes
     // et les réactions disparaissent physiquement : aucun octet orphelin ne
-    // survit à la suppression. Les deux DELETE et l'UPDATE sont atomiques.
-    const [updated] = await db.transaction(async (tx) => {
+    // survit à la suppression. Les DELETE et l'UPDATE sont atomiques ; les
+    // objets S3 sont supprimés APRÈS le commit, en best-effort.
+    const { updated, removedAttachments } = await db.transaction(async (tx) => {
+      const removedAttachments = await tx
+        .select({
+          storageDriver: chatAttachments.storageDriver,
+          storageKey: chatAttachments.storageKey,
+          data: chatAttachments.data,
+        })
+        .from(chatAttachments)
+        .where(eq(chatAttachments.messageId, messageId));
       await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
       await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
       // Une épingle pointe vers un message visible : elle disparaît avec le
       // tombstone. Les SIGNETS, eux, survivent (préférence personnelle).
       await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, messageId));
-      return tx
+      const [updated] = await tx
         .update(chatMessages)
         .set({
           body: '',
@@ -2487,7 +2973,10 @@ export async function deleteMessage(
         })
         .where(eq(chatMessages.id, messageId))
         .returning();
+      return { updated, removedAttachments };
     });
+
+    await deleteChatAttachmentObjects(removedAttachments, options);
 
     await audit({
       entity: 'chat_message',
@@ -2538,11 +3027,21 @@ export async function deleteMessage(
   // Rejouer la suppression reste idempotent : on nettoie aussi les octets,
   // réactions et épingles d'un tombstone créé par une version antérieure, sans
   // nouvel audit ni nouvel événement.
-  await db.transaction(async (tx) => {
+  const replayedAttachments = await db.transaction(async (tx) => {
+    const removedAttachments = await tx
+      .select({
+        storageDriver: chatAttachments.storageDriver,
+        storageKey: chatAttachments.storageKey,
+        data: chatAttachments.data,
+      })
+      .from(chatAttachments)
+      .where(eq(chatAttachments.messageId, messageId));
     await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
     await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
     await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, messageId));
+    return removedAttachments;
   });
+  await deleteChatAttachmentObjects(replayedAttachments, options);
 
   const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
   const forwardedNames = await forwardedAuthorNames([message]);

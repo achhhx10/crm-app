@@ -7,9 +7,10 @@ import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
 import {
   CHAT_ATTACHMENT_MAX,
-  CHAT_ATTACHMENT_MAX_BYTES,
+  CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
   CHAT_NOTIFY_LEVELS,
   ChatError,
+  assertAttachmentUploadQuota,
   cancelLeaveRequest,
   createAttachment,
   createCustomChannel,
@@ -55,6 +56,11 @@ import {
   resolveReport,
   tombstoneReportedMessage,
 } from '../services/chatReports.js';
+import {
+  ChatStorageConfigurationError,
+  ChatStorageNotFoundError,
+  ChatStorageUnavailableError,
+} from '../services/chatStorage.js';
 
 /**
  * API du chat interne (P2.1, étendu V2 Lot 4).
@@ -75,8 +81,8 @@ import {
  *   GET  /api/chat/messages/:id/replies      → fil : racine + réponses (curseur)
  *   POST /api/chat/messages/:id/read         → marque le fil lu (curseur id)
  *   POST /api/chat/messages/:id/reactions    → toggle réaction (rate-limited)
- *   POST /api/chat/channels/:id/attachments  → upload image (multipart, 2 Mio)
- *   GET  /api/chat/attachments/:id           → octets authentifiés (inline)
+ *   POST /api/chat/channels/:id/attachments  → upload image/audio (2 Mio) ou PDF/ZIP (10 Mio)
+ *   GET  /api/chat/attachments/:id           → octets authentifiés (inline ou téléchargement)
  *   POST /api/chat/channels/:id/read         → avancer le curseur
  *   GET  /api/chat/unread                    → total + détail par canal
  *   GET  /api/chat/people                    → personnes joignables en direct
@@ -114,7 +120,24 @@ function actorOf(req: AuthRequest): ChatActor {
 
 function sendError(res: Response, error: unknown): void {
   if (error instanceof ChatError) {
+    if (error.retryAfterSeconds !== undefined) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterSeconds))));
+    }
     res.status(error.status).json({ error: error.message, code: error.code });
+    return;
+  }
+  if (error instanceof ChatStorageNotFoundError) {
+    res.status(404).json({ error: 'Pièce jointe introuvable', code: 'attachment_not_found' });
+    return;
+  }
+  if (
+    error instanceof ChatStorageUnavailableError ||
+    error instanceof ChatStorageConfigurationError
+  ) {
+    res.status(503).json({
+      error: 'Stockage des pièces jointes indisponible',
+      code: 'attachment_storage_unavailable',
+    });
     return;
   }
   console.error('[chat] erreur inattendue:', error);
@@ -211,19 +234,20 @@ const chatForwardLimiter = createLimiter({
 });
 
 /**
- * Upload d'images : memoryStorage UNIQUEMENT — aucun fichier temporaire ne
- * touche le disque, les octets partent directement dans `chat_attachments`.
- * 2 Mio et 1 fichier, comme le service et la contrainte SQL.
+ * Upload : memoryStorage UNIQUEMENT — aucun fichier temporaire ne touche le
+ * disque. Le plafond dur multer est celui des documents (10 Mio) ; les bornes
+ * plus fines (2 Mio image/audio, 10 Mio document) sont appliquées par le
+ * service après le sniffing, car elles dépendent du TYPE RÉEL.
  */
 const chatAttachmentUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: CHAT_ATTACHMENT_MAX_BYTES, files: 1 },
+  limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 1 },
 });
 
 /**
- * `authMiddleware` + accès au canal + archivage passent AVANT multer : un
- * appelant non autorisé ne fait jamais parser de multipart, et un canal archivé
- * refuse l'upload sans consommer les octets.
+ * `authMiddleware` + accès au canal + archivage + quota passent AVANT multer :
+ * un appelant non autorisé, un canal archivé ou un quota épuisé ne fait jamais
+ * parser de multipart.
  */
 function requireWritableChannel(req: AuthRequest, res: Response, next: () => void): void {
   const channelId = parseId(req.params.id);
@@ -241,6 +265,13 @@ function requireWritableChannel(req: AuthRequest, res: Response, next: () => voi
     .catch((error) => sendError(res, error));
 }
 
+/** Pré-contrôle du quota avant parsing : le service revalide sous verrou. */
+function requireAttachmentQuota(req: AuthRequest, res: Response, next: () => void): void {
+  void assertAttachmentUploadQuota(actorOf(req))
+    .then(() => next())
+    .catch((error) => sendError(res, error));
+}
+
 /** Multer -> JSON stable : 413 pour la taille, 400 pour le reste. */
 function uploadSingleAttachment(req: AuthRequest, res: Response, next: () => void): void {
   chatAttachmentUpload.single('file')(req, res, (error: any) => {
@@ -250,7 +281,7 @@ function uploadSingleAttachment(req: AuthRequest, res: Response, next: () => voi
     }
     if (error?.code === 'LIMIT_FILE_SIZE') {
       res.status(413).json({
-        error: 'Image trop volumineuse (2 Mio maximum)',
+        error: 'Pièce jointe trop volumineuse (10 Mio maximum)',
         code: 'attachment_too_large',
       });
       return;
@@ -551,6 +582,7 @@ router.post(
   '/channels/:id/attachments',
   chatSendLimiter,
   requireWritableChannel,
+  requireAttachmentQuota,
   uploadSingleAttachment,
   handle(async (req, res) => {
     const channelId = parseId(req.params.id);
@@ -588,18 +620,39 @@ router.get(
       /['()*]/g,
       (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
     );
+    // Image et audio s'affichent/lectent en ligne ; un document est TOUJOURS
+    // téléchargé (`attachment`), même si son Content-Type est correct.
+    const disposition = attachment.kind === 'file' ? 'attachment' : 'inline';
     res.setHeader('Content-Type', attachment.mime);
-    res.setHeader('Content-Length', String(attachment.data.length));
+    res.setHeader('Content-Length', String(attachment.size));
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+      `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
     );
     // Le navigateur ne doit jamais renifler un autre type ni exécuter un SVG
     // déguisé : la signature binaire est la seule source du Content-Type.
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'");
     res.setHeader('Cache-Control', 'private, no-store');
-    res.status(200).end(attachment.data);
+    res.status(200);
+
+    // S3 : le flux signé est PIPE vers la réponse (aucune URL présignée).
+    if (attachment.stream) {
+      attachment.stream.on('error', (error) => {
+        // Les en-têtes sont déjà partis : on coupe la connexion, sans fuite de
+        // contenu ni promesse d'une réponse complète.
+        console.error('[chat] flux de pièce jointe interrompu:', error);
+        res.destroy(error instanceof Error ? error : new Error('Flux interrompu'));
+      });
+      attachment.stream.pipe(res);
+      return;
+    }
+
+    if (!attachment.data) {
+      res.status(404).json({ error: 'Pièce jointe introuvable', code: 'attachment_not_found' });
+      return;
+    }
+    res.end(attachment.data);
   }),
 );
 

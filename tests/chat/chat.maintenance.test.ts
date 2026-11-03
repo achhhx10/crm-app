@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { eq } from 'drizzle-orm';
@@ -10,6 +11,7 @@ import {
   purgeStaleChatDrafts,
   purgeStaleChatReports,
 } from '../../server/services/chatMaintenance.js';
+import type { ChatStorage } from '../../server/services/chatStorage.js';
 
 /**
  * Purge des pièces jointes orphelines (Lot 3) — PGlite réelle.
@@ -58,8 +60,11 @@ async function insertAttachment(options: {
   ageHours: number;
   messageId?: number | null;
   filename?: string;
+  storageDriver?: 'db' | 's3';
+  storageKey?: string;
 }): Promise<number> {
   const createdAt = new Date(Date.now() - options.ageHours * 3_600_000);
+  const isS3 = options.storageDriver === 's3';
   const [row] = await db
     .insert(schema.chatAttachments)
     .values({
@@ -68,8 +73,11 @@ async function insertAttachment(options: {
       messageId: options.messageId ?? null,
       filename: options.filename ?? 'purge.png',
       mime: 'image/png',
+      kind: 'image',
       size: options.size,
-      data: Buffer.alloc(options.size, 1),
+      data: isS3 ? null : Buffer.alloc(options.size, 1),
+      storageDriver: options.storageDriver ?? 'db',
+      storageKey: isS3 ? (options.storageKey ?? `chat/${channelId}/${randomUUID()}`) : null,
       createdAt,
     })
     .returning({ id: schema.chatAttachments.id });
@@ -144,6 +152,38 @@ async function reportIds(): Promise<number[]> {
   return rows.map((row: { id: number }) => row.id);
 }
 
+/**
+ * Faux driver S3 : la purge ne fait que `delete`, mais l'interface complète
+ * garantit qu'aucun test ne dépend d'un objet partiel.
+ */
+function fakeObjectStorage(options: { failDelete?: boolean } = {}): {
+  storage: ChatStorage;
+  deletedKeys: string[];
+} {
+  const deletedKeys: string[] = [];
+  return {
+    deletedKeys,
+    storage: {
+      driver: 's3',
+      async put(buffer) {
+        return {
+          storageDriver: 's3',
+          storageKey: `chat/test/${randomUUID()}`,
+          sha256: '0'.repeat(64),
+          data: null,
+        };
+      },
+      async get() {
+        return Buffer.from('objet-s3');
+      },
+      async delete(row) {
+        if (options.failDelete) throw new Error('S3 indisponible');
+        if (row.storageKey) deletedKeys.push(row.storageKey);
+      },
+    },
+  };
+}
+
 beforeAll(async () => {
   pg = new PGlite();
   await pg.waitReady;
@@ -211,7 +251,13 @@ describe('Purge des pièces jointes orphelines', () => {
 
     const result = await purgeOrphanChatAttachments();
 
-    expect(result).toEqual({ deleted: 1, bytes: 123, batches: 1 });
+    expect(result).toEqual({
+      deleted: 1,
+      bytes: 123,
+      batches: 1,
+      objectsDeleted: 0,
+      objectErrors: 0,
+    });
     expect(await attachmentIds()).toEqual([freshOrphan, oldLinked]);
     expect(await attachmentIds()).not.toContain(oldOrphan);
   });
@@ -224,11 +270,23 @@ describe('Purge des pièces jointes orphelines', () => {
 
     const first = await purgeOrphanChatAttachments({ batch: 2, maxBatches: 2 });
     // Ordre id ASC : les quatre premiers lots/éléments partent, pas le dernier.
-    expect(first).toEqual({ deleted: 4, bytes: 100, batches: 2 });
+    expect(first).toEqual({
+      deleted: 4,
+      bytes: 100,
+      batches: 2,
+      objectsDeleted: 0,
+      objectErrors: 0,
+    });
     expect(await attachmentIds()).toHaveLength(1);
 
     const second = await purgeOrphanChatAttachments();
-    expect(second).toEqual({ deleted: 1, bytes: 50, batches: 1 });
+    expect(second).toEqual({
+      deleted: 1,
+      bytes: 50,
+      batches: 1,
+      objectsDeleted: 0,
+      objectErrors: 0,
+    });
     expect(await attachmentIds()).toEqual([]);
   });
 
@@ -245,7 +303,13 @@ describe('Purge des pièces jointes orphelines', () => {
 
     const [purge] = await Promise.all([purgePromise, linkPromise]);
 
-    expect(purge).toEqual({ deleted: 0, bytes: 0, batches: 1 });
+    expect(purge).toEqual({
+      deleted: 0,
+      bytes: 0,
+      batches: 1,
+      objectsDeleted: 0,
+      objectErrors: 0,
+    });
     const rows = await db
       .select({ id: schema.chatAttachments.id, messageId: schema.chatAttachments.messageId })
       .from(schema.chatAttachments)
@@ -260,12 +324,65 @@ describe('Purge des pièces jointes orphelines', () => {
       deleted: 0,
       bytes: 0,
       batches: 0,
+      objectsDeleted: 0,
+      objectErrors: 0,
     });
     expect(await purgeOrphanChatAttachments({ hours: 1 })).toEqual({
       deleted: 1,
       bytes: 5,
       batches: 1,
+      objectsDeleted: 0,
+      objectErrors: 0,
     });
+  });
+
+  it('supprime les objets S3 des orphelins et compte les objets', async () => {
+    const fake = fakeObjectStorage();
+    const orphan = await insertAttachment({
+      size: 12,
+      ageHours: 48,
+      storageDriver: 's3',
+      storageKey: 'chat/1/orphelin-s3',
+    });
+
+    const result = await purgeOrphanChatAttachments({ storage: fake.storage });
+
+    expect(result).toEqual({
+      deleted: 1,
+      bytes: 12,
+      batches: 1,
+      objectsDeleted: 1,
+      objectErrors: 0,
+    });
+    expect(fake.deletedKeys).toEqual(['chat/1/orphelin-s3']);
+    expect(await attachmentIds()).not.toContain(orphan);
+  });
+
+  it('conserve la suppression SQL quand S3 échoue et loggue l’objet en erreur', async () => {
+    const logger = vi.fn();
+    const fake = fakeObjectStorage({ failDelete: true });
+    const orphan = await insertAttachment({
+      size: 9,
+      ageHours: 48,
+      storageDriver: 's3',
+      storageKey: 'chat/1/panne-s3',
+    });
+
+    const result = await purgeOrphanChatAttachments({
+      storage: fake.storage,
+      logger,
+    });
+
+    expect(result).toEqual({
+      deleted: 1,
+      bytes: 9,
+      batches: 1,
+      objectsDeleted: 0,
+      objectErrors: 1,
+    });
+    expect(await attachmentIds()).not.toContain(orphan);
+    expect(logger).toHaveBeenCalledTimes(1);
+    expect(String(logger.mock.calls[0][0])).toContain('S3');
   });
 
   it('ne lève jamais : une base indisponible retourne un résultat vide', async () => {
@@ -274,7 +391,13 @@ describe('Purge des pièces jointes orphelines', () => {
     state.db = null;
     try {
       const result = await purgeOrphanChatAttachments({ logger });
-      expect(result).toEqual({ deleted: 0, bytes: 0, batches: 0 });
+      expect(result).toEqual({
+        deleted: 0,
+        bytes: 0,
+        batches: 0,
+        objectsDeleted: 0,
+        objectErrors: 0,
+      });
       expect(logger).toHaveBeenCalledTimes(1);
       expect(String(logger.mock.calls[0][0])).toContain('purge');
     } finally {
