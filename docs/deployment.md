@@ -1,32 +1,36 @@
 # Déploiement production — CRM
 
-> Ce document décrit la cible **frontend Vercel + API Railway + PostgreSQL
-> Railway**. Il ne déclenche aucun déploiement, ne contient aucun secret et ne
-> demande jamais de lire le `.env` de production. Les valeurs sensibles se
-> saisissent uniquement dans l'interface Railway / Vercel.
+> Ce document décrit la cible **frontend Cloudflare Pages + API Railway +
+> PostgreSQL Railway**. Il ne déclenche aucun déploiement, ne contient aucun
+> secret et ne demande jamais de lire le `.env` de production. Les valeurs
+> sensibles se saisissent uniquement dans l'interface Railway / Cloudflare.
 
 ## 1. Verdict d'architecture
 
-**Vercel ne peut pas héberger l'Express de ce dépôt en l'état.**
+**Cloudflare ne peut pas héberger l'Express de ce dépôt en l'état.**
 
-- `vercel.json` est une configuration **Vite statique** : `npm run build`,
-  sortie `dist/`, rewrite SPA. Il n'existe aucun point d'entrée serverless
-  (`api/index.ts` ou équivalent) et aucune dépendance Vercel côté serveur.
+- `public/_redirects` + `public/_headers` configurent un front **statique
+  Vite** : `npm run build`, sortie `dist/`, fallback SPA et en-têtes de
+  sécurité. Il n'existe aucun point d'entrée serverless et aucune dépendance
+  Cloudflare côté serveur.
 - L'API a besoin d'un **process long-lived** : SSE `/api/stream`, workers
-  `setInterval` (outbox, rappels, digest, expiration des claims), migrations au
-  démarrage, rate limit en mémoire et écriture d'uploads dans un répertoire
-  local. Un déploiement serverless casserait le SSE, les workers, l'état mémoire
-  et le système de fichiers, avec en plus des cold starts.
+  `setInterval` (outbox, rappels, digest, expiration des claims, backup),
+  migrations au démarrage, rate limit en mémoire et écriture d'uploads dans un
+  répertoire local. Un déploiement serverless casserait le SSE, les workers,
+  l'état mémoire et le système de fichiers, avec en plus des cold starts.
 - La configuration actuelle est déjà cohérente avec une séparation :
   `.railwayignore` exclut `src`, `dist`, `index.html` et les configs Vite ;
   `server/index.ts` ne sert `dist/` que s'il est présent (mode same-origin).
 
-**Décision : frontend Vercel + API Railway + PostgreSQL Railway.**
+**Décision : frontend Cloudflare Pages + API Railway + PostgreSQL Railway.**
+
+Cloudflare Pages est retenu plutôt que Vercel Hobby : le plan gratuit
+Cloudflare autorise un **usage commercial**, contrairement à Vercel Hobby.
 
 ```text
 Navigateur
    │  HTTPS
-   ├──────────────► Vercel : React 19 / Vite 6 / PWA (statique)
+   ├──────────────► Cloudflare Pages : React 19 / Vite 6 / PWA (statique)
    │                   VITE_API_URL = https://<api>.up.railway.app/api
    │
    └──────────────► Railway : Express 4 (port PORT ou 3001)
@@ -37,15 +41,16 @@ Navigateur
 
 Alternative « tout Railway » : possible uniquement en construisant le front
 dans l'image (`npm run build`) et en retirant `src`/`dist` de `.railwayignore`.
-Ce n'est **pas** la configuration actuelle ; la séparation Vercel/Railway est
-celle qui est testée et documentée ici.
+Ce n'est **pas** la configuration actuelle ; la séparation Cloudflare/Railway
+est celle qui est testée et documentée ici.
 
 ## 2. Prérequis
 
 - Node.js **>= 20** (`package.json` → `engines`).
 - Un dépôt Git suivi (branche `v2` pour la version auditée).
 - Un projet Railway avec le plugin **PostgreSQL**.
-- Un projet Vercel pour le front.
+- Un projet **Cloudflare Pages** pour le front (nom du projet = préfixe du
+  domaine `*.pages.dev` ; ici `app-aigency` → `app-aigency.pages.dev`).
 - Ne jamais copier le `.env` local (il pointe vers la production) dans une
   image, un log ou un ticket.
 
@@ -61,7 +66,7 @@ celle qui est testée et documentée ici.
 | `MFA_ENFORCE_ADMINS` | Non | `true` en production | Force l'enrôlement TOTP des comptes `admin`. `false` est le seul moyen de désactiver la contrainte (déconseillé : les comptes déjà enrôlés continuent d'exiger leur code). |
 | `NODE_ENV` | Recommandé | développement | Mettre `production` sur Railway. Le contrôle de `JWT_SECRET` ne dépend plus de cette variable, mais d'autres bibliothèques lisent `NODE_ENV` et la politique MFA par défaut en dépend. |
 | `PORT` | Non | `3001` | Railway l'injecte automatiquement. Ne pas la fixer à 3001 dans Railway si la plateforme fournit déjà `PORT`. |
-| `CORS_ORIGIN` | **Oui en front séparé** | `http://localhost:5173` | Allowlist CORS/CSP. Plusieurs origines séparées par des virgules : `https://crm.vercel.app,https://crm-preview.vercel.app`. Les espaces et le slash final sont normalisés. Sans le domaine Vercel, le navigateur bloque tous les appels. |
+| `CORS_ORIGIN` | **Oui en front séparé** | `http://localhost:5173` | Allowlist CORS/CSP. Plusieurs origines séparées par des virgules : `https://app-aigency.pages.dev,https://preview.app-aigency.pages.dev`. Les espaces et le slash final sont normalisés. Sans le domaine du front, le navigateur bloque tous les appels. |
 | `PUBLIC_APP_URL` | Non | première origine de `CORS_ORIGIN` | Base des liens envoyés par email (invitation, mot de passe). La définir explicitement en production pour que le lien ne dépende pas de l'ordre de `CORS_ORIGIN`. |
 | `UPLOAD_DIR` | Non | `os.tmpdir()/crm-uploads` | Répertoire des imports. **Éphémère** sans volume Railway : les fichiers sont perdus au redémarrage. |
 | `DEV_SEED_TOKEN` | Non | vide | **Laisser vide en production.** Tant qu'elle est absente, `/api/dev/*` répond 404. Si elle est posée, une session admin **et** l'en-tête `X-Dev-Token` sont exigés. |
@@ -104,11 +109,11 @@ et les deux bornes de quota. Copier ce fichier vers `.env` en local, puis
 remplacer les valeurs ; en production, saisir les secrets dans le dashboard
 Railway.
 
-### 3.2 Frontend Vercel
+### 3.2 Frontend Cloudflare Pages
 
 | Variable | Obligatoire | Rôle |
 | --- | --- | --- |
-| `VITE_API_URL` | **Oui** en front séparé | Base de l'API lue **au build** : `https://<api>.up.railway.app/api`. Sans elle, le front appelle `/api` sur Vercel et reçoit `index.html` (200 HTML) au lieu du JSON. La définir dans les variables du projet **Vercel**, puis redéployer. |
+| `VITE_API_URL` | **Oui** en front séparé | Base de l'API lue **au build** : `https://<api>.up.railway.app/api`. Sans elle, le front appelle `/api` sur Pages et reçoit `index.html` (200 HTML) au lieu du JSON. Elle n'est pas lue à l'exécution : il faut **rebuild + redéployer** après un changement. |
 
 ### 3.3 Validation au démarrage
 
@@ -178,7 +183,7 @@ pointer `start` sur `node dist-server/index.js`.
 Ce n'est pas un oubli : Nixpacks exécute sa phase d'installation (`npm ci`)
 puis cette commande. Le `echo` évite que Railway lance `vite build` sur un
 arbre où `.railwayignore` a retiré `src`, `index.html` et les configs Vite.
-Publier le front est le travail de Vercel.
+Publier le front est le travail de Cloudflare Pages.
 
 ## 5. Procédure Railway (API)
 
@@ -189,8 +194,8 @@ Publier le front est le travail de Vercel.
    build ne doivent pas contenir d'échec `vite build`.
 4. **Définir les variables** de la section 3.1. Pour `DATABASE_URL`, référencer
    la variable interne du plugin Postgres. Ne pas coller le DSN public.
-5. **Définir `CORS_ORIGIN`** avec l'URL Vercel de production (et les previews
-   seulement si elles doivent appeler l'API).
+5. **Définir `CORS_ORIGIN`** avec l'URL Cloudflare Pages de production (et les
+   previews seulement si elles doivent appeler l'API).
 6. **Start command** : `npm run start`.
 7. **Healthcheck** : `/api/health`. Il exécute `SELECT 1` et rend **503** si la
    base est injoignable. La liveness pure est `/api/health/live` (aucune base,
@@ -207,17 +212,40 @@ Publier le front est le travail de Vercel.
    ajouté devant Railway, il faudra ajuster ce nombre (et le documenter).
 10. **Migrations** : voir section 7.
 
-## 6. Procédure Vercel (front)
+## 6. Procédure Cloudflare Pages (front)
 
-1. Importer le dépôt dans Vercel.
-2. Framework **Vite** (déjà dans `vercel.json`), build `npm run build`, sortie
-   `dist`.
-3. Définir `VITE_API_URL=https://<api>.up.railway.app/api` **avant** le build.
-4. Déployer, puis ajouter le domaine Vercel dans `CORS_ORIGIN` côté Railway.
-5. `vercel.json` réécrit toutes les routes vers `index.html` pour le routing
-   React. Conséquence : une requête `/api/...` partie sur Vercel renvoie du HTML
-   avec un statut 200, pas une erreur JSON. C'est le symptôme d'un
-   `VITE_API_URL` absent ou mal orthographié.
+Le front est un site statique : **aucun runtime Node** côté Cloudflare.
+
+1. Créer le projet Pages (une seule fois) :
+   ```bash
+   npx wrangler pages project create app-aigency --production-branch main
+   ```
+2. Construire avec l'URL d'API **au moment du build** (valeur figée dans le
+   bundle par Vite) :
+   ```bash
+   VITE_API_URL=https://<api>.up.railway.app/api npm run build
+   ```
+3. Déployer `dist/` :
+   ```bash
+   npx wrangler pages deploy dist --project-name app-aigency --commit-dirty=true
+   ```
+4. Ajouter `https://app-aigency.pages.dev` dans `CORS_ORIGIN` côté Railway,
+   puis redéployer l'API (CORS est lu au démarrage).
+5. `public/_redirects` réécrit toutes les routes vers `index.html` (200) pour
+   le routing React. Conséquence : une requête `/api/...` partie sur Pages
+   renvoie du HTML avec un statut 200, pas une erreur JSON. C'est le symptôme
+   d'un `VITE_API_URL` absent ou mal orthographié.
+6. `public/_headers` porte la CSP, HSTS, `X-Frame-Options`, `Referrer-Policy`,
+   `Permissions-Policy`, COOP/CORP, ainsi que le cache (`/sw.js` et
+   `/index.html` en `no-cache`, `/assets/*` en `immutable`).
+7. Les déploiements de **preview** (`<hash>.app-aigency.pages.dev`) ne sont pas
+   dans `CORS_ORIGIN` : ils affichent l'UI mais les appels API sont bloqués.
+   Ajouter l'origine exacte si un test de preview est nécessaire.
+
+Alternative Git : connecter le dépôt dans le dashboard Pages (build
+`npm run build`, sortie `dist`, variable `VITE_API_URL`). Les deux méthodes
+produisent le même artefact ; l'upload direct ne dépend pas d'un build
+Cloudflare et reste la voie utilisée en production.
 
 ## 7. Migrations et commande de release
 
@@ -258,8 +286,8 @@ process sort et Railway ne route pas vers l'instance.
 3. Migrations appliquées (release command avec `MIGRATION_DATABASE_URL`) ou
    laissées au boot ; `MIGRATE_ON_START=false` après le cutover des rôles.
 4. API déployée ; `/api/health` et `/api/health/ready` verts.
-5. Front Vercel construit avec `VITE_API_URL` correct.
-6. Domaine Vercel ajouté à `CORS_ORIGIN`, puis redéploiement API si la valeur a
+5. Front Cloudflare Pages construit avec `VITE_API_URL` correct.
+6. Domaine Pages ajouté à `CORS_ORIGIN`, puis redéploiement API si la valeur a
    changé (CORS est lu au démarrage).
 7. Enrôlement MFA de l'admin réel, test du reset de mot de passe, smoke
    authentifié (section 10).
@@ -282,7 +310,7 @@ process sort et Railway ne route pas vers l'instance.
 - [ ] Route API inconnue → **404 JSON** `{"error":"Route introuvable"}` (pas
       `index.html`).
 - [ ] Route front inconnue → `index.html` (fallback SPA).
-- [ ] Préflight CORS depuis le domaine Vercel → `Access-Control-Allow-Origin`
+- [ ] Préflight CORS depuis le domaine Cloudflare Pages → `Access-Control-Allow-Origin`
       attendu.
 - [ ] `DEV_SEED_TOKEN` absent : `/api/dev/seed-demo` → 404.
 - [ ] `JWT_SECRET` aléatoire, >= 32 caractères, absent des logs et du dépôt.
@@ -360,7 +388,7 @@ curl -s -o /dev/null -w '%{http_code} %{content_type}\n' \
 
 | Couche | Procédure |
 | --- | --- |
-| Front Vercel | Rollback instantané vers le déploiement précédent depuis Vercel. |
+| Front Cloudflare Pages | Rollback vers le déploiement précédent (`wrangler pages deployment list` puis re-deploy d'un build antérieur), ou basculer `CORS_ORIGIN`/`PUBLIC_APP_URL` vers l'URL Vercel conservée 7 jours. |
 | API Railway | Redeploy de l'image/commit précédent. Les variables ne sont pas modifiées. |
 | Base | Les migrations sont **forward-only** : il n'y a pas de `migrate down`. Restaurer une sauvegarde (`npm run restore:db` ou snapshot Railway) si une migration destructive est en cause. |
 | Rôles PostgreSQL | Remettre temporairement l'ancien `DATABASE_URL` (rôle historique propriétaire) et redémarrer ; les GRANT de `crm_app` restent en place. Revenir au cutover dès que possible, puis rejouer `scripts/db-roles.mjs` et `scripts/verify-db-roles.mjs` (§16). |
@@ -408,9 +436,9 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    être déclaré sain sans base), mais une panne DB rend le healthcheck Railway
    rouge. Utiliser `/api/health/live` pour distinguer « process mort » de
    « base indisponible ».
-8. **`vercel.json` réécrit `/api` en HTML** : sans `VITE_API_URL`, le front
-   appelle Vercel et reçoit `index.html` en 200. Toujours vérifier le build
-   Vercel.
+8. **`_redirects` réécrit `/api` en HTML** : sans `VITE_API_URL`, le front
+   appelle Cloudflare Pages et reçoit `index.html` en 200. Toujours vérifier le
+   build Cloudflare.
 9. **Migrations au boot** : un démarrage à froid peut être plus long que
    `healthcheckTimeout` sur une très grosse migration. La commande de release
    permet de les sortir du chemin critique.

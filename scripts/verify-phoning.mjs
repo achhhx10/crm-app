@@ -15,7 +15,7 @@ import { accessSync, constants, existsSync, mkdtempSync, readdirSync, rmSync, st
 import os from 'node:os';
 import path from 'node:path';
 
-const APP = process.env.APP_URL || 'https://crm-app-beige-iota.vercel.app';
+const APP = process.env.APP_URL || 'https://app-aigency.pages.dev';
 const [email, password] = [process.env.CRM_EMAIL, process.env.CRM_PASSWORD];
 const ok = (c, m) => console.log(`  ${c ? 'OK   ' : 'ECHEC'} ${m}`) || c;
 let fails = 0;

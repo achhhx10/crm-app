@@ -36,7 +36,7 @@ d'être écrite.
 
 | Brique | Où | Fait quoi |
 | --- | --- | --- |
-| **Front** | Vercel (`vercel.json`) | React 19 + Vite 6 + `vite-plugin-pwa` (`registerType: 'autoUpdate'`). Build `npm run build` (sortie `dist`). Rewrite `/(.*)` → `/index.html`, `Cache-Control: no-cache` sur `/sw.js`. |
+| **Front** | Cloudflare Pages (`public/_redirects`, `public/_headers`) | React 19 + Vite 6 + `vite-plugin-pwa` (`registerType: 'autoUpdate'`). Build `npm run build` (sortie `dist`). Fallback `/(.*)` → `/index.html` (200), `Cache-Control: no-cache` sur `/sw.js` et `/index.html`. |
 | **API** | Railway (`railway.json`) | Express 4, port `PORT` ou **3001**, `app.set('trust proxy', 1)`. Build NIXPACKS, `startCommand: npm run start`, healthcheck `/api/health`, `numReplicas: 1`. |
 | **Base** | Railway Postgres | `pg` `Pool` (`max: 10`) + Drizzle. `DATABASE_URL` obligatoire. |
 | **Temps réel** | SSE **natif** (pas de socket.io) | `GET /api/stream` + repli `GET /api/activity`. |
@@ -215,8 +215,8 @@ Ordre imposé ci-dessous : du plus urgent au plus destructif.
 
 > `[A VERIFIER]` — les boutons d'export CSV de cet onglet utilisent
 > `window.open('/api/admin/compliance/optouts.csv')`, un **chemin relatif**. En
-> hébergement séparé (front Vercel), la requête part vers Vercel et non vers
-> l'API Railway, et `vercel.json` la réécrit vers `index.html`. À vérifier en
+> hébergement séparé (front Cloudflare Pages), la requête part vers Pages et non
+> vers l'API Railway, et `_redirects` la réécrit vers `index.html`. À vérifier en
 > production : si le téléchargement renvoie du HTML, passer par l'URL absolue
 > de l'API.
 
@@ -774,7 +774,7 @@ service** ; les lignes `pending` sont reprises au tick suivant (≤ 5 min).
 
 | Variable | Rôle | Conséquence de l'absence |
 | --- | --- | --- |
-| `VITE_API_URL` | Base de l'API (`src/lib/api.ts`), lue **au build** | Défaut `/api` = même origine. En hébergement séparé sans cette variable, le front appelle Vercel au lieu de Railway et toutes les requêtes renvoient `index.html`. À setter dans les variables d'environnement du projet **Vercel**, pas Railway. |
+| `VITE_API_URL` | Base de l'API (`src/lib/api.ts`), lue **au build** | Défaut `/api` = même origine. En hébergement séparé sans cette variable, le front appelle Cloudflare Pages au lieu de Railway et toutes les requêtes renvoient `index.html`. À passer au **build Cloudflare Pages** (`VITE_API_URL=... npm run build`), pas dans Railway. |
 
 ---
 

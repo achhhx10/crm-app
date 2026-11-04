@@ -15,7 +15,7 @@ import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync,
 import os from 'node:os';
 import path from 'node:path';
 
-const APP = process.env.APP_URL || 'https://crm-app-beige-iota.vercel.app';
+const APP = process.env.APP_URL || 'https://app-aigency.pages.dev';
 const [email, password] = [process.env.CRM_EMAIL, process.env.CRM_PASSWORD];
 /**
  * Chrome portable : plus de chemin absolu codé en dur. Résolution dans l'ordre

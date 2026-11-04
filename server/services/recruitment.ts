@@ -64,7 +64,7 @@ function publicBaseUrl(): string {
   const raw =
     process.env.PUBLIC_APP_URL
     || process.env.CORS_ORIGIN?.split(',')[0]
-    || 'https://crm-app-beige-iota.vercel.app';
+    || 'https://app-aigency.pages.dev';
   return raw.trim().replace(/\/+$/, '');
 }
 
