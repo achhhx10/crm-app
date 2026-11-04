@@ -214,12 +214,26 @@ Publier le front est le travail de Cloudflare Pages.
 
 ## 6. Procédure Cloudflare Pages (front)
 
-Le front est un site statique : **aucun runtime Node** côté Cloudflare.
-Production actuelle : `https://app-aigency.pages.dev` (projet `app-aigency`).
+**Auto-deploy GitHub (actif)** : le dépôt `achhhx10/crm-app` est connecté au
+projet Pages. Chaque push sur `main` déclenche `npm run build` puis publie
+`dist/`. Réglages du projet :
 
-1. Créer le projet Pages (une seule fois) :
+- build command `npm run build`, output `dist`, root `/` ;
+- `VITE_API_URL=https://crm-app-production-9a59.up.railway.app/api` en
+  production **et** en preview ;
+- `PUPPETEER_SKIP_DOWNLOAD=true` (évite ~200 Mo de Chromium au build).
+
+Un build Cloudflare prend ~1 min. Vérifier le statut dans le dashboard ou via
+l'API Pages. Les previews (`<hash>.app-aigency.pages.dev`) ne sont pas dans
+`CORS_ORIGIN` : elles s'affichent mais les appels API sont bloqués.
+
+**Déploiement manuel (secours)** : si le build Git échoue, on peut republier un
+artefact local avec les commandes ci-dessous. C'est aussi la voie à utiliser
+pour publier un commit qui n'est pas sur `main`.
+
+1. Créer le projet Pages (une seule fois, `--force` obligatoire) :
    ```bash
-   npx wrangler pages project create app-aigency --production-branch main
+   npx wrangler pages project create app-aigency --production-branch main --force
    ```
 2. Construire avec l'URL d'API **au moment du build** (valeur figée dans le
    bundle par Vite) :
@@ -239,14 +253,6 @@ Production actuelle : `https://app-aigency.pages.dev` (projet `app-aigency`).
 6. `public/_headers` porte la CSP, HSTS, `X-Frame-Options`, `Referrer-Policy`,
    `Permissions-Policy`, COOP/CORP, ainsi que le cache (`/sw.js` et
    `/index.html` en `no-cache`, `/assets/*` en `immutable`).
-7. Les déploiements de **preview** (`<hash>.app-aigency.pages.dev`) ne sont pas
-   dans `CORS_ORIGIN` : ils affichent l'UI mais les appels API sont bloqués.
-   Ajouter l'origine exacte si un test de preview est nécessaire.
-
-Alternative Git : connecter le dépôt dans le dashboard Pages (build
-`npm run build`, sortie `dist`, variable `VITE_API_URL`). Les deux méthodes
-produisent le même artefact ; l'upload direct ne dépend pas d'un build
-Cloudflare et reste la voie utilisée en production.
 
 > **Piège wrangler 4.x** : `wrangler pages project create` sans `--force`
 > délègue à Cloudflare Workers, tente d'enregistrer un sous-domaine
@@ -398,7 +404,7 @@ curl -s -o /dev/null -w '%{http_code} %{content_type}\n' \
 
 | Couche | Procédure |
 | --- | --- |
-| Front Cloudflare Pages | Rollback vers le déploiement précédent (`wrangler pages deployment list` puis re-deploy d'un build antérieur), ou basculer `CORS_ORIGIN`/`PUBLIC_APP_URL` vers l'URL Vercel conservée 7 jours. |
+| Front Cloudflare Pages | Dans le dashboard Pages, sélectionner un déploiement réussi antérieur et **Retry deployment** ; ou `git revert` + push (le build Git republie `main`). Le déploiement Vercel n'existe plus : il n'y a pas de repli hors Pages. |
 | API Railway | Redeploy de l'image/commit précédent. Les variables ne sont pas modifiées. |
 | Base | Les migrations sont **forward-only** : il n'y a pas de `migrate down`. Restaurer une sauvegarde (`npm run restore:db` ou snapshot Railway) si une migration destructive est en cause. |
 | Rôles PostgreSQL | Remettre temporairement l'ancien `DATABASE_URL` (rôle historique propriétaire) et redémarrer ; les GRANT de `crm_app` restent en place. Revenir au cutover dès que possible, puis rejouer `scripts/db-roles.mjs` et `scripts/verify-db-roles.mjs` (§16). |
