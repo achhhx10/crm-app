@@ -128,6 +128,7 @@ beforeAll(async () => {
   for (const name of [
     'OPS_HEALTH_TOKEN',
     'SMTP_HOST',
+    'BREVO_API_KEY',
     'DATABASE_URL',
     ...S3_ENV_NAMES,
     ...BACKUP_ENV_NAMES,
@@ -165,6 +166,7 @@ beforeEach(async () => {
 
   process.env.OPS_HEALTH_TOKEN = TOKEN;
   delete process.env.SMTP_HOST;
+  delete process.env.BREVO_API_KEY;
   delete process.env.DATABASE_URL;
   for (const name of [...S3_ENV_NAMES, ...BACKUP_ENV_NAMES]) delete process.env[name];
 
@@ -270,6 +272,7 @@ describe('diagnostic /api/health/ops', () => {
       failed: 0,
       oldestPendingSeconds: 0,
       smtpConfigured: false,
+      emailTransport: null,
     });
 
     expect(res.body.checks.backup).toMatchObject({
@@ -311,6 +314,7 @@ describe('diagnostic /api/health/ops', () => {
       pending: 1,
       failed: 0,
       smtpConfigured: false,
+      emailTransport: null,
     });
     expect(res.body.checks.outbox.oldestPendingSeconds).toBeGreaterThanOrEqual(15 * 60);
   });
@@ -470,6 +474,73 @@ describe('diagnostic /api/health/ops', () => {
   });
 });
 
+describe('détection du transport e-mail de /api/health/ops', () => {
+  beforeEach(() => {
+    workerState.running = true;
+    configureBackup();
+  });
+
+  it('sans transport : smtpConfigured=false et emailTransport=null', async () => {
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status).toBe(200);
+    expect(res.body.checks.outbox).toMatchObject({
+      ok: true,
+      smtpConfigured: false,
+      emailTransport: null,
+    });
+  });
+
+  it('détecte SMTP quand seul SMTP_HOST est configuré', async () => {
+    process.env.SMTP_HOST = 'smtp-relay.example.test';
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status).toBe(200);
+    expect(res.body.checks.outbox).toMatchObject({
+      smtpConfigured: true,
+      emailTransport: 'smtp',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('smtp-relay.example.test');
+  });
+
+  it('détecte Brevo quand seul BREVO_API_KEY est configuré', async () => {
+    process.env.BREVO_API_KEY = 'xkeysib-ops-health-secret';
+
+    // Une ligne récente est envoyable par l'API HTTP : l'outbox ne doit plus
+    // être signalée en dégradation faute de SMTP_HOST.
+    await db.execute(sql`
+      INSERT INTO email_outbox (to_email, subject, body_html, status, created_at)
+      VALUES ('ops@test.ch', 'Test', '<p>body</p>', 'pending', NOW() - INTERVAL '1 minute')
+    `);
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.status).toBe('ok');
+    expect(res.body.checks.outbox).toMatchObject({
+      ok: true,
+      pending: 1,
+      smtpConfigured: true,
+      emailTransport: 'brevo',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('xkeysib-ops-health-secret');
+  });
+
+  it('privilégie Brevo quand SMTP et Brevo sont configurés', async () => {
+    process.env.SMTP_HOST = 'smtp-relay.example.test';
+    process.env.BREVO_API_KEY = 'xkeysib-ops-health-secret';
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status).toBe(200);
+    expect(res.body.checks.outbox).toMatchObject({
+      smtpConfigured: true,
+      emailTransport: 'brevo',
+    });
+  });
+});
+
 describe('confidentialité de /api/health/ops', () => {
   it('ne fuit ni DSN, ni jeton, ni secret SMTP/S3, ni corps d’e-mail, ni chemin', async () => {
     workerState.running = true;
@@ -479,6 +550,7 @@ describe('confidentialité de /api/health/ops', () => {
     process.env.DATABASE_URL =
       'postgresql://secret-user:super-secret-password@db.internal:5432/crm_prod';
     process.env.SMTP_PASSWORD = 'super-secret-smtp';
+    process.env.BREVO_API_KEY = 'xkeysib-super-secret-brevo';
     process.env.OPS_BACKUP_S3_BUCKET = 'private-backup-bucket';
     process.env.OPS_BACKUP_S3_SECRET_ACCESS_KEY = 'super-secret-s3';
     configureBackup();
@@ -505,6 +577,7 @@ describe('confidentialité de /api/health/ops', () => {
     expect(raw).not.toContain('private-backup-bucket');
     expect(raw).not.toContain('backup-account.r2.cloudflarestorage.com');
     expect(raw).not.toContain('backup-access-key-id');
+    expect(raw).not.toContain('xkeysib-super-secret-brevo');
     expect(raw).not.toContain('super-secret-encryption-key');
     expect(raw).not.toContain('/Users/');
     expect(raw).not.toContain('/tmp/');

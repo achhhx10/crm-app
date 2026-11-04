@@ -268,20 +268,43 @@ async function readOpsMigrationsCheck(): Promise<OpsMigrationsCheck | null> {
   }
 }
 
+/** Transport e-mail effectif, dans l'ordre de priorité du worker outbox. */
+export type OpsEmailTransport = 'brevo' | 'smtp' | null;
+
+/**
+ * Transport e-mail retenu, avec la MÊME priorité que `drainOutbox`
+ * (`server/utils/digest.ts`) : `BREVO_API_KEY` → API HTTP Brevo, sinon
+ * `SMTP_HOST` → SMTP. Un transport inconnu vaut `null`.
+ *
+ * Seul le NOM du transport est exposé : ni la clé API, ni l'hôte SMTP, ni le
+ * mot de passe ne sont renvoyés.
+ */
+export function readOpsEmailTransport(
+  env: NodeJS.ProcessEnv = process.env,
+): OpsEmailTransport {
+  if (nonEmptyEnv(env, 'BREVO_API_KEY') !== undefined) return 'brevo';
+  if (nonEmptyEnv(env, 'SMTP_HOST') !== undefined) return 'smtp';
+  return null;
+}
+
 export interface OpsOutboxCheck {
   ok: boolean;
   pending: number;
   failed: number;
   oldestPendingSeconds: number;
+  /** Vrai dès qu'un transport e-mail est configuré (Brevo HTTP ou SMTP). */
   smtpConfigured: boolean;
+  /** `brevo`, `smtp` ou `null` — jamais un secret. */
+  emailTransport: OpsEmailTransport;
 }
 
 /**
  * Agrégat unique sur `email_outbox`.
  *
- * `smtpConfigured` est un booléen : la valeur de `SMTP_HOST` (et a fortiori le
- * mot de passe) n'est jamais renvoyée. Sans SMTP, des lignes en attente sont
- * normales mais rendent la route `degraded` : personne ne les enverra.
+ * `smtpConfigured` et `emailTransport` sont des indicateurs : la valeur de
+ * `BREVO_API_KEY` / `SMTP_HOST` (et a fortiori un mot de passe) n'est jamais
+ * renvoyée. Sans transport, des lignes en attente sont normales mais rendent la
+ * route `degraded` : personne ne les enverra.
  */
 async function readOpsOutboxCheck(): Promise<OpsOutboxCheck | null> {
   try {
@@ -305,12 +328,15 @@ async function readOpsOutboxCheck(): Promise<OpsOutboxCheck | null> {
       0,
       Number(row?.oldest_pending_seconds ?? 0) || 0,
     );
-    const smtpConfigured = nonEmptyEnv(process.env, 'SMTP_HOST') !== undefined;
+    // `smtpConfigured` est conservé pour les clients existants, mais couvre
+    // désormais les deux transports : Brevo HTTP API ou SMTP.
+    const emailTransport = readOpsEmailTransport(process.env);
+    const smtpConfigured = emailTransport !== null;
 
     return {
       // Une ligne en échec est toujours une dégradation. Une ligne en attente
-      // ne l'est que si SMTP est configuré (sinon elle ne partira jamais) et
-      // qu'elle attend depuis plus de 15 minutes.
+      // ne l'est que si un transport est configuré (sinon elle ne partira
+      // jamais) et qu'elle attend depuis plus de 15 minutes.
       ok:
         failed === 0
         && (pending === 0
@@ -319,6 +345,7 @@ async function readOpsOutboxCheck(): Promise<OpsOutboxCheck | null> {
       failed,
       oldestPendingSeconds,
       smtpConfigured,
+      emailTransport,
     };
   } catch {
     return null;
@@ -629,7 +656,8 @@ export interface OpsHealthSnapshot {
  *     réussie ou dernière sauvegarde > 26 h ;
  *   - **200 dégradé** : sauvegarde hors site non configurée
  *     (`reason: backup_not_configured`), workers arrêtés, outbox en
- *     échec/ancienne sans SMTP, sonde S3 configurée mais en échec ;
+ *     échec/ancienne sans transport e-mail (Brevo ou SMTP), sonde S3
+ *     configurée mais en échec ;
  *   - **200 ok** : tout le reste.
  *
  * Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail, erreur de

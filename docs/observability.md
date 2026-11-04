@@ -60,7 +60,7 @@ sauvegarde réellement configurée dont le succès manque ou a expiré.
 | `db` | oui | `SELECT 1` plafonné à 2 s : `{ok, latencyMs}` |
 | `migrations` | oui | comparaison des fichiers `.sql` (`loadMigrations`) à `schema_migrations` : `{ok, applied, expected, pending, unknown}`. Aucun nom de fichier exposé |
 | `workers` | non | `expiry`, `cadence`, `import`, `chatMaintenance` : `{running, intervalMs, lastRunAt}`. Aucun `lastError` (il peut citer un hôte ou un chemin) |
-| `outbox` | non | `{ok, pending, failed, oldestPendingSeconds, smtpConfigured}`. `failed > 0` ou une ligne `pending` sans SMTP / de plus de **15 min** rend `degraded` |
+| `outbox` | non | `{ok, pending, failed, oldestPendingSeconds, smtpConfigured, emailTransport}`. `emailTransport` vaut `"brevo"`, `"smtp"` ou `null` ; `smtpConfigured` est vrai dès que l'un des deux transports est configuré. `failed > 0` ou une ligne `pending` sans transport / de plus de **15 min** rend `degraded` |
 | `backup` | conditionnel | `{configured, ok, reason, lastSuccessAt, ageHours, staleAfterHours: 26}`. `configured` exige endpoint + bucket (`BACKUP_S3_*` ou `OPS_BACKUP_S3_*`) **et** `BACKUP_ENCRYPTION_KEY`. Non configurée : `ok: false`, `reason: "backup_not_configured"`, dégradation 200. Configurée : aucune ligne (`backup_missing`) ou plus de **26 h** (`backup_stale`) rend `critical` 503 |
 | `s3` | non | sonde **HEAD optionnelle** : `{configured, ok, status, latencyMs}`. Non configurée : `ok: null`. Configurée mais en échec : `degraded` |
 
@@ -91,7 +91,8 @@ tort.
       "pending": 0,
       "failed": 0,
       "oldestPendingSeconds": 0,
-      "smtpConfigured": true
+      "smtpConfigured": true,
+      "emailTransport": "brevo"
     },
     "backup": {
       "configured": true,
@@ -108,7 +109,7 @@ tort.
 
 Garanties de non-divulgation :
 
-- aucun DSN, mot de passe, jeton, clé S3 ou nom de bucket ;
+- aucun DSN, mot de passe, jeton, clé API Brevo, clé S3 ou nom de bucket ;
 - aucun endpoint S3, nom d'hôte de base ou chemin de fichier ;
 - aucun corps d'e-mail, adresse de destinataire ou donnée prospect ;
 - aucune pile d'erreur, aucun message d'erreur brut de worker ;
@@ -193,12 +194,27 @@ rend la route `degraded` (200), jamais `critical`.
 Délai : 2 s maximum. Une panne S3 ne doit jamais retarder le diagnostic base ou
 migrations au-delà de ce plafond.
 
-### 2.3 SMTP
+### 2.3 Transport e-mail — SMTP et Brevo HTTP API
 
-`SMTP_HOST` n'est pas un secret en soi, mais sa **valeur** n'est jamais
-renvoyée : la route expose seulement `smtpConfigured: true/false`. Sans SMTP,
-des lignes `pending` dans `email_outbox` sont normales mais rendent la route
-`degraded` : personne ne les enverra.
+Le worker outbox (`server/utils/digest.ts`) choisit son transport dans cet
+ordre :
+
+| Priorité | Condition | Transport | `emailTransport` |
+|---|---|---|---|
+| 1 | `BREVO_API_KEY` non vide | `POST https://api.brevo.com/v3/smtp/email` (HTTPS 443) | `"brevo"` |
+| 2 | sinon `SMTP_HOST` non vide | nodemailer SMTP (dev/local) | `"smtp"` |
+| — | aucun des deux | aucun envoi | `null` |
+
+`BREVO_API_KEY` est prioritaire même si `SMTP_HOST` est encore défini : la
+sonde doit refléter le transport réellement utilisé par le drain. Le champ
+`smtpConfigured` est conservé pour compatibilité et vaut `true` dès que l'un
+des deux transports est configuré.
+
+Ni la clé API, ni l'hôte SMTP, ni le mot de passe ne sont renvoyés : seuls le
+booléen et le nom du transport le sont. Sans transport, des lignes `pending`
+dans `email_outbox` sont normales mais rendent la route `degraded` : personne
+ne les enverra. Railway bloquant le SMTP sortant, `BREVO_API_KEY` est le
+transport attendu en production.
 
 ### 2.4 Heartbeat Better Stack
 
@@ -330,7 +346,7 @@ monitor et le heartbeat.
 | 503 `backup.ok=false` avec `configured=true` | Sauvegarde configurée mais absente/périmée : job de sauvegarde, `SELECT * FROM ops_backup_runs ORDER BY started_at DESC LIMIT 5;`, espace disque, credentials |
 | 200 `degraded` backup avec `configured=false` | `reason="backup_not_configured"` : aucune copie hors site configurée. Attendu en production tant que `BACKUP_S3_*` + `BACKUP_ENCRYPTION_KEY` ne sont pas posés ; ce n'est pas une panne |
 | 200 `degraded` workers | Process démarré sans `startServer()` (tests/maintenance), timer arrêté, crash partiel. Vérifier `running` et `lastRunAt` |
-| 200 `degraded` outbox | `failed > 0`, SMTP absent, ou `oldestPendingSeconds > 900`. Vérifier `SMTP_HOST`, les logs `worker outbox`, les rebonds |
+| 200 `degraded` outbox | `failed > 0`, aucun transport e-mail (`emailTransport: null`), ou `oldestPendingSeconds > 900`. Vérifier `BREVO_API_KEY` (prioritaire), puis `SMTP_HOST`, les logs `worker outbox`, les rebonds |
 | 200 `degraded` S3 | Variables `OPS_BACKUP_S3_*` incomplètes, endpoint/bucket injoignable, permission HEAD insuffisante (`ListBucket` ou `GetObject` selon `PROBE_KEY`) |
 
 Commandes utiles (lecture seule) :
@@ -386,6 +402,7 @@ npx vitest run tests/observability/ops-health.test.ts tests/observability/health
 La suite `ops-health` couvre : 404 sans jeton configuré, 401 sans toucher la
 base, 200 `ok` (sauvegarde configurée et fraîche), 200 `degraded` (sauvegarde
 non configurée / workers / outbox / S3), 503 `critical` (base, migration en
-attente, sauvegarde configurée mais absente ou > 26 h), les alias
-`OPS_BACKUP_S3_*` et l'absence de fuite (DSN, jeton, secrets SMTP/S3 et clé de
-chiffrement, corps d'e-mail, chemin, pile d'erreur).
+attente, sauvegarde configurée mais absente ou > 26 h), la détection du
+transport e-mail (SMTP seul, Brevo seul, les deux — Brevo prioritaire —,
+aucun), les alias `OPS_BACKUP_S3_*` et l'absence de fuite (DSN, jeton, secrets
+SMTP/Brevo/S3 et clé de chiffrement, corps d'e-mail, chemin, pile d'erreur).
