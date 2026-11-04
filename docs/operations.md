@@ -165,6 +165,13 @@ Le drain de `email_outbox` choisit son transport à chaque ligne :
   retirer l'ancienne configuration SMTP pour basculer.
 - Expéditeur : `SMTP_FROM` (`"Nom" <adresse>` ou adresse nue), repli
   `SMTP_USER`, puis `crm@localhost`.
+- **Domaine expéditeur** : tant que `SMTP_FROM` pointe sur une adresse grand
+  public (`@gmail.com`, `@outlook.com`…), Brevo réécrit l'expéditeur en
+  `<local>@<id>.brevosend.com` pour rester aligné SPF/DKIM. Les e-mails partent,
+  mais l'adresse affichée n'est pas la marque et le classement en spam est plus
+  probable. Dès qu'un domaine est disponible : l'ajouter dans Brevo
+  (Senders → Domains), publier SPF/DKIM/DMARC, puis basculer `SMTP_FROM` sur
+  `Aigency <no-reply@domaine>` et redéployer l'API.
 - `reply_to` : `SMTP_REPLY_TO` s'il est défini.
 - Un 4xx/5xx Brevo est enregistré dans `last_error` (`Brevo HTTP 401: ...`),
   tronqué à 200 caractères. Le backoff existant est conservé : la ligne reste
