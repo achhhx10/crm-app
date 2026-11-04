@@ -20,7 +20,7 @@ import type { AuthRequest } from './auth.js';
  * │ POST /api/auth/password/reset            │ 10           │ 15 min    │ IP + empreinte    │
  * │ POST /api/auth/mfa/*                     │ 10           │ 15 min    │ utilisateur/IP    │
  * │ sondes DB /api/health[/ready]            │ 300          │ 15 min    │ IP                │
- * │ jeton de flux (streamTokenLimiter)       │ 30           │ 15 min    │ IP + utilisateur  │
+ * │ jeton de flux (streamTokenLimiter)       │ 60           │ 15 min    │ utilisateur       │
  * │ POST /api/admin/retention/purge         │ 5            │ 15 min    │ IP + utilisateur  │
  * │ POST /api/admin/digest/send             │ 10           │ 15 min    │ IP + utilisateur  │
  * │ GET /api/scripts                         │ 120          │ 15 min    │ IP + utilisateur  │
@@ -291,18 +291,19 @@ export const passwordResetLimiter = createLimiter({
 // ---------------------------------------------------------------------------
 
 /**
- * Jeton court du flux SSE (POST /api/auth/stream-token) : 30 / 15 min.
+ * Jeton court du flux SSE (POST /api/auth/stream-token) : 60 / 15 min.
  *
  * C'est le nouvel angle d'abus : la route ne coûte presque rien à écrire mais
  * chaque jeton = 10 minutes d'accès temps réel renouvelable en boucle
  * (useLiveEvents renouvelle toutes les 8 min, et un onglet = un jeton). Un
  * compte compromis s'en sert pour s'accaparer le flux sans passer par le login.
- * 30 laisse de la marge à l'usage réel : ~2 appels / 15 min par utilisateur en
- * mono-onglet, quelques onglets ouverts en permanence, et les gates (1 à 3
- * appels par exécution) restent très en dessous.
+ * 60 laisse la marge nécessaire à un usage réel soutenu : ~2 appels / 15 min
+ * par onglet, plusieurs onglets ouverts en permanence, les gates (1 à 3 appels
+ * par exécution) et les navigations rapides. Un audit de 26 routes avec
+ * rechargements complets restait sous ce plafond.
  */
 export const streamTokenLimiter = createLimiter({
-  limit: 30,
+  limit: 60,
   message: 'Trop de demandes de jeton de flux, veuillez réessayer dans 15 minutes',
   keyGenerator: cleUtilisateur,
 });

@@ -130,6 +130,13 @@ Cinq balayages sont démarrés par `startServer()` via
 Les jobs historiques (outbox e-mail, rappels de rendez-vous, digest) restent
 dans `server/index.ts` : un tick de 60 s avec des gardes de 5 minutes.
 
+Les envois sensibles **court-circuitent ce délai** : après un reset de mot de
+passe, une demande d'accès publique, une invitation, une approbation ou un
+refus de recrutement, `drainOutbox()` est appelé immédiatement (best effort,
+jamais bloquant). Un verrou mono-processus empêche deux drains concurrents
+d'envoyer deux fois la même ligne. Sans ce drain, l'e-mail attendait jusqu'à
+5 minutes — assez pour croire qu'il n'arriverait jamais.
+
 Le planificateur `backup` et la purge `chatMaintenance` ne figurent pas dans
 `WorkerRegistryStatus` : `/api/health/ready`, `/api/health/ops` et le cockpit
 gardent la même forme. L'état du planificateur se lit dans les logs

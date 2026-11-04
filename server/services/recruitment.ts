@@ -10,6 +10,7 @@ import {
 } from '../db/schema.js';
 import { hashPassword } from '../utils/password.js';
 import { notify } from '../utils/events.js';
+import { drainOutbox } from '../utils/digest.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 
 export const RECRUITMENT_DAILY_QUOTA = 5;
@@ -124,6 +125,23 @@ async function enqueueEmail(input: {
       dedupeKey: input.dedupeKey,
     })
     .onConflictDoNothing();
+}
+
+/**
+ * Drain immédiat de l'outbox après un enqueue recrutement.
+ *
+ * Sans lui, l'e-mail attend le tick du worker (toutes les 5 min) : une recrue
+ * qui vient de soumettre sa demande ou de recevoir son lien de mot de passe
+ * croit que rien n'est arrivé. Best effort : un transport lent ou mort ne doit
+ * jamais faire échouer la réponse HTTP — la ligne reste `pending` et le worker
+ * la reprendra. En test, on ne draine pas : un `.env` local ne doit pas envoyer
+ * de vrais e-mails pendant la suite.
+ */
+function flushOutbox(context: string): void {
+  if (process.env.NODE_ENV === 'test') return;
+  void drainOutbox().catch((err) => {
+    console.error(`recruitment — drain outbox impossible (${context}) :`, err?.message ?? err);
+  });
 }
 
 async function notifyAdmins(title: string, body: string, dedupeKey: string): Promise<void> {
@@ -281,6 +299,7 @@ export async function createAgentInvitation(
       <p>Si vous n’êtes pas à l’origine de cette demande, ignorez simplement cet email.</p>
     `,
   });
+  flushOutbox('invite');
   return { candidate: outcome.candidate, emailQueued: true, replayed: false };
 }
 
@@ -351,11 +370,26 @@ export async function requestPublicAccess(input: {
     throw error;
   }
 
+  // Accusé de réception : sans lui, le demandeur n'a aucun signe que sa
+  // demande est arrivée (l'admin, lui, reçoit une notification in-app).
+  await enqueueEmail({
+    to: candidate.email,
+    subject: 'Votre demande d’accès Aigency a bien été reçue',
+    template: 'recruitment_request_received',
+    dedupeKey: `recruitment-received:${candidate.id}`,
+    html: `
+      <p>Bonjour ${escapeHtml(candidate.name ?? '')},</p>
+      <p>Votre demande d’accès à l’espace Aigency a bien été reçue.</p>
+      <p>L’équipe l’examine et vous recevrez un email dès qu’elle sera validée.</p>
+      <p>Si vous n’êtes pas à l’origine de cette demande, ignorez simplement cet email.</p>
+    `,
+  });
   await notifyAdmins(
     'Nouvelle demande d’accès',
     `${candidate.name ?? candidate.email} souhaite rejoindre l’équipe de prospection.`,
     `recruitment-public:${candidate.id}`,
   );
+  flushOutbox('request-access');
   return { ok: true };
 }
 
@@ -698,6 +732,7 @@ export async function decideCandidate(
     });
     emailQueued = true;
   }
+  if (emailQueued) flushOutbox(approve ? 'approve' : 'reject');
   return { candidate: outcome.candidate, setPasswordLink: link, emailQueued };
 }
 

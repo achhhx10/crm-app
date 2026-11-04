@@ -170,6 +170,22 @@ describe('demande publique', () => {
     expect(row.consentAt).toBeTruthy();
     expect(row.confirmedAt).toBeTruthy();
     publicCandidateId = row.id;
+
+    // Accusé de réception : le demandeur doit savoir que sa demande est arrivée,
+    // sans attendre la décision de l'admin.
+    const acknowledgements = await db
+      .select()
+      .from(schema.emailOutbox)
+      .where(
+        and(
+          eq(schema.emailOutbox.toEmail, 'public@test.ch'),
+          eq(schema.emailOutbox.template, 'recruitment_request_received'),
+        ),
+      );
+    expect(acknowledgements).toHaveLength(1);
+    expect(acknowledgements[0].subject).toContain('bien été reçue');
+    expect(acknowledgements[0].bodyHtml).toContain('Camille Public');
+    expect(acknowledgements[0].status).toBe('pending');
   });
 
   it('répond de façon générique pour un email déjà présent, sans doublon', async () => {
@@ -189,6 +205,16 @@ describe('demande publique', () => {
       .from(schema.recruitmentCandidates)
       .where(eq(schema.recruitmentCandidates.emailNormalized, 'public@test.ch'));
     expect(rows).toHaveLength(1);
+    const acknowledgements = await db
+      .select({ id: schema.emailOutbox.id })
+      .from(schema.emailOutbox)
+      .where(
+        and(
+          eq(schema.emailOutbox.toEmail, 'public@test.ch'),
+          eq(schema.emailOutbox.template, 'recruitment_request_received'),
+        ),
+      );
+    expect(acknowledgements).toHaveLength(1);
   });
 
   it('refuse un téléphone déjà associé à une demande active', async () => {

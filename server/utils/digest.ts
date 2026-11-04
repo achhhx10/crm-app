@@ -213,6 +213,8 @@ export async function sendEmailViaBrevo(message: OutboxEmail): Promise<void> {
   if (!response.ok) throw new Error(await brevoFailureMessage(response, apiKey));
 }
 
+let draining = false;
+
 /**
  * Worker d'envoi : drain de l'outbox avec backoff exponentiel.
  *
@@ -223,8 +225,24 @@ export async function sendEmailViaBrevo(message: OutboxEmail): Promise<void> {
  * Sans aucun transport, les lignes restent 'pending' avec une trace explicite —
  * jamais d'exception, jamais de blocage. Ni la clé API ni le corps HTML ne sont
  * journalisés : `lastError` ne contient que le statut et le message Brevo.
+ *
+ * Point d'entrée unique : le worker (toutes les 5 min) et les drains immédiats
+ * (reset de mot de passe, recrutement) peuvent se chevaucher. Sans verrou,
+ * deux exécutions liraient la même ligne `pending` et enverraient l'e-mail deux
+ * fois. Le second appel rend la main immédiatement — la ligne sera reprise au
+ * tick suivant.
  */
 export async function drainOutbox(): Promise<{ sent: number; pending: number }> {
+  if (draining) return { sent: 0, pending: 0 };
+  draining = true;
+  try {
+    return await drainOutboxOnce();
+  } finally {
+    draining = false;
+  }
+}
+
+async function drainOutboxOnce(): Promise<{ sent: number; pending: number }> {
   const apiKey = process.env.BREVO_API_KEY?.trim();
   const host = process.env.SMTP_HOST?.trim();
   const pending = await db.select().from(emailOutbox)
