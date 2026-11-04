@@ -16,6 +16,8 @@ import { authMiddleware, type AuthRequest } from './auth.js';
  *   - GET  /api/health/ready  : readiness — `SELECT 1` et états internes, aucune
  *                               donnée métier (voir routes/health.ts) ;
  *   - POST /api/auth/login    : c'est l'entrée du système d'authentification ;
+ *   - POST /api/auth/password/forgot : formulaire public « mot de passe oublié » ;
+ *   - POST /api/auth/password/reset  : consommation du lien reçu par e-mail ;
  *   - GET  /api/q/:token      : devis public, le jeton EST le secret (lien
  *                              envoyé au client final) ;
  *   - GET  /api/stream        : SSE authentifié par un jeton court dédié
@@ -24,6 +26,13 @@ import { authMiddleware, type AuthRequest } from './auth.js';
  *
  * `/api/auth/refresh` n'est PAS public : il exige déjà un Bearer valide.
  * `/api/dev/*` n'est pas public non plus (double contrôle jeton + admin).
+ *
+ * LES ROUTES MFA NE SONT PAS DANS CETTE LISTE. Le ticket MFA / le ticket
+ * d'enrôlement n'est pas un Bearer de session : `middleware/auth.ts` possède
+ * une liste « bootstrap » dédiée (`MFA_BOOTSTRAP_PATHS`) qui laisse ces routes
+ * s'authentifier elles-mêmes. Les ajouter ici élargirait la surface publique
+ * au-delà de ce qui est nécessaire et ferait passer `/mfa/status` pour une
+ * route anonyme.
  */
 const PUBLIC_EXACT_PATHS = new Set([
   '/api/health',
@@ -33,6 +42,11 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/api/health/live',
   '/api/health/ready',
   '/api/auth/login',
+  // Libre-service « mot de passe oublié ». Par définition, l'appelant n'a pas
+  // de session : ces deux routes sont les seules de /api/auth à recevoir un
+  // secret PAR LE CORPS (e-mail / jeton de reset), jamais par un Bearer.
+  '/api/auth/password/forgot',
+  '/api/auth/password/reset',
   '/api/stream',
   // Formulaire public de demande d'accès (recrutement).
   '/api/public/recruitment/request-access',

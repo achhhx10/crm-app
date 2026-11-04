@@ -16,6 +16,9 @@ import type { AuthRequest } from './auth.js';
  * ├─────────────────────────────────────────┼──────────────┼───────────┼───────────────────┤
  * │ toutes les routes (globalLimiter)        │ 900          │ 15 min    │ utilisateur       │
  * │ POST /api/auth/login (loginLimiter)      │ 20           │ 15 min    │ IP + email        │
+ * │ POST /api/auth/password/forgot           │ 5            │ 15 min    │ IP + email        │
+ * │ POST /api/auth/password/reset            │ 10           │ 15 min    │ IP + empreinte    │
+ * │ POST /api/auth/mfa/*                     │ 10           │ 15 min    │ utilisateur/IP    │
  * │ sondes DB /api/health[/ready]            │ 300          │ 15 min    │ IP                │
  * │ jeton de flux (streamTokenLimiter)       │ 30           │ 15 min    │ IP + utilisateur  │
  * │ POST /api/admin/retention/purge         │ 5            │ 15 min    │ IP + utilisateur  │

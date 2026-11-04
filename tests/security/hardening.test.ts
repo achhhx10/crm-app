@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
+import { isPublicApiPath } from '../../server/middleware/globalAuth.js';
 
 /**
  * F0.2 — durcissement HTTP.
@@ -94,10 +95,17 @@ describe('F0.2 — protection par défaut de /api', () => {
   });
 
   it('protège aussi une route /api inconnue (défaut fermé)', async () => {
-    const res = await request(app).get('/api/future-route-pas-encore-montee');
+    const get = await request(app).get('/api/future-route-pas-encore-montee');
+    expect(get.status).toBe(401);
+    expect(get.body).toEqual({ error: 'Token manquant' });
 
-    expect(res.status).toBe(401);
-    expect(res.body).toEqual({ error: 'Token manquant' });
+    // Le défaut fermé vaut pour toutes les méthodes : un POST inconnu ne doit
+    // pas atteindre le 404 JSON sans passer par la barrière d'authentification.
+    const post = await request(app)
+      .post('/api/future-route-pas-encore-montee')
+      .send({ tentative: true });
+    expect(post.status).toBe(401);
+    expect(post.body).toEqual({ error: 'Token manquant' });
   });
 
   it('laisse passer les seules routes publiques prévues', async () => {
@@ -117,6 +125,80 @@ describe('F0.2 — protection par défaut de /api', () => {
     const stream = await request(app).get('/api/stream?t=invalide');
     expect(stream.status).toBe(401);
     expect(stream.body.error).toBe('Jeton de flux invalide');
+  });
+
+  it('laisse passer les routes publiques de mot de passe oublié sans session', async () => {
+    // Aucune session, aucun en-tête : la réponse doit venir de la ROUTE (400 de
+    // validation), jamais du middleware global (401 « Token manquant »).
+    const forgot = await request(app)
+      .post('/api/auth/password/forgot')
+      .send({ email: 'pas-un-email' });
+    expect(forgot.status).toBe(400);
+    expect(forgot.body.error).toBe('Email invalide');
+
+    const reset = await request(app)
+      .post('/api/auth/password/reset')
+      .send({});
+    expect(reset.status).toBe(400);
+    expect(reset.body.error).toBe('Lien de réinitialisation invalide ou expiré');
+  });
+
+  it('ne met ni les routes MFA ni la sonde ops dans la liste publique', () => {
+    // La liste publique est FERMÉE : seules forgot/reset s'y ajoutent. Les
+    // routes MFA restent sur la porte « bootstrap » de middleware/auth.ts, qui
+    // s'authentifie elle-même (ticket MFA ou session), et /api/health/ops garde
+    // son jeton dédié.
+    for (const path of [
+      '/api/auth/mfa/verify',
+      '/api/auth/mfa/enroll/start',
+      '/api/auth/mfa/enroll/confirm',
+      '/api/auth/mfa/status',
+      '/api/auth/mfa/disable',
+      '/api/auth/users/1/mfa/reset',
+      '/api/health/ops',
+    ]) {
+      expect(isPublicApiPath(path), path).toBe(false);
+    }
+
+    for (const path of [
+      '/api/auth/password/forgot',
+      '/api/auth/password/reset',
+      '/api/auth/password/forgot/',
+    ]) {
+      expect(isPublicApiPath(path), path).toBe(true);
+    }
+  });
+
+  it('refuse sans session les routes MFA de gestion', async () => {
+    for (const { method, path } of [
+      { method: 'get' as const, path: '/api/auth/mfa/status' },
+      { method: 'post' as const, path: '/api/auth/mfa/disable' },
+      { method: 'post' as const, path: '/api/auth/mfa/recovery-codes/regenerate' },
+      { method: 'post' as const, path: '/api/auth/users/1/mfa/reset' },
+    ]) {
+      const res = await (request(app) as any)[method](path).send({});
+      expect(res.status, `${method.toUpperCase()} ${path}`).toBe(401);
+      expect(res.body.token).toBeUndefined();
+    }
+
+    // `/mfa/verify` est une porte bootstrap : sans ticket elle répond 400
+    // (requête incomplète), pas 401 — le ticket MFA remplace la session.
+    const verify = await request(app).post('/api/auth/mfa/verify').send({});
+    expect(verify.status).toBe(400);
+    expect(verify.body.error).toBe('Jeton MFA requis');
+  });
+
+  it('protège la sonde ops par son jeton dédié, pas par la liste publique', async () => {
+    const previous = process.env.OPS_HEALTH_TOKEN;
+    process.env.OPS_HEALTH_TOKEN = 'hardening-ops-token-0123456789abcdef';
+    try {
+      const res = await request(app).get('/api/health/ops');
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ error: 'unauthorized' });
+    } finally {
+      if (previous === undefined) delete process.env.OPS_HEALTH_TOKEN;
+      else process.env.OPS_HEALTH_TOKEN = previous;
+    }
   });
 
   it('le refresh exige une session et a son propre quota', async () => {

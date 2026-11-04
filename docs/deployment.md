@@ -57,7 +57,9 @@ celle qui est testée et documentée ici.
 | --- | --- | --- | --- |
 | `DATABASE_URL` | **Oui** | — | Connexion PostgreSQL. `server/config/env.ts` et `server/db/index.ts` sortent en `exit(1)` si elle manque. Sur Railway, référencer la variable du plugin Postgres (`${{Postgres.DATABASE_URL}}`). |
 | `JWT_SECRET` | **Oui** | — | Signature des JWT de session (7 j) et de flux (10 min). Minimum 32 caractères ; les placeholders publiés, les commandes shell et les valeurs avec espace sont refusés. **Aucun repli** depuis le durcissement déploiement : le serveur refuse de démarrer. Générer avec `openssl rand -base64 64`. |
-| `NODE_ENV` | Recommandé | développement | Mettre `production` sur Railway. Le contrôle de `JWT_SECRET` ne dépend plus de cette variable, mais d'autres bibliothèques lisent `NODE_ENV`. |
+| `MFA_ENCRYPTION_KEY` | **Oui si MFA admin actif** | — | Clé AES-256-GCM qui chiffre les secrets TOTP au repos. Doit décoder **exactement 32 octets base64** (`openssl rand -base64 32`). Obligatoire en production quand `MFA_ENFORCE_ADMINS` est actif (défaut) : `server/config/env.ts` refuse le démarrage sinon. Une clé changée rend les secrets existants illisibles : réinitialiser le MFA des comptes avant toute rotation. |
+| `MFA_ENFORCE_ADMINS` | Non | `true` en production | Force l'enrôlement TOTP des comptes `admin`. `false` est le seul moyen de désactiver la contrainte (déconseillé : les comptes déjà enrôlés continuent d'exiger leur code). |
+| `NODE_ENV` | Recommandé | développement | Mettre `production` sur Railway. Le contrôle de `JWT_SECRET` ne dépend plus de cette variable, mais d'autres bibliothèques lisent `NODE_ENV` et la politique MFA par défaut en dépend. |
 | `PORT` | Non | `3001` | Railway l'injecte automatiquement. Ne pas la fixer à 3001 dans Railway si la plateforme fournit déjà `PORT`. |
 | `CORS_ORIGIN` | **Oui en front séparé** | `http://localhost:5173` | Allowlist CORS/CSP. Plusieurs origines séparées par des virgules : `https://crm.vercel.app,https://crm-preview.vercel.app`. Les espaces et le slash final sont normalisés. Sans le domaine Vercel, le navigateur bloque tous les appels. |
 | `PUBLIC_APP_URL` | Non | première origine de `CORS_ORIGIN` | Base des liens envoyés par email (invitation, mot de passe). La définir explicitement en production pour que le lien ne dépende pas de l'ordre de `CORS_ORIGIN`. |
@@ -68,6 +70,11 @@ celle qui est testée et documentée ici.
 | `SMTP_SECURE` | Non | `0` | `1` pour un relais TLS implicite (typiquement 465). |
 | `SMTP_USER` / `SMTP_PASS` | Non | — | Authentification SMTP. Sans `SMTP_USER`, aucune authentification n'est envoyée. |
 | `SMTP_FROM` | Non | `SMTP_USER`, sinon `crm@localhost` | Expéditeur. Un `@localhost` dégrade SPF/DMARC. |
+| `SMTP_REPLY_TO` | Non | — | Adresse de réponse des e-mails transactionnels (reset de mot de passe, invitations, digest). Doit être une adresse valide ; une valeur invalide produit un WARNING au démarrage, jamais un exit. |
+| `SMTP_REQUIRE_TLS` | Non | — | `1` pour exiger STARTTLS (utilisé par `scripts/test-smtp.mjs`). |
+| `SMTP_TLS_MIN_VERSION` | Non | `TLSv1.2` | Version TLS minimale vérifiée par le script SMTP. |
+| `OPS_HEALTH_TOKEN` | Non | — | Jeton partagé de `GET /api/health/ops` (`X-Ops-Token` ou `Authorization: Bearer`). Absent/blanc : la route répond **404** et ne se révèle pas. Générer avec `openssl rand -hex 32`. Voir `docs/observability.md`. |
+| `OPS_BACKUP_S3_*` | Non | — | Sonde S3 optionnelle de `/api/health/ops` : `ENDPOINT`, `BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `SESSION_TOKEN`, `REGION`, `FORCE_PATH_STYLE`, `PROBE_KEY`. Configuration incomplète = `degraded`, jamais `critical` à elle seule. |
 | `EVENT_BUS` | Non | mémoire | `pg` active le bus inter-instance. À ne pas utiliser avec plusieurs répliques sans arbitrage : le mode mémoire est la cible mono-instance. |
 | `CHAT_STORAGE_DRIVER` | Non | `db` | Support des **nouveaux** uploads de pièces jointes chat : `db` (octets en base) ou `s3` (bucket privé). Si `s3` est demandé sans endpoint/bucket/identifiants, avertissement au premier usage puis repli sur `db` pour les nouveaux uploads ; les lignes existantes restent lues selon leur `storage_driver`. |
 | `CHAT_S3_ENDPOINT` | Si `s3` | — | Endpoint compatible S3 : `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` (R2), `https://s3.eu-central-1.amazonaws.com` (AWS) ou URL MinIO. |
@@ -81,13 +88,21 @@ celle qui est testée et documentée ici.
 | `CHAT_ATTACHMENT_QUOTA_WINDOW_HOURS` | Non | `24` | Fenêtre du quota en heures. Le refus est un `429` avec `Retry-After`. |
 | `TRAINING_GATE_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates de formation legacy. |
 | `TRAINING_GATE_V2_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates Formation V2. |
+| `MIGRATION_DATABASE_URL` | Non | `DATABASE_URL` | Connexion du rôle **DDL** (`crm_migrator`) utilisée par `npm run migrate` et par les migrations au boot. Prioritaire sur `DATABASE_URL`. Voir §16. |
+| `MIGRATE_ON_START` | Non | `true` | `false` délègue TOUTES les migrations à la commande de release. Seule la valeur exacte `false` (insensible à la casse) désactive le DDL au boot ; toute autre valeur le laisse actif. |
 | `MIGRATE_ALLOW_REMOTE` | Non | — | `1` uniquement pour la commande de release `npm run migrate` vers une base Railway (le CLI refuse tout hôte non local sans ce garde-fou). |
 | `RAILWAY_ENVIRONMENT`, `DATABASE_PUBLIC_URL`, `BACKUP_DATABASE_URL`, `BACKUP_ROOT`, `BACKUP_KEEP`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | Non | — | Réservées aux scripts de sauvegarde/restauration, pas à l'API. |
+| `BACKUP_S3_*`, `BACKUP_ENCRYPTION_KEY`, `BACKUP_ENCRYPTION_KEY_ID`, `BACKUP_RETENTION_DAYS`, `BACKUP_HEARTBEAT_URL` | Non | — | Archive chiffrée hors site (`scripts/backup-offsite.mjs`). `BACKUP_ENCRYPTION_KEY` est une clé AES-256 base64 de 32 octets ; ne jamais la perdre, sinon l'archive est irrestaurable. Voir §15. |
 
-Un modèle **sans secret** est versionné à la racine : `.env.example`. Il liste
-`DATABASE_URL`, `CHAT_STORAGE_DRIVER`, les variables `CHAT_S3_*` et les deux
-bornes de quota. Copier ce fichier vers `.env` en local, puis remplacer les
-valeurs ; en production, saisir les secrets dans le dashboard Railway.
+Un modèle **sans secret** est versionné à la racine : `.env.example`. Il couvre
+le socle (`DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN`, `PUBLIC_APP_URL`), les
+migrations (`MIGRATION_DATABASE_URL`, `MIGRATE_ON_START`), la MFA
+(`MFA_ENCRYPTION_KEY`, `MFA_ENFORCE_ADMINS`), les opérations
+(`OPS_HEALTH_TOKEN`, `OPS_BACKUP_S3_*`), le SMTP (dont `SMTP_REPLY_TO`), les
+sauvegardes (`BACKUP_*`), puis `CHAT_STORAGE_DRIVER`, les variables `CHAT_S3_*`
+et les deux bornes de quota. Copier ce fichier vers `.env` en local, puis
+remplacer les valeurs ; en production, saisir les secrets dans le dashboard
+Railway.
 
 ### 3.2 Frontend Vercel
 
@@ -98,10 +113,21 @@ valeurs ; en production, saisir les secrets dans le dashboard Railway.
 ### 3.3 Validation au démarrage
 
 `server/config/env.ts` est importé en premier par `server/index.ts`. En dehors
-de `NODE_ENV=test`, il vérifie `DATABASE_URL` et `JWT_SECRET` et interrompt le
-process avec un message nommant les variables manquantes. `server/utils/jwt.ts`
-refuse ensuite les secrets faibles ou copiés d'un exemple. Aucun secret n'est
-journalisé.
+de `NODE_ENV=test`, il vérifie :
+
+- `DATABASE_URL` et `JWT_SECRET` : absents → **exit(1)** immédiat ;
+- `MFA_ENCRYPTION_KEY` : **exit(1)** en production quand `MFA_ENFORCE_ADMINS`
+  est actif (défaut) ; une clé présente mais qui ne décode pas 32 octets base64
+  est également refusée. Hors de ce cas, une clé invalide produit seulement un
+  WARNING (le MFA serait indisponible, pas le reste de l'API) ;
+- `OPS_HEALTH_TOKEN`, `SMTP_REPLY_TO`, `MIGRATION_DATABASE_URL`,
+  `MIGRATE_ON_START`, `PUBLIC_APP_URL` : optionnels ; une valeur douteuse
+  produit un WARNING nommant la conséquence (route ops fermée, e-mails sans
+  reply-to, migrations au boot non désactivées, liens de reset vers
+  `localhost:5173`).
+
+`server/utils/jwt.ts` refuse ensuite les secrets faibles ou copiés d'un
+exemple. Aucun secret n'est journalisé.
 
 ## 4. Build et démarrage
 
@@ -226,13 +252,17 @@ process sort et Railway ne route pas vers l'instance.
 ## 8. Ordre de déploiement
 
 1. Base PostgreSQL Railway créée et sauvegardée.
-2. Variables API posées (`DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN`, etc.).
-3. Migrations appliquées (release command) ou laissées au boot.
+2. Rôles PostgreSQL préparés (`crm_app` / `crm_migrator`, §16) et variables API
+   posées (`DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `CORS_ORIGIN`,
+   `PUBLIC_APP_URL`, `SMTP_*`, `OPS_HEALTH_TOKEN`, etc.).
+3. Migrations appliquées (release command avec `MIGRATION_DATABASE_URL`) ou
+   laissées au boot ; `MIGRATE_ON_START=false` après le cutover des rôles.
 4. API déployée ; `/api/health` et `/api/health/ready` verts.
 5. Front Vercel construit avec `VITE_API_URL` correct.
 6. Domaine Vercel ajouté à `CORS_ORIGIN`, puis redéploiement API si la valeur a
    changé (CORS est lu au démarrage).
-7. Smoke authentifié (section 10).
+7. Enrôlement MFA de l'admin réel, test du reset de mot de passe, smoke
+   authentifié (section 10).
 8. Checklist go-live (section 9).
 9. **Retirer le proxy TCP public PostgreSQL** une fois les migrations appliquées
    et le smoke vert : `railway tcp-proxy delete <id> --service Postgres`. L'API
@@ -257,7 +287,19 @@ process sort et Railway ne route pas vers l'instance.
 - [ ] `DEV_SEED_TOKEN` absent : `/api/dev/seed-demo` → 404.
 - [ ] `JWT_SECRET` aléatoire, >= 32 caractères, absent des logs et du dépôt.
 - [ ] `SMTP_*` renseigné si les e-mails sont attendus ; sinon accepter que
-      l'outbox reste `pending`.
+      l'outbox reste `pending`. `SMTP_REPLY_TO` valide et domaine avec
+      SPF/DKIM/DMARC.
+- [ ] `MFA_ENCRYPTION_KEY` de 32 octets base64 posée ; admin de production
+      enrôlé (QR + code), codes de récupération conservés hors ligne.
+- [ ] `GET /api/auth/password/forgot` répond 202 pour une adresse active et
+      l'e-mail arrive ; le lien ouvre `/reset-password/<jeton>` et le nouveau
+      mot de passe fonctionne. Aucun jeton dans les logs.
+- [ ] `GET /api/health/ops` répond 401 sans jeton et 200 avec
+      `X-Ops-Token` (ou 404 si `OPS_HEALTH_TOKEN` est volontairement absent).
+- [ ] Rôles `crm_app` / `crm_migrator` en place, `npm run verify:db-roles`
+      vert, `MIGRATE_ON_START=false` si les migrations sont en release.
+- [ ] Archive chiffrée hors site configurée et **exercice de restauration
+      mensuel** vert (section 15).
 - [ ] Sauvegarde PostgreSQL planifiée et restauration testée.
 - [ ] `test-results/`, `.env`, dumps, logs et archives absents du dépôt.
 - [ ] Formation V2 : les 3 programmes sont en `draft`, aucun n'est visible par
@@ -276,6 +318,27 @@ API_URL='https://<api>.up.railway.app/api' node scripts/smoke.mjs
 Le script exige aussi `CRM_EMAIL` / `CRM_PASSWORD` (ou `CRM_TOKEN`) pour les
 routes authentifiées. Il refuse les réponses HTML, ce qui détecte le fallback
 SPA sur une route API manquante.
+
+**Admin avec MFA.** Quand `MFA_ENFORCE_ADMINS` est actif, `/auth/login` renvoie
+un challenge (`mfaRequired`), jamais un jeton. Fournir :
+
+```bash
+# Code TOTP courant (30 s), saisi par l'opérateur :
+CRM_MFA_CODE=123456 CRM_EMAIL=... CRM_PASSWORD=... node scripts/smoke.mjs
+
+# Ou secret base32 : le script calcule le code localement, sans l'afficher :
+CRM_TOTP_SECRET=JBSWY3DPEHPK3PXP CRM_EMAIL=... CRM_PASSWORD=... node scripts/smoke.mjs
+```
+
+Sans code ni secret, le script s'arrête avec un message explicite. Si
+`enrollmentRequired` est vrai, l'admin doit d'abord s'enrôler dans l'interface.
+Aucun ticket MFA, code ou secret n'est imprimé.
+
+**Smoke non-admin.** Le rôle est lu via `/auth/me` ; un compte agent/manager
+ignore les contrôles `adminOnly` (le script affiche `ignoré : smoke non-admin`).
+Forcer le mode avec `CRM_SMOKE_NON_ADMIN=1`. C'est le chemin recommandé quand
+l'admin n'a pas de téléphone disponible : créer un compte agent de smoke, puis
+le désactiver après l'opération.
 
 Smoke local production complet (port 3003) :
 
@@ -300,6 +363,8 @@ curl -s -o /dev/null -w '%{http_code} %{content_type}\n' \
 | Front Vercel | Rollback instantané vers le déploiement précédent depuis Vercel. |
 | API Railway | Redeploy de l'image/commit précédent. Les variables ne sont pas modifiées. |
 | Base | Les migrations sont **forward-only** : il n'y a pas de `migrate down`. Restaurer une sauvegarde (`npm run restore:db` ou snapshot Railway) si une migration destructive est en cause. |
+| Rôles PostgreSQL | Remettre temporairement l'ancien `DATABASE_URL` (rôle historique propriétaire) et redémarrer ; les GRANT de `crm_app` restent en place. Revenir au cutover dès que possible, puis rejouer `scripts/db-roles.mjs` et `scripts/verify-db-roles.mjs` (§16). |
+| MFA | `MFA_ENCRYPTION_KEY` ne se « rollback » pas : une clé différente rend les secrets TOTP existants illisibles. Revenir à l'ancienne clé (si conservée) ou réinitialiser le MFA des comptes. `MFA_ENFORCE_ADMINS=false` ne retire PAS l'exigence de code aux comptes déjà enrôlés. |
 | Sessions | Changer `JWT_SECRET` invalide tous les jetons (sessions et flux) : à réserver à un incident de sécurité. |
 | Rate limit | Un redémarrage remet les compteurs mémoire à zéro ; ce n'est pas un rollback. |
 
@@ -318,6 +383,9 @@ nouveau (les migrations sont additives dans ce dépôt, mais le vérifier).
    300 / 15 min / IP pour les sondes DB `/api/health` et `/api/health/ready`.
    Les 429 portent `scope: "global"` (budget toutes-routes) ou `scope: "route"`
    (quota ciblé) : seul le premier doit mettre les pollings du front en pause.
+   Quotas ciblés : MFA **10 / 15 min** (utilisateur ou IP), forgot **5 / 15 min**
+   (IP + e-mail), reset **10 / 15 min** (IP + empreinte de jeton), login
+   **20 / 15 min** (IP + e-mail), refresh **60 / 15 min**.
    Les compteurs sont perdus au redémarrage et ne sont pas partagés. Le quota
    reste par client tant que `trust proxy` reste à 1 et que Railway est le seul
    proxy ; l'empreinte de session protège de toute façon les postes derrière un
@@ -372,7 +440,9 @@ prétendent le contraire. Le nom est nettoyé (basename, contrôles retirés,
 `chat_attachments` reste l'unique table de métadonnées. `0043` ajoute
 `storage_driver`, `storage_key`, `sha256`, `kind`, rend `data` nullable et
 ajoute les contraintes de cohérence et d'unicité de clé. État du dépôt après
-`0043` : **44 migrations**, **84 tables** (aucune table nouvelle).
+les migrations `0044_mfa`, `0045_password_reset` et `0046_ops_backup_runs` :
+**47 migrations**, **88 tables** (les trois dernières ajoutent `user_totp`,
+`user_recovery_codes`, `password_reset_tokens` et `ops_backup_runs`).
 
 | Point | Driver `db` (défaut) | Driver `s3` |
 |---|---|---|
@@ -554,3 +624,252 @@ npm test
 - [ ] Purge d'un compte : objets S3 supprimés, aucune clé dans les logs.
 - [ ] `reconcile-chat-storage` en dry-run : code 0.
 - [ ] Dump PostgreSQL + sauvegarde bucket testés sur une base de recette.
+
+## 14. Authentification forte (2FA) des administrateurs
+
+### 14.1 Politique
+
+`MFA_ENFORCE_ADMINS` vaut **true par défaut en production**. Un compte `admin`
+sans lignes `user_totp.enabled_at` reçoit, après un mot de passe correct, un
+challenge `{ mfaRequired: true, enrollmentRequired: true, mfaToken }` et **aucun
+jeton de session**. Un compte déjà enrôlé reçoit un challenge
+`enrollmentRequired: false`. Le middleware global refuse ensuite toute session
+`admin` sans `amr: ['totp']` (`401 mfa_enrollment_required` ou `401
+mfa_required`) : le mot de passe seul n'ouvre plus l'API.
+
+`MFA_ENCRYPTION_KEY` (32 octets base64) chiffre les secrets TOTP en AES-256-GCM,
+avec l'AAD `user-totp:<userId>` : recopier la ligne d'un autre compte ne permet
+pas de déchiffrer son secret. La clé est lue à chaque usage, jamais journalisée.
+**La changer sans réinitialiser les comptes rend les secrets existants
+illisibles** ; conserver l'ancienne clé le temps d'une rotation planifiée ou
+réinitialiser le MFA de tous les comptes.
+
+### 14.2 Enrôlement, connexion, récupération
+
+| Étape | Endpoint | Détail |
+| --- | --- | --- |
+| Enrôlement — démarrage | `POST /api/auth/mfa/enroll/start` | Ticket `mfa_enroll` ou session ; renvoie `secret`, `otpauthUri`, `qrDataUrl`. Le secret reste `pending` jusqu'à confirmation. |
+| Enrôlement — confirmation | `POST /api/auth/mfa/enroll/confirm` | Code TOTP à 6 chiffres ; active le MFA, renvoie **une seule fois** 10 codes de récupération et une session `amr: ['totp']`. |
+| Connexion — second facteur | `POST /api/auth/mfa/verify` | `{ mfaToken, code }` ou `{ mfaToken, code, method: 'recovery' }`. Aucun jeton de session avant validation. |
+| État | `GET/POST /api/auth/mfa/status` | Session complète ; ne révèle que l'état du compte. |
+| Désactivation | `POST /api/auth/mfa/disable` | Mot de passe **et** code exigés. Refusée pour un admin tant que `MFA_ENFORCE_ADMINS` est actif. |
+| Codes de secours | `POST /api/auth/mfa/recovery-codes/regenerate` | Remplace les 10 codes ; les anciens sont invalidés. |
+| Reset admin | `POST /api/auth/users/:id/mfa/reset` | `confirm: true` ; supprime secret + codes, incrémente `token_version` (toutes les sessions de la cible tombent) et journalise. |
+
+Les routes MFA sont limitées à **10 requêtes / 15 min** (clé utilisateur quand
+il est identifiable, sinon IP). Le service ajoute un verrouillage métier de
+**5 échecs / 15 min** par compte, avec `Retry-After`. `/mfa/verify` et
+`/mfa/enroll/*` sont des portes « bootstrap » : elles s'authentifient par
+ticket ou session dans `middleware/auth.ts` et **ne figurent pas** dans la liste
+publique de `middleware/globalAuth.ts`.
+
+### 14.3 Perte de téléphone et procédures d'urgence
+
+1. Utiliser un **code de récupération** à usage unique sur l'écran de
+   vérification (`method: 'recovery'`), puis régénérer les codes.
+2. Sinon, un **autre admin** exécute `POST /api/auth/users/:id/mfa/reset` avec
+   `confirm: true` ; la cible se reconnecte et se ré-enrôle.
+3. Si le **seul admin** a perdu téléphone et codes, aucune route applicative ne
+   peut le débloquer : intervention DBA exceptionnelle, avec sauvegarde et
+   journal. Supprimer la ligne `user_totp` (et `user_recovery_codes`) de ce
+   compte puis incrémenter `users.token_version` ; l'admin se reconnecte et
+   s'enrôle à nouveau. Ne jamais désactiver `MFA_ENFORCE_ADMINS` en espérant
+   contourner un compte déjà enrôlé : la barrière reste active.
+
+## 15. Réinitialisation de mot de passe et SMTP
+
+### 15.1 Parcours
+
+- `POST /api/auth/password/forgot` — **public**. Répond toujours `202` avec le
+  même message, que le compte existe, soit inconnu ou désactivé : aucun oracle
+  d'existence. Une adresse malformée répond `400 Email invalide`. Seul un compte
+  actif reçoit un e-mail.
+- `POST /api/auth/password/reset` — **public**. `{ token, password }` ; mot de
+  passe ≥ 8 caractères. Succès `{ success: true }`, aucune donnée de compte.
+- Le jeton fait 32 octets aléatoires (base64url), vit **60 minutes**, est à
+  usage unique. La base ne stocke que son **SHA-256** ; un dump ne permet pas de
+  rejouer un lien. Une nouvelle demande invalide les jetons encore actifs du
+  compte.
+- La consommation incrémente `token_version` : **toutes les sessions existantes
+  sont révoquées**. Le lien utilise `PUBLIC_APP_URL` (jamais une valeur non
+  http(s)) et pointe vers `/reset-password/<jeton>`.
+
+Les deux routes sont limitées à **5 / 15 min par IP + e-mail** (forgot) et
+**10 / 15 min par IP + empreinte du jeton** (reset). Elles sont les seules
+routes `/api/auth` ajoutées à la liste publique exacte de
+`middleware/globalAuth.ts` ; `/api/auth/refresh` reste protégé.
+
+### 15.2 SMTP et délivrabilité
+
+Sans `SMTP_HOST`, l'outbox reste `pending` et `/api/health/ops` le signale
+(`smtpConfigured: false`). Renseigner `SMTP_HOST`, `SMTP_PORT`,
+`SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` et `SMTP_REPLY_TO`. Le
+drain est tenté après le commit de la demande, en best-effort : un SMTP lent ne
+fait jamais échouer la réponse HTTP, et le worker reprend les lignes bloquées.
+
+Checklist délivrabilité : SPF, DKIM et DMARC sur le domaine de `SMTP_FROM` ;
+`SMTP_FROM` sur un domaine vérifié chez le fournisseur (Brevo, Resend, etc.) ;
+`SMTP_REPLY_TO` surveillé. Tester avec :
+
+```bash
+SMTP_TO=... node scripts/test-smtp.mjs
+```
+
+Les corps des e-mails de reset sont **masqués** dans `GET /api/admin/outbox` :
+un admin ne peut pas rejouer un lien depuis la console. Ne jamais journaliser
+le jeton ni le lien complet ; le script de smoke n'appelle que la validation
+`400`, jamais une adresse réelle.
+
+### 15.3 Ops health et Better Stack
+
+`GET /api/health/ops` est la sonde d'exploitation complète (base, migrations,
+workers, outbox, dernière sauvegarde, S3 optionnel). Elle est montée avec les
+sondes avant `globalApiAuth` et porte son **propre jeton** :
+
+- `OPS_HEALTH_TOKEN` absent/blanc → **404** `{"error":"not_found"}` ;
+- jeton absent ou faux → **401**, sans toucher la base ;
+- `X-Ops-Token: <jeton>` ou `Authorization: Bearer <jeton>` → diagnostic
+  `200 ok/degraded` ou `503 critical`.
+
+Générer le jeton avec `openssl rand -hex 32`. Ne jamais le mettre en query
+string, ni dans un monitor public. Dans Better Stack : monitor HTTP toutes les
+**60 s**, **2 confirmations** avant alerte, notification e-mail/Slack sur
+`503`/timeout ; heartbeat de sauvegarde **24 h** avec marge de **2 h**. Le
+diagnostic détaillé, les seuils et la status page sont décrits dans
+`docs/observability.md`.
+
+## 16. Sauvegardes, restauration et exercice mensuel
+
+### 16.1 Dump local et restauration
+
+```bash
+npm run backup:db                         # backups/pg-<timestamp>/
+npm run backup:check                      # cible, connexion, couverture
+npm run restore:db -- backups/pg-... --dry-run
+npm run restore:db -- backups/pg-... --yes
+```
+
+Le dump couvre toutes les tables USER du schéma `public` (une seule exclusion
+documentée : `rep_presence`, état éphémère). `BACKUP_ROOT` et `BACKUP_KEEP`
+règlent l'emplacement et la rétention locale. Une restauration réelle exige
+`--yes` ; `--dry-run` vérifie sans écrire. Ne jamais viser la production avec
+un exercice.
+
+### 16.2 Archive chiffrée hors site
+
+`scripts/backup-offsite.mjs` chiffre chaque fichier en AES-256-GCM
+(`BACKUP_ENCRYPTION_KEY`, 32 octets base64) et téléverse via SigV4 vers S3/R2.
+Le manifeste reste en clair (compteurs + SHA-256), les données ne quittent
+jamais la machine en clair. Variables : `BACKUP_S3_ENDPOINT`, `_BUCKET`,
+`_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_SESSION_TOKEN`,
+`_FORCE_PATH_STYLE`, `_PREFIX`, `BACKUP_ENCRYPTION_KEY_ID`,
+`BACKUP_RETENTION_DAYS`, `BACKUP_HEARTBEAT_URL`.
+
+- Activer le **versioning du bucket** et une rétention couvrant la fenêtre de
+  restauration.
+- `BACKUP_ENCRYPTION_KEY` perdue = archive irrestaurable. La conserver dans un
+  coffre séparé, jamais dans le même dépôt que l'archive.
+- Chaque sauvegarde écrit `ops_backup_runs` (`running` → `success`/`failed`) ;
+  `/api/health/ops` passe `critical` si la dernière réussite a plus de 26 h.
+- Heartbeat Better Stack : `BACKUP_HEARTBEAT_URL`.
+
+### 16.3 Exercice de restauration mensuel
+
+Le workflow GitHub **`.github/workflows/restore-drill.yml`** tourne le 1er de
+chaque mois à 03:00 UTC. Il télécharge la dernière archive, la déchiffre,
+vérifie chaque SHA-256, restaure dans un PostgreSQL 16 jetable
+(`DRILL_DATABASE_URL`) et compare les comptes de lignes au manifeste. Tant que
+la variable de dépôt `BACKUP_DRILL_ENABLED` n'est pas `true`, il reste en
+`--dry-run` (vérification de l'archive seulement). Un lancement manuel permet
+de forcer le dry-run via l'entrée `dry_run`.
+
+Un échec de drill est un incident de sauvegarde : corriger avant de considérer
+la fenêtre de restauration comme fiable.
+
+## 17. Rôles PostgreSQL — cutover et rollback
+
+Le dépôt distingue deux rôles (détail : `scripts/db-roles.mjs`,
+`scripts/verify-db-roles.mjs`) :
+
+| Rôle | Usage | Droits |
+| --- | --- | --- |
+| `crm_app` | `DATABASE_URL` de l'API | LOGIN NOSUPERUSER, CONNECT/USAGE sur `public`, SELECT/INSERT/UPDATE/DELETE sur les tables, USAGE/SELECT sur les séquences. Aucun CREATE, aucun TRUNCATE, `schema_migrations` en lecture seule. |
+| `crm_migrator` | `MIGRATION_DATABASE_URL` et commande de release | LOGIN NOSUPERUSER, propriétaire des objets de `public`, CREATE sur le schéma et la base pour le DDL. Jamais utilisé par l'API en régime normal. |
+
+Cutover sur une base existante :
+
+```bash
+# 1. sauvegarde vérifiée (section 16)
+ADMIN_DATABASE_URL=postgresql://... \
+CRM_APP_PASSWORD=... CRM_MIGRATOR_PASSWORD=... node scripts/db-roles.mjs
+
+# 2. appliquer les migrations avec le rôle DDL
+MIGRATION_DATABASE_URL=postgresql://crm_migrator:...@.../crm npm run migrate
+
+# 3. rejouer les GRANT par défaut (tables créées depuis le premier passage)
+ADMIN_DATABASE_URL=... CRM_APP_PASSWORD=... CRM_MIGRATOR_PASSWORD=... node scripts/db-roles.mjs
+
+# 4. vérifier depuis la connexion applicative
+DATABASE_URL=postgresql://crm_app:...@.../crm \
+MIGRATION_DATABASE_URL=postgresql://crm_migrator:...@.../crm \
+node scripts/verify-db-roles.mjs
+```
+
+Après le cutover : `DATABASE_URL` → `crm_app`, `MIGRATION_DATABASE_URL` →
+`crm_migrator`, `MIGRATE_ON_START=false` si les migrations passent en commande
+de release. `npm run typecheck` et la suite DB restent les mêmes ; le code
+applicatif ne doit jamais exécuter de DDL.
+
+Rollback : remettre temporairement l'ancien `DATABASE_URL` (rôle historique
+propriétaire) et redémarrer. Les GRANT de `crm_app` restent en place ; rejouer
+le cutover dès que possible. Un rollback de binaire antérieur à `0044` ne doit
+pas être exposé à des lignes MFA/reset/backup qu'il ne comprend pas : restaurer
+une sauvegarde ou publier un binaire compatible.
+
+## 18. CI, audit des dépendances et migrations 47/88
+
+### 18.1 Jobs GitHub Actions
+
+`.github/workflows/ci.yml` exécute quatre jobs indépendants, tous en **npm**
+(jamais pnpm) et sans jsdom :
+
+| Job | Commande | Rôle |
+| --- | --- | --- |
+| `quality` | `npm run typecheck` puis `npm test` | Types + suite Vitest/PGlite complète. |
+| `build` | `npm run build` avec `VITE_API_URL=https://example.invalid/api` | Build Vite, sans appel réseau. |
+| `e2e` | `npm run test:e2e` | Flux serveur (supertest + PGlite). |
+| `audit` | `npx audit-ci@7.1.0 --config .audit-ci.json` | Vulnérabilités high/critical des dépendances de production. |
+
+Le workflow séparé `restore-drill.yml` couvre l'exercice mensuel (§16.3).
+
+### 18.2 Allowlist d'audit
+
+`.audit-ci.json` ne contient que des exceptions **documentées et datées** :
+
+| Advisory | Paquet | Justification | Expiration |
+| --- | --- | --- | --- |
+| `GHSA-4r6h-8v6p-xvw6` | `xlsx` 0.18.5 | Correctif seulement sur le CDN SheetJS ; l'export ESM 0.20.2 casse `XLSX.readFile` sous Vitest. Import admin borné. | 2027-03-31 |
+| `GHSA-5pgg-2g8v-p4x9` | `xlsx` 0.18.5 | Même contrainte ; ReDoS limité aux imports admin bornés. | 2027-03-31 |
+| `GHSA-gpj5-g38j-94v9` | `drizzle-orm` 0.38.4 | Correctif = migration >= 0.45.2 (API `pgTable`), hors lot ; identifiants SQL dynamiques validés/constantes. | 2027-03-31 |
+| `GHSA-mrhx-c7xc-m3w5` | `zod` 3.25.76 | Correctif = zod 4 (migration majeure) ; corps JSON plafonnés à 1 Mo. | 2027-03-31 |
+
+Toute nouvelle exception doit inclure une note de risque **et** une date
+d'expiration ; une entrée expirée doit être corrigée ou re-justifiée avant la
+release. L'allowlist ne doit jamais servir à masquer une vulnérabilité
+exploitable sans mesure compensatoire.
+
+### 18.3 Migrations 0044–0046 (47 migrations, 88 tables)
+
+Les trois migrations de la parité commerciale sont **additives** et
+forward-only :
+
+| Migration | Tables créées | Contenu |
+| --- | --- | --- |
+| `0044_mfa.sql` | `user_totp`, `user_recovery_codes` | Secret TOTP chiffré, état d'enrôlement, anti-rejeu, verrouillage, codes de récupération hashés. |
+| `0045_password_reset.sql` | `password_reset_tokens` | Empreinte SHA-256, expiration 60 min, usage unique, IP hashée. |
+| `0046_ops_backup_runs.sql` | `ops_backup_runs` | Journal des sauvegardes et drills pour `/api/health/ops`. |
+
+État attendu : **47 migrations**, **88 tables**. Le runner vérifie le checksum :
+une migration déjà appliquée ne doit jamais être éditée. `npm run migrate:status`
+et `/api/health/ops` (`checks.migrations`) doivent être verts avant le smoke.
+

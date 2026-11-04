@@ -9,6 +9,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import authRoutes from './routes/auth.js';
+import passwordResetRoutes from './routes/passwordReset.js';
 import contactsRoutes from './routes/contacts.js';
 import callsRoutes from './routes/calls.js';
 import {
@@ -248,6 +249,14 @@ app.use('/api', globalLimiter);
 
 // API routes
 app.use('/api/public/recruitment', recruitmentPublicRouter);
+// Libre-service « mot de passe oublié » : DEUX routes publiques exactes
+// (`/password/forgot`, `/password/reset`) déclarées dans
+// middleware/globalAuth.ts. Monté avant `authRoutes` pour que ces chemins ne
+// traversent aucun middleware du routeur d'authentification. Le routeur MFA
+// (`/mfa/*`) reste monté DANS `authRoutes` (router.use(authMfaRoutes)) et ses
+// portes « bootstrap » sont gérées par middleware/auth.ts, jamais par la liste
+// publique globale.
+app.use('/api/auth', passwordResetRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/recruitment', recruitmentAgentRouter);
 app.use('/api/admin/recruitment', recruitmentAdminRouter);
