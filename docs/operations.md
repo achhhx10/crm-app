@@ -116,7 +116,7 @@ requête par campagne ou par job.
 
 ## 3. Workers
 
-Quatre balayages sont démarrés par `startServer()` via
+Cinq balayages sont démarrés par `startServer()` via
 `server/workers/index.ts` :
 
 | Worker | Intervalle | Rôle |
@@ -125,9 +125,15 @@ Quatre balayages sont démarrés par `startServer()` via
 | `cadence` | 60 s | remet en file les relances dues et signale les SLA de rappel dépassés |
 | `import` | 2 s | reprend les imports interrompus puis traite au plus un job |
 | `chatMaintenance` | 6 h | purge les brouillons inactifs (30 j), les pièces jointes orphelines (24 h, objet S3 inclus) et les signalements traités (365 j) |
+| `backup` | 1 h | déclenche la sauvegarde hors site chiffrée si la dernière réussite a plus de 24 h (§8) |
 
 Les jobs historiques (outbox e-mail, rappels de rendez-vous, digest) restent
 dans `server/index.ts` : un tick de 60 s avec des gardes de 5 minutes.
+
+Le planificateur `backup` et la purge `chatMaintenance` ne figurent pas dans
+`WorkerRegistryStatus` : `/api/health/ready`, `/api/health/ops` et le cockpit
+gardent la même forme. L'état du planificateur se lit dans les logs
+(`[backup] …`), `backupWorkerStatus()` et `ops_backup_runs`.
 
 Un tick ne lève jamais : l'erreur est stockée dans `lastError`, loggée, et le
 tick suivant reprend. Un worker « Arrêté » dans le cockpit signifie que son
@@ -304,6 +310,49 @@ Variables : `DATABASE_URL` (ou `BACKUP_DATABASE_URL` pour forcer une cible),
 `BACKUP_ROOT`, `BACKUP_KEEP`. Le script affiche la cible avant d'écrire : une
 sauvegarde qui vise la mauvaise base est pire que pas de sauvegarde.
 
+### Sauvegarde hors site quotidienne (worker `backup`)
+
+L'archive chiffrée (`scripts/backup-offsite.mjs`) est déclenchée par l'API :
+aucun cron externe n'est nécessaire. Toutes les heures, le worker compare
+l'horloge à la dernière ligne `ops_backup_runs` (`kind='database'`,
+`status='success'`) et lance le script si aucune réussite n'existe ou si la
+dernière date a plus de **24 h**.
+
+Le planificateur est actif seulement si :
+
+- `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET` et `BACKUP_ENCRYPTION_KEY` sont
+  définis et non blancs ;
+- `NODE_ENV` n'est pas `test` ;
+- `BACKUP_SCHEDULE_ENABLED` n'est pas `false` (mettre `false` pour suspendre
+  les sauvegardes automatiques sans retirer la configuration S3).
+
+Garde-fous anti-double exécution : le tick est mono-flight dans le process, un
+enfant encore en cours bloque le suivant, et une ligne `status='running'`
+démarrée depuis moins de **2 h** bloque le déclenchement. Une ligne `running`
+plus ancienne est considérée comme abandonnée (crash) et ne bloque plus. En cas
+de plusieurs instances API, c'est cette ligne en base qui évite un double
+lancement ; le pire cas reste une sauvegarde concurrente, jamais une corruption
+(chaque archive a son propre horodatage).
+
+Le worker lance `node scripts/backup-offsite.mjs` avec le répertoire courant et
+l'environnement du serveur. Il journalise uniquement le code de sortie et la
+dernière ligne de `stderr` expurgée : ni la sortie complète, ni les variables
+S3, ni la clé de chiffrement ne passent dans les logs de l'API.
+
+Lancement manuel (utile pour valider la configuration ou rattraper une
+sauvegarde) :
+
+```bash
+node scripts/backup-offsite.mjs --dry-run   # plan, aucune écriture réseau
+node scripts/backup-offsite.mjs             # dump + chiffrement + upload
+```
+
+Un lancement manuel réussi écrit lui aussi la ligne `success` : le worker
+suivant attendra 24 h. Le heartbeat est optionnel : si
+`BACKUP_HEARTBEAT_URL` est défini, le script l'appelle après l'écriture de la
+ligne `success` (et signale l'échec sur `/fail`) ; s'il est absent, seule
+`/api/health/ops` surveille la fraîcheur.
+
 Chaque exécution doit aussi être journalisée dans `ops_backup_runs`
 (migration 0046) : une ligne `kind='database'`, `status='success'`,
 `finished_at` non nul par sauvegarde réussie. C'est cette ligne que
@@ -312,7 +361,7 @@ qui échoue reste `failed` avec un motif dans `error` ; ne pas le maquiller en
 `success`.
 
 Le heartbeat Better Stack complète la sonde : le runner appelle
-`BETTERSTACK_BACKUP_HEARTBEAT_URL` après l'écriture de la ligne `success`, avec
+`BACKUP_HEARTBEAT_URL` après l'écriture de la ligne `success`, avec
 une période attendue de **24 h** et une grâce de **2 h** (26 h au total). Ne
 pas pinger si la sauvegarde a échoué : le heartbeat doit expirer. Configuration
 détaillée dans `docs/observability.md` §4.

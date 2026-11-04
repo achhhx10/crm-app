@@ -22,6 +22,7 @@ import {
   stopImportWorker,
   type ImportWorkerStatus,
 } from './import.js';
+import { startBackupWorker, stopBackupWorker } from './backup.js';
 import {
   purgeOrphanChatAttachments,
   purgeStaleChatDrafts,
@@ -43,7 +44,9 @@ import type { CadenceConfig } from '../services/calls.js';
  *   - import asynchrone par lots, avec reprise après redémarrage (P4.1) ;
  *   - purge des brouillons inactifs (30 j), des pièces jointes de chat
  *     orphelines (24 h, objet S3 inclus) et des signalements traités (365 j
- *     après décision), toutes les 6 h.
+ *     après décision), toutes les 6 h ;
+ *   - sauvegarde hors site chiffrée, déclenchée au plus une fois par 24 h
+ *     (tick horaire, inactif sans configuration S3/clé).
  *
  * `startQueueWorker`/`stopQueueWorker` démarrent et arrêtent TOUS les timers :
  * `server/index.ts` n'a qu'un seul import à gérer et l'arrêt reste symétrique.
@@ -52,6 +55,11 @@ import type { CadenceConfig } from '../services/calls.js';
  * La purge du chat reste volontairement HORS de `WorkerRegistryStatus` : elle
  * ne modifie ni `/api/health`, ni l'observabilité, ni la page Santé. Son état
  * est exposé séparément par `chatMaintenanceStatus()` pour les tests.
+ *
+ * Le planificateur de sauvegarde suit la même règle : il démarre et s'arrête
+ * avec les autres workers, mais n'ajoute aucun champ à `WorkerRegistryStatus`
+ * pour ne pas changer la forme des réponses de santé. Son état est lisible via
+ * `backupWorkerStatus()` et `ops_backup_runs`.
  */
 
 /** Cadence de la purge : 6 h. */
@@ -196,6 +204,13 @@ export {
   startImportWorker,
   stopImportWorker,
 } from './import.js';
+export {
+  BACKUP_WORKER_INTERVAL_MS,
+  backupWorkerStatus,
+  runBackupMaintenance,
+  startBackupWorker,
+  stopBackupWorker,
+} from './backup.js';
 export type { QueueWorkerOptions, QueueWorkerStatus } from './queue.js';
 export type { CadenceWorkerOptions, CadenceWorkerStatus } from './cadence.js';
 export type {
@@ -203,6 +218,12 @@ export type {
   ImportWorkerStatus,
   ImportWorkerTickResult,
 } from './import.js';
+export type {
+  BackupSkipReason,
+  BackupWorkerOptions,
+  BackupWorkerStatus,
+  BackupWorkerTickResult,
+} from './backup.js';
 
 export interface WorkerRegistryOptions {
   intervalMs?: number;
@@ -219,7 +240,7 @@ export interface WorkerRegistryStatus {
   import: ImportWorkerStatus;
 }
 
-/** Démarre l'expiration des claims (P1.1), la cadence (P1.2) et l'import (P4.1). Idempotent. */
+/** Démarre l'expiration des claims (P1.1), la cadence (P1.2), l'import (P4.1), la purge chat et la sauvegarde hors site. Idempotent. */
 export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
   startExpiryWorker({
     intervalMs: options.intervalMs,
@@ -249,6 +270,13 @@ export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
     logger: options.logger,
     runImmediately: options.runImmediately,
   });
+  // Sauvegarde hors site : cadence propre de 1 h, indépendante des sweeps.
+  // Le tick est inactif tant que la configuration S3/clé est incomplète ; il
+  // vérifie ensuite `ops_backup_runs` pour ne lancer qu'une sauvegarde / 24 h.
+  startBackupWorker({
+    logger: options.logger,
+    runImmediately: options.runImmediately,
+  });
 }
 
 /** Arrête tous les timers. Sans effet si rien n'a démarré. */
@@ -257,6 +285,7 @@ export function stopQueueWorker(): void {
   stopCadenceWorker();
   stopImportWorker();
   stopChatMaintenance();
+  stopBackupWorker();
 }
 
 /** État des trois balayages, pour les logs de démarrage / la maintenance. */
