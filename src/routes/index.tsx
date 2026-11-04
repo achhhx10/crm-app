@@ -1,5 +1,7 @@
 import { Route, Routes } from 'react-router-dom';
 import { LoginPage } from '../pages/LoginPage';
+import { ForgotPasswordPage } from '../pages/ForgotPasswordPage';
+import { ResetPasswordPage } from '../pages/ResetPasswordPage';
 import { NotFoundPage } from '../pages/NotFoundPage';
 import { InvitationPage } from '../pages/InvitationPage';
 import { SetPasswordPage } from '../pages/SetPasswordPage';
@@ -47,6 +49,10 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      {/* Réinitialisation libre-service : publiques, le jeton du lien EST
+          l'authentification. Elles restent hors de PrivateRoute. */}
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
       {/* Liens publics envoyés par email : le token EST l'authentification. */}
       <Route path="/invitation/:token" element={<InvitationPage />} />
       <Route path="/set-password/:token" element={<SetPasswordPage />} />

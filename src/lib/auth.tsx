@@ -11,6 +11,7 @@ import {
   api,
   currentUser,
   getSessionToken,
+  isMfaChallenge,
   purgeSession,
   saveSession,
   secondsUntilExpiry,
@@ -20,6 +21,8 @@ import {
   SESSION_TOKEN_KEY,
   SESSION_USER_KEY,
   type AuthUser,
+  type MfaLoginChallenge,
+  type MfaMethod,
   type SessionUser,
 } from './api';
 import { canAccessAdmin, canAccessAgent, canAccessManager, normalizeRole, type CanonicalRole } from './permissions';
@@ -34,6 +37,18 @@ import { canAccessAdmin, canAccessAgent, canAccessManager, normalizeRole, type C
  */
 export type AuthStatus = 'loading' | 'authenticated' | 'anonymous';
 
+/**
+ * Résultat de `login()`.
+ *
+ * Le mot de passe seul ne suffit plus pour un compte MFA (ou un admin soumis à
+ * la politique d'enrôlement) : le provider ne doit donc PAS écrire de session
+ * tant que le second facteur n'a pas été validé. Le discriminant `kind` oblige
+ * chaque appelant à traiter explicitement le challenge.
+ */
+export type LoginOutcome =
+  | { kind: 'authenticated'; user: SessionUser }
+  | { kind: 'mfa'; challenge: MfaLoginChallenge };
+
 export interface AuthContextValue {
   user: SessionUser | null;
   token: string | null;
@@ -47,7 +62,27 @@ export interface AuthContextValue {
   canAccessAdmin: boolean;
   canAccessAgent: boolean;
   canAccessManager: boolean;
-  login: (email: string, password: string) => Promise<SessionUser>;
+  login: (email: string, password: string) => Promise<LoginOutcome>;
+  /**
+   * Valide le code d'un challenge de connexion, écrit la session et renvoie
+   * l'utilisateur. Lève une `ApiError` (401 = code invalide, 429 = verrouillé).
+   */
+  verifyMfa: (
+    challenge: MfaLoginChallenge,
+    code: string,
+    method?: MfaMethod,
+  ) => Promise<SessionUser>;
+  /**
+   * Confirme un enrôlement TOTP (ticket du login imposé ou session courante).
+   *
+   * Écrit la session renvoyée par le serveur — elle porte `amr: ["totp"]`,
+   * sans quoi la barrière MFA refuserait les requêtes suivantes — et renvoie
+   * les codes de récupération, affichables une seule fois.
+   */
+  completeEnrollment: (input: {
+    code: string;
+    mfaToken?: string;
+  }) => Promise<{ user: SessionUser; recoveryCodes: string[] }>;
   logout: () => void;
   /** Revalide la session auprès du serveur (`GET /auth/me`). */
   refresh: () => Promise<SessionUser | null>;
@@ -201,16 +236,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [status]);
 
-  const login = useCallback(async (email: string, password: string): Promise<SessionUser> => {
-    const result = await api.auth.login(email, password);
-    const normalized = normalizeSessionUser(result.user);
-    // Jeton et utilisateur sont écrits ensemble : jamais l'un sans l'autre.
-    saveSession(result.token, normalized);
-    setToken(result.token);
+  /**
+   * Écrit la session (jeton + utilisateur) et l'état React en une opération.
+   * Aucun appel réseau : le login par mot de passe renvoie déjà tout.
+   */
+  const applySession = useCallback((token: string, user: AuthUser | SessionUser): SessionUser => {
+    const normalized = normalizeSessionUser(user);
+    saveSession(token, normalized);
+    setToken(token);
     setUser(normalized);
     setStatus('authenticated');
     return normalized;
   }, []);
+
+  /**
+   * Session issue d'un second facteur.
+   *
+   * Le ticket ne transporte que `id`, `email` et `role` : on écrit d'abord ce
+   * minimum, puis `/auth/me` complète le nom et l'équipe pour que la sidebar et
+   * l'accueil du rôle soient corrects dès la redirection. Un `/me` en échec ne
+   * défait PAS la session : elle est déjà valide, le prochain chargement la
+   * récupérera.
+   */
+  const establishSecondFactorSession = useCallback(async (
+    token: string,
+    user: AuthUser | SessionUser,
+  ): Promise<SessionUser> => {
+    const initial = applySession(token, user);
+    try {
+      const me = await api.auth.me();
+      const normalized = normalizeSessionUser(me);
+      updateSessionUser(normalized);
+      setToken(getSessionToken());
+      setUser(normalized);
+      return normalized;
+    } catch {
+      return initial;
+    }
+  }, [applySession]);
+
+  const login = useCallback(async (email: string, password: string): Promise<LoginOutcome> => {
+    const result = await api.auth.login(email, password);
+    // Challenge : AUCUNE session n'est écrite ici. Le ticket MFA ne vaut pas
+    // session ; l'écrire à moitié laisserait l'application croire à une
+    // connexion terminée alors que le second facteur manque encore.
+    if (isMfaChallenge(result)) return { kind: 'mfa', challenge: result };
+    return { kind: 'authenticated', user: applySession(result.token, result.user) };
+  }, [applySession]);
+
+  const verifyMfa = useCallback(async (
+    challenge: MfaLoginChallenge,
+    code: string,
+    method: MfaMethod = 'totp',
+  ): Promise<SessionUser> => {
+    const result = await api.auth.mfaVerify({
+      mfaToken: challenge.mfaToken,
+      code,
+      method,
+    });
+    return establishSecondFactorSession(result.token, result.user);
+  }, [establishSecondFactorSession]);
+
+  const completeEnrollment = useCallback(async (input: {
+    code: string;
+    mfaToken?: string;
+  }): Promise<{ user: SessionUser; recoveryCodes: string[] }> => {
+    const result = await api.auth.mfaEnrollConfirm(input.code, input.mfaToken);
+    const user = await establishSecondFactorSession(result.token, result.user);
+    return { user, recoveryCodes: result.recoveryCodes };
+  }, [establishSecondFactorSession]);
 
   const logout = useCallback(() => {
     purgeSession();
@@ -248,10 +342,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       canAccessAgent: canAccessAgent(user),
       canAccessManager: canAccessManager(user),
       login,
+      verifyMfa,
+      completeEnrollment,
       logout,
       refresh,
     };
-  }, [user, token, status, login, logout, refresh]);
+  }, [user, token, status, login, verifyMfa, completeEnrollment, logout, refresh]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -33,6 +33,7 @@ import {
   Copy,
   Check,
   Shield,
+  ShieldX,
   User,
   UsersRound,
   X,
@@ -622,6 +623,8 @@ export function UsersPage() {
 
   // --- Révocation de sessions -------------------------------------------
   const [revokeTarget, setRevokeTarget] = useState<TeamUser | null>(null);
+  /** Réinitialisation MFA : supprime secret + codes et coupe les sessions. */
+  const [mfaResetTarget, setMfaResetTarget] = useState<TeamUser | null>(null);
 
   // --- Équipes -----------------------------------------------------------
   const [teamsOpen, setTeamsOpen] = useState(false);
@@ -1066,6 +1069,31 @@ export function UsersPage() {
     }
   };
 
+  // --- Réinitialisation MFA (admin) -------------------------------------
+  /**
+   * Débloque une personne qui a perdu son téléphone ET ses codes.
+   *
+   * Le serveur supprime le secret et les codes, puis incrémente `token_version`
+   * : toutes les sessions de la cible tombent. Aucun secret n'est renvoyé à
+   * l'admin — la personne devra ré-enrôler son application à la prochaine
+   * connexion. L'action est donc réservée aux autres comptes (jamais soi-même).
+   */
+  const doResetUserMfa = async () => {
+    if (!mfaResetTarget) return;
+    try {
+      const result = await api.auth.resetUserMfa(mfaResetTarget.id);
+      toast(
+        result.wasEnabled
+          ? `MFA de ${mfaResetTarget.name} réinitialisée — ses sessions sont révoquées, elle devra ré-enrôler son application`
+          : `Aucune MFA active sur le compte de ${mfaResetTarget.name} — ses sessions ont été révoquées`,
+        'success',
+      );
+    } catch (err: any) {
+      toast(err?.message || 'Réinitialisation MFA impossible', 'error');
+      throw err;
+    }
+  };
+
   // --- Équipes -----------------------------------------------------------
   const handleCreateTeam = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1294,6 +1322,11 @@ export function UsersPage() {
                                       title={`Révoquer toutes les sessions de ${u.name}`}
                                       onClick={() => setRevokeTarget(u)}>
                                       <ShieldOff className="h-3 w-3" />
+                                    </Button>
+                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
+                                      title={`Réinitialiser la double authentification de ${u.name}`}
+                                      onClick={() => setMfaResetTarget(u)}>
+                                      <ShieldX className="h-3 w-3" />
                                     </Button>
                                     {/* Suppression DÉFINITIVE : réservée aux agents.
                                         Le serveur refuse aussi les admins et les comptes
@@ -1755,6 +1788,23 @@ export function UsersPage() {
         destructive
         onConfirm={doRevokeSessions}
         onClose={() => setRevokeTarget(null)}
+      />
+
+      {/* --- Réinitialisation MFA (admin) ---------------------------------- */}
+      <ConfirmDialog
+        open={mfaResetTarget !== null}
+        title={`Réinitialiser la double authentification de "${mfaResetTarget?.name}" ?`}
+        description={
+          "À utiliser quand la personne a perdu son téléphone ET ses codes de récupération.\n\n" +
+          "• Le secret TOTP et tous les codes de récupération seront supprimés.\n" +
+          "• Toutes ses sessions seront immédiatement révoquées.\n" +
+          "• Aucun nouveau secret n'est affiché ici : à sa prochaine connexion, elle devra ré-enrôler son application d'authentification (obligatoire pour un administrateur).\n\n" +
+          "Cette action ne change pas son mot de passe. Si la MFA n'était pas active, elle coupe simplement ses sessions."
+        }
+        confirmLabel="Réinitialiser la MFA"
+        destructive
+        onConfirm={doResetUserMfa}
+        onClose={() => setMfaResetTarget(null)}
       />
 
       {/* --- Suppression DÉFINITIVE ---------------------------------------- */}

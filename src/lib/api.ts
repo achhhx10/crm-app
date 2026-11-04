@@ -1343,10 +1343,114 @@ export interface AuthUser extends SessionUser {
   country?: string | null;
 }
 
-/** Réponse de `POST /auth/login`. */
-export interface LoginResult {
+/** Méthode de second facteur acceptée par `POST /auth/mfa/verify`. */
+export type MfaMethod = 'totp' | 'recovery';
+
+/**
+ * Réponse de `POST /auth/login` quand un second facteur est requis.
+ *
+ * AUCUN jeton de session n'est délivré tant que le code n'est pas validé : le
+ * `mfaToken` est un ticket court (5 minutes), à usage unique, qui ne donne
+ * accès qu'aux routes `/auth/mfa/*`. `enrollmentRequired` distingue le simple
+ * challenge (MFA déjà active) de l'enrôlement imposé aux administrateurs.
+ */
+export interface MfaLoginChallenge {
+  mfaRequired: true;
+  enrollmentRequired: boolean;
+  mfaToken: string;
+  methods: MfaMethod[];
+  expiresIn: number;
+}
+
+/** Réponse de `POST /auth/login` : session complète OU challenge MFA. */
+export type LoginResult =
+  | { token: string; user: AuthUser }
+  | MfaLoginChallenge;
+
+/**
+ * Garde de type : `true` quand le login s'est arrêté au second facteur.
+ *
+ * Le test porte sur `mfaRequired` et la présence du ticket, pas sur l'absence
+ * de `token` : un proxy ou une vieille version du serveur pourrait renvoyer
+ * les deux champs, et il ne faut jamais écrire une session à moitié valide.
+ */
+export function isMfaChallenge(result: LoginResult): result is MfaLoginChallenge {
+  return (
+    !!result
+    && (result as MfaLoginChallenge).mfaRequired === true
+    && typeof (result as MfaLoginChallenge).mfaToken === 'string'
+    && (result as MfaLoginChallenge).mfaToken.length > 0
+  );
+}
+
+/** État MFA du compte connecté (`GET /auth/mfa/status`). */
+export interface MfaStatus {
+  enabled: boolean;
+  /** Vrai quand la politique serveur impose le MFA à ce compte (admin). */
+  enforced: boolean;
+  locked: boolean;
+  /** Date ISO du déverrouillage, ou null. */
+  lockedUntil: string | null;
+  enabledAt: string | null;
+  recoveryCodesRemaining: number;
+  pendingEnrollment: boolean;
+}
+
+/** Réponse de `POST /auth/mfa/enroll/start`. */
+export interface MfaEnrollmentStart {
+  secret: string;
+  otpauthUri: string;
+  /** Image PNG encodée en data URL, à afficher telle quelle. */
+  qrDataUrl: string;
+  expiresIn: number;
+}
+
+/** Réponse de `POST /auth/mfa/verify`. */
+export interface MfaVerifyResult {
   token: string;
   user: AuthUser;
+  recoveryCodesRemaining: number;
+}
+
+/**
+ * Réponse de `POST /auth/mfa/enroll/confirm`.
+ *
+ * `recoveryCodes` n'est renvoyé qu'UNE fois : il n'existe aucun endpoint pour
+ * les relire. L'écran doit les montrer immédiatement et permettre de les
+ * copier avant de continuer.
+ */
+export interface MfaEnrollmentResult {
+  success: true;
+  enabled: true;
+  enabledAt: string;
+  recoveryCodes: string[];
+  token: string;
+  user: AuthUser;
+}
+
+/** Réponse de `POST /auth/mfa/recovery-codes/regenerate`. */
+export interface MfaRecoveryCodesResult {
+  success: true;
+  recoveryCodes: string[];
+}
+
+/** Réponse de `POST /auth/users/:id/mfa/reset` (admin). */
+export interface AdminMfaResetResult {
+  success: true;
+  userId: number;
+  mfaDisabled: true;
+  wasEnabled: boolean;
+  sessionsRevoked: true;
+}
+
+/** Réponse de `POST /auth/password/forgot` (toujours générique). */
+export interface ForgotPasswordResult {
+  message: string;
+}
+
+/** Réponse de `POST /auth/password/reset`. */
+export interface PasswordResetSubmitResult {
+  success: true;
 }
 
 /** Réduit l'utilisateur au contrat de session avant de l'écrire. */
@@ -7050,6 +7154,77 @@ export const api = {
       request<LoginResult>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
+      }, { redirectOn401: false }),
+    /**
+     * Second facteur du login.
+     *
+     * Le ticket MFA vaut authentification : un 401 ici veut dire « code
+     * invalide », jamais « session expirée ». `redirectOn401: false` empêche
+     * la purge de la session (il n'y en a pas encore) et le message générique.
+     */
+    mfaVerify: (data: { mfaToken: string; code: string; method?: MfaMethod }) =>
+      request<MfaVerifyResult>('/auth/mfa/verify', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }, { redirectOn401: false }),
+    /** État MFA du compte connecté (bootstrap : session sans preuve acceptée). */
+    mfaStatus: () => request<MfaStatus>('/auth/mfa/status'),
+    /**
+     * Démarre un enrôlement TOTP.
+     *
+     * `mfaToken` est le ticket `mfa_enroll` du login imposé ; sans lui, la
+     * session complète du compte connecté sert de preuve (écran Paramètres).
+     */
+    mfaEnrollStart: (mfaToken?: string) =>
+      request<MfaEnrollmentStart>('/auth/mfa/enroll/start', {
+        method: 'POST',
+        body: JSON.stringify(mfaToken ? { mfaToken } : {}),
+      }),
+    /**
+     * Confirme l'enrôlement avec un premier code TOTP. Le serveur renvoie une
+     * session complète (`amr: ["totp"]`) et les 10 codes de récupération.
+     */
+    mfaEnrollConfirm: (code: string, mfaToken?: string) =>
+      request<MfaEnrollmentResult>('/auth/mfa/enroll/confirm', {
+        method: 'POST',
+        body: JSON.stringify(mfaToken ? { mfaToken, code } : { code }),
+      }),
+    /** Désactive la MFA : mot de passe ET code TOTP valides exigés. */
+    mfaDisable: (data: { password: string; code: string }) =>
+      request<{ success: true; enabled: false }>('/auth/mfa/disable', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    /** Remplace les 10 codes de récupération (les anciens cessent de valoir). */
+    mfaRegenerateRecoveryCodes: () =>
+      request<MfaRecoveryCodesResult>('/auth/mfa/recovery-codes/regenerate', {
+        method: 'POST',
+      }),
+    /** Admin : supprime secret + codes d'un compte et révoque ses sessions. */
+    resetUserMfa: (id: number) =>
+      request<AdminMfaResetResult>(`/auth/users/${id}/mfa/reset`, {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true }),
+      }),
+    /**
+     * Demande un lien de réinitialisation.
+     *
+     * La réponse est toujours générique (202) : elle ne dit jamais si l'email
+     * existe. Un 400 ne concerne donc que la forme de l'adresse.
+     */
+    forgotPassword: (email: string) =>
+      request<ForgotPasswordResult>('/auth/password/forgot', {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }, { redirectOn401: false }),
+    /**
+     * Consomme un lien de réinitialisation. 400 = jeton invalide/expiré ou
+     * mot de passe trop court ; aucun jeton de session n'est créé.
+     */
+    resetPassword: (token: string, password: string) =>
+      request<PasswordResetSubmitResult>('/auth/password/reset', {
+        method: 'POST',
+        body: JSON.stringify({ token, password }),
       }, { redirectOn401: false }),
     register: (name: string, email: string, password: string, role?: CanonicalRole | string) =>
       request<AuthUser>('/auth/register', {

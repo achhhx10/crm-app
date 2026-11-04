@@ -1,12 +1,33 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api, ApiError, isTimeoutError, type ChatNotifyLevel } from '../lib/api';
+import {
+  api,
+  ApiError,
+  isTimeoutError,
+  retryAfterLabel,
+  userFacingErrorMessage,
+  type ChatNotifyLevel,
+  type MfaEnrollmentStart,
+  type MfaStatus,
+} from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { ErrorState } from '../components/ui/error-state';
 import { RoleBadge } from '../components/ui/status-badges';
-import { Bell, KeyRound, User } from 'lucide-react';
+import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import {
+  AlertTriangle,
+  Bell,
+  Check,
+  Copy,
+  KeyRound,
+  QrCode,
+  ShieldCheck,
+  ShieldOff,
+  User,
+} from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 
 /* ------------------------------------------------------------------ *
@@ -145,8 +166,67 @@ export function settingsChatNotifyErrorMessage(error: unknown): string {
     : 'L’enregistrement de la préférence a échoué.';
 }
 
+/* ------------------------------------------------------------------ *
+ * MFA — libellés et erreurs (testables sans DOM)
+ * ------------------------------------------------------------------ */
+
+/** Libellé court de l'état MFA, utilisé par la carte Sécurité. */
+export function mfaStatusLabel(status: Pick<MfaStatus, 'enabled' | 'pendingEnrollment'> | null): string {
+  if (!status) return 'Inconnu';
+  if (status.enabled) return 'Activée';
+  if (status.pendingEnrollment) return 'En attente de confirmation';
+  return 'Désactivée';
+}
+
+/** Date lisible de l'activation, ou null si absente/illisible. */
+export function mfaEnabledAtLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  try {
+    return date.toLocaleDateString('fr-CH', { day: '2-digit', month: 'long', year: 'numeric' });
+  } catch {
+    return null;
+  }
+}
+
+/** Message de chargement/état MFA. */
+export function mfaSettingsErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 429) {
+      return error.retryAfter
+        ? `Trop de requêtes : patientez ${retryAfterLabel(error.retryAfter)} avant de réessayer.`
+        : 'Trop de requêtes : patientez quelques instants avant de réessayer.';
+    }
+    if (error.code === 'mfa_enforced') {
+      return 'La double authentification est imposée aux administrateurs : elle ne peut pas être désactivée.';
+    }
+    if (error.code === 'mfa_invalid_code') {
+      return 'Code MFA incorrect. Vérifiez les 6 chiffres de votre application.';
+    }
+    if (error.code === 'mfa_invalid_password') {
+      return 'Mot de passe incorrect.';
+    }
+    if (error.code === 'mfa_already_enabled') {
+      return 'La double authentification est déjà activée.';
+    }
+    if (error.code === 'mfa_not_enabled') {
+      return 'La double authentification n’est pas activée sur ce compte.';
+    }
+    if (error.code === 'mfa_unavailable' || error.status === 503) {
+      return 'La double authentification est momentanément indisponible (configuration serveur incomplète).';
+    }
+    if (error.code === 'mfa_enrollment_expired') {
+      return 'Le délai d’enrôlement est écoulé. Recommencez l’activation.';
+    }
+    return error.message || 'L’opération MFA a échoué.';
+  }
+  return userFacingErrorMessage(error, 'L’opération MFA a échoué. Réessayez.');
+}
+
 export function SettingsPage() {
   const { toast } = useToast();
+  const { completeEnrollment } = useAuth();
   const [me, setMe] = useState<{
     id: number;
     name: string;
@@ -173,6 +253,34 @@ export function SettingsPage() {
   const [savingNotify, setSavingNotify] = useState(false);
   const [notifyError, setNotifyError] = useState('');
 
+  // --- Double authentification (MFA) ------------------------------------
+  const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
+  const [mfaLoading, setMfaLoading] = useState(true);
+  const [mfaLoadError, setMfaLoadError] = useState('');
+  const [mfaActionError, setMfaActionError] = useState('');
+
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [enrollStarting, setEnrollStarting] = useState(false);
+  const [enrollStart, setEnrollStart] = useState<MfaEnrollmentStart | null>(null);
+  const [enrollCode, setEnrollCode] = useState('');
+  const [enrollBusy, setEnrollBusy] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState('');
+  const [disableCode, setDisableCode] = useState('');
+  const [disableBusy, setDisableBusy] = useState(false);
+  const [disableError, setDisableError] = useState('');
+
+  const [regenOpen, setRegenOpen] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
+  const [regenError, setRegenError] = useState('');
+
+  /** Codes affichés UNE fois (enrôlement ou régénération). */
+  const [issuedCodes, setIssuedCodes] = useState<string[]>([]);
+  const [issuedCodesOrigin, setIssuedCodesOrigin] = useState('');
+  const [copiedCodes, setCopiedCodes] = useState(false);
+
   const loadProfile = useCallback(async () => {
     setLoading(true);
     try {
@@ -194,6 +302,25 @@ export function SettingsPage() {
   useEffect(() => {
     void loadProfile();
   }, [loadProfile]);
+
+  const loadMfa = useCallback(async () => {
+    setMfaLoading(true);
+    try {
+      const status = await api.auth.mfaStatus();
+      setMfaStatus(status);
+      setMfaLoadError('');
+    } catch (error) {
+      // La carte Sécurité montre son propre échec : une panne MFA ne doit pas
+      // empêcher de modifier son nom ou son mot de passe.
+      setMfaLoadError(mfaSettingsErrorMessage(error));
+    } finally {
+      setMfaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMfa();
+  }, [loadMfa]);
 
   const syncStoredUser = (
     patch: Partial<{ name: string; email: string; role: string; chatNotifyDefault: ChatNotifyLevel }>,
@@ -276,6 +403,114 @@ export function SettingsPage() {
       setPwdError(err?.message || 'Erreur lors du changement de mot de passe');
     } finally {
       setSavingPwd(false);
+    }
+  };
+
+  // --- Double authentification (MFA) ------------------------------------
+  const openEnrollment = async () => {
+    setMfaActionError('');
+    setEnrollOpen(true);
+    setEnrollStart(null);
+    setEnrollCode('');
+    setCopiedSecret(false);
+    setEnrollStarting(true);
+    try {
+      setEnrollStart(await api.auth.mfaEnrollStart());
+    } catch (error) {
+      setEnrollOpen(false);
+      setMfaActionError(mfaSettingsErrorMessage(error));
+    } finally {
+      setEnrollStarting(false);
+    }
+  };
+
+  const confirmEnrollment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (enrollBusy) return;
+    if (enrollCode.replace(/\D/g, '').length !== 6) {
+      setMfaActionError('Le code doit contenir 6 chiffres.');
+      return;
+    }
+    setEnrollBusy(true);
+    setMfaActionError('');
+    try {
+      const result = await completeEnrollment({ code: enrollCode });
+      setEnrollOpen(false);
+      setIssuedCodes(result.recoveryCodes);
+      setIssuedCodesOrigin('Codes de récupération MFA');
+      setCopiedCodes(false);
+      await loadMfa();
+      toast('Double authentification activée', 'success');
+    } catch (error) {
+      setMfaActionError(mfaSettingsErrorMessage(error));
+    } finally {
+      setEnrollBusy(false);
+    }
+  };
+
+  const copyEnrollmentSecret = async () => {
+    if (!enrollStart) return;
+    try {
+      await navigator.clipboard.writeText(enrollStart.secret);
+      setCopiedSecret(true);
+    } catch {
+      setMfaActionError('Copie impossible — sélectionnez la clé à la main.');
+    }
+  };
+
+  const submitDisable = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (disableBusy) return;
+    const code = disableCode.replace(/\D/g, '');
+    if (!disablePassword) {
+      setDisableError('Saisissez votre mot de passe actuel.');
+      return;
+    }
+    if (code.length !== 6) {
+      setDisableError('Saisissez le code à 6 chiffres de votre application.');
+      return;
+    }
+    setDisableBusy(true);
+    setDisableError('');
+    try {
+      await api.auth.mfaDisable({ password: disablePassword, code });
+      setDisableOpen(false);
+      setDisablePassword('');
+      setDisableCode('');
+      await loadMfa();
+      toast('Double authentification désactivée', 'success');
+    } catch (error) {
+      setDisableError(mfaSettingsErrorMessage(error));
+    } finally {
+      setDisableBusy(false);
+    }
+  };
+
+  const regenerateCodes = async () => {
+    if (regenBusy) return;
+    setRegenBusy(true);
+    setRegenError('');
+    try {
+      const result = await api.auth.mfaRegenerateRecoveryCodes();
+      setRegenOpen(false);
+      setIssuedCodes(result.recoveryCodes);
+      setIssuedCodesOrigin('Nouveaux codes de récupération MFA');
+      setCopiedCodes(false);
+      await loadMfa();
+      toast('Nouveaux codes générés — les anciens ne fonctionnent plus', 'success');
+    } catch (error) {
+      setRegenError(mfaSettingsErrorMessage(error));
+    } finally {
+      setRegenBusy(false);
+    }
+  };
+
+  const copyIssuedCodes = async () => {
+    try {
+      await navigator.clipboard.writeText(issuedCodes.join('\n'));
+      setCopiedCodes(true);
+    } catch {
+      toast('Copie impossible — notez les codes à la main', 'error');
     }
   };
 
@@ -469,6 +704,403 @@ export function SettingsPage() {
           </form>
         </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <ShieldCheck className="h-4 w-4 text-primary" /> Sécurité
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {mfaLoading && !mfaStatus && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Chargement de l’état de la double authentification…
+            </p>
+          )}
+
+          {!mfaLoading && mfaLoadError && !mfaStatus && (
+            <ErrorState
+              variant="inline"
+              title="Impossible de charger l’état MFA"
+              description={mfaLoadError}
+              onRetry={() => void loadMfa()}
+            />
+          )}
+
+          {mfaStatus && (
+            <>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">Double authentification (TOTP)</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Un code temporaire de votre application d’authentification est demandé à
+                    chaque connexion, en plus du mot de passe.
+                  </p>
+                </div>
+                <span
+                  className={
+                    mfaStatus.enabled
+                      ? 'inline-flex shrink-0 items-center rounded-full border border-success/40 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success'
+                      : 'inline-flex shrink-0 items-center rounded-full border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-muted-foreground'
+                  }
+                >
+                  {mfaStatusLabel(mfaStatus)}
+                </span>
+              </div>
+
+              {mfaStatus.enabled && (
+                <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    Codes de récupération restants :{' '}
+                    <strong className="font-medium text-foreground">
+                      {mfaStatus.recoveryCodesRemaining} / 10
+                    </strong>
+                  </span>
+                  {mfaEnabledAtLabel(mfaStatus.enabledAt) && (
+                    <span>Activée le {mfaEnabledAtLabel(mfaStatus.enabledAt)}</span>
+                  )}
+                </div>
+              )}
+
+              {mfaStatus.enforced && (
+                <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                  La double authentification est <strong>obligatoire</strong> pour les
+                  administrateurs de cette instance. Elle ne peut pas être désactivée.
+                </p>
+              )}
+
+              {mfaStatus.locked && (
+                <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  Vérification temporairement verrouillée après plusieurs codes incorrects.
+                  {mfaStatus.lockedUntil
+                    ? ` Réessayez après ${new Date(mfaStatus.lockedUntil).toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' })}.`
+                    : ' Réessayez dans quelques minutes.'}
+                </p>
+              )}
+
+              {mfaLoadError && mfaStatus && (
+                <p className="text-xs text-destructive">{mfaLoadError}</p>
+              )}
+              {mfaActionError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {mfaActionError}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {!mfaStatus.enabled && (
+                  <Button type="button" onClick={() => void openEnrollment()}>
+                    <QrCode className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Activer la double authentification
+                  </Button>
+                )}
+                {mfaStatus.enabled && (
+                  <>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setRegenError('');
+                        setRegenOpen(true);
+                      }}
+                      disabled={mfaStatus.locked}
+                    >
+                      <KeyRound className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Régénérer les codes de récupération
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="text-destructive"
+                      onClick={() => {
+                        setDisableError('');
+                        setDisablePassword('');
+                        setDisableCode('');
+                        setDisableOpen(true);
+                      }}
+                      disabled={mfaStatus.enforced || mfaStatus.locked}
+                      title={
+                        mfaStatus.enforced
+                          ? 'Impossible : la MFA est imposée aux administrateurs'
+                          : undefined
+                      }
+                    >
+                      <ShieldOff className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Désactiver la MFA
+                    </Button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* --- Activation MFA : QR + secret + premier code ------------------- */}
+      <Dialog
+        open={enrollOpen}
+        onClose={() => {
+          if (!enrollBusy && !enrollStarting) setEnrollOpen(false);
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <QrCode className="h-5 w-5" aria-hidden="true" />
+            Activer la double authentification
+          </DialogTitle>
+        </DialogHeader>
+
+        {enrollStarting ? (
+          <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+            Préparation du QR code…
+          </p>
+        ) : enrollStart ? (
+          <div className="mt-4 space-y-4">
+            <div className="text-center">
+              <img
+                src={enrollStart.qrDataUrl}
+                alt="QR code à scanner avec votre application d’authentification"
+                width={200}
+                height={200}
+                className="mx-auto rounded-md border border-border bg-white p-2"
+              />
+              <p className="mt-2 text-xs text-muted-foreground">
+                Scannez ce QR code avec Google Authenticator, 1Password, Authy ou toute
+                application TOTP compatible.
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                Impossible de scanner ? Saisissez cette clé :
+              </p>
+              <div className="mt-1 flex items-center gap-2">
+                <code
+                  data-testid="settings-mfa-secret"
+                  className="min-w-0 flex-1 select-all rounded-md border border-border bg-muted/40 px-2 py-1.5 font-mono text-xs tracking-[0.14em]"
+                >
+                  {enrollStart.secret}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0"
+                  title="Copier la clé d’enrôlement"
+                  onClick={() => void copyEnrollmentSecret()}
+                >
+                  {copiedSecret ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
+                </Button>
+              </div>
+            </div>
+
+            <form onSubmit={confirmEnrollment} className="space-y-3" noValidate>
+              <div>
+                <label htmlFor="settings-mfa-code" className="text-sm font-medium">
+                  Code affiché par l’application
+                </label>
+                <Input
+                  id="settings-mfa-code"
+                  value={enrollCode}
+                  onChange={(event) => {
+                    setEnrollCode(event.target.value.replace(/\D/g, '').slice(0, 6));
+                    if (mfaActionError) setMfaActionError('');
+                  }}
+                  placeholder="000000"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  className="mt-1 font-mono tracking-[0.2em]"
+                  required
+                />
+              </div>
+
+              {mfaActionError && (
+                <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  {mfaActionError}
+                </p>
+              )}
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={enrollBusy}
+                  onClick={() => setEnrollOpen(false)}
+                >
+                  Annuler
+                </Button>
+                <Button type="submit" loading={enrollBusy}>
+                  Activer la MFA
+                </Button>
+              </DialogFooter>
+            </form>
+          </div>
+        ) : (
+          <p className="py-8 text-center text-sm text-muted-foreground">
+            L’enrôlement n’a pas pu démarrer. Fermez puis réessayez.
+          </p>
+        )}
+      </Dialog>
+
+      {/* --- Codes de récupération : affichés UNE fois --------------------- */}
+      <Dialog
+        open={issuedCodes.length > 0}
+        onClose={() => {
+          setIssuedCodes([]);
+          setCopiedCodes(false);
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <KeyRound className="h-5 w-5" aria-hidden="true" />
+            {issuedCodesOrigin || 'Codes de récupération'}
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="mt-4 space-y-4">
+          <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>
+              Ces codes ne seront plus jamais affichés. Chacun permet une connexion unique si
+              vous perdez votre téléphone. Conservez-les dans un gestionnaire de mots de passe.
+            </span>
+          </div>
+
+          <ul
+            data-testid="settings-recovery-codes"
+            aria-label="Codes de récupération"
+            className="grid grid-cols-2 gap-2 rounded-md border border-border bg-muted/30 p-3 font-mono text-sm"
+          >
+            {issuedCodes.map((code) => (
+              <li key={code} className="rounded bg-card px-2 py-1 text-center tracking-[0.12em]">
+                {code}
+              </li>
+            ))}
+          </ul>
+
+          <Button type="button" variant="outline" className="w-full" onClick={() => void copyIssuedCodes()}>
+            {copiedCodes ? <Check className="mr-2 h-4 w-4 text-success" /> : <Copy className="mr-2 h-4 w-4" />}
+            {copiedCodes ? 'Codes copiés' : 'Copier les 10 codes'}
+          </Button>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              onClick={() => {
+                setIssuedCodes([]);
+                setCopiedCodes(false);
+              }}
+            >
+              J’ai noté mes codes
+            </Button>
+          </DialogFooter>
+        </div>
+      </Dialog>
+
+      {/* --- Désactivation MFA : mot de passe + code ----------------------- */}
+      <Dialog
+        open={disableOpen}
+        onClose={() => {
+          if (!disableBusy) setDisableOpen(false);
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ShieldOff className="h-5 w-5" aria-hidden="true" />
+            Désactiver la double authentification ?
+          </DialogTitle>
+        </DialogHeader>
+
+        <form onSubmit={submitDisable} className="mt-4 space-y-3" noValidate>
+          <p className="text-sm text-muted-foreground">
+            Votre compte sera de nouveau protégé par le seul mot de passe, et vos codes de
+            récupération seront supprimés. Confirmez avec votre mot de passe et un code actuel.
+          </p>
+          <div>
+            <label htmlFor="settings-mfa-disable-password" className="text-sm font-medium">
+              Mot de passe actuel
+            </label>
+            <Input
+              id="settings-mfa-disable-password"
+              type="password"
+              value={disablePassword}
+              onChange={(event) => setDisablePassword(event.target.value)}
+              autoComplete="current-password"
+              required
+              className="mt-1"
+            />
+          </div>
+          <div>
+            <label htmlFor="settings-mfa-disable-code" className="text-sm font-medium">
+              Code de l’application
+            </label>
+            <Input
+              id="settings-mfa-disable-code"
+              value={disableCode}
+              onChange={(event) => setDisableCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="000000"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              className="mt-1 font-mono tracking-[0.2em]"
+              required
+            />
+          </div>
+
+          {disableError && (
+            <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {disableError}
+            </p>
+          )}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={disableBusy} onClick={() => setDisableOpen(false)}>
+              Annuler
+            </Button>
+            <Button type="submit" variant="destructive" loading={disableBusy}>
+              Désactiver
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      {/* --- Régénération des codes ---------------------------------------- */}
+      <Dialog
+        open={regenOpen}
+        onClose={() => {
+          if (!regenBusy) setRegenOpen(false);
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <KeyRound className="h-5 w-5" aria-hidden="true" />
+            Régénérer les codes de récupération ?
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="mt-4 space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            Les {mfaStatus?.recoveryCodesRemaining ?? 0} code(s) encore utilisable(s)
+            cesseront immédiatement de fonctionner. Dix nouveaux codes seront affichés une
+            seule fois.
+          </p>
+          {regenError && (
+            <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {regenError}
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={regenBusy} onClick={() => setRegenOpen(false)}>
+            Annuler
+          </Button>
+          <Button type="button" loading={regenBusy} onClick={() => void regenerateCodes()}>
+            Générer de nouveaux codes
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </div>
   );
 }
