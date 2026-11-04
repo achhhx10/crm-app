@@ -1,0 +1,36 @@
+{
+  "$schema": "https://github.com/IBM/audit-ci/raw/main/docs/schema.json",
+  "high": true,
+  "skip-dev": true,
+  "report-type": "important",
+  "allowlist": [
+    {
+      "GHSA-4r6h-8v6p-xvw6": {
+        "active": true,
+        "notes": "xlsx 0.18.5 (prototype pollution, CVE-2023-30533). Aucune version corrigée n'est publiée sur le registre npm (dernière 0.18.5) ; le correctif officiel n'existe que sur le CDN SheetJS. Le tarball officiel 0.20.2 a été évalué : son export ESM (xlsx.mjs) n'initialise pas fs, donc XLSX.readFile échoue sous Vitest (« Cannot access file ») et 9 tests d'import cassent. Le corriger impose de modifier server/services/importJobs.ts (XLSX.set_fs ou lecture fs + XLSX.read), hors périmètre des 4 fichiers de ce lot. Risque limité : xlsx n'est utilisé que par le worker d'import serveur sur des fichiers déposés par un admin, plafonné à 20 000 lignes, et seules des colonnes whitelistées sont lues via mapExcelRow.",
+        "expiry": "2027-03-31"
+      }
+    },
+    {
+      "GHSA-5pgg-2g8v-p4x9": {
+        "active": true,
+        "notes": "xlsx 0.18.5 (ReDoS, CVE-2024-22363). Même situation : correctif uniquement dans le tarball CDN 0.20.2, dont l'export ESM casse XLSX.readFile sous Vitest (vérifié : 9 échecs tests/import). Migration xlsx 0.20.2 + adaptation de server/services/importJobs.ts planifiée hors de ce lot. Exposition limitée aux imports admin, taille de fichier et nombre de lignes bornés.",
+        "expiry": "2027-03-31"
+      }
+    },
+    {
+      "GHSA-gpj5-g38j-94v9": {
+        "active": true,
+        "notes": "drizzle-orm 0.38.4 (injection SQL via identifiants mal échappés). Aucun correctif dans la branche 0.38 ; le correctif impose drizzle-orm >= 0.45.2, dont le changement d'API pgTable (3e argument tableau au lieu d'objet) touche tous les fichiers server/db/schema/*. Migration planifiée hors de ce lot. Risque résiduel limité : les identifiants SQL dynamiques du code sont des alias validés (server/utils/ownership.ts) ou des constantes internes (sql.raw sur NOT_CONNECTED_RESULTS), jamais des entrées utilisateur.",
+        "expiry": "2027-03-31"
+      }
+    },
+    {
+      "GHSA-mrhx-c7xc-m3w5": {
+        "active": true,
+        "notes": "zod 3.25.76 (épuisement mémoire sur collections contraintes surdimensionnées). Le correctif est zod >= 4.6.6, migration majeure v3 -> v4 hors périmètre de ce lot. Risque résiduel limité : les corps JSON sont plafonnés à 1 Mo (express.json({ limit: '1mb' })) et les schémas concernés portent sur des payloads applicatifs bornés. Migration v4 à planifier.",
+        "expiry": "2027-03-31"
+      }
+    }
+  ]
+}

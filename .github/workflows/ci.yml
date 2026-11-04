@@ -12,16 +12,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Puppeteer n'est utilisé par aucun job CI : inutile de télécharger Chromium
+  # (~200 Mo) à chaque run. Les tests E2E serveur utilisent supertest + PGlite.
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+
 jobs:
   quality:
-    name: typecheck + tests
+    name: quality (typecheck + unit/integration)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    env:
-      # Puppeteer n'est pas utilisé par les tests unitaires/DB : inutile de
-      # télécharger Chromium (~200 Mo) à chaque run de CI.
-      PUPPETEER_SKIP_DOWNLOAD: 'true'
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -43,3 +43,73 @@ jobs:
         env:
           NODE_ENV: test
         run: npm test
+
+  build:
+    name: build (Vite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      # Valeur inutilisable volontairement : le build ne doit jamais joindre
+      # l'API, il doit seulement résoudre et figer l'URL côté client.
+      VITE_API_URL: https://example.invalid/api
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+  e2e:
+    name: e2e (server flows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    env:
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: E2E tests (Vitest + PGlite)
+        run: npm run test:e2e
+
+  audit:
+    name: security audit (production deps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # Pas de `npm ci` ici : audit-ci lit package-lock.json et évite
+      # d'exécuter d'éventuels scripts postinstall avant l'audit.
+      - name: Audit high/critical (allowlist documentée avec expiration)
+        run: npx --yes audit-ci@7.1.0 --config .audit-ci.json
