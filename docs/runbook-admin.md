@@ -716,6 +716,8 @@ node scripts/verify-realtime.mjs
 | --- | --- | --- |
 | `scripts/check-sql.mjs` | `npm run check-sql` | Génère et affiche le SQL de chaque requête de reporting et vérifie qu'il est bien formé, **sans exécuter ni base de données**. Attrape colonnes inconnues et templates mal formés. |
 | `scripts/check-ui.mjs` | `npm run check:ui` | Verrouille le contrat de fusion des `className` (`cn()`), piège d'un conflit Tailwind silencieux (`w-auto` battu par `w-full`). Lecture de fichiers, aucun navigateur. |
+| `scripts/audit-ui-wiring.mjs` | `npm run audit:ui` | Audit **statique** du câblage : `<button>` sans `onClick` ni `type=submit/reset` ni `form`, `<a>` sans `href` ou `href="#"`, `<Link to="">`, handlers vides, `<form>` sans `onSubmit`. Aucun réseau. Exécuté en CI. |
+| `scripts/audit-ui-runtime.mjs` | `npm run audit:ui:runtime` | Audit **runtime** : connexion, visite des 26 routes, contrôle rendu non vide, absence de 5xx et d'erreurs console, résolution des liens internes. Requiert `APP_URL`, `CRM_EMAIL`, `CRM_PASSWORD`. Sur un serveur local, relancer l'API entre deux lots : le quota `stream-token` (30/15 min) provoque des 429 SSE sans impact sur le rendu. |
 
 ---
 

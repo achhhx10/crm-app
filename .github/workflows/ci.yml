@@ -39,6 +39,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: UI wiring audit (static)
+        run: npm run audit:ui
+
       - name: Tests (Vitest + PGlite)
         env:
           NODE_ENV: test
