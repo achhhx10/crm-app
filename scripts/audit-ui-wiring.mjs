@@ -55,8 +55,10 @@ const literalValue = (attr) => {
 };
 
 const findings = [];
+const stats = { files: 0, buttons: 0, links: 0, forms: 0 };
 
 for (const file of walk(SRC)) {
+  stats.files += 1;
   const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const rel = relative(ROOT, file);
   const line = (node) => source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
@@ -65,6 +67,9 @@ for (const file of walk(SRC)) {
   const visit = (node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = ts.isIdentifier(node.tagName) ? node.tagName.text : null;
+      if (tag === 'button') stats.buttons += 1;
+      if (tag === 'a' || tag === 'Link') stats.links += 1;
+      if (tag === 'form') stats.forms += 1;
       const attrs = node.attributes.properties;
       const names = attrs.map(attrName).filter(Boolean);
       const hasSpread = attrs.some((a) => ts.isJsxSpreadAttribute(a));
@@ -125,7 +130,12 @@ if (json) {
     console.log(`\n${file} (${items.length})`);
     for (const item of items) console.log(`  L${item.line}: ${item.message}`);
   }
-  console.log(`\n${findings.length} suspicion(s) dans ${byFile.size} fichier(s).`);
+  const scope = `${stats.files} fichiers TSX, ${stats.buttons} boutons, ${stats.links} liens, ${stats.forms} formulaires`;
+  console.log(
+    findings.length
+      ? `\n${findings.length} suspicion(s) dans ${byFile.size} fichier(s) — ${scope}.`
+      : `\n✓ Aucune suspicion — ${scope}.`,
+  );
 }
 
 process.exit(findings.length ? 1 : 0);
