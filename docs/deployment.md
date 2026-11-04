@@ -215,6 +215,7 @@ Publier le front est le travail de Cloudflare Pages.
 ## 6. Procédure Cloudflare Pages (front)
 
 Le front est un site statique : **aucun runtime Node** côté Cloudflare.
+Production actuelle : `https://app-aigency.pages.dev` (projet `app-aigency`).
 
 1. Créer le projet Pages (une seule fois) :
    ```bash
@@ -246,6 +247,15 @@ Alternative Git : connecter le dépôt dans le dashboard Pages (build
 `npm run build`, sortie `dist`, variable `VITE_API_URL`). Les deux méthodes
 produisent le même artefact ; l'upload direct ne dépend pas d'un build
 Cloudflare et reste la voie utilisée en production.
+
+> **Piège wrangler 4.x** : `wrangler pages project create` sans `--force`
+> délègue à Cloudflare Workers, tente d'enregistrer un sous-domaine
+> `workers.dev` et peut **réécrire `vite.config.ts` / `package.json`**
+> (ajout de `@cloudflare/vite-plugin`, scripts `deploy`/`preview`,
+> `wrangler.jsonc`). Ce projet est un site statique : utiliser `--force` à la
+> **création** du projet uniquement, puis vérifier `git status` avant de
+> commiter. Un `wrangler.jsonc` ou un plugin Cloudflare ajouté
+> automatiquement doit être supprimé.
 
 ## 7. Migrations et commande de release
 
