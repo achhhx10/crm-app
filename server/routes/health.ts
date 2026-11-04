@@ -154,6 +154,23 @@ router.get('/health/ready', healthProbeLimiter, async (_req, res) => {
  */
 export const OPS_BACKUP_STALE_HOURS = 26;
 
+/**
+ * Porte de configuration de la sauvegarde hors site. Le runner
+ * (`scripts/backup-offsite.mjs`) utilise `BACKUP_S3_*` +
+ * `BACKUP_ENCRYPTION_KEY` ; la sonde S3 optionnelle utilise
+ * `OPS_BACKUP_S3_*`. Les deux nommages sont acceptés pour l'endpoint et le
+ * bucket, mais la clé de chiffrement reste obligatoire : une archive sans clé
+ * n'est pas une sauvegarde exploitable.
+ */
+export function isOpsBackupConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const endpoint =
+    nonEmptyEnv(env, 'BACKUP_S3_ENDPOINT') ?? nonEmptyEnv(env, 'OPS_BACKUP_S3_ENDPOINT');
+  const bucket =
+    nonEmptyEnv(env, 'BACKUP_S3_BUCKET') ?? nonEmptyEnv(env, 'OPS_BACKUP_S3_BUCKET');
+  const encryptionKey = nonEmptyEnv(env, 'BACKUP_ENCRYPTION_KEY');
+  return endpoint !== undefined && bucket !== undefined && encryptionKey !== undefined;
+}
+
 /** Au-delà, une ligne `pending` de l'outbox est un signal de dégradation. */
 export const OPS_OUTBOX_STALE_SECONDS = 15 * 60;
 
@@ -308,8 +325,12 @@ async function readOpsOutboxCheck(): Promise<OpsOutboxCheck | null> {
   }
 }
 
+export type OpsBackupReason = 'backup_not_configured' | 'backup_missing' | 'backup_stale';
+
 export interface OpsBackupCheck {
+  configured: boolean;
   ok: boolean;
+  reason: OpsBackupReason | null;
   lastSuccessAt: string | null;
   ageHours: number | null;
   staleAfterHours: number;
@@ -327,9 +348,28 @@ function toIsoString(value: unknown): string | null {
 /**
  * Dernière sauvegarde `database` réussie. L'âge est calculé par PostgreSQL
  * (`NOW() - COALESCE(finished_at, started_at)`) : il ne dépend ni du fuseau ni
- * de l'horloge du process. Plus de 26 h (ou aucune ligne) = critique.
+ * de l'horloge du process.
+ *
+ * La configuration est évaluée AVANT la base : sans stockage hors site
+ * configuré, l'absence de ligne est un état attendu (`degraded`), pas une
+ * panne critique. Dès que la sauvegarde est configurée, une ligne absente ou
+ * de plus de 26 h redevient critique : on saurait sauvegarder, mais on ne le
+ * fait pas.
  */
-async function readOpsBackupCheck(): Promise<OpsBackupCheck | null> {
+async function readOpsBackupCheck(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<OpsBackupCheck | null> {
+  if (!isOpsBackupConfigured(env)) {
+    return {
+      configured: false,
+      ok: false,
+      reason: 'backup_not_configured',
+      lastSuccessAt: null,
+      ageHours: null,
+      staleAfterHours: OPS_BACKUP_STALE_HOURS,
+    };
+  }
+
   try {
     const result = await db.execute(sql`
       SELECT
@@ -349,7 +389,9 @@ async function readOpsBackupCheck(): Promise<OpsBackupCheck | null> {
 
     if (!row) {
       return {
+        configured: true,
         ok: false,
+        reason: 'backup_missing',
         lastSuccessAt: null,
         ageHours: null,
         staleAfterHours: OPS_BACKUP_STALE_HOURS,
@@ -358,8 +400,11 @@ async function readOpsBackupCheck(): Promise<OpsBackupCheck | null> {
 
     const ageSeconds = Math.max(0, Number(row.age_seconds ?? 0) || 0);
     const ageHours = Math.round((ageSeconds / 3_600) * 10) / 10;
+    const ok = ageHours <= OPS_BACKUP_STALE_HOURS;
     return {
-      ok: ageHours <= OPS_BACKUP_STALE_HOURS,
+      configured: true,
+      ok,
+      reason: ok ? null : 'backup_stale',
       lastSuccessAt: toIsoString(row.last_success_at),
       ageHours,
       staleAfterHours: OPS_BACKUP_STALE_HOURS,
@@ -580,9 +625,11 @@ export interface OpsHealthSnapshot {
  *
  * Sémantique :
  *   - **503 critique** : base injoignable, migrations en attente/inconnues,
- *     aucune sauvegarde `database` réussie ou dernière sauvegarde > 26 h ;
- *   - **200 dégradé** : workers arrêtés, outbox en échec/ancienne sans SMTP,
- *     sonde S3 configurée mais en échec ;
+ *     sauvegarde hors site configurée mais aucune sauvegarde `database`
+ *     réussie ou dernière sauvegarde > 26 h ;
+ *   - **200 dégradé** : sauvegarde hors site non configurée
+ *     (`reason: backup_not_configured`), workers arrêtés, outbox en
+ *     échec/ancienne sans SMTP, sonde S3 configurée mais en échec ;
  *   - **200 ok** : tout le reste.
  *
  * Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail, erreur de
@@ -618,8 +665,15 @@ router.get('/health/ops', healthProbeLimiter, async (req, res) => {
   ]);
   const workers = readOpsWorkersCheck();
 
-  const critical = !dbCheck.ok || !migrations?.ok || !backup?.ok;
-  const degraded = !workers.ok || !outbox?.ok || (s3.configured && s3.ok !== true);
+  // Une sauvegarde non configurée rend `backup.ok=false` pour rester visible,
+  // mais ne doit jamais faire passer la route en 503 : c'est un manque de
+  // configuration, pas une API incapable de servir. Dès qu'elle est configurée,
+  // l'absence de succès frais redevient critique.
+  const backupCritical = backup === null || (backup.configured && !backup.ok);
+  const backupDegraded = backup !== null && !backup.configured;
+  const critical = !dbCheck.ok || !migrations?.ok || backupCritical;
+  const degraded =
+    backupDegraded || !workers.ok || !outbox?.ok || (s3.configured && s3.ok !== true);
   const status: OpsHealthStatus = critical ? 'critical' : degraded ? 'degraded' : 'ok';
 
   const payload: OpsHealthSnapshot = {

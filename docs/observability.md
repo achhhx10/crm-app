@@ -39,12 +39,19 @@ dans les logs de proxy et l'historique des navigateurs.
 
 | Statut HTTP | `status` | Signification |
 |---|---|---|
-| **200** | `ok` | base, migrations, workers, outbox, sauvegarde et S3 (si configuré) sont sains |
+| **200** | `ok` | base, migrations, workers, outbox, sauvegarde configurée et S3 (si configuré) sont sains |
 | **200** | `degraded` | l'API sert toujours, mais un contrôle non bloquant est en défaut |
-| **503** | `critical` | la base est injoignable, une migration est en attente/inconnue, ou la sauvegarde est absente/périmée |
+| **503** | `critical` | la base est injoignable, une migration est en attente/inconnue, ou la sauvegarde hors site est **configurée** mais absente/périmée |
 
 Un **503** n'est pas forcément un arrêt du process : c'est un état
 d'exploitation qui exige une intervention. Better Stack doit alerter dessus.
+
+Une sauvegarde **non configurée** ne rend jamais la route 503 : la réponse est
+`200 degraded` avec `checks.backup = { configured: false, ok: false,
+reason: "backup_not_configured", ... }`. C'est l'état actuel de la production,
+qui conserve ses dumps sur le stockage de la base, sans copie hors site. Le
+défaut reste visible et monitorable, mais l'alerte critique est réservée à une
+sauvegarde réellement configurée dont le succès manque ou a expiré.
 
 ### 1.3 Contrôles
 
@@ -54,7 +61,7 @@ d'exploitation qui exige une intervention. Better Stack doit alerter dessus.
 | `migrations` | oui | comparaison des fichiers `.sql` (`loadMigrations`) à `schema_migrations` : `{ok, applied, expected, pending, unknown}`. Aucun nom de fichier exposé |
 | `workers` | non | `expiry`, `cadence`, `import`, `chatMaintenance` : `{running, intervalMs, lastRunAt}`. Aucun `lastError` (il peut citer un hôte ou un chemin) |
 | `outbox` | non | `{ok, pending, failed, oldestPendingSeconds, smtpConfigured}`. `failed > 0` ou une ligne `pending` sans SMTP / de plus de **15 min** rend `degraded` |
-| `backup` | oui | dernière ligne `ops_backup_runs` `kind='database'`, `status='success'` : `{ok, lastSuccessAt, ageHours, staleAfterHours: 26}`. Plus de **26 h** ou aucune ligne rend `critical` |
+| `backup` | conditionnel | `{configured, ok, reason, lastSuccessAt, ageHours, staleAfterHours: 26}`. `configured` exige endpoint + bucket (`BACKUP_S3_*` ou `OPS_BACKUP_S3_*`) **et** `BACKUP_ENCRYPTION_KEY`. Non configurée : `ok: false`, `reason: "backup_not_configured"`, dégradation 200. Configurée : aucune ligne (`backup_missing`) ou plus de **26 h** (`backup_stale`) rend `critical` 503 |
 | `s3` | non | sonde **HEAD optionnelle** : `{configured, ok, status, latencyMs}`. Non configurée : `ok: null`. Configurée mais en échec : `degraded` |
 
 Les âges sont calculés par PostgreSQL (`NOW() - …`), pas avec l'horloge du
@@ -87,7 +94,9 @@ tort.
       "smtpConfigured": true
     },
     "backup": {
+      "configured": true,
       "ok": true,
+      "reason": null,
       "lastSuccessAt": "2026-11-03T02:00:00.000Z",
       "ageHours": 10,
       "staleAfterHours": 26
@@ -130,7 +139,41 @@ variable côté API (ou l'inverse pendant une fenêtre courte), et vérifier
 `curl -H "X-Ops-Token: $OPS_HEALTH_TOKEN" …/api/health/ops`. Une valeur
 précédente n'est pas acceptée : il n'y a qu'un jeton actif.
 
-### 2.2 Sauvegarde et S3 optionnel
+### 2.2 Sauvegarde hors site et S3 optionnel
+
+#### Porte de configuration de la sauvegarde
+
+Le job `scripts/backup-offsite.mjs` produit une archive chiffrée AES-256-GCM
+puis l'envoie vers S3/R2. La route d'ops considère la sauvegarde **configurée**
+si et seulement si ces trois valeurs sont présentes et non blanches :
+
+| Variable | Alias accepté | Rôle |
+|---|---|---|
+| `BACKUP_S3_ENDPOINT` | `OPS_BACKUP_S3_ENDPOINT` | Endpoint compatible S3/R2/MinIO |
+| `BACKUP_S3_BUCKET` | `OPS_BACKUP_S3_BUCKET` | Bucket privé des archives |
+| `BACKUP_ENCRYPTION_KEY` | — | Clé AES-256 base64 (32 octets), sans laquelle l'archive n'est pas restaurable |
+
+Variables complémentaires du runner, non évaluées par la porte :
+`BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY`, `BACKUP_S3_REGION`,
+`BACKUP_S3_SESSION_TOKEN`, `BACKUP_S3_FORCE_PATH_STYLE`, `BACKUP_S3_PREFIX`,
+`BACKUP_ENCRYPTION_KEY_ID`, `BACKUP_RETENTION_DAYS`.
+
+Sans ces trois valeurs, `backup.configured=false`,
+`backup.reason="backup_not_configured"` et la route reste **200 degraded** :
+l'absence de sauvegarde hors site est un manque de configuration documenté,
+pas une indisponibilité de l'API. Dès que la porte est franchie, l'absence de
+ligne `ops_backup_runs` réussie et fraîche redevient **503 critical** : le job
+est censé tourner.
+
+**État actuel de la production** : aucune variable `BACKUP_S3_*` /
+`OPS_BACKUP_S3_*` n'est configurée. Les sauvegardes restent sur le stockage de
+la base (pas de copie hors site), et `/api/health/ops` répond `200 degraded`
+avec `backup.reason="backup_not_configured"` — pas 503. Mettre en place le
+runner avec `BACKUP_S3_*` + `BACKUP_ENCRYPTION_KEY` fait passer le contrôle en
+critique tant qu'aucune sauvegarde réussie n'est enregistrée, puis en `ok`
+après la première exécution.
+
+#### Sonde S3 optionnelle
 
 | Variable | Obligatoire | Rôle |
 |---|---|---|
@@ -247,8 +290,11 @@ doit d'abord insérer `ops_backup_runs` (`kind='database'`, `status='success'`,
 - heartbeat valide + ligne fraîche → sauvegarde réellement passée ;
 - heartbeat valide + ligne périmée → incohérence à investiguer ;
 - heartbeat expiré → job non déclenché ou bloqué ;
-- `/api/health/ops` en 503 `backup.ok=false` → aucune sauvegarde fraîche en
-  base.
+- `/api/health/ops` en 503 `backup.ok=false` et `backup.configured=true` →
+  sauvegarde configurée mais aucune ligne fraîche en base ;
+- `/api/health/ops` en 200 `degraded` avec
+  `backup.reason="backup_not_configured"` → aucune sauvegarde hors site
+  configurée ; le heartbeat n'a rien à surveiller.
 
 Un exercice de restauration (`restore_drill`) peut avoir son propre heartbeat
 (mensuel ou trimestriel) ; il ne remplace pas celui de la sauvegarde
@@ -281,7 +327,8 @@ monitor et le heartbeat.
 | 401 | En-tête absent, faute de frappe, jeton tourné sans mettre à jour Better Stack |
 | 503 `db.ok=false` | `/api/health/ready`, cockpit admin, logs PostgreSQL, pool `waiting` |
 | 503 `migrations.ok=false` | `npm run migrate:status` ; migration en attente = déploiement incomplet. Ne pas éditer `schema_migrations` à la main |
-| 503 `backup.ok=false` | Job de sauvegarde, `SELECT * FROM ops_backup_runs ORDER BY started_at DESC LIMIT 5;`, espace disque, credentials |
+| 503 `backup.ok=false` avec `configured=true` | Sauvegarde configurée mais absente/périmée : job de sauvegarde, `SELECT * FROM ops_backup_runs ORDER BY started_at DESC LIMIT 5;`, espace disque, credentials |
+| 200 `degraded` backup avec `configured=false` | `reason="backup_not_configured"` : aucune copie hors site configurée. Attendu en production tant que `BACKUP_S3_*` + `BACKUP_ENCRYPTION_KEY` ne sont pas posés ; ce n'est pas une panne |
 | 200 `degraded` workers | Process démarré sans `startServer()` (tests/maintenance), timer arrêté, crash partiel. Vérifier `running` et `lastRunAt` |
 | 200 `degraded` outbox | `failed > 0`, SMTP absent, ou `oldestPendingSeconds > 900`. Vérifier `SMTP_HOST`, les logs `worker outbox`, les rebonds |
 | 200 `degraded` S3 | Variables `OPS_BACKUP_S3_*` incomplètes, endpoint/bucket injoignable, permission HEAD insuffisante (`ListBucket` ou `GetObject` selon `PROBE_KEY`) |
@@ -337,6 +384,8 @@ npx vitest run tests/observability/ops-health.test.ts tests/observability/health
 ```
 
 La suite `ops-health` couvre : 404 sans jeton configuré, 401 sans toucher la
-base, 200 `ok`, 200 `degraded` (workers/outbox/S3), 503 `critical` (base,
-migration en attente, sauvegarde absente ou > 26 h) et absence de fuite
-(DSN, jeton, secret SMTP/S3, corps d'e-mail, chemin, pile d'erreur).
+base, 200 `ok` (sauvegarde configurée et fraîche), 200 `degraded` (sauvegarde
+non configurée / workers / outbox / S3), 503 `critical` (base, migration en
+attente, sauvegarde configurée mais absente ou > 26 h), les alias
+`OPS_BACKUP_S3_*` et l'absence de fuite (DSN, jeton, secrets SMTP/S3 et clé de
+chiffrement, corps d'e-mail, chemin, pile d'erreur).

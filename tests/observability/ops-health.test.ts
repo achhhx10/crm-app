@@ -6,7 +6,7 @@ import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
-import healthRoutes from '../../server/routes/health.js';
+import healthRoutes, { isOpsBackupConfigured } from '../../server/routes/health.js';
 
 /**
  * `GET /api/health/ops` — diagnostic protégé par `OPS_HEALTH_TOKEN`.
@@ -84,6 +84,22 @@ const S3_ENV_NAMES = [
   'OPS_BACKUP_S3_FORCE_PATH_STYLE',
   'OPS_BACKUP_S3_PROBE_KEY',
 ] as const;
+const BACKUP_ENV_NAMES = [
+  'BACKUP_S3_ENDPOINT',
+  'BACKUP_S3_BUCKET',
+  'BACKUP_S3_ACCESS_KEY_ID',
+  'BACKUP_S3_SECRET_ACCESS_KEY',
+  'BACKUP_ENCRYPTION_KEY',
+] as const;
+
+/** Active la porte de configuration : sauvegarde hors site réellement prévue. */
+function configureBackup(): void {
+  process.env.BACKUP_S3_ENDPOINT = 'https://backup-account.r2.cloudflarestorage.com';
+  process.env.BACKUP_S3_BUCKET = 'private-backup-bucket';
+  process.env.BACKUP_S3_ACCESS_KEY_ID = 'backup-access-key-id';
+  process.env.BACKUP_S3_SECRET_ACCESS_KEY = 'super-secret-backup';
+  process.env.BACKUP_ENCRYPTION_KEY = 'super-secret-encryption-key';
+}
 
 let app: any;
 let pg: PGlite;
@@ -109,7 +125,13 @@ function keysOf(value: unknown, acc: string[] = []): string[] {
 }
 
 beforeAll(async () => {
-  for (const name of ['OPS_HEALTH_TOKEN', 'SMTP_HOST', 'DATABASE_URL', ...S3_ENV_NAMES]) {
+  for (const name of [
+    'OPS_HEALTH_TOKEN',
+    'SMTP_HOST',
+    'DATABASE_URL',
+    ...S3_ENV_NAMES,
+    ...BACKUP_ENV_NAMES,
+  ]) {
     savedEnv.set(name, process.env[name]);
   }
 
@@ -144,7 +166,7 @@ beforeEach(async () => {
   process.env.OPS_HEALTH_TOKEN = TOKEN;
   delete process.env.SMTP_HOST;
   delete process.env.DATABASE_URL;
-  for (const name of S3_ENV_NAMES) delete process.env[name];
+  for (const name of [...S3_ENV_NAMES, ...BACKUP_ENV_NAMES]) delete process.env[name];
 
   await db.execute(sql`DELETE FROM email_outbox`);
   await db.execute(sql`DELETE FROM ops_backup_runs`);
@@ -199,6 +221,7 @@ describe('authentification de /api/health/ops', () => {
 
   it('accepte Authorization: Bearer et X-Ops-Token', async () => {
     workerState.running = true;
+    configureBackup();
 
     for (const headers of [
       { Authorization: `Bearer ${TOKEN}` },
@@ -214,6 +237,7 @@ describe('authentification de /api/health/ops', () => {
 describe('diagnostic /api/health/ops', () => {
   it('répond 200 ok quand base, migrations, workers, outbox et sauvegarde sont sains', async () => {
     workerState.running = true;
+    configureBackup();
     const res = await ops({ Authorization: `Bearer ${TOKEN}` });
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -248,7 +272,12 @@ describe('diagnostic /api/health/ops', () => {
       smtpConfigured: false,
     });
 
-    expect(res.body.checks.backup).toMatchObject({ ok: true, staleAfterHours: 26 });
+    expect(res.body.checks.backup).toMatchObject({
+      configured: true,
+      ok: true,
+      reason: null,
+      staleAfterHours: 26,
+    });
     expect(res.body.checks.backup.lastSuccessAt).not.toBeNull();
     expect(res.body.checks.backup.ageHours).toBeLessThanOrEqual(26);
 
@@ -261,6 +290,7 @@ describe('diagnostic /api/health/ops', () => {
   });
 
   it('répond 200 degraded quand les workers sont arrêtés et l’outbox bloquée', async () => {
+    configureBackup();
     await db.execute(sql`
       INSERT INTO email_outbox (to_email, subject, body_html, status, created_at)
       VALUES ('ops@test.ch', 'Test', '<p>secret body</p>', 'pending', NOW() - INTERVAL '20 minutes')
@@ -302,8 +332,30 @@ describe('diagnostic /api/health/ops', () => {
     expect(JSON.stringify(res.body)).not.toContain('private-backup-bucket');
   });
 
-  it('répond 503 critical quand la dernière sauvegarde a plus de 26 h', async () => {
+  it('répond 200 degraded quand la sauvegarde hors site n’est pas configurée', async () => {
     workerState.running = true;
+    // Aucune ligne de succès : sans configuration, ce n'est pas une panne.
+    await db.execute(sql`DELETE FROM ops_backup_runs`);
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('degraded');
+    expect(res.body.checks.db.ok).toBe(true);
+    expect(res.body.checks.migrations.ok).toBe(true);
+    expect(res.body.checks.backup).toEqual({
+      configured: false,
+      ok: false,
+      reason: 'backup_not_configured',
+      lastSuccessAt: null,
+      ageHours: null,
+      staleAfterHours: 26,
+    });
+  });
+
+  it('répond 503 critical quand la dernière sauvegarde configurée a plus de 26 h', async () => {
+    workerState.running = true;
+    configureBackup();
     await db.execute(sql`
       UPDATE ops_backup_runs
          SET started_at = NOW() - INTERVAL '30 hours',
@@ -316,24 +368,58 @@ describe('diagnostic /api/health/ops', () => {
     expect(res.body.status).toBe('critical');
     expect(res.body.checks.db.ok).toBe(true);
     expect(res.body.checks.migrations.ok).toBe(true);
-    expect(res.body.checks.backup.ok).toBe(false);
+    expect(res.body.checks.backup).toMatchObject({
+      configured: true,
+      ok: false,
+      reason: 'backup_stale',
+    });
     expect(res.body.checks.backup.ageHours).toBeGreaterThanOrEqual(26);
   });
 
-  it('répond 503 critical quand aucune sauvegarde réussie n’existe', async () => {
+  it('répond 503 critical quand la sauvegarde est configurée mais sans succès', async () => {
     workerState.running = true;
+    configureBackup();
     await db.execute(sql`DELETE FROM ops_backup_runs`);
 
     const res = await ops({ Authorization: `Bearer ${TOKEN}` });
 
     expect(res.status).toBe(503);
     expect(res.body.status).toBe('critical');
-    expect(res.body.checks.backup).toMatchObject({
+    expect(res.body.checks.backup).toEqual({
+      configured: true,
       ok: false,
+      reason: 'backup_missing',
       lastSuccessAt: null,
       ageHours: null,
       staleAfterHours: 26,
     });
+  });
+
+  it('reconnaît les alias OPS_BACKUP_S3_* et exige la clé de chiffrement', () => {
+    expect(
+      isOpsBackupConfigured({
+        OPS_BACKUP_S3_ENDPOINT: 'https://backup-account.r2.cloudflarestorage.com',
+        OPS_BACKUP_S3_BUCKET: 'private-backup-bucket',
+        BACKUP_ENCRYPTION_KEY: 'super-secret-encryption-key',
+      }),
+    ).toBe(true);
+
+    expect(
+      isOpsBackupConfigured({
+        BACKUP_S3_ENDPOINT: 'https://backup-account.r2.cloudflarestorage.com',
+        BACKUP_S3_BUCKET: 'private-backup-bucket',
+        BACKUP_ENCRYPTION_KEY: 'super-secret-encryption-key',
+      }),
+    ).toBe(true);
+
+    // Endpoint + bucket seuls ne suffisent pas : sans clé, pas d'archive lisible.
+    expect(
+      isOpsBackupConfigured({
+        BACKUP_S3_ENDPOINT: 'https://backup-account.r2.cloudflarestorage.com',
+        BACKUP_S3_BUCKET: 'private-backup-bucket',
+      }),
+    ).toBe(false);
+    expect(isOpsBackupConfigured({})).toBe(false);
   });
 
   it('répond 503 critical quand la base est injoignable', async () => {
@@ -352,6 +438,7 @@ describe('diagnostic /api/health/ops', () => {
 
   it('répond 503 critical quand une migration est en attente', async () => {
     workerState.running = true;
+    configureBackup();
     const snapshot = await db.execute(sql`
       SELECT version, checksum
         FROM schema_migrations
@@ -394,6 +481,7 @@ describe('confidentialité de /api/health/ops', () => {
     process.env.SMTP_PASSWORD = 'super-secret-smtp';
     process.env.OPS_BACKUP_S3_BUCKET = 'private-backup-bucket';
     process.env.OPS_BACKUP_S3_SECRET_ACCESS_KEY = 'super-secret-s3';
+    configureBackup();
 
     await db.execute(sql`
       INSERT INTO email_outbox (to_email, subject, body_html, status, created_at)
@@ -415,6 +503,9 @@ describe('confidentialité de /api/health/ops', () => {
     expect(raw).not.toContain('postgres://');
     expect(raw).not.toContain(TOKEN);
     expect(raw).not.toContain('private-backup-bucket');
+    expect(raw).not.toContain('backup-account.r2.cloudflarestorage.com');
+    expect(raw).not.toContain('backup-access-key-id');
+    expect(raw).not.toContain('super-secret-encryption-key');
     expect(raw).not.toContain('/Users/');
     expect(raw).not.toContain('/tmp/');
     expect(raw).not.toMatch(/"stack"| at .*\.ts:\d+/);
