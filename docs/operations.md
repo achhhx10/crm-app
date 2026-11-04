@@ -65,8 +65,8 @@ configuré, un `HEAD` S3 optionnel.
 
 - **503 `critical`** : base injoignable, migration en attente/inconnue, aucune
   sauvegarde réussie ou dernière sauvegarde > 26 h.
-- **200 `degraded`** : workers arrêtés, outbox en échec/ancienne sans SMTP,
-  sonde S3 configurée mais en échec.
+- **200 `degraded`** : workers arrêtés, outbox en échec/ancienne sans
+  `SMTP_HOST` (voir §3 pour l'API Brevo), sonde S3 configurée mais en échec.
 - **200 `ok`** : tout est sain.
 
 Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail ou message
@@ -134,6 +134,55 @@ tick suivant reprend. Un worker « Arrêté » dans le cockpit signifie que son
 timer n'est pas démarré (process en test, démarrage partiel, arrêt en cours),
 pas nécessairement que la dernière exécution a échoué : les deux informations
 sont distinctes (`running` vs `lastError`).
+
+### E-mail sortant : API Brevo (Railway)
+
+Railway **bloque le SMTP sortant** : les ports 587, 465 et 2525 partent en
+timeout, donc un `SMTP_HOST` Brevo ne suffit pas en production.
+
+Le drain de `email_outbox` choisit son transport à chaque ligne :
+
+| Condition | Transport |
+|---|---|
+| `BREVO_API_KEY` défini | `POST https://api.brevo.com/v3/smtp/email` (HTTPS 443) |
+| sinon `SMTP_HOST` défini | nodemailer SMTP (dev/local) |
+| aucun des deux | ligne laissée `pending`, `last_error` explique le manque |
+
+- L'API est prioritaire même si `SMTP_HOST` est encore défini : inutile de
+  retirer l'ancienne configuration SMTP pour basculer.
+- Expéditeur : `SMTP_FROM` (`"Nom" <adresse>` ou adresse nue), repli
+  `SMTP_USER`, puis `crm@localhost`.
+- `reply_to` : `SMTP_REPLY_TO` s'il est défini.
+- Un 4xx/5xx Brevo est enregistré dans `last_error` (`Brevo HTTP 401: ...`),
+  tronqué à 200 caractères. Le backoff existant est conservé : la ligne reste
+  `pending` puis passe `failed` après 6 tentatives.
+- La clé API, le mot de passe SMTP et le corps HTML ne sont jamais journalisés :
+  `last_error` ne reprend que le statut et le champ `message` Brevo, avec la clé
+  masquée si elle y apparaît.
+
+Tester sans envoyer :
+
+```bash
+BREVO_API_KEY=... SMTP_FROM='CRM <no-reply@example.com>' \
+  node scripts/test-email.mjs --to destinataire@example.com --dry-run
+```
+
+Envoyer réellement :
+
+```bash
+BREVO_API_KEY=... SMTP_FROM='CRM <no-reply@example.com>' SMTP_REPLY_TO=support@example.com \
+  node scripts/test-email.mjs --to destinataire@example.com
+```
+
+Le script utilise l'API Brevo si `BREVO_API_KEY` est présent, sinon SMTP ; il
+n'imprime ni la clé ni le mot de passe. `SMTP_FROM` doit utiliser un expéditeur
+validé (SPF/DKIM/DMARC) dans Brevo, sinon l'API renvoie 400.
+
+Limite connue de la sonde : `GET /api/health/ops` expose encore
+`outbox.smtpConfigured` à partir de `SMTP_HOST` seul. Avec uniquement
+`BREVO_API_KEY`, la sonde peut signaler l'outbox en attente comme dégradée ;
+laisser `SMTP_HOST` renseigné (le drain utilisera quand même l'API) en attendant
+l'alignement de la sonde.
 
 ---
 
@@ -338,8 +387,11 @@ décompte des statuts, erreurs et timeouts. Aucun jeton n'est imprimé.
      `migrations.pending`.
    - `backup.ok=false` ou 503 : vérifier le job de sauvegarde et
      `ops_backup_runs` avant toute restauration.
-   - `outbox.failed > 0` ou `pending` ancien : vérifier SMTP et les logs
-     `worker outbox` ; ne pas vider `email_outbox` en SQL.
+   - `outbox.failed > 0` ou `pending` ancien : vérifier `BREVO_API_KEY` (API
+     prioritaire), puis `SMTP_HOST` en dev, et les logs `worker outbox` ; ne pas
+     vider `email_outbox` en SQL.
+   - Un timeout SMTP sur Railway (ports 587/465/2525) est attendu : basculer sur
+     `BREVO_API_KEY`, pas sur un autre port SMTP.
    - Ne jamais coller le jeton ni la réponse brute dans un ticket.
 
 Ne jamais désactiver l'authentification globale, les sondes ne lisent aucune

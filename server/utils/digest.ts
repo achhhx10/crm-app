@@ -121,58 +121,169 @@ export async function queueDigest(userId: number): Promise<{ queued: number; ded
   return { queued, dedupeKey };
 }
 
+/** Endpoint HTTP Brevo : Railway bloque les ports SMTP sortants (587/465/2525). */
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
+const BREVO_TIMEOUT_MS = 15_000;
+
+export interface OutboxEmail {
+  toEmail: string;
+  subject: string;
+  bodyHtml: string;
+}
+
 /**
- * Worker d'envoi : drain de l'outbox avec backoff exponentiel. Sans SMTP
- * configuré (SMTP_HOST absent), les lignes restent 'pending' avec une trace
- * explicite — jamais d'exception, jamais de blocage.
+ * Parse `SMTP_FROM` / `SMTP_REPLY_TO` : `"Nom" <adresse>`, `Nom <adresse>` ou
+ * adresse nue. Aucun secret n'entre ici : ce sont des en-têtes publics.
+ */
+export function parseSender(
+  raw: string | null | undefined,
+  fallback = 'crm@localhost',
+): { name?: string; email: string } {
+  const value = String(raw ?? '').trim();
+  if (!value) return { email: fallback };
+  const match = value.match(/^(.*?)\s*<([^<>]+)>\s*$/);
+  if (!match) return { email: value };
+  const name = match[1].trim().replace(/^"(.*)"$/, '$1').trim();
+  const email = match[2].trim() || fallback;
+  return name ? { name, email } : { email };
+}
+
+/**
+ * Message d'échec Brevo : statut + champ `message` uniquement. Le corps de la
+ * réponse (et a fortiori la clé API ou le HTML envoyé) n'est jamais recopié :
+ * `lastError` finit dans l'admin, les logs et la sonde ops.
+ */
+async function brevoFailureMessage(response: Response, apiKey: string): Promise<string> {
+  let detail = '';
+  try {
+    const body = (await response.json()) as { message?: unknown; code?: unknown };
+    detail = String(body?.message ?? body?.code ?? '');
+  } catch {
+    // Corps non JSON : on ne le recopie pas, il peut refléter la requête.
+  }
+  detail = detail
+    .replaceAll(apiKey, '[REDACTED]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 160);
+  return detail ? `Brevo HTTP ${response.status}: ${detail}` : `Brevo HTTP ${response.status}`;
+}
+
+/** Envoie un message via l'API HTTP Brevo (HTTPS 443, jamais de SMTP). */
+export async function sendEmailViaBrevo(message: OutboxEmail): Promise<void> {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  if (!apiKey) throw new Error('BREVO_API_KEY absent');
+
+  const payload: {
+    sender: { name?: string; email: string };
+    to: Array<{ email: string }>;
+    subject: string;
+    htmlContent: string;
+    replyTo?: { name?: string; email: string };
+  } = {
+    sender: parseSender(process.env.SMTP_FROM || process.env.SMTP_USER),
+    to: [{ email: message.toEmail }],
+    subject: message.subject,
+    htmlContent: message.bodyHtml,
+  };
+  const replyTo = process.env.SMTP_REPLY_TO?.trim();
+  if (replyTo) payload.replyTo = parseSender(replyTo);
+
+  let response: Response;
+  try {
+    response = await fetch(BREVO_API_URL, {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        accept: 'application/json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(BREVO_TIMEOUT_MS),
+    });
+  } catch (err: any) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      throw new Error(`Brevo timeout après ${BREVO_TIMEOUT_MS / 1000} s`);
+    }
+    const detail = String(err?.message ?? err).replaceAll(apiKey, '[REDACTED]').slice(0, 160);
+    throw new Error(`Brevo injoignable: ${detail}`);
+  }
+
+  // 4xx/5xx : le message devient `lastError` (tronqué à 200 par le drain).
+  if (!response.ok) throw new Error(await brevoFailureMessage(response, apiKey));
+}
+
+/**
+ * Worker d'envoi : drain de l'outbox avec backoff exponentiel.
+ *
+ * Deux transports, un seul circuit de statut :
+ * - `BREVO_API_KEY` défini → API HTTP Brevo (Railway bloque le SMTP sortant) ;
+ * - sinon `SMTP_HOST` → nodemailer, comportement historique (dev/local).
+ *
+ * Sans aucun transport, les lignes restent 'pending' avec une trace explicite —
+ * jamais d'exception, jamais de blocage. Ni la clé API ni le corps HTML ne sont
+ * journalisés : `lastError` ne contient que le statut et le message Brevo.
  */
 export async function drainOutbox(): Promise<{ sent: number; pending: number }> {
-  const host = process.env.SMTP_HOST;
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  const host = process.env.SMTP_HOST?.trim();
   const pending = await db.select().from(emailOutbox)
     .where(eq(emailOutbox.status, 'pending'))
     .orderBy(emailOutbox.createdAt)
     .limit(10);
   if (pending.length === 0) return { sent: 0, pending: 0 };
 
-  if (!host) {
+  if (!apiKey && !host) {
     for (const row of pending) {
       await db.update(emailOutbox)
-        .set({ lastError: 'SMTP non configuré (SMTP_HOST absent)' })
+        .set({ lastError: 'E-mail non configuré (BREVO_API_KEY et SMTP_HOST absents)' })
         .where(eq(emailOutbox.id, row.id));
     }
     return { sent: 0, pending: pending.length };
   }
 
-  // Import dynamique : nodemailer n'est chargé que si un SMTP est configuré.
-  const nodemailer = (await import('nodemailer')).default;
-  const transporter = nodemailer.createTransport({
-    host,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === '1',
-    auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
-  });
+  // Import dynamique : nodemailer n'est chargé que si l'API Brevo n'est pas utilisée.
+  let smtp: any = null;
+  if (!apiKey) {
+    const nodemailer = (await import('nodemailer')).default;
+    smtp = nodemailer.createTransport({
+      host,
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: process.env.SMTP_SECURE === '1',
+      auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined,
+    });
+  }
 
   let sent = 0;
-  for (const row of pending) {
-    try {
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM || process.env.SMTP_USER || 'crm@localhost',
-        to: row.toEmail,
-        subject: row.subject,
-        html: row.bodyHtml,
-      });
-      await db.update(emailOutbox)
-        .set({ status: 'sent', sentAt: new Date(), attempts: Number(row.attempts ?? 0) + 1, lastError: null })
-        .where(eq(emailOutbox.id, row.id));
-      sent += 1;
-    } catch (err: any) {
-      const attempts = Number(row.attempts ?? 0) + 1;
-      // Backoff : 1, 2, 4, 8 min… puis «failed» pour ne pas boucler.
-      const status = attempts >= 6 ? 'failed' : 'pending';
-      await db.update(emailOutbox)
-        .set({ attempts, status, lastError: String(err?.message ?? err).slice(0, 200) })
-        .where(eq(emailOutbox.id, row.id));
+  try {
+    for (const row of pending) {
+      try {
+        // Un seul bloc de statut/erreur : seul le transport change par e-mail.
+        if (apiKey) {
+          await sendEmailViaBrevo(row);
+        } else {
+          await smtp.sendMail({
+            from: process.env.SMTP_FROM || process.env.SMTP_USER || 'crm@localhost',
+            to: row.toEmail,
+            subject: row.subject,
+            html: row.bodyHtml,
+          });
+        }
+        await db.update(emailOutbox)
+          .set({ status: 'sent', sentAt: new Date(), attempts: Number(row.attempts ?? 0) + 1, lastError: null })
+          .where(eq(emailOutbox.id, row.id));
+        sent += 1;
+      } catch (err: any) {
+        const attempts = Number(row.attempts ?? 0) + 1;
+        // Backoff : 1, 2, 4, 8 min… puis «failed» pour ne pas boucler.
+        const status = attempts >= 6 ? 'failed' : 'pending';
+        await db.update(emailOutbox)
+          .set({ attempts, status, lastError: String(err?.message ?? err).slice(0, 200) })
+          .where(eq(emailOutbox.id, row.id));
+      }
     }
+  } finally {
+    smtp?.close?.();
   }
   return { sent, pending: pending.length - sent };
 }
