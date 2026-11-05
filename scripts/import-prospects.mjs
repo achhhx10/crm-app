@@ -30,6 +30,7 @@
  * -----
  *   node scripts/import-prospects.mjs --dry-run                 # DÉFAUT, aucune écriture
  *   node scripts/import-prospects.mjs --dry-run --limit 500
+ *   node scripts/import-prospects.mjs --dry-run --require-phone
  *   node scripts/import-prospects.mjs --apply --database "$DATABASE_URL"
  *
  * Options :
@@ -39,8 +40,18 @@
  *   --limit <n>                    ne traite que les n premières lignes de données
  *   --batch-size <n>               taille des lots d'insertion (défaut 500)
  *   --min-pro-email-confidence <n> seuil e-mail pro (défaut 0.70)
+ *   --require-phone                écarte les lignes sans téléphone normalisé
+ *                                  (avant la déduplication ; défaut : désactivé)
  *   --dry-run / --apply            --dry-run est le défaut ; --apply écrit
  *   --help
+ *
+ * FILTRE TÉLÉPHONE
+ * ----------------
+ * Le CRM sert à la prospection téléphonique : une ligne sans téléphone est du
+ * bruit. `--require-phone` retire ces lignes AVANT la déduplication (elles ne
+ * consomment donc ni place_id, ni téléphone, ni e-mail dans les ensembles de
+ * déduplication) et les compte séparément dans le rapport. L'option est
+ * désactivée par défaut : sans elle, le script reste un importeur générique.
  *
  * GARANTIES D'ÉCRITURE
  * --------------------
@@ -163,6 +174,7 @@ Options :
   --limit <n>                     limite aux n premières lignes de données
   --batch-size <n>                lots d'insertion (défaut ${DEFAULT_BATCH_SIZE})
   --min-pro-email-confidence <n>  seuil e-mail pro (défaut ${DEFAULT_MIN_PRO_EMAIL_CONFIDENCE})
+  --require-phone                 écarte les lignes sans téléphone normalisé
   --dry-run                       aucune écriture (défaut)
   --apply                         insertion transactionnelle par lots
   --help                          cette aide`);
@@ -189,6 +201,7 @@ function parseArgs(argv) {
     limit: null,
     batchSize: DEFAULT_BATCH_SIZE,
     minProEmailConfidence: DEFAULT_MIN_PRO_EMAIL_CONFIDENCE,
+    requirePhone: false,
     apply: false,
     help: false,
     explicitDryRun: false,
@@ -211,6 +224,7 @@ function parseArgs(argv) {
     else if (arg === '--dry-run') options.explicitDryRun = true;
     else if (arg === '--apply') options.apply = true;
     else if (arg === '--no-db') options.noDb = true;
+    else if (arg === '--require-phone') options.requirePhone = true;
     else if (arg === '--file' || arg.startsWith('--file=')) {
       options.file = path.resolve(takeValue('--file'));
     } else if (arg === '--database' || arg.startsWith('--database=')) {
@@ -767,6 +781,7 @@ async function main() {
     withoutPlaceId: 0,
     withoutPhone: 0,
     withoutEmail: 0,
+    filteredWithoutPhone: 0,
   };
 
   const candidates = [];
@@ -808,6 +823,14 @@ async function main() {
     if (!record.placeId) stats.withoutPlaceId += 1;
     if (!record.phone) stats.withoutPhone += 1;
     if (!record.email) stats.withoutEmail += 1;
+
+    // Filtre téléphone AVANT la déduplication : une ligne sans téléphone ne
+    // doit pas réserver un place_id / téléphone / e-mail au détriment d'une
+    // ligne exploitable pour la prospection.
+    if (options.requirePhone && !record.phone) {
+      stats.filteredWithoutPhone += 1;
+      continue;
+    }
 
     // --- Doublons DANS le fichier (place_id > téléphone > e-mail) ---
     const fileReasons = [];
@@ -854,6 +877,7 @@ async function main() {
   // --- Rapport ---
   console.log('=== Import prospects master_CH → contacts ===');
   console.log(`Mode                : ${dryRun ? 'DRY-RUN (aucune écriture)' : 'APPLY (transaction unique)'}`);
+  console.log(`Filtre téléphone    : ${options.requirePhone ? 'actif (--require-phone)' : 'inactif'}`);
   console.log(`Fichier             : ${options.file}`);
   console.log(`Taille              : ${(stat.size / 1024 / 1024).toFixed(1)} Mio`);
   console.log(`Colonnes CSV        : ${header.length} (manquantes : ${missingColumns.length ? missingColumns.join(', ') : 'aucune'})`);
@@ -909,6 +933,9 @@ async function main() {
   console.log('');
   console.log(`Sans place_id       : ${n(stats.withoutPlaceId)}`);
   console.log(`Sans téléphone      : ${n(stats.withoutPhone)}`);
+  if (options.requirePhone) {
+    console.log(`  exclues par --require-phone : ${n(stats.filteredWithoutPhone)}`);
+  }
   console.log(`Sans e-mail         : ${n(stats.withoutEmail)}`);
   console.log(`Pays non CH/FR/DE repliés sur CH : ${n(stats.countryFallbacks)}`);
   console.log('');
