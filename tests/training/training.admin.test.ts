@@ -39,6 +39,7 @@ import {
   PublicationsSection,
   PublicationDialog,
   ReviewDecisionDialog,
+  ReviewQueueSection,
   TrainingErrorBanner,
   TrainingReviewConsole,
   UnpublishDialog,
@@ -47,7 +48,12 @@ import { ToastProvider } from '../../src/components/ui/toast';
 import {
   buildMarketMatrix,
   canPublish,
+  filterReviewItems,
+  isModuleReviewItem,
+  moduleKeyFromReviewItem,
   publicationBlockers,
+  reviewItemKind,
+  reviewItemKindLabel,
 } from '../../src/components/admin/trainingReview';
 
 /**
@@ -940,6 +946,81 @@ describe('Console de revue et publication — écrans', () => {
     expect(html).toContain('obligatoire');
     expect(html).toContain('Aucune décision n’est prise automatiquement');
     expect(html).toMatch(/type="submit"[^>]*disabled/);
+  });
+
+  it('une entrée de module est libellée « Module » et filtrée séparément d’un QCM', () => {
+    const moduleItem = reviewItemFixture({
+      id: 901,
+      // Le contrat DB n'autorise pas item_type='module' : l'import écrit 'quiz'.
+      itemType: 'quiz',
+      itemRef: 'module:M00',
+      decisionNotes: JSON.stringify({
+        module_id: 'M00',
+        module_title: 'Préparer son appel',
+        reason: 'module importé — revue éditoriale',
+      }),
+    });
+    const quizItem = reviewItemFixture({ id: 902, itemType: 'quiz', itemRef: 'Q-M00-01' });
+
+    // Détection DÉRIVÉE de la référence : aucun item_type inventé, aucune migration.
+    expect(moduleKeyFromReviewItem(moduleItem)).toBe('M00');
+    expect(isModuleReviewItem(moduleItem)).toBe(true);
+    expect(isModuleReviewItem(quizItem)).toBe(false);
+    expect(reviewItemKind(moduleItem)).toBe('module');
+    expect(reviewItemKind(quizItem)).toBe('quiz');
+    expect(reviewItemKindLabel(moduleItem)).toBe('Module');
+    expect(reviewItemKindLabel(quizItem)).toBe('QCM');
+
+    // Le filtre « Modules » ne retient que l'entrée de module.
+    expect(filterReviewItems([moduleItem, quizItem], { kind: 'module' })).toEqual([moduleItem]);
+    expect(filterReviewItems([moduleItem, quizItem], { kind: 'quiz' })).toEqual([quizItem]);
+
+    const html = renderToStaticMarkup(
+      createElement(ReviewQueueSection, {
+        items: [moduleItem, quizItem],
+        status: 'pending',
+        counts: { pending: 2, approved: 0, rejected: 0 },
+        programs: [adminProgramFixture()],
+        loading: false,
+        busyId: null,
+        onStatusChange: () => {},
+        onDecide: () => {},
+      }),
+    );
+
+    // Badge distinct pour le module, et option de filtre dédiée.
+    expect(html).toMatch(/data-testid="review-kind-901"[^>]*>Module</);
+    expect(html).toMatch(/<option value="module">Module<\/option>/);
+    // Un QCM reste un QCM : il n'est pas étiqueté « Module ».
+    expect(html).toMatch(/data-testid="review-kind-902"[^>]*>QCM</);
+    // Le titre du module (lu dans la note d'import) reste visible.
+    expect(html).toContain('Préparer son appel');
+  });
+
+  it('le dialogue de décision nomme le module et son titre', () => {
+    const moduleItem = reviewItemFixture({
+      id: 903,
+      itemType: 'quiz',
+      itemRef: 'module:M03',
+      decisionNotes: JSON.stringify({
+        module_id: 'M03',
+        module_title: 'Qualifier le besoin',
+        reason: 'module importé — revue éditoriale',
+      }),
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ReviewDecisionDialog, {
+        open: true,
+        item: moduleItem,
+        decision: 'approve',
+        onClose: () => {},
+        onConfirm: () => {},
+      }),
+    );
+
+    expect(html).toContain('Approuver le module M03');
+    expect(html).toContain('Module M03 · Qualifier le besoin');
   });
 
   it('la matrice des marchés montre les 9 couples et aucun approbation par défaut', () => {

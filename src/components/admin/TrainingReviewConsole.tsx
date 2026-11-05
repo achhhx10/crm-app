@@ -51,22 +51,27 @@ import {
   buildMarketMatrix,
   countByStatus,
   displayCount,
+  filterReviewItems,
   formatDate,
   formatDateTime,
   formatPercent,
+  isModuleReviewItem,
   latestPublicationByProgram,
   localeLabel,
   marketKey,
   marketLabel,
   marketStatusLabel,
   marketStatusVariant,
+  moduleKeyFromReviewItem,
   pendingManualAttempts,
   programStatusLabel,
   programStatusVariant,
   publicationBlockers,
   reviewContext,
+  reviewItemKind,
+  reviewItemKindLabel,
   reviewItemTitle,
-  reviewItemTypeLabel,
+  reviewKindLabel,
   reviewStatusLabel,
   reviewStatusVariant,
   sumProgramReviews,
@@ -835,8 +840,8 @@ export function ProgramPreviewDialog({
       map.set(stat.key, { key: stat.key, title: stat.title, stats: stat });
     }
     for (const item of reviewItems) {
-      if (!item.itemRef.startsWith('module:')) continue;
-      const key = item.itemRef.slice('module:'.length);
+      const key = moduleKeyFromReviewItem(item);
+      if (!key) continue;
       if (!map.has(key)) {
         map.set(key, { key, title: reviewItemTitle(item), stats: null });
       }
@@ -848,9 +853,10 @@ export function ProgramPreviewDialog({
 
   const byType = new Map<string, TrainingV2ReviewItem[]>();
   for (const item of reviewItems) {
-    const list = byType.get(item.itemType) ?? [];
+    const kind = reviewItemKind(item);
+    const list = byType.get(kind) ?? [];
     list.push(item);
-    byType.set(item.itemType, list);
+    byType.set(kind, list);
   }
 
   return (
@@ -990,7 +996,7 @@ export function ProgramPreviewDialog({
             {Array.from(byType.entries()).map(([type, items]) => (
               <div key={type}>
                 <p className="text-xs font-medium text-muted-foreground">
-                  {reviewItemTypeLabel(type)} ({items.length})
+                  {reviewKindLabel(type)} ({items.length})
                 </p>
                 <ul className="mt-1 space-y-1">
                   {items.slice(0, 12).map((item) => {
@@ -1072,16 +1078,21 @@ export function ReviewDecisionDialog({
   if (!item) return null;
 
   const approve = decision === 'approve';
+  const moduleKey = moduleKeyFromReviewItem(item);
+  const kindLabel = reviewItemKindLabel(item);
   const noteRequiredId = 'review-decision-note-help';
   const disabled = busy || notes.trim().length < 3;
+  const dialogTitle = moduleKey
+    ? `${approve ? 'Approuver' : 'Rejeter'} le module ${moduleKey}`
+    : `${approve ? 'Approuver' : 'Rejeter'} l’élément de revue`;
 
   return (
     <AdminDialog open={open} onClose={onClose} labelledBy="review-decision-title" describedBy="review-decision-description">
       <h2 id="review-decision-title" className="pr-8 text-lg font-semibold">
-        {approve ? 'Approuver l’élément de revue' : 'Rejeter l’élément de revue'}
+        {dialogTitle}
       </h2>
       <p id="review-decision-description" className="mt-1 text-sm text-muted-foreground">
-        {reviewItemTypeLabel(item.itemType)} · {reviewItemTitle(item)}
+        {moduleKey ? `Module ${moduleKey}` : kindLabel} · {reviewItemTitle(item)}
       </p>
       <p className="mt-1 break-all text-xs text-muted-foreground">
         {item.itemRef} · {localeLabel(item.programLocale)}
@@ -1157,17 +1168,14 @@ export function ReviewQueueSection({
 
   const types = useMemo(() => {
     const seen = new Set<string>();
-    for (const item of items ?? []) seen.add(item.itemType);
+    for (const item of items ?? []) seen.add(reviewItemKind(item));
     return Array.from(seen).sort();
   }, [items]);
 
-  const filtered = useMemo(() => {
-    return (items ?? []).filter((item) => {
-      if (programFilter !== 'all' && String(item.programId) !== programFilter) return false;
-      if (typeFilter !== 'all' && item.itemType !== typeFilter) return false;
-      return true;
-    });
-  }, [items, programFilter, typeFilter]);
+  const filtered = useMemo(
+    () => filterReviewItems(items, { programId: programFilter, kind: typeFilter }),
+    [items, programFilter, typeFilter],
+  );
 
   return (
     <Card id="revue">
@@ -1229,7 +1237,7 @@ export function ReviewQueueSection({
               <option value="all">Tous les types</option>
               {types.map((type) => (
                 <option key={type} value={type}>
-                  {reviewItemTypeLabel(type)}
+                  {reviewKindLabel(type)}
                 </option>
               ))}
             </Select>
@@ -1260,7 +1268,12 @@ export function ReviewQueueSection({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="secondary">{reviewItemTypeLabel(item.itemType)}</Badge>
+                      <Badge
+                        variant={isModuleReviewItem(item) ? 'outline' : 'secondary'}
+                        data-testid={`review-kind-${item.id}`}
+                      >
+                        {reviewItemKindLabel(item)}
+                      </Badge>
                       <Badge variant={reviewStatusVariant(item.status)}>
                         {reviewStatusLabel(item.status)}
                       </Badge>

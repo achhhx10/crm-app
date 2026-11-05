@@ -74,6 +74,20 @@ const REVIEW_ITEM_LABELS: Record<string, string> = {
   final: 'Examen final',
 };
 
+/**
+ * Préfixe de référence des entrées qui portent sur un MODULE.
+ *
+ * Le CHECK de `training_review_queue.item_type` n'autorise pas « module » et
+ * l'import écrit ces entrées en `item_type = 'quiz'`. Le type « module » est
+ * donc DÉRIVÉ de la référence, jamais stocké ni envoyé à l'API.
+ */
+export const MODULE_REVIEW_REF_PREFIX = 'module:';
+
+/** Valeur de filtre dédiée aux modules (dérivée, hors contrat serveur). */
+export const MODULE_REVIEW_KIND = 'module';
+
+const MODULE_REVIEW_LABEL = 'Module';
+
 const ASSESSMENT_LABELS: Record<string, string> = {
   quiz: 'QCM',
   open: 'Réponse ouverte',
@@ -110,6 +124,12 @@ export function marketStatusLabel(status: string | null | undefined): string {
 export function reviewItemTypeLabel(itemType: string | null | undefined): string {
   if (!itemType) return 'Élément de revue';
   return REVIEW_ITEM_LABELS[itemType] ?? itemType;
+}
+
+/** Libellé d'un type dérivé (valeur de filtre « module » ou item_type serveur). */
+export function reviewKindLabel(kind: string | null | undefined): string {
+  if (kind === MODULE_REVIEW_KIND) return MODULE_REVIEW_LABEL;
+  return reviewItemTypeLabel(kind);
 }
 
 export function assessmentTypeLabel(type: string | null | undefined): string {
@@ -330,6 +350,64 @@ export function canPublish(program: TrainingV2AdminProgram | null | undefined): 
 /* ========================================================================== *
  * REVUE — CONTEXTE LISIBLE SANS CORRIGÉ
  * ========================================================================== */
+
+/** Clé de module (`M00`…) d'une entrée `module:<KEY>`, sinon `null`. */
+export function moduleKeyFromReviewItem(
+  item: Pick<TrainingV2ReviewItem, 'itemRef'> | null | undefined,
+): string | null {
+  const ref = item?.itemRef?.trim() ?? '';
+  if (!ref.toLowerCase().startsWith(MODULE_REVIEW_REF_PREFIX)) return null;
+  const key = ref.slice(MODULE_REVIEW_REF_PREFIX.length).trim();
+  return key.length > 0 ? key : null;
+}
+
+/**
+ * Une entrée de revue porte-t-elle sur un module ?
+ *
+ * Détection par référence uniquement : `item_type` reste celui du contrat
+ * serveur (`quiz`) et n'est jamais réécrit par cette console.
+ */
+export function isModuleReviewItem(
+  item: Pick<TrainingV2ReviewItem, 'itemRef'> | null | undefined,
+): boolean {
+  return moduleKeyFromReviewItem(item) !== null;
+}
+
+/**
+ * Type AFFICHABLE d'une entrée : « module » quand la référence le prouve,
+ * sinon l'`item_type` transmis par le serveur.
+ */
+export function reviewItemKind(
+  item: Pick<TrainingV2ReviewItem, 'itemType' | 'itemRef'> | null | undefined,
+): string {
+  if (item && isModuleReviewItem(item)) return MODULE_REVIEW_KIND;
+  return item?.itemType ?? '';
+}
+
+/** Libellé d'une entrée de revue : « Module » pour `module:<KEY>`. */
+export function reviewItemKindLabel(
+  item: Pick<TrainingV2ReviewItem, 'itemType' | 'itemRef'> | null | undefined,
+): string {
+  return reviewKindLabel(reviewItemKind(item));
+}
+
+/**
+ * Filtre de la file de revue (programme + type dérivé).
+ *
+ * Fonction pure pour que le filtrage « Modules » soit prouvable sans navigateur.
+ */
+export function filterReviewItems(
+  items: TrainingV2ReviewItem[] | null | undefined,
+  filter: { programId?: string; kind?: string } = {},
+): TrainingV2ReviewItem[] {
+  const programId = filter.programId ?? 'all';
+  const kind = filter.kind ?? 'all';
+  return (items ?? []).filter((item) => {
+    if (programId !== 'all' && String(item.programId) !== programId) return false;
+    if (kind !== 'all' && reviewItemKind(item) !== kind) return false;
+    return true;
+  });
+}
 
 export interface ReviewContext {
   /** Énoncé ou intitulé importé (jamais une réponse). */

@@ -1001,6 +1001,23 @@ async function upsertScoringKey(client, assessmentType, assessmentId, payload) {
   );
 }
 
+/**
+ * Référence EXACTE d'une entrée de revue de module.
+ *
+ * Le CHECK de `training_review_queue.item_type` n'autorise pas « module » :
+ * l'UI reconnaît ces entrées au préfixe `module:<KEY>`. On normalise donc la
+ * référence ici pour qu'un pack écrivant « Module: M00 », « module : M00 » ou
+ * « module:module:M00 » ne produise jamais une entrée indistinguable d'un QCM.
+ * Seules les références de module sont touchées ; les 17 entrées du pack
+ * (quiz/open/decision/simulation/final) restent inchangées.
+ */
+function moduleReviewRef(moduleKey) {
+  const raw = String(moduleKey ?? '').trim();
+  const key = raw.replace(/^module\s*:\s*/i, '').trim();
+  assert(key.length > 0, `référence de module vide : ${JSON.stringify(moduleKey)}`);
+  return `module:${key}`;
+}
+
 async function ensureReviewQueueItem(client, programId, itemType, itemRef, decisionNotes) {
   const existing = await client.query(
     `SELECT id FROM training_review_queue
@@ -1188,7 +1205,7 @@ async function importLocale(client, locale, pack) {
         client,
         programId,
         'quiz',
-        `module:${module.key}`,
+        moduleReviewRef(module.key),
         json({ module_id: module.key, module_title: module.title, reason: 'module importé — revue éditoriale' }),
       );
       if (inserted) summary.reviewQueueInserted += 1;
