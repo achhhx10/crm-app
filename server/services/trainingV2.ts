@@ -3538,6 +3538,23 @@ export async function publishProgram(input: {
        WHERE program_id = ${input.programId}
        RETURNING id
     `);
+    // Le programme EST le conteneur de publication : sans ce flip, un contenu
+    // importé en `draft` (modules et leçons naissent `is_published = FALSE`)
+    // resterait invisible au catalogue et au gate, même après publication.
+    // Les modules archivés restent hors catalogue, et leurs leçons avec eux.
+    await run<Row>(sql`
+      UPDATE training_modules SET is_published = TRUE
+       WHERE program_id = ${input.programId}
+         AND is_archived = FALSE
+       RETURNING id
+    `);
+    await run<Row>(sql`
+      UPDATE training_lessons l SET is_published = TRUE
+        FROM training_modules m
+       WHERE l.module_id = m.id AND m.program_id = ${input.programId}
+         AND m.is_archived = FALSE
+       RETURNING l.id
+    `);
 
     const markets = await run<Row>(sql`
       SELECT market, status FROM training_market_approvals WHERE locale = ${locale}
@@ -3650,6 +3667,16 @@ export async function unpublishPublication(input: {
     await run(sql`
       UPDATE training_simulations s SET is_published = FALSE
         FROM training_modules m WHERE s.module_id = m.id AND m.program_id = ${programId}
+    `);
+    // Symétrie de la publication : sans ce retour à FALSE, les modules et
+    // leçons du programme dépublié resteraient visibles au catalogue legacy
+    // (`getCatalog` lit `is_published` sans filtrer par programme).
+    await run(sql`
+      UPDATE training_lessons l SET is_published = FALSE
+        FROM training_modules m WHERE l.module_id = m.id AND m.program_id = ${programId}
+    `);
+    await run(sql`
+      UPDATE training_modules SET is_published = FALSE WHERE program_id = ${programId}
     `);
   });
 

@@ -159,7 +159,10 @@ Contrôles, dans l'ordre :
 Si tout est réuni, la publication est **une transaction** :
 
 - l'éventuel programme déjà publié pour la même locale passe `archived` ;
-- tous les contenus du programme passent `is_published = TRUE` ;
+- tous les contenus du programme passent `is_published = TRUE` : **modules**
+  (hors modules archivés `is_archived = TRUE`), **leçons** (celles des modules
+  non archivés), quiz, réponses ouvertes, cas décisionnels, simulations et
+  variantes d'examen ;
 - le programme passe `published` ;
 - un instantané immuable est écrit dans `training_publications` (locale,
   version, statut des marchés, auteur, date, motif) ;
@@ -207,7 +210,11 @@ locale.
 > de la modale pour déduire le périmètre.
 
 `POST /api/admin/training/v2/publications/:id/unpublish` archive le programme
-et repasse ses contenus à `is_published = FALSE`. **La dépublication ne
+et repasse **ses modules, ses leçons** et le reste de ses contenus (quiz,
+réponses ouvertes, cas décisionnels, simulations, variantes d'examen) à
+`is_published = FALSE`. La symétrie est volontaire : `getCatalog` (catalogue
+legacy) lit `is_published` sans filtrer par programme ; laisser les
+modules/leçons à `TRUE` polluerait le repli legacy. **La dépublication ne
 restaure pas les certifications révoquées** : une nouvelle publication ou une
 dérogation admin reste nécessaire.
 

@@ -97,6 +97,9 @@ let examAgentId = 0;
 
 let draftProgramId = 0;
 let oldProgramId = 0;
+let peerProgramId = 0;
+let peerModuleId = 0;
+let peerLessonId = 0;
 let moduleId = 0;
 let lessonOneId = 0;
 let lessonTwoId = 0;
@@ -204,25 +207,53 @@ async function seedDraftProgram(): Promise<void> {
   `);
   draftProgramId = program.id;
 
+  // Programme voisin (même locale, toujours draft) : sa publication ne doit
+  // jamais être affectée par celle de `test-v2`. Comme l'import réel, ses
+  // modules et leçons naissent non publiés.
+  const [peerProgram] = await rows<{ id: number }>(sql`
+    INSERT INTO training_programs (key, title, version, locale, market, status)
+    VALUES ('peer-v2', 'Programme voisin', '0.9.0', 'fr-CH', 'CH', 'draft')
+    RETURNING id
+  `);
+  peerProgramId = peerProgram.id;
+  const [peerModule] = await rows<{ id: number }>(sql`
+    INSERT INTO training_modules
+      (program_id, key, title, objective, description, order_index, duration_minutes,
+       language, locale, content_version, competencies, is_required, is_published, is_archived)
+    VALUES (${peerProgramId}, 'PEER-M1', 'Module voisin', 'Objectif voisin', 'Description voisine',
+            1, 15, 'fr', 'fr-CH', '0.9.0', '[]'::jsonb, TRUE, FALSE, FALSE)
+    RETURNING id
+  `);
+  peerModuleId = peerModule.id;
+  const [peerLesson] = await rows<{ id: number }>(sql`
+    INSERT INTO training_lessons (module_id, program_id, key, title, body, kind, order_index, is_published)
+    VALUES (${peerModuleId}, ${peerProgramId}, 'PEER-M1-L01', 'Leçon voisine', 'Corps voisin',
+            'lesson', 1, FALSE)
+    RETURNING id
+  `);
+  peerLessonId = peerLesson.id;
+
+  // Le contenu `test-v2` reproduit l'import réel : tout naît non publié. Seule
+  // la publication doit rendre les modules/leçons visibles.
   const [module] = await rows<{ id: number }>(sql`
     INSERT INTO training_modules
       (program_id, key, title, objective, description, order_index, duration_minutes,
        language, locale, content_version, competencies, is_required, is_published, is_archived)
     VALUES (${draftProgramId}, 'M1', 'Module 1', 'Objectif 1', 'Description 1', 1, 30,
-            'fr', 'fr-CH', '1.0.0', '[]'::jsonb, TRUE, TRUE, FALSE)
+            'fr', 'fr-CH', '1.0.0', '[]'::jsonb, TRUE, FALSE, FALSE)
     RETURNING id
   `);
   moduleId = module.id;
 
   const [lessonOne] = await rows<{ id: number }>(sql`
     INSERT INTO training_lessons (module_id, program_id, key, title, body, kind, order_index, is_published)
-    VALUES (${moduleId}, ${draftProgramId}, 'M1-L01', 'Leçon 1', 'Corps 1', 'lesson', 1, TRUE)
+    VALUES (${moduleId}, ${draftProgramId}, 'M1-L01', 'Leçon 1', 'Corps 1', 'lesson', 1, FALSE)
     RETURNING id
   `);
   lessonOneId = lessonOne.id;
   const [lessonTwo] = await rows<{ id: number }>(sql`
     INSERT INTO training_lessons (module_id, program_id, key, title, body, kind, order_index, is_published)
-    VALUES (${moduleId}, ${draftProgramId}, 'M1-L02', 'Leçon 2', 'Corps 2', 'lesson', 2, TRUE)
+    VALUES (${moduleId}, ${draftProgramId}, 'M1-L02', 'Leçon 2', 'Corps 2', 'lesson', 2, FALSE)
     RETURNING id
   `);
   lessonTwoId = lessonTwo.id;
@@ -641,6 +672,36 @@ describe('Formation V2 — publication', () => {
     expect(published.body.revokedCertifications).toBe(2);
     expect(published.body.impact).toEqual({ locale: 'fr-CH', agentsAffected: 2 });
     expect(published.body.publishedContent.quizzes).toBe(1);
+
+    // Le flip de publication couvre AUSSI modules et leçons : sans lui, le
+    // catalogue et le gate resteraient vides malgré le statut `published`.
+    const contentRows = await rows<{
+      module_published: boolean;
+      lesson_published: boolean;
+      peer_module_published: boolean;
+      peer_lesson_published: boolean;
+    }>(sql`
+      SELECT
+        (SELECT is_published FROM training_modules WHERE id = ${moduleId}) AS module_published,
+        (SELECT is_published FROM training_lessons WHERE id = ${lessonOneId}) AS lesson_published,
+        (SELECT is_published FROM training_modules WHERE id = ${peerModuleId}) AS peer_module_published,
+        (SELECT is_published FROM training_lessons WHERE id = ${peerLessonId}) AS peer_lesson_published
+    `);
+    expect(contentRows[0]).toEqual({
+      module_published: true,
+      lesson_published: true,
+      peer_module_published: false,
+      peer_lesson_published: false,
+    });
+
+    // `getCatalog` (catalogue legacy) lit `is_published` sans filtrer par
+    // programme : les modules publiés doivent y être visibles, et le module du
+    // programme voisin ne doit pas l'être.
+    const legacyCatalog = await auth(request(app).get('/api/training/catalog'), agentToken);
+    expect(legacyCatalog.status, JSON.stringify(legacyCatalog.body)).toBe(200);
+    const legacyKeys = legacyCatalog.body.modules.map((m: any) => m.key);
+    expect(legacyKeys).toContain('M1');
+    expect(legacyKeys).not.toContain('PEER-M1');
 
     const programs = await rows<{ id: number; status: string }>(sql`
       SELECT id, status FROM training_programs WHERE id IN (${oldProgramId}, ${draftProgramId})
@@ -1439,6 +1500,33 @@ describe('Formation V2 — dépublication par référence réelle', () => {
       SELECT id, status FROM training_programs WHERE id = ${draftProgramId}
     `);
     expect(programs[0].status).toBe('archived');
+
+    // La dépublication est symétrique : modules et leçons repassent FALSE,
+    // pour ne pas polluer le catalogue legacy. Le programme voisin, lui, n'a
+    // jamais bougé.
+    const contentRows = await rows<{
+      module_published: boolean;
+      lesson_published: boolean;
+      peer_module_published: boolean;
+      peer_lesson_published: boolean;
+    }>(sql`
+      SELECT
+        (SELECT is_published FROM training_modules WHERE id = ${moduleId}) AS module_published,
+        (SELECT is_published FROM training_lessons WHERE id = ${lessonOneId}) AS lesson_published,
+        (SELECT is_published FROM training_modules WHERE id = ${peerModuleId}) AS peer_module_published,
+        (SELECT is_published FROM training_lessons WHERE id = ${peerLessonId}) AS peer_lesson_published
+    `);
+    expect(contentRows[0]).toEqual({
+      module_published: false,
+      lesson_published: false,
+      peer_module_published: false,
+      peer_lesson_published: false,
+    });
+
+    const legacyCatalog = await auth(request(app).get('/api/training/catalog'), agentToken);
+    const legacyKeys = legacyCatalog.body.modules.map((m: any) => m.key);
+    expect(legacyKeys).not.toContain('M1');
+    expect(legacyKeys).not.toContain('PEER-M1');
 
     const audits = await rows<{ action: string }>(sql`
       SELECT action FROM audit_log WHERE action = 'training_program_unpublish'

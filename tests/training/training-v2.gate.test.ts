@@ -13,6 +13,7 @@ import {
   invalidateTrainingGateV2,
   TRAINING_GATE_V2_REQUIRED_SIMULATIONS,
 } from '../../server/services/training.js';
+import { publishProgram } from '../../server/services/trainingV2.js';
 
 /**
  * ============================================================================
@@ -166,20 +167,22 @@ async function snapshot(): Promise<string> {
 }
 
 /** Le programme de test : une locale fr-CH publiée avec toutes les formes. */
-async function seedPublishedProgram(): Promise<void> {
+async function seedDraftProgram(): Promise<void> {
   const [program] = await rows<{ id: number }>(sql`
     INSERT INTO training_programs (key, title, version, locale, market, status)
-    VALUES ('pack-gate', 'Prospection Academy — test', '1.0.0', 'fr-CH', 'CH', 'published')
+    VALUES ('pack-gate', 'Prospection Academy — test', '1.0.0', 'fr-CH', 'CH', 'draft')
     RETURNING id
   `);
   programId = program.id;
 
+  // Comme l'import réel : tout le contenu naît non publié. C'est la
+  // publication (plus bas, dans `beforeAll`) qui doit le rendre visible.
   const [module] = await rows<{ id: number }>(sql`
     INSERT INTO training_modules
       (program_id, key, title, objective, description, order_index, duration_minutes,
        language, locale, content_version, competencies, is_required, is_published, is_archived)
     VALUES (${programId}, 'M1', 'Module critique', 'Objectif', 'Description', 1, 30,
-            'fr', 'fr-CH', '1.0.0', '[]'::jsonb, TRUE, TRUE, FALSE)
+            'fr', 'fr-CH', '1.0.0', '[]'::jsonb, TRUE, FALSE, FALSE)
     RETURNING id
   `);
   moduleId = module.id;
@@ -189,7 +192,7 @@ async function seedPublishedProgram(): Promise<void> {
       INSERT INTO training_lessons
         (module_id, program_id, key, title, body, kind, order_index, is_published)
       VALUES (${moduleId}, ${programId}, ${`M1-L0${index}`}, ${`Leçon ${index}`},
-              'Corps', 'lesson', ${index}, TRUE)
+              'Corps', 'lesson', ${index}, FALSE)
       RETURNING id
     `);
     lessonIds.push(lesson.id);
@@ -198,10 +201,20 @@ async function seedPublishedProgram(): Promise<void> {
   const [quiz] = await rows<{ id: number }>(sql`
     INSERT INTO training_quizzes
       (module_id, program_id, key, title, kind, passing_score, max_attempts, draw_count, is_published)
-    VALUES (${moduleId}, ${programId}, 'M1-QUIZ', 'Quiz critique', 'module', 80, 3, 2, TRUE)
+    VALUES (${moduleId}, ${programId}, 'M1-QUIZ', 'Quiz critique', 'module', 80, 3, 2, FALSE)
     RETURNING id
   `);
   quizId = quiz.id;
+
+  await db.execute(sql`
+    INSERT INTO training_open_answers (module_id, key, prompt, max_score, order_index, is_published)
+    VALUES (${moduleId}, 'OPEN-1', 'Question ouverte', 10, 1, FALSE)
+  `);
+  await db.execute(sql`
+    INSERT INTO training_decision_cases
+      (module_id, key, context, options, correct_index, rationale, order_index, is_published)
+    VALUES (${moduleId}, 'CASE-1', 'Contexte', ${JSON.stringify(['A', 'B'])}::jsonb, 0, '', 1, FALSE)
+  `);
 
   for (const [index, key] of ['Q1', 'Q2'].entries()) {
     await db.execute(sql`
@@ -242,14 +255,14 @@ async function seedPublishedProgram(): Promise<void> {
   const [examA] = await rows<{ id: number }>(sql`
     INSERT INTO training_exam_variants (program_id, key, variant, title, passing_score, composition, is_published)
     VALUES (${programId}, 'FINAL-A', 'A', 'Examen final A', 90,
-            ${JSON.stringify({ question_ids: ['Q1', 'Q2'] })}::jsonb, TRUE)
+            ${JSON.stringify({ question_ids: ['Q1', 'Q2'] })}::jsonb, FALSE)
     RETURNING id
   `);
   examAId = examA.id;
   const [examB] = await rows<{ id: number }>(sql`
     INSERT INTO training_exam_variants (program_id, key, variant, title, passing_score, composition, is_published)
     VALUES (${programId}, 'FINAL-B', 'B', 'Examen final B', 90,
-            ${JSON.stringify({ question_ids: ['Q1', 'Q2'] })}::jsonb, TRUE)
+            ${JSON.stringify({ question_ids: ['Q1', 'Q2'] })}::jsonb, FALSE)
     RETURNING id
   `);
   examBId = examB.id;
@@ -258,7 +271,7 @@ async function seedPublishedProgram(): Promise<void> {
     const [simulation] = await rows<{ id: number }>(sql`
       INSERT INTO training_simulations
         (module_id, key, title, scenario, max_score, order_index, is_published)
-      VALUES (${moduleId}, ${`SIM-${index}`}, ${`Simulation ${index}`}, 'Scénario', 20, ${index}, TRUE)
+      VALUES (${moduleId}, ${`SIM-${index}`}, ${`Simulation ${index}`}, 'Scénario', 20, ${index}, FALSE)
       RETURNING id
     `);
     simulationIds.push(simulation.id);
@@ -267,6 +280,13 @@ async function seedPublishedProgram(): Promise<void> {
   await db.execute(sql`
     INSERT INTO training_market_approvals (market, locale, status, approved_at, evidence)
     VALUES ('CH', 'fr-CH', 'approved', NOW(), 'test')
+  `);
+
+  // Revue déjà approuvée : la publication ci-dessous ne doit être bloquée ni
+  // par la file de revue ni par le marché.
+  await db.execute(sql`
+    INSERT INTO training_review_queue (program_id, item_type, item_ref, status, decided_at)
+    VALUES (${programId}, 'quiz', 'REVIEW-GATE', 'approved', NOW())
   `);
 }
 
@@ -374,7 +394,15 @@ beforeAll(async () => {
   peerId = await insertUser('peer-v2-gate@test.ch', 'agent', 'Pair Gate V2');
   uncertifiedId = await insertUser('new-v2-gate@test.ch', 'agent', 'Nouveau Gate V2');
 
-  await seedPublishedProgram();
+  await seedDraftProgram();
+  // La publication réelle : modules et leçons sont créés non publiés comme à
+  // l'import, et doivent devenir visibles au gate par ce seul appel.
+  await publishProgram({
+    programId,
+    confirm: true,
+    reason: 'Publication du programme de test gate',
+    adminId,
+  });
 
   const [campaign] = await db
     .insert(schema.campaigns)
@@ -466,6 +494,23 @@ describe('Gate V2 — toutes les barrières passent', () => {
     });
   });
 
+  it('la publication a rendu les modules et leçons du programme visibles au gate', async () => {
+    const moduleRows = await rows<{ is_published: boolean }>(sql`
+      SELECT is_published FROM training_modules WHERE id = ${moduleId}
+    `);
+    expect(moduleRows).toHaveLength(1);
+    expect(moduleRows[0].is_published).toBe(true);
+
+    const lessonRows = await rows<{ is_published: boolean }>(sql`
+      SELECT is_published FROM training_lessons WHERE module_id = ${moduleId} ORDER BY id
+    `);
+    expect(lessonRows).toHaveLength(2);
+    for (const lesson of lessonRows) expect(lesson.is_published).toBe(true);
+
+    const result = await evaluateTrainingGateV2(agentId);
+    expect(result.barriers.find((barrier) => barrier.key === 'modules_completed')?.ok).toBe(true);
+  });
+
   it('retourne le contrat legacy ET les additifs V2 dans un refus', async () => {
     const res = await auth(request(app).get('/api/queue/next'), uncertifiedToken);
     expect(res.status).toBe(403);
@@ -508,6 +553,26 @@ describe('Gate V2 — chaque barrière bloque seule', () => {
     expect(failedKeys(result)).toEqual(['critical_competencies']);
     expect(result.barriers.find((barrier) => barrier.key === 'critical_competencies')?.missing)
       .toEqual(['C-LEGAL', 'C-STOP', 'C-HONEST', 'C-DATA']);
+  });
+
+  it('modules et leçons non publiés : catalogue indisponible', async () => {
+    await db.execute(sql`UPDATE training_modules SET is_published = FALSE WHERE id = ${moduleId}`);
+    await db.execute(sql`
+      UPDATE training_lessons SET is_published = FALSE WHERE module_id = ${moduleId}
+    `);
+    invalidateTrainingGateV2(agentId);
+    try {
+      const result = await evaluateTrainingGateV2(agentId);
+      expect(failedKeys(result)).toEqual(['modules_completed']);
+      const barrier = result.barriers.find((item) => item.key === 'modules_completed');
+      expect(barrier?.reason).toBe('catalogue_unavailable');
+    } finally {
+      await db.execute(sql`UPDATE training_modules SET is_published = TRUE WHERE id = ${moduleId}`);
+      await db.execute(sql`
+        UPDATE training_lessons SET is_published = TRUE WHERE module_id = ${moduleId}
+      `);
+      invalidateTrainingGateV2(agentId);
+    }
   });
 
   it('module requis non terminé', async () => {
