@@ -8,7 +8,6 @@ import {
   GraduationCap,
   Loader2,
   Lock,
-  Megaphone,
   Phone,
   PhoneCall,
   PhoneOff,
@@ -25,7 +24,6 @@ import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useToast } from '../../components/ui/toast';
-import { useAuth } from '../../lib/auth';
 import {
   ApiError,
   api,
@@ -220,7 +218,6 @@ function draftPatchClearsErrors(patch: Partial<DispositionDraft>): Array<keyof D
  * n'est jamais simulée localement.
  */
 export function AgentWorkspacePage() {
-  const { isAdmin } = useAuth();
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const call = useCallSession();
@@ -415,12 +412,6 @@ export function AgentWorkspacePage() {
 
   const loadNext = useCallback(
     async (options: { contactId?: number; background?: boolean; skipHistory?: boolean } = {}) => {
-      if (isAdmin) {
-        setLeadStatus('forbidden');
-        setLeadError("Le poste d'appel est réservé aux commerciaux.");
-        setLead(null);
-        return;
-      }
       if (!options.background) {
         setLeadStatus('loading');
         setLead(null);
@@ -505,7 +496,7 @@ export function AgentWorkspacePage() {
         setNextLoading(false);
       }
     },
-    [isAdmin, loadMine, loadPreview, commitLead],
+    [loadMine, loadPreview, commitLead],
   );
 
   /**
@@ -770,12 +761,6 @@ export function AgentWorkspacePage() {
   }, [restoreCall, loadPreview, commitLead]);
 
   const bootstrap = useCallback(async () => {
-    if (isAdmin) {
-      setLeadStatus('forbidden');
-      setLeadError("Le poste d'appel est réservé aux commerciaux.");
-      setKpiLoading(false);
-      return;
-    }
     void loadKpis();
     await loadProspectingSession();
     const resumed = await resumeActiveSession();
@@ -795,7 +780,6 @@ export function AgentWorkspacePage() {
       );
     }
   }, [
-    isAdmin,
     loadKpis,
     loadProspectingSession,
     resumeActiveSession,
@@ -1388,29 +1372,6 @@ export function AgentWorkspacePage() {
    * Rendu
    * ------------------------------------------------------------------ */
 
-  // Garde locale, en plus de `AgentRoute` et des contrôles serveur : si la
-  // page est montée directement (test, SSR, futur shell), un admin ne voit
-  // jamais les commandes d'appel. Il est orienté vers la supervision en
-  // lecture seule, qui est le seul mode autorisé pour lui.
-  if (isAdmin) {
-    return (
-      <div className="mx-auto max-w-3xl py-10">
-        <StateCard
-          icon={ShieldAlert}
-          title="Poste agent — réservé aux commerciaux"
-          description="Le cockpit agent est un espace d'action (prise de fiche, appel, compte rendu). Un administrateur ne peut pas l'utiliser, même en lecture. Pour observer un agent sans modifier ses données, ouvrez Supervision puis « Voir en lecture seule »."
-          action={
-            <Button asChild variant="outline">
-              <Link to="/admin/live">
-                <ShieldAlert className="h-4 w-4" /> Ouvrir Supervision
-              </Link>
-            </Button>
-          }
-        />
-      </div>
-    );
-  }
-
   const wrapUpVisible = callPhase === 'wrap_up' || callPhase === 'ending';
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
   const statusLabel =
@@ -1485,7 +1446,6 @@ export function AgentWorkspacePage() {
                 variant="outline"
                 size="sm"
                 onClick={() => void loadNext()}
-                disabled={isAdmin}
                 title="Charger le prochain lead"
               >
                 <RefreshCw className="h-4 w-4" />
@@ -1579,23 +1539,11 @@ export function AgentWorkspacePage() {
             <StateCard
               icon={ShieldAlert}
               title="Poste réservé aux commerciaux"
-              description={
-                isAdmin
-                  ? "L'API de file de travail réserve la prise d'appel au rôle agent. Depuis un compte admin, pilotez les campagnes plutôt que la file."
-                  : (leadError ?? "Votre compte n'a pas accès à la file de travail.")
-              }
+              description={leadError ?? "Votre compte n'a pas accès à la file de travail."}
               action={
-                isAdmin ? (
-                  <Button asChild variant="outline">
-                    <Link to="/admin/campaigns">
-                      <Megaphone className="h-4 w-4" /> Ouvrir les campagnes
-                    </Link>
-                  </Button>
-                ) : (
-                  <Button asChild variant="outline">
-                    <Link to="/">Retour au tableau de bord</Link>
-                  </Button>
-                )
+                <Button asChild variant="outline">
+                  <Link to="/">Retour au tableau de bord</Link>
+                </Button>
               }
             />
           )}

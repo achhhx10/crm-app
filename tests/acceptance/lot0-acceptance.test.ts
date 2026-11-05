@@ -47,9 +47,10 @@ import { routes as agentWorkspaceRoutes } from '../../src/routes/features/agent-
  *       inexistant.
  *
  *  C5 — La navigation admin ne contient AUCUNE page d'action agent ;
- *       `/phoning` renvoie l'admin vers `/admin/live` ; `/admin/agents/:id`
- *       est en LECTURE SEULE, AUDITÉ, et ne claim rien, n'appelle rien, ne
- *       déplace aucun portefeuille.
+ *       `/phoning` reste une route agent (`agentOnly`) mais accepte l'admin
+ *       via `agentAllowAdmin` pour tester/superviser la file (C6) ;
+ *       `/admin/agents/:id` est en LECTURE SEULE, AUDITÉ, et ne claim rien,
+ *       n'appelle rien, ne déplace aucun portefeuille.
  *
  * Le harness n'ouvre aucun navigateur : le rendu React se fait en SSR
  * (`renderToStaticMarkup`), comme dans `tests/e2e/admin-live.spec.ts`.
@@ -670,10 +671,13 @@ describe('Lot 0 — C5 : l’admin n’a pas d’action agent, la supervision es
     expect(paths(adminNav)).toContain('/admin/live');
   });
 
-  it('la matrice de routes marque /phoning « agent » et /admin/agents/:id « admin »', () => {
+  it('la matrice de routes marque /phoning « agent » (accès admin C6) et /admin/agents/:id « admin »', () => {
     const all = [...agentRoutes, ...adminRoutes, ...agentWorkspaceRoutes];
     const phoning = all.find((route) => route.path === '/phoning');
     expect(phoning?.agentOnly).toBe(true);
+    // C6 : la garde reste agentOnly, mais le cockpit accepte aussi l'admin
+    // (test/supervision). `/training` n'a PAS ce modificateur.
+    expect(phoning?.agentAllowAdmin).toBe(true);
     expect(phoning?.admin).toBeFalsy();
 
     const agentView = all.find((route) => route.path === '/admin/agents/:id');
@@ -681,7 +685,7 @@ describe('Lot 0 — C5 : l’admin n’a pas d’action agent, la supervision es
     expect(agentView?.agentOnly).toBeFalsy();
   });
 
-  it('/phoning renvoie l’admin vers /admin/live', async () => {
+  it('AgentRoute sans allowAdmin refuse toujours l’admin (autres routes agentOnly)', async () => {
     authState.current = { status: 'authenticated', user: { id: 1, name: 'Admin', role: 'admin' } };
     const { AgentRoute } = await import('../../src/routes/guards');
     const { MemoryRouter } = await import('react-router-dom');
@@ -700,6 +704,27 @@ describe('Lot 0 — C5 : l’admin n’a pas d’action agent, la supervision es
 
     expect(html).toContain('data-to="/admin/live"');
     expect(html).not.toContain('cockpit agent');
+  });
+
+  it('AgentRoute allowAdmin ouvre le cockpit à l’admin (C6)', async () => {
+    authState.current = { status: 'authenticated', user: { id: 1, name: 'Admin', role: 'admin' } };
+    const { AgentRoute } = await import('../../src/routes/guards');
+    const { MemoryRouter } = await import('react-router-dom');
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter as any,
+        { initialEntries: ['/phoning'] },
+        React.createElement(
+          AgentRoute as any,
+          { allowAdmin: true },
+          React.createElement('p', null, 'cockpit agent'),
+        ),
+      ),
+    );
+
+    expect(html).toContain('cockpit agent');
+    expect(html).not.toContain('data-testid="redirect"');
   });
 
   it('un agent, lui, ouvre le cockpit', async () => {
@@ -772,13 +797,13 @@ describe('Lot 0 — C5 : l’admin n’a pas d’action agent, la supervision es
     });
   });
 
-  it('la supervision ne permet ni de claimer ni d’écrire', async () => {
-    // Le cockpit agent reste fermé à l'admin, même avec un jeton valide.
-    const next = await auth(request(app).get('/api/queue/next'));
-    expect(next.status).toBe(403);
-
+  it('la supervision reste en lecture seule et ne vole pas la fiche supervisée', async () => {
+    // C6 — l'admin peut utiliser le cockpit de phoning, mais il ne prend pas
+    // une fiche DÉJÀ tenue par l'agent supervisé : le service applique les
+    // mêmes règles de claim qu'à un agent (claim actif non volable).
     const claim = await auth(request(app).post(`/api/queue/${supervisedItemId}/claim`));
-    expect(claim.status).toBe(403);
+    expect(claim.status, JSON.stringify(claim.body)).toBe(409);
+    expect(claim.body.reason).toBe('not_available');
 
     // La ressource de supervision est en lecture seule : aucune méthode
     // d'écriture n'est montée sur ce chemin.

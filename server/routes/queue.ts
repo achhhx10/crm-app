@@ -49,6 +49,13 @@ import { projectContact } from '../middleware/fieldPolicy.js';
  *   agent → /next, /mine, /:id/claim|release|skip|complete
  *   admin → /campaigns/*, /stats, /quotas, /items/:id
  *
+ * L'ADMIN PEUT AUSSI UTILISER LE COCKPIT (`/next`, `/:id/claim`, `/preview`,
+ * `/:id/undo-skip`) pour tester et superviser la file. C'est une exception de
+ * RÔLE, pas un élargissement du périmètre : `services/queue.ts` applique les
+ * mêmes règles de claim (item non déjà pris, ownership, quotas, visibilité) à
+ * l'admin qu'à l'agent. Seul le filtre d'équipe de la sélection est neutralisé
+ * pour l'admin (`claimOnce`), car il n'appartient pas à une équipe commerciale.
+ *
  * Le périmètre agent est appliqué par `services/queue.ts` (ownership du claim,
  * réservation, équipe), pas seulement par ce routeur : une route oubliée ne
  * peut pas élargir l'accès. Les routes admin sont explicitement protégées par
@@ -183,6 +190,10 @@ function sendItemFailure(res: Response, reason: string | undefined): void {
  * 204 : rien à prendre (`X-Queue-Reason` : no_items | manual | quota_*).
  * 403 : compte désactivé, OU agent sans certification N1 (voir `trainingGate`).
  *
+ * L'ADMIN est accepté par la garde de rôle (cockpit de test/supervision) et
+ * n'est jamais bloqué par le gate de formation. La sélection du service reste
+ * la même : un item déjà claim par un agent n'est jamais volé.
+ *
  * `contactId` est le deep link `/phoning?contact=<id>` : le service renvoie le
  * claim actif sur CE prospect s'il existe, sinon tente de le claim, sinon le
  * sert depuis le portefeuille de l'agent. Un id inaccessible répond 204
@@ -197,7 +208,7 @@ function sendItemFailure(res: Response, reason: string | undefined): void {
  */
 router.get(
   '/next',
-  requireRole('agent'),
+  requireRole('agent', 'admin'),
   trainingGateMiddleware(),
   handle(async (req, res) => {
     const campaignId = req.query.campaignId === undefined ? null : parseId(req.query.campaignId);
@@ -282,7 +293,7 @@ router.get(
  */
 router.get(
   '/preview',
-  requireRole('agent'),
+  requireRole('agent', 'admin'),
   handle(async (req, res) => {
     const userId = req.user!.userId;
     const limit = Math.min(Math.max(Number(req.query.limit ?? 20) || 20, 1), 100);
@@ -437,7 +448,7 @@ router.get(
 /** Prise en charge d'une fiche réservée (lien direct, distribution manuelle). */
 router.post(
   '/:id/claim',
-  requireRole('agent'),
+  requireRole('agent', 'admin'),
   // Le contact de la fiche est résolu AVANT le claim : la barrière « prospect
   // éligible » (DNC, archivage, périmètre, cooldown) refuse sans écrire.
   trainingGateMiddleware({ queueItemParam: 'id' }),
@@ -485,7 +496,7 @@ router.post(
 
 router.post(
   '/:id/undo-skip',
-  requireRole('agent'),
+  requireRole('agent', 'admin'),
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');

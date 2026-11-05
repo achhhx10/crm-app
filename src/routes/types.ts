@@ -12,6 +12,10 @@ import type { ReactNode } from 'react';
  *   - `coachingEditor: true` → CoachingEditorRoute (admin + manager) ;
  *   - aucun des quatre       → PrivateRoute (tout utilisateur authentifié).
  *
+ * `agentAllowAdmin` est un MODIFICATEUR de `agentOnly` (et seulement de lui) :
+ * il élargit la garde AgentRoute à l'admin pour le cockpit de phoning, sans
+ * toucher aux autres routes agent (l'académie reste strictement agent).
+ *
  * Ces drapeaux sont mutuellement exclusifs : une route ne peut pas être à la
  * fois réservée à l'admin et au cockpit agent.
  */
@@ -26,6 +30,15 @@ export interface AppRoute {
   manager?: boolean;
   /** Réserve la route aux agents (poste d'appel, actions de file). */
   agentOnly?: boolean;
+  /**
+   * Avec `agentOnly: true` : autorise aussi l'admin sur cette route.
+   *
+   * Utilisé par `/phoning` : l'admin doit pouvoir tester et superviser la file
+   * avec les mêmes actions qu'un agent (C6), tandis que `/training` reste
+   * strictement agent. La garde reste en place ; elle accepte simplement les
+   * deux rôles pour cette route.
+   */
+  agentAllowAdmin?: boolean;
   /**
    * Réserve la route à l'ENCADREMENT (admin + manager).
    *

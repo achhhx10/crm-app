@@ -77,6 +77,7 @@ let db: any;
 
 let adminToken = '';
 let adminId = 0;
+let managerToken = '';
 let legacyAgentToken = '';
 let legacyAgentId = 0;
 let assessmentAgentToken = '';
@@ -190,6 +191,7 @@ beforeAll(async () => {
   await applyTrainingContent(db);
 
   adminId = await insertUser('Admin Gate', 'admin-gate@test.ch', 'admin');
+  await insertUser('Manager Gate', 'manager-gate@test.ch', 'manager');
   legacyAgentId = await insertUser('Agent Legacy', 'agent-legacy-gate@test.ch', 'agent');
   assessmentAgentId = await insertUser('Agent Assessment', 'agent-assessment-gate@test.ch', 'agent');
   newAgentId = await insertUser('Agent Neophyte', 'agent-new-gate@test.ch', 'agent');
@@ -230,6 +232,7 @@ beforeAll(async () => {
   app = mod.default ?? mod.app;
 
   adminToken = await login('admin-gate@test.ch');
+  managerToken = await login('manager-gate@test.ch');
   legacyAgentToken = await login('agent-legacy-gate@test.ch');
   assessmentAgentToken = await login('agent-assessment-gate@test.ch');
   newAgentToken = await login('agent-new-gate@test.ch');
@@ -550,5 +553,130 @@ describe('Gate de formation — lecture seule et trace', () => {
   it('l’agent ne peut pas lire le journal d’audit', async () => {
     const res = await auth(request(app).get('/api/admin/audit'), newAgentToken);
     expect(res.status).toBe(403);
+  });
+});
+
+/**
+ * C6 — L'ADMIN UTILISE LE COCKPIT DE PHONING.
+ *
+ * Le gate de formation dispense déjà l'admin (aucune certification requise).
+ * Ce qui bloquait encore, c'était la garde de rôle `requireRole('agent')` sur
+ * `/next`, `/:id/claim` (et les routes de cockpit `/preview`, `/:id/undo-skip`).
+ * Ces tests figent le nouveau contrat :
+ *   - l'admin obtient une fiche (200) et peut en claim une (200) ;
+ *   - les règles métier restent intactes : il ne vole PAS le claim actif d'un
+ *     agent (409 `not_available`, titulaire inchangé) ;
+ *   - un manager (ni agent ni admin) reste refusé en 403, et sans jeton c'est
+ *     401 (authMiddleware, avant la garde de rôle).
+ */
+describe('Cockpit admin — accès à la file sans affaiblir les règles agent', () => {
+  let adminCampaignId = 0;
+  const adminItemIds: number[] = [];
+  let adminNextItemId = 0;
+
+  beforeAll(async () => {
+    const [campaign] = await db
+      .insert(schema.campaigns)
+      .values({ name: 'Campagne cockpit admin', status: 'active', updatedAt: new Date() })
+      .returning();
+    adminCampaignId = campaign.id;
+
+    for (let i = 1; i <= 2; i += 1) {
+      const [contact] = await db
+        .insert(schema.contacts)
+        .values({
+          businessName: `Prospect admin ${i}`,
+          city: 'Lausanne',
+          activity: 'menuiserie',
+          source: 'google_maps',
+          phone: `+41 79 100 00 0${i}`,
+        })
+        .returning();
+      const [item] = await db
+        .insert(schema.queueItems)
+        .values({ campaignId: adminCampaignId, contactId: contact.id, status: 'pending' })
+        .returning();
+      adminItemIds.push(item.id);
+    }
+  });
+
+  it('GET /api/queue/next sert une fiche à l’admin (pas de 403)', async () => {
+    const res = await auth(
+      request(app).get('/api/queue/next').query({ campaignId: adminCampaignId }),
+      adminToken,
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.item.campaignId).toBe(adminCampaignId);
+    expect(res.body.item.status).toBe('claimed');
+    expect(res.body.claim.userId).toBe(adminId);
+    adminNextItemId = res.body.item.id;
+  });
+
+  it('POST /api/queue/:id/claim permet à l’admin de prendre une fiche', async () => {
+    const itemId = adminItemIds.find((id) => id !== adminNextItemId);
+    expect(itemId, 'une fiche pending doit rester disponible').toBeTruthy();
+
+    const res = await auth(request(app).post(`/api/queue/${itemId}/claim`), adminToken);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.item.id).toBe(itemId);
+    expect(res.body.claim.userId).toBe(adminId);
+  });
+
+  it('l’admin ne vole pas le claim actif d’un agent', async () => {
+    // Claim d'agent dédié, créé ici pour être indépendant de l'ordre des
+    // tests : l'admin ne doit ni le voir comme disponible ni le réclamer.
+    const [contact] = await db
+      .insert(schema.contacts)
+      .values({
+        businessName: 'Prospect tenu par un agent',
+        city: 'Lausanne',
+        activity: 'menuiserie',
+        source: 'google_maps',
+        phone: '+41 79 100 00 99',
+        assignedTo: legacyAgentId,
+      })
+      .returning();
+    const [item] = await db
+      .insert(schema.queueItems)
+      .values({
+        campaignId: adminCampaignId,
+        contactId: contact.id,
+        status: 'claimed',
+        assignedTo: legacyAgentId,
+      })
+      .returning();
+    await db.execute(sql`
+      INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at, contact_reassigned)
+      VALUES (${item.id}, ${legacyAgentId}, NOW(), NOW() + INTERVAL '1 hour', TRUE)
+    `);
+
+    const res = await auth(request(app).post(`/api/queue/${item.id}/claim`), adminToken);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.reason).toBe('not_available');
+
+    const after = await db.execute(sql`
+      SELECT user_id FROM queue_claims
+       WHERE queue_item_id = ${item.id} AND released_at IS NULL
+    `);
+    const holders = ((after as { rows?: any[] }).rows ?? []) as Array<Record<string, any>>;
+    expect(holders).toHaveLength(1);
+    expect(Number(holders[0].user_id)).toBe(legacyAgentId);
+  });
+
+  it('un manager (ni agent ni admin) reste refusé en 403', async () => {
+    const next = await auth(request(app).get('/api/queue/next'), managerToken);
+    expect(next.status).toBe(403);
+    expect(next.body.error).toBe('Accès interdit');
+
+    const claim = await auth(
+      request(app).post(`/api/queue/${adminItemIds[0]}/claim`),
+      managerToken,
+    );
+    expect(claim.status).toBe(403);
+  });
+
+  it('sans jeton, la file reste inaccessible (401)', async () => {
+    const res = await request(app).get('/api/queue/next');
+    expect(res.status).toBe(401);
   });
 });

@@ -78,7 +78,7 @@ export function AppRoutes() {
                 : route.manager
                   ? <ManagerRoute>{route.element}</ManagerRoute>
                   : route.agentOnly
-                    ? <AgentRoute>{route.element}</AgentRoute>
+                    ? <AgentRoute allowAdmin={route.agentAllowAdmin}>{route.element}</AgentRoute>
                     : route.coachingEditor
                       ? <CoachingEditorRoute>{route.element}</CoachingEditorRoute>
                       : route.element

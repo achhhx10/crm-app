@@ -47,6 +47,7 @@ let adminToken = '';
 let agent1Token = '';
 let agent2Token = '';
 let agent3Token = '';
+let adminId = 0;
 let agent1Id = 0;
 let agent2Id = 0;
 let agent3Id = 0;
@@ -108,7 +109,7 @@ beforeAll(async () => {
   db = drizzle(pg, { schema });
   state.db = db;
 
-  await insertUser('Admin Queue Routes', 'admin-queue@routes.test', 'admin');
+  adminId = await insertUser('Admin Queue Routes', 'admin-queue@routes.test', 'admin');
   agent1Id = await insertUser('Agent Un', 'agent1@routes.test', 'agent');
   agent2Id = await insertUser('Agent Deux', 'agent2@routes.test', 'agent');
   agent3Id = await insertUser('Agent Trois', 'agent3@routes.test', 'agent');
@@ -199,13 +200,31 @@ describe('P1.1 API — sécurité et campagnes', () => {
     expect(res.status).toBe(400);
   });
 
-  it('liste la campagne active pour un agent, pas pour un admin via /next', async () => {
+  it('liste la campagne active pour un agent et laisse l’admin utiliser la file', async () => {
     const list = await auth(request(app).get('/api/queue/campaigns'), agent1Token);
     expect(list.status).toBe(200);
     expect(list.body.campaigns.map((campaign: any) => campaign.id)).toContain(campaignId);
 
+    // C6 — l'admin utilise le cockpit de phoning comme un agent (test et
+    // supervision) : /next et /:id/claim ne sont plus réservés au rôle agent.
     const adminNext = await auth(request(app).get('/api/queue/next'));
-    expect(adminNext.status).toBe(403);
+    expect(adminNext.status, JSON.stringify(adminNext.body)).toBe(200);
+    expect(adminNext.body.item.status).toBe('claimed');
+    expect(adminNext.body.claim.userId).toBe(adminId);
+
+    const itemId = adminNext.body.item.id;
+    // Le claim admin ne vole rien : on le rend pour que le tirage agent qui
+    // suit retrouve ses trois fiches intactes.
+    const released = await auth(request(app).post(`/api/queue/${itemId}/release`));
+    expect(released.status, JSON.stringify(released.body)).toBe(200);
+
+    // Prise en charge par lien direct : le même item, rendu puis réclamé.
+    const adminClaim = await auth(request(app).post(`/api/queue/${itemId}/claim`));
+    expect(adminClaim.status, JSON.stringify(adminClaim.body)).toBe(200);
+    expect(adminClaim.body.claim.userId).toBe(adminId);
+
+    const releasedAgain = await auth(request(app).post(`/api/queue/${itemId}/release`));
+    expect(releasedAgain.status).toBe(200);
   });
 
   it('réordonne les items de la campagne', async () => {

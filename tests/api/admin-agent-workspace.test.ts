@@ -377,14 +377,17 @@ describe('E0.3 — GET /api/admin/agents/:id/workspace', () => {
     expect(afterEvents.length).toBe(beforeEvents.length);
   });
 
-  it('ne permet pas à un admin de claimer via la file agent', async () => {
-    // Le cockpit agent reste fermé à l'admin au niveau API, même avec un token
-    // admin valide : la vue lecture seule n'ouvre aucune action.
+  it('l’admin utilise le cockpit sans voler la fiche d’un agent', async () => {
+    // C6 : /next et /:id/claim ne sont plus réservés au rôle agent. En
+    // revanche, les règles de périmètre du service restent intactes : les
+    // deux fiches sont réservées à l'agent observé, donc l'admin n'obtient
+    // rien (204) et ne peut pas claimer la fiche pending (404, pas 403).
     const next = await auth(request(app).get('/api/queue/next'));
-    expect(next.status).toBe(403);
+    expect(next.status).toBe(204);
 
     const claim = await auth(request(app).post(`/api/queue/${pendingItemId}/claim`));
-    expect(claim.status).toBe(403);
+    expect(claim.status).toBe(404);
+    expect(claim.body.reason).toBe('not_found');
 
     // La ressource de supervision est en lecture seule : aucune méthode
     // d'écriture n'est montée sur ce chemin.

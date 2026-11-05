@@ -21,7 +21,8 @@ import { routes as trainingRoutes } from '../../src/routes/features/training';
  * La matrice de `permissions.ts` promet une navigation par rôle ; ce test
  * vérifie que chaque entrée pointe vers une route réellement déclarée, et que
  * les routes sensibles portent la bonne garde :
- *   - `/phoning` est `agentOnly` (l'admin est redirigé vers Supervision) ;
+ *   - `/phoning` est `agentOnly` (mais `agentAllowAdmin` ouvre le cockpit à
+ *     l'admin pour test/supervision, C6) ;
  *   - `/training` est `agentOnly` (l'académie est un espace agent) ;
  *   - `/admin/agents/:id` est `admin` (jamais accessible à un agent) ;
  *   - aucune route agent n'est `admin`.
@@ -95,9 +96,10 @@ describe('E0.3 — cohérence matrice / routes', () => {
     }
   });
 
-  it('le cockpit agent est marqué agentOnly, pas admin', () => {
+  it('le cockpit agent est marqué agentOnly, avec l’exception admin C6', () => {
     const phoning = allRoutes.find((route) => route.path === '/phoning');
     expect(phoning?.agentOnly).toBe(true);
+    expect(phoning?.agentAllowAdmin).toBe(true);
     expect(phoning?.admin).toBeFalsy();
   });
 

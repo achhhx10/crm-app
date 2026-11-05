@@ -155,13 +155,24 @@ export function CoachingEditorRoute({ children }: { children?: React.ReactNode }
 /**
  * Garde du cockpit agent (`/phoning`).
  *
- * Le poste d'appel est un espace d'ACTION (claim, appel, compte rendu) : un
- * admin n'y entre pas, même pour observer. Il est renvoyé vers Supervision où
- * chaque agent dispose d'une vue strictement en lecture seule
- * (`/admin/agents/:id`), auditée côté serveur. La page elle-même répète ce
- * refus pour rester sûre si elle est montée hors routeur (tests, SSR).
+ * Le poste d'appel est un espace d'ACTION (claim, appel, compte rendu). Par
+ * défaut un admin n'y entre pas : il est renvoyé vers Supervision où chaque
+ * agent dispose d'une vue strictement en lecture seule (`/admin/agents/:id`),
+ * auditée côté serveur. Les autres routes `agentOnly` gardent ce refus.
+ *
+ * EXCEPTION C6 — `allowAdmin` : la route `/phoning` ouvre le cockpit à l'admin
+ * pour qu'il puisse tester et superviser la file avec les mêmes actions qu'un
+ * agent. La garde n'est pas retirée : elle accepte deux rôles pour cette seule
+ * route. `/training` (également `agentOnly`) reste strictement agent.
  */
-export function AgentRoute({ children }: { children?: React.ReactNode }) {
+export function AgentRoute({
+  children,
+  allowAdmin = false,
+}: {
+  children?: React.ReactNode;
+  /** Cockpit de phoning : l'admin entre aussi (test/supervision, C6). */
+  allowAdmin?: boolean;
+}) {
   const { status, user } = useAuth();
   const location = useLocation();
 
@@ -177,7 +188,8 @@ export function AgentRoute({ children }: { children?: React.ReactNode }) {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  if (!canAccessAgent(user)) {
+  const allowed = canAccessAgent(user) || (allowAdmin && canAccessAdmin(user));
+  if (!allowed) {
     return (
       <Navigate
         to="/admin/live"

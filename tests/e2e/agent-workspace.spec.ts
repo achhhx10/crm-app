@@ -151,9 +151,11 @@ describe('P1.3 poste agent — file et claim', () => {
     expect(res.status).toBe(401);
   });
 
-  it('réserve la file agent aux comptes commerciaux (403 admin)', async () => {
+  it('autorise l’admin à interroger la file (C6, plus de 403 de rôle)', async () => {
     const res = await auth(request(app).get('/api/queue/next'), adminToken);
-    expect(res.status).toBe(403);
+    // Aucune campagne n'existe encore : 204 « rien à prendre ». Ce qui compte
+    // ici est l'absence de 403 de rôle — l'admin peut utiliser le cockpit.
+    expect(res.status).toBe(204);
   });
 
   it('prépare une campagne et en file deux prospects éligibles', async () => {

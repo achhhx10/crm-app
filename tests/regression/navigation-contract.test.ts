@@ -768,7 +768,7 @@ describe('contrat — gardes de routes', () => {
     expect(canAccessManager({ role: 'agent' }), 'un agent n’entre pas dans /manager').toBe(false);
   });
 
-  it('les écrans d’action agent sont sous garde agent, sans exception', () => {
+  it('les écrans d’action agent sont sous garde agent, avec l’exception admin du cockpit', () => {
     const agentOnly = allRoutes.filter((route) => route.agentOnly).map((route) => route.path);
     expect(
       [...agentOnly].sort(),
@@ -777,14 +777,22 @@ describe('contrat — gardes de routes', () => {
         'sinon l’admin y entre et la page refuse ensuite chaque action.',
     ).toEqual(['/phoning', '/training']);
 
+    // `canAccessAgent` reste STRICT : seul le cockpit /phoning élargit sa
+    // garde à l'admin via `agentAllowAdmin`, pas la matrice de rôles.
+    expect(canAccessAgent({ role: 'admin' }), 'canAccessAgent reste strict').toBe(false);
+
     for (const routePath of agentOnly) {
+      const route = routesByPath.get(routePath);
       expect(canAccessAgent({ role: 'agent' }), `${routePath} : l’agent doit passer`).toBe(true);
-      expect(canAccessAgent({ role: 'admin' }), `${routePath} : un admin ne doit jamais passer`).toBe(
-        false,
-      );
       expect(canAccessAgent({ role: 'manager' }), `${routePath} : un manager ne doit jamais passer`).toBe(
         false,
       );
+      // C6 : seul /phoning ouvre explicitement le cockpit à l'admin. Toute
+      // autre route agentOnly (dont /training) garde le refus.
+      expect(
+        route?.agentAllowAdmin === true,
+        `${routePath} : seul /phoning doit porter agentAllowAdmin`,
+      ).toBe(routePath === '/phoning');
       expect(
         NAV_MATRIX.some((entry) => matrixPath(entry.to) === routePath && entry.role === 'agent'),
         `${routePath} est agentOnly mais n’apparaît pas au menu de l’agent : écran inatteignable`,
@@ -839,14 +847,25 @@ describe('contrat — gardes de routes', () => {
 
       // Le drapeau doit être immédiatement suivi de SA garde dans le ternaire
       // de `element={…}`. On exclut la clé React (`key={...}`) qui mentionne
-      // aussi les drapeaux mais ne monte aucune garde.
-      const wiring = new RegExp(`route\\.${flag}\\s*\\?\\s*<${guard}>`);
+      // aussi les drapeaux mais ne monte aucune garde. `AgentRoute` accepte un
+      // prop (`allowAdmin`) pour le cockpit /phoning : le motif tolère donc des
+      // attributs entre le nom de la garde et `>`.
+      const wiring =
+        flag === 'agentOnly'
+          ? new RegExp(`route\\.${flag}\\s*\\?\\s*<${guard}(?:\\s[^>]*)?>`)
+          : new RegExp(`route\\.${flag}\\s*\\?\\s*<${guard}>`);
       expect(
         routesIndexSource,
         `route.${flag} n’est plus relié à <${guard}> : une route marquée ${flag} ` +
           'serait rendue SANS garde (ou avec la garde d’un autre drapeau).',
       ).toMatch(wiring);
     }
+    // C6 — le prop qui ouvre /phoning à l'admin est bien transmis ; le retirer
+    // remettrait l'admin dehors sans qu'aucun autre test ne le voie.
+    expect(
+      routesIndexSource,
+      'AgentRoute doit recevoir allowAdmin={route.agentAllowAdmin}',
+    ).toContain('<AgentRoute allowAdmin={route.agentAllowAdmin}>');
     expect(
       routesIndexSource,
       'la route joker « * » doit rester SOUS PrivateRoute (404 authentifiée, jamais publique)',
