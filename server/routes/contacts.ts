@@ -60,7 +60,10 @@ const contactSchema = z.object({
   notes: z.string().optional().nullable(),
   dnc: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
   dncReason: z.string().optional().nullable(),
-  assignedTo: z.number().int().optional()
+  // `null` = retour à la file partagée (désassignation). L'absence du champ
+  // (`undefined`) signifie « ne pas toucher au propriétaire » : le PUT ci-dessous
+  // teste `hasOwnProperty`, pas la valeur.
+  assignedTo: z.number().int().nullable().optional()
 }).partial();
 
 /** Escape LIKE wildcards so a search for "100%" does not match everything. */
@@ -3824,6 +3827,22 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     const allowed = isAdmin(req)
       ? pickAllowedFields(req.body, [...CONTACT_UPDATE_FIELDS, 'assignedTo'])
       : pickAllowedFields(req.body, CONTACT_UPDATE_FIELDS);
+
+    // Cible non nulle : l'utilisateur doit exister (même contrat que le mode
+    // `ids` de PUT /bulk-assign). Sans ce contrôle, la violation de clé
+    // étrangère remontait en 500 générique. `null` reste valide : c'est la
+    // désassignation vers la file partagée, traitée par la transaction plus bas.
+    if (Object.prototype.hasOwnProperty.call(allowed, 'assignedTo') && allowed.assignedTo !== null) {
+      const ownerId = allowed.assignedTo as number;
+      const [owner] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, ownerId));
+      if (!owner) {
+        res.status(400).json({ error: 'Utilisateur inconnu' });
+        return;
+      }
+    }
 
     // D14 — même normalisation qu'à la création. On ne touche pas à la ville
     // si le champ n'est pas dans le patch.

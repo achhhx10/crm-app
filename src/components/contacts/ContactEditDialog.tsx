@@ -201,9 +201,16 @@ export function ContactEditDialog({
         ...values,
         dnc: values.dnc,
       };
-      if (isAdmin && /^\d+$/.test(assignedTo) && Number(assignedTo) > 0) {
-        payload.assignedTo = Number(assignedTo);
+      if (isAdmin) {
+        // « Personne (file partagée) » doit ÊTRE ENVOYÉ comme `null` : supprimer
+        // le champ faisait croire au serveur que l'admin ne touchait pas au
+        // propriétaire, donc le choix restait sans effet (no-op silencieux).
+        payload.assignedTo = /^\d+$/.test(assignedTo) && Number(assignedTo) > 0
+          ? Number(assignedTo)
+          : null;
       } else {
+        // Un agent ne peut pas réaffecter : le champ n'est même pas dans le
+        // payload (le serveur répondrait 403 s'il y figurait).
         delete payload.assignedTo;
       }
       const saved = contact

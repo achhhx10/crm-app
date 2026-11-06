@@ -562,6 +562,135 @@ describe('Politique de champs — réaffectation réservée à l’admin', () =>
       reason: 'single_update',
     });
   });
+
+  it('désassigne un prospect en unitaire : contact, historique et file suivent, le deal reste attribué', async () => {
+    const contactId = await insertContact({
+      businessName: 'Prospect à désassigner',
+      assignedTo: aliceId,
+      phone: '+41790000002',
+    });
+    const [campaign] = await db
+      .insert(schema.campaigns)
+      .values({ name: 'Campagne A3 désassignation', status: 'active', createdBy: adminId })
+      .returning();
+    const [item] = await db
+      .insert(schema.queueItems)
+      .values({ campaignId: campaign.id, contactId, assignedTo: aliceId, status: 'pending' })
+      .returning();
+    // Le deal est une trace commerciale : une désassignation ne doit pas
+    // effacer son attribution (même no-op que le bulk unassign).
+    const [deal] = await db
+      .insert(schema.deals)
+      .values({ contactId, amount: 1500, status: 'en_cours', assignedTo: aliceId })
+      .returning();
+
+    const res = await auth(request(app).put(`/api/contacts/${contactId}`), adminToken).send({
+      assignedTo: null,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.assignedTo).toBeNull();
+
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contactId));
+    expect(row.assignedTo).toBeNull();
+
+    const history = await db
+      .select()
+      .from(schema.contactAssignments)
+      .where(eq(schema.contactAssignments.contactId, contactId));
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      fromUserId: aliceId,
+      toUserId: null,
+      assignedBy: adminId,
+      reason: 'single_update',
+    });
+
+    // La réservation de file pending est libérée : le prospect redevient
+    // réclamable dans la file partagée.
+    const [queueAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(queueAfter).toMatchObject({ assignedTo: null, status: 'pending' });
+
+    const [dealAfter] = await db.select().from(schema.deals).where(eq(schema.deals.id, deal.id));
+    expect(dealAfter.assignedTo).toBe(aliceId);
+  });
+
+  it('refuse un PUT agent qui tente de désassigner avec assignedTo null', async () => {
+    const res = await auth(request(app).put(`/api/contacts/${aliceContactId}`)).send({
+      assignedTo: null,
+      city: 'Vevey',
+    });
+    expect(res.status).toBe(403);
+    expect(String(res.body.error)).toContain('Champ non autorisé');
+    expect(String(res.body.error)).toContain('administrateur');
+
+    const row = (await db.select().from(schema.contacts).where(eq(schema.contacts.id, aliceContactId)))[0];
+    expect(row.assignedTo).toBe(aliceId);
+    expect(row.city).toBe('Lausanne');
+  });
+
+  it('laisse le propriétaire intact quand assignedTo est absent du PUT', async () => {
+    const contactId = await insertContact({
+      businessName: 'Prospect sans changement de propriétaire',
+      assignedTo: aliceId,
+      phone: '+41790000003',
+    });
+    const [campaign] = await db
+      .insert(schema.campaigns)
+      .values({ name: 'Campagne A3 omission', status: 'active', createdBy: adminId })
+      .returning();
+    const [item] = await db
+      .insert(schema.queueItems)
+      .values({ campaignId: campaign.id, contactId, assignedTo: aliceId, status: 'pending' })
+      .returning();
+
+    const res = await auth(request(app).put(`/api/contacts/${contactId}`), adminToken).send({
+      notes: 'Mise à jour sans toucher au portefeuille',
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.assignedTo).toBe(aliceId);
+
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contactId));
+    expect(row.assignedTo).toBe(aliceId);
+    expect(row.notes).toBe('Mise à jour sans toucher au portefeuille');
+
+    // Aucun mouvement d'ownership ni réalignement de file : le champ absent
+    // veut bien dire « ne pas changer ».
+    const history = await db
+      .select()
+      .from(schema.contactAssignments)
+      .where(eq(schema.contactAssignments.contactId, contactId));
+    expect(history).toHaveLength(0);
+    const [queueAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(queueAfter.assignedTo).toBe(aliceId);
+  });
+
+  it('refuse une cible invalide ou inconnue sans modifier le propriétaire', async () => {
+    const contactId = await insertContact({
+      businessName: 'Prospect cible invalide',
+      assignedTo: aliceId,
+      phone: '+41790000004',
+    });
+
+    const badType = await auth(request(app).put(`/api/contacts/${contactId}`), adminToken).send({
+      assignedTo: 'bob',
+    });
+    expect(badType.status).toBe(400);
+
+    const unknown = await auth(request(app).put(`/api/contacts/${contactId}`), adminToken).send({
+      assignedTo: 999999,
+    });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error).toBe('Utilisateur inconnu');
+
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contactId));
+    expect(row.assignedTo).toBe(aliceId);
+  });
 });
 
 describe('Dossier du prospect — un appel, le bon périmètre', () => {
