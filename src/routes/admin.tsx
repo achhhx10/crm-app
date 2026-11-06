@@ -25,6 +25,9 @@ const AdminCompliancePage = lazyRetry(() => import('../pages/AdminCompliancePage
 // Modération des signalements de messages (Lot 4b). Même garde admin que
 // l'API `/api/admin/chat/reports` : un agent ne voit jamais la file.
 const AdminModerationPage = lazyRetry(() => import('../pages/AdminModerationPage').then((m) => ({ default: m.AdminModerationPage })));
+// Attribution de masse : filtres → aperçu → confirmation → annulation 5 min.
+// Réservé à l'admin, comme les deux routes API correspondantes.
+const AdminAttributionPage = lazyRetry(() => import('../pages/AdminAttributionPage').then((m) => ({ default: m.AdminAttributionPage })));
 
 export const adminRoutes: AppRoute[] = [
   { path: '/import', element: <ImportPage />, admin: true },
@@ -40,6 +43,8 @@ export const adminRoutes: AppRoute[] = [
   // File de signalements : admin seul, y compris pour un DM (métadonnées
   // uniquement, le serveur ne renvoie jamais le corps d'un direct).
   { path: '/admin/moderation', element: <AdminModerationPage />, admin: true },
+  // Attribution par filtres : admin seul, plafond 5 000 et annulation 5 min.
+  { path: '/admin/attribution', element: <AdminAttributionPage />, admin: true },
   // Supervision en LECTURE SEULE d'un agent : support/diagnostic sans prise
   // de contrôle. La page et l'API refusent toute mutation.
   { path: '/admin/agents/:id', element: <AdminAgentViewPage />, admin: true },

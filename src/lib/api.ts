@@ -1771,6 +1771,96 @@ export interface BulkAssignResult {
   avertissement: string | null;
 }
 
+/**
+ * Filtre de propriétaire ACTUEL d'une affectation par filtres.
+ *
+ * `null`/`'unassigned'`/`'none'` désignent la file partagée ; un nombre désigne
+ * un portefeuille précis ; `'all'` n'ajoute aucun prédicat de propriétaire (la
+ * protection « autre propriétaire » reste active côté serveur).
+ */
+export type AttributionOwnerFilter = number | 'all' | 'unassigned' | 'none' | null;
+
+/**
+ * Filtres acceptés par `POST /contacts/bulk-assign/filter/preview` et
+ * `PUT /contacts/bulk-assign/filter`.
+ *
+ * Vocabulaire FERMÉ côté serveur : une clé inconnue est refusée (400), elle
+ * n'est jamais ignorée en silence. Les alias historiques (`search`, `reach`,
+ * `site`) sont volontairement omis : l'écran utilise les noms canoniques.
+ */
+export interface AttributionFilters {
+  assignedTo?: AttributionOwnerFilter;
+  /** Une ville ou une liste de villes (max. 200). `'__empty__'` = ville vide. */
+  city?: string | string[];
+  activity?: string;
+  /** Vocabulaire de la colonne (`site_fonctionnel`, `pas_de_site`). */
+  siteStatus?: string;
+  /** Alias fermé `tous` / `avec` / `sans`, plus simple pour l'écran. */
+  site?: FiltreSite;
+  hasPhone?: boolean;
+  q?: string;
+}
+
+/** Corps de l'aperçu d'une affectation par filtres (lecture seule). */
+export interface BulkAssignFilterPreviewPayload {
+  filters: AttributionFilters;
+  /** `null` = retirer le propriétaire (retour au pool partagé). */
+  assignedTo: number | null;
+  /** Autorise explicitement la reprise des fiches déjà travaillées. */
+  reassignWorked?: boolean;
+}
+
+/**
+ * Réponse de l'aperçu. `assignable` est le nombre exact à renvoyer dans
+ * `expectedCount` lors de l'application.
+ *
+ * `matched = assignable + protected.archived + protected.worked +
+ * protected.otherOwner` : les trois catégories protégées forment une partition
+ * exacte du périmètre filtré.
+ */
+export interface BulkAssignFilterPreview {
+  matched: number;
+  assignable: number;
+  protected: {
+    worked: number;
+    archived: number;
+    otherOwner: number;
+  };
+  target: { id: number; name: string | null } | null;
+  /** Plafond dur du serveur (5 000). */
+  cap: number;
+  /** true = l'application sera refusée en 422 ; l'écran doit bloquer le clic. */
+  overCap: boolean;
+  /** Périmètre normalisé, tel qu'il sera journalisé dans le lot. */
+  filters: Record<string, unknown>;
+  reassignWorked: boolean;
+}
+
+/** Corps d'application d'une affectation par filtres. */
+export interface BulkAssignFilterPayload extends BulkAssignFilterPreviewPayload {
+  /** Nombre `assignable` annoncé par l'aperçu ; le serveur refuse toute divergence. */
+  expectedCount: number;
+  confirm: true;
+  /** Motif d'audit (200 caractères max), `bulk_assign` par défaut. */
+  reason?: string;
+}
+
+/** Réponse de `PUT /contacts/bulk-assign/filter`. */
+export interface BulkAssignFilterResult {
+  /** Identifiant du lot, utilisé pour l'annulation. */
+  batchId: string;
+  matched: number;
+  updated: number;
+  changed: number;
+}
+
+/** Réponse de `POST /contacts/bulk-assign/:batchId/undo`. */
+export interface BulkAssignUndoResult {
+  batchId: string;
+  restored: number;
+  skipped: number;
+}
+
 /** Payload d'un JWT, ou null si le jeton est illisible. */
 export function parseJwt(token: string): any {
   try {
@@ -7506,6 +7596,38 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(payload),
       }),
+    /**
+     * Aperçu d'une affectation par FILTRES — lecture seule.
+     *
+     * Aucune écriture, aucun verrou : la réponse décrit exactement ce que
+     * l'application ferait. `assignable` est la valeur à confirmer.
+     */
+    bulkAssignFilterPreview: (payload: BulkAssignFilterPreviewPayload) =>
+      request<BulkAssignFilterPreview>('/contacts/bulk-assign/filter/preview', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    /**
+     * Application confirmée d'une affectation par filtres.
+     *
+     * Le serveur recalcule le périmètre dans la transaction : un 409 signifie
+     * que la base a bougé depuis l'aperçu et qu'il faut relancer celui-ci.
+     */
+    bulkAssignFilter: (payload: BulkAssignFilterPayload) =>
+      request<BulkAssignFilterResult>('/contacts/bulk-assign/filter', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    /**
+     * Annulation EXACTE d'un lot, dans les 5 minutes qui suivent son
+     * application. Passé ce délai le serveur répond 410 ; un 409 signale soit
+     * un lot déjà annulé, soit une fiche qui a changé de propriétaire.
+     */
+    bulkAssignBatchUndo: (batchId: string) =>
+      request<BulkAssignUndoResult>(
+        `/contacts/bulk-assign/${encodeURIComponent(batchId)}/undo`,
+        { method: 'POST' },
+      ),
     bulkArchive: (ids: number[]) =>
       request<any>('/contacts/bulk-archive', { method: 'PUT', body: JSON.stringify({ ids }) }),
     /** Aperçu (lecture seule) de la remise à zéro des portefeuilles des démarcheurs. */

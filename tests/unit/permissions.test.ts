@@ -156,7 +156,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   });
 
   it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
-    // 15 entrées, réparties en trois sections (voir le describe dédié).
+    // 16 entrées, réparties en trois sections (voir le describe dédié).
     // `/coaching` n'est plus dans le menu : c'est un éditeur hors navigation.
     expect(labelsOf('admin')).toEqual([
       'Ma journée',
@@ -165,6 +165,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Conformité',
       'Modération',
       'Prospects',
+      'Attribution',
       'Import',
       'Affaires',
       'Campagnes & scripts',
@@ -175,7 +176,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Formation',
       'Messagerie',
     ]);
-    expect(labelsOf('admin')).toHaveLength(15);
+    expect(labelsOf('admin')).toHaveLength(16);
   });
 
   it('« Tableau de bord » a disparu : / n’est plus une entrée de menu', () => {
@@ -263,7 +264,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
       labels: entries.map((entry) => entry.label),
     }));
 
-  it('admin — trois sections, ordre du brief, 15 entrées', () => {
+  it('admin — trois sections, ordre du brief, 16 entrées', () => {
     expect(shapeOf('admin')).toEqual([
       {
         section: 'Pilotage',
@@ -273,6 +274,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
         section: 'Opérations',
         labels: [
           'Prospects',
+          'Attribution',
           'Import',
           'Affaires',
           'Campagnes & scripts',
@@ -286,7 +288,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
         labels: ['Équipe', 'Formation', 'Messagerie'],
       },
     ]);
-    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(15);
+    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(16);
   });
 
   it('agent — quatre sections, ordre du brief', () => {

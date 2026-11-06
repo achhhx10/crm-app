@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { FileText, Flag, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown } from 'lucide-react';
+import { FileText, Flag, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown, UserRoundPlus } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
 import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib/api';
@@ -32,6 +32,7 @@ const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   'admin-pilotage': Gauge,
   'admin-supervision': Radio,
   'admin-prospects': Users,
+  'admin-attribution': UserRoundPlus,
   'admin-import': Upload,
   'admin-team': Users,
   'admin-training': GraduationCap,

@@ -244,6 +244,14 @@ export const ADMIN_COMPLIANCE_PATH = '/admin/conformite';
  * doivent tous désigner le même écran. Réservé à l'administration.
  */
 export const ADMIN_MODERATION_PATH = '/admin/moderation';
+/**
+ * Attribution de masse des prospects — `/admin/attribution`.
+ *
+ * Écran admin unique : filtres → aperçu en lecture seule → confirmation →
+ * annulation pendant 5 minutes. Réservé à l'administration, comme les routes
+ * API `/contacts/bulk-assign/filter*`.
+ */
+export const ADMIN_ATTRIBUTION_PATH = '/admin/attribution';
 
 /**
  * CONSOLE DE FORMATION DE L'ADMIN — `/admin/formation`.
@@ -325,6 +333,16 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'admin-moderation', role: 'admin', section: 'Pilotage', to: ADMIN_MODERATION_PATH, label: 'Modération' },
 
   { key: 'admin-prospects', role: 'admin', section: 'Opérations', to: '/contacts', label: 'Prospects' },
+  // Après « Prospects » : l'attribution est l'action de masse sur le même
+  // objet, pas un réglage d'organisation.
+  {
+    key: 'admin-attribution',
+    role: 'admin',
+    section: 'Opérations',
+    to: ADMIN_ATTRIBUTION_PATH,
+    label: 'Attribution',
+    title: 'Attribution des prospects',
+  },
   { key: 'admin-import', role: 'admin', section: 'Opérations', to: '/import', label: 'Import' },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de

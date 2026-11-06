@@ -184,9 +184,9 @@ describe('contrat — une route privée est joignable', () => {
     }
   });
 
-  it('la navigation admin compte 15 entrées et expose Modération dans Pilotage', () => {
+  it('la navigation admin compte 16 entrées et expose Modération dans Pilotage', () => {
     const adminEntries = navigationForRole({ role: 'admin' });
-    expect(adminEntries).toHaveLength(15);
+    expect(adminEntries).toHaveLength(16);
     expect(
       adminEntries.find((entry) => entry.key === 'admin-moderation'),
     ).toMatchObject({
