@@ -4,7 +4,8 @@ import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
   scopeSuffix, SHARED_QUEUE_FILTER_VALUE,
   PLAFOND_AFFECTATION,
-  type BulkAssignPreview, type ContactMetrics, type ContactSavedView, type FiltreSite, type TeamUser,
+  type AttributionFilters, type BulkAssignFilterPreview, type BulkAssignPreview,
+  type ContactMetrics, type ContactSavedView, type FiltreSite, type TeamUser,
 } from '../lib/api';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -22,7 +23,8 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
-  MapPin, Users, Check, ChevronLeft, ChevronRight, AlertTriangle, Loader2, ShieldAlert, Hash,
+  MapPin, Users, Check, CheckCircle2, ChevronLeft, ChevronRight, AlertTriangle, Loader2,
+  ShieldAlert, Hash, Undo2,
   Bookmark, Save, Trash2, Upload, Phone,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
@@ -514,6 +516,136 @@ function bulkAssignErrorMessage(err: unknown): string {
     }
   }
   return err instanceof Error ? err.message : 'Erreur inconnue.';
+}
+
+/** Fenêtre d'annulation garantie par `POST /contacts/bulk-assign/:id/undo`. */
+export const BULK_UNDO_WINDOW_MS = 5 * 60 * 1000;
+
+/** `mm:ss` restant avant la fin de la fenêtre d'annulation. */
+export function formatBulkUndoCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+/** Traduit une erreur de l'affectation par sélection, sans code technique brut. */
+export function bulkSelectionErrorMessage(err: unknown): string {
+  if (err instanceof TypeError) {
+    return "Connexion à l'API impossible. Vérifiez votre accès réseau puis réessayez.";
+  }
+  if (err instanceof ApiError) {
+    const serverMessage = typeof err.payload?.error === 'string' ? err.payload.error : '';
+    switch (err.status) {
+      case 400:
+        return serverMessage || 'Requête refusée : vérifiez le destinataire et le périmètre.';
+      case 403:
+        return 'Vos droits ne permettent pas cette attribution (réservée à l’administration).';
+      case 409:
+        return serverMessage
+          || 'La base a changé depuis l’aperçu : le nombre de prospects ne correspond plus. Relancez l’aperçu.';
+      case 410:
+        return serverMessage || 'La fenêtre d’annulation de 5 minutes est écoulée.';
+      case 422:
+        return serverMessage || 'Le plafond de 5 000 prospects par lot est dépassé : affinez les filtres.';
+      default:
+        return serverMessage || `Erreur serveur (${err.status}).`;
+    }
+  }
+  return err instanceof Error ? err.message : 'Erreur inconnue.';
+}
+
+/** Périmètre sur lequel porte la barre de sélection. */
+export type BulkSelectionScope = 'page' | 'filtered';
+
+/** Résultat commun aux deux modes, consommé par la page après confirmation. */
+export interface BulkSelectionApplied {
+  scope: BulkSelectionScope;
+  assignedTo: number | null;
+  targetName: string | null;
+  changed: number;
+  /** Uniquement pour le mode filtré : sert au panneau d'annulation 5 min. */
+  batchId: string | null;
+}
+
+export interface ContactsAttributionTranslation {
+  filters: AttributionFilters;
+  /**
+   * Filtres de l'écran Contacts que l'API d'affectation par filtres ne sait pas
+   * exprimer. Ils sont AFFICHÉS : l'aperçu serveur reste la seule vérité sur le
+   * nombre, jamais une estimation locale.
+   */
+  omitted: string[];
+}
+
+interface ContactsFilterInput {
+  assigneeFilter: string;
+  cityFilter: string;
+  activityFilter: string;
+  hasSiteFilter: string;
+  reachFilter: 'all' | 'true' | 'false';
+  search: string;
+  stageFilter: string;
+  languageFilter: string;
+  countryFilter: string;
+  dncFilter: string;
+  archivedFilter: string;
+  calledFilter: string;
+  hasReviewsFilter: string;
+  minReviews: string;
+  minRating: string;
+  dueTodayFilter: string;
+  hiddenView: boolean;
+  currentUserId?: number;
+}
+
+/**
+ * Traduit les filtres VISIBLES de Contacts vers le vocabulaire fermé de
+ * `POST /contacts/bulk-assign/filter/preview`.
+ *
+ * Le mode « tous les résultats filtrés » ne doit jamais prétendre appliquer un
+ * filtre qu'il ignore : les critères non repris sont rendus à l'écran et
+ * l'aperçu serveur (qui, lui, voit la base) porte le nombre affiché.
+ */
+export function contactsAttributionFilters(input: ContactsFilterInput): ContactsAttributionTranslation {
+  const filters: AttributionFilters = {};
+  const omitted: string[] = [];
+
+  if (input.assigneeFilter !== 'all') {
+    if (input.assigneeFilter === SHARED_QUEUE_FILTER_VALUE || input.assigneeFilter === 'none') {
+      filters.assignedTo = null;
+    } else if (input.assigneeFilter === 'me') {
+      if (typeof input.currentUserId === 'number') filters.assignedTo = input.currentUserId;
+      else omitted.push('Portefeuille « moi »');
+    } else {
+      const ownerId = Number(input.assigneeFilter);
+      if (Number.isInteger(ownerId) && ownerId > 0) filters.assignedTo = ownerId;
+      else omitted.push('Filtre agent');
+    }
+  }
+
+  if (input.cityFilter !== 'all') filters.city = input.cityFilter;
+  if (input.activityFilter !== 'all') filters.activity = input.activityFilter;
+  if (input.hasSiteFilter !== 'all') filters.siteStatus = input.hasSiteFilter;
+  if (input.reachFilter === 'true') filters.hasPhone = true;
+  else if (input.reachFilter === 'false') filters.hasPhone = false;
+  if (input.search.trim()) filters.q = input.search.trim();
+
+  if (input.stageFilter !== 'all') omitted.push('Étape');
+  if (input.languageFilter !== 'all') omitted.push('Langue');
+  if (input.countryFilter !== 'all') omitted.push('Pays');
+  if (input.calledFilter !== 'all') omitted.push('Historique d’appel');
+  if (input.hasReviewsFilter !== 'all' || input.minReviews !== '') omitted.push('Avis');
+  if (input.minRating !== '') omitted.push('Note minimale');
+  if (input.dncFilter !== 'exclude') omitted.push('Appelabilité (DNC)');
+  if (input.archivedFilter !== 'exclude') omitted.push('Archives');
+  if (input.hiddenView) omitted.push('Prospects masqués');
+  // La vue par défaut ne porte que sur la journée ; l'API d'affectation, elle,
+  // décrit l'état des fiches sans notion de date. Le dire évite de laisser
+  // croire que le lot se limite aux lignes « à appeler aujourd'hui ».
+  if (input.dueTodayFilter === 'today') omitted.push('Vue « à appeler aujourd’hui »');
+
+  return { filters, omitted };
 }
 
 /**
@@ -1150,6 +1282,361 @@ function PreviewStat({
   );
 }
 
+interface BulkAssignSelectionDialogProps {
+  open: boolean;
+  onClose: () => void;
+  scope: BulkSelectionScope;
+  /** Mode page uniquement : les fiches cochées, transmises à `PUT /bulk-assign`. */
+  selectedIds: number[];
+  selectedCount: number;
+  /** Filtres Contacts traduits pour l'API d'affectation par filtres. */
+  filters: AttributionFilters;
+  /** Agents ACTIFS et de rôle `agent` : jamais un admin, jamais un désactivé. */
+  agents: TeamUser[];
+  omittedFilters: string[];
+  onApplied: (result: BulkSelectionApplied) => void;
+}
+
+/**
+ * Confirmation d'une affectation ou d'un retrait depuis la barre de sélection.
+ *
+ * Deux modes, un seul parcours de confirmation :
+ *   • « page » : les ids cochés partent à `PUT /contacts/bulk-assign` ;
+ *   • « filtré » : l'aperçu serveur de `POST /contacts/bulk-assign/filter/preview`
+ *     fixe le nombre exact, puis `PUT /contacts/bulk-assign/filter` l'applique.
+ *
+ * Dans le mode filtré seulement, l'admin peut demander la reprise des fiches
+ * déjà travaillées. Les fiches archivées et celles d'un autre agent restent
+ * protégées : le dialogue le dit AVANT le clic, pas après.
+ */
+export function BulkAssignSelectionDialog({
+  open, onClose, scope, selectedIds, selectedCount, filters, agents, omittedFilters, onApplied,
+}: BulkAssignSelectionDialogProps) {
+  const [target, setTarget] = useState(''); // '' | 'none' | '<id>'
+  const [reassignWorked, setReassignWorked] = useState(false);
+  const [preview, setPreview] = useState<{ data: BulkAssignFilterPreview; key: string } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const seqRef = useRef(0);
+
+  const filteredScope = scope === 'filtered';
+  const targetId: number | null = target === '' || target === 'none' ? null : Number(target);
+  const isRemoval = target === 'none';
+  const selectedAgent = useMemo(
+    () => agents.find((agent) => String(agent.id) === target) ?? null,
+    [agents, target],
+  );
+  const previewKey = useMemo(
+    () => JSON.stringify({ filters, target: target === '' ? null : target, reassignWorked }),
+    [filters, target, reassignWorked],
+  );
+
+  // Chaque ouverture repart d'un destinataire vierge : un agent choisi lors
+  // d'une opération précédente ne doit jamais rester sélectionné par inertie.
+  useEffect(() => {
+    if (!open) return;
+    setTarget('');
+    setReassignWorked(false);
+    setPreview(null);
+    setPreviewError(null);
+    setApplyError(null);
+    setApplying(false);
+    seqRef.current++;
+  }, [open]);
+
+  // Aperçu automatique du mode filtré, dès que le destinataire est connu.
+  // `reassignWorked` fait partie de la clé : cocher la case change le
+  // PÉRIMÈTRE, donc le nombre affiché doit être recalculé.
+  useEffect(() => {
+    if (!open || !filteredScope || target === '') {
+      seqRef.current++;
+      setPreview(null);
+      setPreviewError(null);
+      setPreviewing(false);
+      return;
+    }
+    const key = previewKey;
+    const seq = ++seqRef.current;
+    setPreviewing(true);
+    setPreviewError(null);
+    setPreview(null);
+    const handle = window.setTimeout(async () => {
+      try {
+        const data = await api.contacts.bulkAssignFilterPreview({
+          filters,
+          assignedTo: targetId,
+          reassignWorked,
+        });
+        if (seq !== seqRef.current) return;
+        setPreview({ data, key });
+      } catch (err) {
+        if (seq !== seqRef.current) return;
+        setPreviewError(bulkSelectionErrorMessage(err));
+      } finally {
+        if (seq === seqRef.current) setPreviewing(false);
+      }
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [open, filteredScope, previewKey, filters, targetId, reassignWorked]);
+
+  const previewMatches = preview !== null && preview.key === previewKey;
+  const canApply =
+    target !== ''
+    && !applying
+    && (filteredScope
+      ? previewMatches
+        && preview !== null
+        && preview.data.assignable > 0
+        && !preview.data.overCap
+        && !previewing
+      : selectedCount > 0);
+
+  const apply = async () => {
+    if (!canApply) return;
+    setApplying(true);
+    setApplyError(null);
+    try {
+      if (filteredScope) {
+        if (!preview || !previewMatches) return;
+        const result = await api.contacts.bulkAssignFilter({
+          filters,
+          assignedTo: targetId,
+          expectedCount: preview.data.assignable,
+          confirm: true,
+          reassignWorked,
+        });
+        onApplied({
+          scope,
+          assignedTo: targetId,
+          targetName: selectedAgent?.name ?? null,
+          changed: result.changed,
+          batchId: result.batchId,
+        });
+      } else {
+        await api.contacts.bulkAssign(selectedIds, targetId);
+        // Le mode ids ne renvoie pas de lot annulable : on rapporte le nombre
+        // de fiches CONFIRMÉES par l'admin, toutes désormais chez ce
+        // propriétaire (ou hors portefeuille).
+        onApplied({
+          scope,
+          assignedTo: targetId,
+          targetName: selectedAgent?.name ?? null,
+          changed: selectedCount,
+          batchId: null,
+        });
+      }
+      onClose();
+    } catch (err) {
+      const message = bulkSelectionErrorMessage(err);
+      setApplyError(message);
+      // 409/422 : le périmètre affiché n'est plus valide. Le retirer évite de
+      // laisser un nombre faux sous un bouton encore cliquable.
+      if (err instanceof ApiError && (err.status === 409 || err.status === 422)) {
+        setPreview(null);
+      }
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const summary = (() => {
+    if (target === '') return 'Choisissez un destinataire pour continuer.';
+    if (filteredScope && !previewMatches) {
+      return previewing ? 'Calcul de l’aperçu…' : 'Aperçu à relancer avant de confirmer.';
+    }
+    const count = filteredScope ? preview?.data.assignable ?? 0 : selectedCount;
+    const noun = `${count.toLocaleString('fr-CH')} prospect${count > 1 ? 's' : ''}`;
+    if (isRemoval) return `${noun} → retour au pool partagé.`;
+    return `${noun} → ${selectedAgent?.name ?? 'l’agent choisi'}.`;
+  })();
+
+  return (
+    <Dialog open={open} onClose={onClose} className="max-w-xl">
+      <DialogHeader>
+        <DialogTitle>
+          {isRemoval ? 'Retirer des prospects du portefeuille' : 'Attribuer des prospects'}
+        </DialogTitle>
+      </DialogHeader>
+
+      <div className="mt-4 space-y-4 text-sm">
+        <div className="rounded-md border border-border bg-muted/30 px-3 py-2.5">
+          {filteredScope ? (
+            <>
+              <p className="font-medium">Périmètre filtré</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {preview
+                  ? `${preview.data.matched.toLocaleString('fr-CH')} résultat(s) filtré(s) ; `
+                    + `${preview.data.assignable.toLocaleString('fr-CH')} assignable(s).`
+                  : 'L’aperçu serveur s’affiche dès qu’un destinataire est choisi.'}
+              </p>
+            </>
+          ) : (
+            <p className="font-medium">
+              {selectedCount.toLocaleString('fr-CH')} prospect{selectedCount > 1 ? 's' : ''} coché
+              {selectedCount > 1 ? 's' : ''} dans la sélection
+            </p>
+          )}
+        </div>
+
+        <div>
+          <label htmlFor="bulk-selection-target" className="text-sm font-medium">
+            Destinataire
+          </label>
+          <Select
+            id="bulk-selection-target"
+            className="mt-1"
+            value={target}
+            onChange={(event) => setTarget(event.target.value)}
+          >
+            <option value="">Choisir un agent…</option>
+            {agents.map((agent) => (
+              <option key={agent.id} value={String(agent.id)}>
+                {agent.name}
+                {typeof agent.prospectsActifs === 'number'
+                  ? ` — ${agent.prospectsActifs.toLocaleString('fr-CH')} prospect(s) actif(s)`
+                  : ''}
+              </option>
+            ))}
+            <option value="none">Personne (retour au pool partagé)</option>
+          </Select>
+          {agents.length === 0 && (
+            <p className="mt-1 text-xs text-warning">
+              Aucun agent actif : activez un compte de rôle « agent » avant de lui confier des
+              prospects.
+            </p>
+          )}
+          {selectedAgent && typeof selectedAgent.prospectsActifs === 'number' && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Portefeuille actuel de {selectedAgent.name} :{' '}
+              <span className="font-medium tabular-nums text-foreground">
+                {selectedAgent.prospectsActifs.toLocaleString('fr-CH')}
+              </span>{' '}
+              prospect(s) actif(s).
+            </p>
+          )}
+          {isRemoval && (
+            <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+              Les prospects sélectionnés n’auront plus de propriétaire : ils reviendront dans la
+              file partagée.
+            </p>
+          )}
+        </div>
+
+        {filteredScope && (
+          <>
+            <div className="rounded-md border border-border px-3 py-2.5">
+              <p className="text-sm text-foreground">
+                Par défaut, les fiches <strong>déjà travaillées</strong> (appel, affaire, RDV,
+                session, claim actif) sont ignorées. Les fiches archivées et celles détenues par un
+                autre agent restent protégées.
+              </p>
+              <label
+                htmlFor="bulk-selection-reassign-worked"
+                className="mt-2 flex cursor-pointer items-center gap-2 text-sm"
+              >
+                <input
+                  id="bulk-selection-reassign-worked"
+                  type="checkbox"
+                  checked={reassignWorked}
+                  onChange={(event) => setReassignWorked(event.target.checked)}
+                  className="h-4 w-4 rounded border-input accent-primary"
+                />
+                Réassigner les fiches travaillées
+              </label>
+            </div>
+
+            {previewError && (
+              <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {previewError}
+              </p>
+            )}
+
+            {previewing && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Calcul de l’aperçu…
+              </p>
+            )}
+
+            {preview && (
+              <div className="space-y-2" data-testid="bulk-selection-preview">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  <PreviewStat label="Filtrés" value={preview.data.matched} hint="périmètre serveur" />
+                  <PreviewStat
+                    label="Assignables"
+                    value={preview.data.assignable}
+                    hint="seront modifiés"
+                    tone={preview.data.assignable > 0 ? 'default' : 'warning'}
+                  />
+                  <PreviewStat
+                    label="Déjà travaillés"
+                    value={preview.data.protected.worked}
+                    hint={reassignWorked ? 'inclus' : 'ignorés'}
+                    tone="warning"
+                  />
+                  <PreviewStat label="Archivés exclus" value={preview.data.protected.archived} hint="jamais déplacés" />
+                  <PreviewStat label="Autre portefeuille" value={preview.data.protected.otherOwner} hint="protégés" tone="warning" />
+                </div>
+                {preview.data.overCap && (
+                  <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    Le périmètre dépasse le plafond de {preview.data.cap.toLocaleString('fr-CH')} prospects :
+                    affinez les filtres avant de confirmer.
+                  </p>
+                )}
+                {preview.data.assignable === 0 && (
+                  <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
+                    Aucun prospect assignable : toutes les fiches filtrées sont protégées.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {omittedFilters.length > 0 && (
+              <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+                Critères de l’écran non repris par l’aperçu serveur : {omittedFilters.join(', ')}.
+                Le nombre ci-dessus fait foi et peut donc être plus large que la page affichée.
+              </p>
+            )}
+          </>
+        )}
+
+        {!filteredScope && (
+          <p className="text-xs text-muted-foreground">
+            Seules les {selectedCount.toLocaleString('fr-CH')} fiches cochées seront touchées ;
+            aucun autre prospect ne sera modifié.
+          </p>
+        )}
+
+        {applyError && (
+          <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {applyError}
+          </p>
+        )}
+
+        <div className="rounded-md border border-primary/40 bg-primary/5 px-3 py-2.5" aria-live="polite">
+          <p className="text-sm font-medium">{summary}</p>
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose} disabled={applying}>
+          Annuler
+        </Button>
+        <Button
+          type="button"
+          variant={isRemoval ? 'destructive' : 'default'}
+          onClick={() => void apply()}
+          disabled={!canApply}
+          loading={applying}
+        >
+          {isRemoval ? 'Confirmer le retrait' : 'Confirmer l’attribution'}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
 /** Traduit une erreur d'API en français, en ne divulguant jamais de code brut. */
 export function listLoadErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -1331,9 +1818,19 @@ export function ContactsPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [bulkStage, setBulkStage] = useState('');
   const dncFilter = dncFilterUrl;
-  const [bulkAssignee, setBulkAssignee] = useState('');
   const [team, setTeam] = useState<TeamUser[]>([]);
   const [bulkCitiesOpen, setBulkCitiesOpen] = useState(false);
+  // A5 — barre de sélection : périmètre « page » (ids cochés) ou « filtré »
+  // (aperçu serveur), confirmation obligatoire, annulation du lot filtré.
+  const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
+  const [filterSelectionScope, setFilterSelectionScope] = useState<BulkSelectionScope>('page');
+  const [filterSelectionPreview, setFilterSelectionPreview] = useState<BulkAssignFilterPreview | null>(null);
+  const [filterSelectionPreviewing, setFilterSelectionPreviewing] = useState(false);
+  const [filterSelectionPreviewError, setFilterSelectionPreviewError] = useState<string | null>(null);
+  const [lastBulkBatch, setLastBulkBatch] = useState<(BulkSelectionApplied & { appliedAt: number }) | null>(null);
+  const [bulkUndoBusy, setBulkUndoBusy] = useState(false);
+  const [bulkUndoError, setBulkUndoError] = useState<string | null>(null);
+  const [bulkUndoNow, setBulkUndoNow] = useState(() => Date.now());
   // Effectifs par ville, alimentés par les aperçus : le sélecteur de villes
   // affiche le nombre quand il est connu et refuse une ville vide.
   const [cityCounts, setCityCounts] = useState<Record<string, number>>({});
@@ -1348,6 +1845,49 @@ export function ContactsPage() {
   // qui s'en sépare. Le filtre vit dans `assignableReps()` — pas ici.
   const activeTeam = useMemo(() => assignableReps(team), [team]);
   const disabledTeamCount = team.length - activeTeam.length;
+
+  // Le serveur n'accepte comme cible qu'un AGENT ACTIF (jamais un admin, jamais
+  // un compte désactivé). Le sélecteur applique donc la même règle que la page
+  // d'attribution : rôle `agent` ET `disabledAt` absent.
+  const assignableAgents = useMemo(
+    () => team.filter((member) => member.role === 'agent' && !member.disabledAt),
+    [team],
+  );
+
+  // Traduction des filtres VISIBLES vers le vocabulaire fermé de l'API
+  // d'affectation par filtres. Les critères non repris sont nommés à l'écran.
+  const attributionScope = useMemo(
+    () => contactsAttributionFilters({
+      assigneeFilter,
+      cityFilter,
+      activityFilter,
+      hasSiteFilter,
+      reachFilter,
+      search,
+      stageFilter,
+      languageFilter,
+      countryFilter,
+      dncFilter,
+      archivedFilter,
+      calledFilter,
+      hasReviewsFilter,
+      minReviews,
+      minRating,
+      dueTodayFilter,
+      hiddenView,
+      currentUserId: user.id,
+    }),
+    [
+      assigneeFilter, cityFilter, activityFilter, hasSiteFilter, reachFilter, search,
+      stageFilter, languageFilter, countryFilter, dncFilter, archivedFilter, calledFilter,
+      hasReviewsFilter, minReviews, minRating, dueTodayFilter, hiddenView, user.id,
+    ],
+  );
+  const attributionFilters = attributionScope.filters;
+  const attributionFilterKey = useMemo(
+    () => JSON.stringify(attributionFilters),
+    [attributionFilters],
+  );
 
   /**
    * Nom d'agent pour la colonne « Agent assigné ».
@@ -1604,22 +2144,119 @@ export function ContactsPage() {
     } catch (err) { toast('Erreur lors du changement de stage', 'error'); }
   };
 
-  const handleBulkAssign = async () => {
-    if (!bulkAssignee || selectedIds.size === 0) return;
-    const count = selectedIds.size;
+  // Un aperçu de périmètre filtré ne survit ni à un changement de filtre ni à
+  // la disparition de la sélection : le nombre affiché décrirait un autre lot.
+  const filterSelectionSeqRef = useRef(0);
+  useEffect(() => {
+    filterSelectionSeqRef.current++;
+    setFilterSelectionPreview(null);
+    setFilterSelectionPreviewError(null);
+    setFilterSelectionScope('page');
+  }, [attributionFilterKey]);
+
+  useEffect(() => {
+    if (selectedIds.size > 0) return;
+    setFilterSelectionScope('page');
+    setFilterSelectionPreview(null);
+    setFilterSelectionPreviewError(null);
+  }, [selectedIds.size]);
+
+  // Compte à rebours de l'annulation : un seul intervalle, actif uniquement
+  // tant qu'un lot annulable est affiché.
+  useEffect(() => {
+    if (!lastBulkBatch) return;
+    setBulkUndoNow(Date.now());
+    const timer = window.setInterval(() => setBulkUndoNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [lastBulkBatch]);
+
+  /**
+   * Compte le périmètre filtré AVANT de le sélectionner. L'appel est explicite
+   * (pas de preview à chaque case cochée) et `matched` est indépendant du
+   * destinataire : le nombre annoncé ne dépend pas de l'agent choisi ensuite.
+   */
+  const runFilterSelectionPreview = async () => {
+    if (selectedIds.size === 0) return;
+    const seq = ++filterSelectionSeqRef.current;
+    setFilterSelectionPreviewing(true);
+    setFilterSelectionPreviewError(null);
     try {
-      await api.contacts.bulkAssign(
-        [...selectedIds],
-        bulkAssignee === '__none__' ? null : Number(bulkAssignee),
-      );
-      setSelectedIds(new Set());
-      setBulkAssignee('');
-      loadContacts();
-      toast(`${count} prospect(s) assigné(s)`, 'success');
+      const data = await api.contacts.bulkAssignFilterPreview({
+        filters: attributionFilters,
+        assignedTo: null,
+        reassignWorked: false,
+      });
+      if (seq !== filterSelectionSeqRef.current) return;
+      setFilterSelectionPreview(data);
     } catch (err) {
-      toast('Erreur lors de l\'attribution', 'error');
+      if (seq !== filterSelectionSeqRef.current) return;
+      setFilterSelectionPreview(null);
+      setFilterSelectionPreviewError(bulkSelectionErrorMessage(err));
+    } finally {
+      if (seq === filterSelectionSeqRef.current) setFilterSelectionPreviewing(false);
     }
   };
+
+  /** Applique le résultat confirmé par le dialogue : sélection, toasts, undo. */
+  const handleBulkSelectionApplied = (result: BulkSelectionApplied) => {
+    setBulkAssignOpen(false);
+    setSelectedIds(new Set());
+    setFilterSelectionScope('page');
+    setFilterSelectionPreview(null);
+    setFilterSelectionPreviewError(null);
+    setBulkUndoError(null);
+    // Seul le mode filtré produit un lot annulable ; le mode ids n'a pas de
+    // batchId et ne doit pas afficher un bouton « Annuler » qui échouerait.
+    // Un lot sans changement (changed = 0) n'a rien à annuler non plus.
+    setLastBulkBatch(
+      result.scope === 'filtered' && result.batchId && result.changed > 0
+        ? { ...result, appliedAt: Date.now() }
+        : null,
+    );
+    loadContacts();
+
+    const count = result.changed;
+    const noun = `${count.toLocaleString('fr-CH')} prospect${count > 1 ? 's' : ''}`;
+    toast(
+      result.assignedTo === null
+        ? `${noun} retiré${count > 1 ? 's' : ''} du portefeuille`
+        : `${noun} attribué${count > 1 ? 's' : ''} à ${result.targetName ?? 'cet agent'}`,
+      'success',
+    );
+  };
+
+  const undoBulkAssignment = async () => {
+    const batchId = lastBulkBatch?.batchId;
+    if (!batchId) return;
+    setBulkUndoBusy(true);
+    setBulkUndoError(null);
+    try {
+      const result = await api.contacts.bulkAssignBatchUndo(batchId);
+      toast(
+        `${result.restored} prospect(s) restauré(s)`
+          + (result.skipped > 0 ? `, ${result.skipped} ignoré(s).` : '.'),
+        'success',
+      );
+      setLastBulkBatch(null);
+      loadContacts();
+    } catch (err) {
+      const message = bulkSelectionErrorMessage(err);
+      setBulkUndoError(message);
+      toast(message, 'error');
+      if (err instanceof ApiError) {
+        const conflicted = err.payload !== null && 'conflicts' in err.payload;
+        // Lot expiré ou déjà annulé : plus rien à proposer.
+        if (err.status === 410 || (err.status === 409 && !conflicted)) setLastBulkBatch(null);
+      }
+    } finally {
+      setBulkUndoBusy(false);
+    }
+  };
+
+  const bulkUndoRemaining = lastBulkBatch
+    ? Math.max(0, lastBulkBatch.appliedAt + BULK_UNDO_WINDOW_MS - bulkUndoNow)
+    : 0;
+  const bulkUndoOpen = lastBulkBatch !== null && bulkUndoRemaining > 0;
 
   const handleBulkArchive = async () => {
     if (selectedIds.size === 0) return;
@@ -1736,6 +2373,12 @@ export function ContactsPage() {
   // la liste reçue EST la vue. Aucun filtre local, donc aucun risque de
   // contredire le compteur renvoyé par l'API.
   const visibleContacts = contacts;
+  // La sélection survit à la pagination : le libellé doit donc distinguer les
+  // fiches cochées SUR cette page de celles conservées depuis une autre page.
+  const selectedOnPage = visibleContacts.reduce(
+    (count, contact) => (selectedIds.has(contact.id) ? count + 1 : count),
+    0,
+  );
   // « error » passe AVANT « empty » : un échec de chargement ne s'affiche
   // jamais comme un portefeuille vide (voir `prospectsListState`).
   const listState = prospectsListState(loading, visibleContacts.length, listError);
@@ -2201,26 +2844,81 @@ export function ContactsPage() {
       <div className="flex flex-wrap gap-3 items-center">
         {selectedIds.size > 0 && (
           <>
-            <Badge variant="secondary">{selectedIds.size} sélectionné(s)</Badge>
+            <Badge variant="secondary" data-testid="contacts-selection-count">
+              {selectedIds.size === selectedOnPage
+                ? `${selectedIds.size} de cette page sélectionné${selectedIds.size > 1 ? 's' : ''}`
+                : `${selectedIds.size} sélectionné${selectedIds.size > 1 ? 's' : ''} · ${selectedOnPage} sur cette page`}
+            </Badge>
+
+            {/* Deuxième chemin : le périmètre FILTRÉ. Le nombre vient d'un
+                aperçu serveur explicite, jamais d'une estimation locale. */}
+            {isAdmin && filterSelectionScope === 'page' && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="contacts-filter-selection">
+                {filterSelectionPreview === null ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void runFilterSelectionPreview()}
+                    loading={filterSelectionPreviewing}
+                    disabled={filterSelectionPreviewing}
+                    title="Compter les résultats correspondant aux filtres actifs, sans écrire"
+                  >
+                    <Users className="h-3 w-3 mr-1" /> Sélectionner tous les résultats filtrés
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setFilterSelectionScope('filtered')}
+                      disabled={filterSelectionPreview.matched === 0 || filterSelectionPreview.overCap}
+                    >
+                      <Users className="h-3 w-3 mr-1" />
+                      Sélectionner les {filterSelectionPreview.matched.toLocaleString('fr-CH')} résultats filtrés
+                    </Button>
+                    {filterSelectionPreview.matched === 0 && (
+                      <span className="text-xs text-muted-foreground">
+                        Aucun résultat pour ces filtres.
+                      </span>
+                    )}
+                    {filterSelectionPreview.overCap && (
+                      <span className="text-xs text-destructive">
+                        Plafond de {filterSelectionPreview.cap.toLocaleString('fr-CH')} dépassé : affinez les filtres.
+                      </span>
+                    )}
+                  </>
+                )}
+                {filterSelectionPreviewError && (
+                  <span role="alert" className="text-xs text-destructive">
+                    {filterSelectionPreviewError}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {isAdmin && filterSelectionScope === 'filtered' && filterSelectionPreview && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="contacts-filter-scope">
+                <Badge>{filterSelectionPreview.matched.toLocaleString('fr-CH')} résultats filtrés</Badge>
+                <span className="text-xs text-muted-foreground">aperçu serveur</span>
+                <Button size="sm" variant="ghost" onClick={() => setFilterSelectionScope('page')}>
+                  Revenir à la page
+                </Button>
+              </div>
+            )}
+
             <Select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)}>
               <option value="">Changer le stage...</option>
               {Object.entries(STAGES).map(([key, s]) => <option key={key} value={key}>{s.label}</option>)}
             </Select>
             <Button size="sm" onClick={handleBulkStage} disabled={!bulkStage}>Appliquer</Button>
             {isAdmin && (
-              <>
-                <Select value={bulkAssignee} onChange={(e) => setBulkAssignee(e.target.value)} aria-label="Assigner à un commercial">
-                  <option value="">Assigner à...</option>
-                  {activeTeam.map(u => <option key={u.id} value={String(u.id)}>{u.name}</option>)}
-                  <option value="__none__">Personne (désassigner)</option>
-                </Select>
-                <Button size="sm" onClick={handleBulkAssign} disabled={!bulkAssignee}>Assigner</Button>
-                {disabledTeamCount > 0 && (
-                  <span className="text-xs text-muted-foreground">
-                    {disabledTeamCount} compte{disabledTeamCount > 1 ? 's' : ''} désactivé{disabledTeamCount > 1 ? 's' : ''} exclu{disabledTeamCount > 1 ? 's' : ''}
-                  </span>
-                )}
-              </>
+              <Button
+                size="sm"
+                onClick={() => setBulkAssignOpen(true)}
+                disabled={filterSelectionScope === 'filtered' && filterSelectionPreview === null}
+              >
+                <Check className="h-3 w-3 mr-1" /> Attribuer / retirer…
+              </Button>
             )}
             {isAdmin && (
               <Button size="sm" variant="outline" onClick={handleBulkArchive}>
@@ -2258,6 +2956,50 @@ export function ContactsPage() {
           </Button>
         )}
       </div>
+
+      {/* Lot filtré annulable 5 minutes. Le panneau ne s'affiche QUE pour le
+          mode filtré : le mode ids n'a pas de batchId côté serveur. */}
+      {lastBulkBatch && (
+        <div
+          role="status"
+          data-testid="contacts-bulk-undo"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-success/40 bg-success/5 px-4 py-3"
+        >
+          <CheckCircle2 className="h-5 w-5 shrink-0 text-success" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">
+              {lastBulkBatch.changed.toLocaleString('fr-CH')} prospect
+              {lastBulkBatch.changed > 1 ? 's' : ''}{' '}
+              {lastBulkBatch.assignedTo === null
+                ? 'remis au pool partagé'
+                : `attribués à ${lastBulkBatch.targetName ?? `compte #${lastBulkBatch.assignedTo}`}`}
+              .
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {bulkUndoOpen
+                ? `Annulation possible encore ${formatBulkUndoCountdown(bulkUndoRemaining)}.`
+                : 'La fenêtre d’annulation de 5 minutes est écoulée ; l’historique conserve la trace du lot.'}
+            </p>
+            {bulkUndoError && (
+              <p role="alert" className="mt-1 text-xs text-destructive">{bulkUndoError}</p>
+            )}
+          </div>
+          {bulkUndoOpen ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void undoBulkAssignment()}
+              loading={bulkUndoBusy}
+            >
+              <Undo2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Annuler
+            </Button>
+          ) : (
+            <Button variant="ghost" size="sm" onClick={() => setLastBulkBatch(null)}>
+              Fermer
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* Erreur de chargement : bandeau PERSISTANT, y compris quand des lignes
           précédentes sont encore affichées. « Réessayer » rejoue la requête. */}
@@ -2475,6 +3217,22 @@ export function ContactsPage() {
             setSelectedIds(new Set());
             loadContacts();
           }}
+        />
+      )}
+
+      {/* A5 — confirmation de l'affectation / du retrait depuis la sélection.
+          Un seul dialogue pour les deux périmètres (page cochée ou filtres). */}
+      {isAdmin && (
+        <BulkAssignSelectionDialog
+          open={bulkAssignOpen}
+          onClose={() => setBulkAssignOpen(false)}
+          scope={filterSelectionScope}
+          selectedIds={[...selectedIds]}
+          selectedCount={selectedIds.size}
+          filters={attributionFilters}
+          agents={assignableAgents}
+          omittedFilters={attributionScope.omitted}
+          onApplied={handleBulkSelectionApplied}
         />
       )}
 
