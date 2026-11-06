@@ -3260,6 +3260,267 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
 });
 
 /**
+ * A2 — ANNULATION D'UN LOT D'AFFECTATION PAR FILTRES.
+ *
+ * Un lot n'est annulable que dans les 5 minutes qui suivent son application :
+ * au-delà, les commerciaux ont eu le temps de travailler les fiches et une
+ * restauration en masse effacerait ce travail. La fenêtre est volontairement
+ * courte ; l'historique (`contact_assignments`) reste la trace permanente.
+ *
+ * L'annulation est EXACTE, pas un rejeu des filtres : `contact_assignments`
+ * porte le `batch_id` et le propriétaire d'avant pour chaque fiche déplacée.
+ * Rejouer `filters` désignerait aujourd'hui un autre ensemble (des fiches ont
+ * pu être créées, archivées ou réassignées entre-temps).
+ *
+ * Elle est aussi TOUT OU RIEN : si une seule fiche du lot n'appartient plus à
+ * la cible du lot, aucune fiche n'est restaurée. Un état à moitié annulé serait
+ * impossible à expliquer et laisserait l'admin croire que le lot est revenu.
+ */
+const FENETRE_ANNULATION_LOT_MS = 5 * 60 * 1000;
+
+/** Forme UUID : un identifiant malformé ne peut désigner aucun lot. */
+const UUID_LOT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Refus métier d'une annulation : statut + corps portés ensemble. */
+class RefusAnnulationLot extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'RefusAnnulationLot';
+  }
+}
+
+/**
+ * POST /contacts/bulk-assign/:batchId/undo — annulation d'un lot, 5 min max.
+ *
+ * Réponses :
+ *   • 404 lot inconnu (ou identifiant qui n'a pas la forme d'un UUID) ;
+ *   • 410 lot plus vieux que 5 minutes ;
+ *   • 409 lot déjà annulé ;
+ *   • 409 une fiche du lot a changé de propriétaire depuis (`conflicts`) ;
+ *   • 200 `{ batchId, restored, skipped }`.
+ *
+ * La transaction verrouille le lot puis les fiches : deux annulations
+ * concurrentes ne peuvent pas restaurer deux fois le même lot, et la
+ * vérification de conflit porte sur l'état réellement écrit.
+ */
+router.post('/bulk-assign/:batchId/undo', authMiddleware, requireRole('admin'), affectationLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const batchId = String(req.params.batchId ?? '');
+    if (!UUID_LOT.test(batchId)) {
+      res.status(404).json({ error: 'Lot d\'affectation inconnu' });
+      return;
+    }
+
+    const maintenant = new Date();
+
+    const resultat = await db.transaction(async (tx) => {
+      // Le verrou du lot sérialise les annulations : la seconde lira
+      // `undone_at` renseigné par la première.
+      const [lot] = await tx
+        .select()
+        .from(contactAssignmentBatches)
+        .where(eq(contactAssignmentBatches.id, batchId))
+        .for('update');
+
+      if (!lot) {
+        throw new RefusAnnulationLot(404, 'Lot d\'affectation inconnu');
+      }
+
+      const age = maintenant.getTime() - new Date(lot.createdAt).getTime();
+      if (age > FENETRE_ANNULATION_LOT_MS) {
+        throw new RefusAnnulationLot(
+          410,
+          'Annulation impossible : un lot ne peut être annulé que dans les 5 minutes suivant son application.',
+          { batchId },
+        );
+      }
+      if (lot.undoneAt) {
+        throw new RefusAnnulationLot(
+          409,
+          'Ce lot a déjà été annulé.',
+          { batchId, undoneAt: lot.undoneAt },
+        );
+      }
+
+      const mouvements = await tx
+        .select({
+          id: contactAssignments.id,
+          contactId: contactAssignments.contactId,
+          fromUserId: contactAssignments.fromUserId,
+          toUserId: contactAssignments.toUserId,
+        })
+        .from(contactAssignments)
+        .where(eq(contactAssignments.batchId, batchId))
+        .orderBy(asc(contactAssignments.id));
+
+      // Un lot applique UN mouvement par fiche. On déduplique quand même :
+      // une restauration unique par prospect est une garantie, pas une
+      // hypothèse sur les données.
+      const parContact = new Map<number, (typeof mouvements)[number]>();
+      let skipped = 0;
+      for (const mouvement of mouvements) {
+        if (parContact.has(mouvement.contactId)) {
+          skipped += 1;
+          continue;
+        }
+        parContact.set(mouvement.contactId, mouvement);
+      }
+
+      const ids = [...parContact.keys()];
+      if (ids.length === 0) {
+        // Lot confirmé mais sans mouvement (expectedCount = 0) : il reste
+        // annulable et doit être marqué, sinon un second appel le croirait
+        // encore actif.
+        await tx
+          .update(contactAssignmentBatches)
+          .set({ undoneAt: maintenant, undoneBy: req.user!.userId })
+          .where(eq(contactAssignmentBatches.id, batchId));
+        return { batchId, restored: 0, skipped: 0, restaures: [] as Array<{ ligne: any; mouvement: (typeof mouvements)[number] }> };
+      }
+
+      const lignes = await tx
+        .select()
+        .from(contacts)
+        .where(inArray(contacts.id, ids))
+        .for('update');
+      const parId = new Map<number, any>(lignes.map((ligne: any) => [ligne.id, ligne]));
+
+      // Une fiche absente a été supprimée depuis (cascade sur
+      // contact_assignments) : il n'y a rien à restaurer, ce n'est pas un
+      // conflit. Une fiche encore là mais tenue par un autre propriétaire que
+      // la cible du lot est un conflit : on refuse le lot ENTIER.
+      const conflits = ids.filter((id) => {
+        const ligne = parId.get(id);
+        if (!ligne) return false;
+        return ligne.assignedTo !== parContact.get(id)!.toUserId;
+      });
+      skipped += ids.filter((id) => parId.get(id) === undefined).length;
+
+      if (conflits.length > 0) {
+        throw new RefusAnnulationLot(
+          409,
+          `Annulation refusée : ${conflits.length} prospect(s) du lot ont changé de propriétaire depuis l'application. `
+            + `Aucune fiche n'a été restaurée.`,
+          { batchId, conflicts: conflits.length },
+        );
+      }
+
+      const restaures = ids
+        .filter((id) => parId.get(id) !== undefined)
+        .map((id) => ({
+          ligne: parId.get(id),
+          mouvement: parContact.get(id)!,
+        }));
+
+      // Regroupe par propriétaire précédent : une écriture contact + file +
+      // deals par groupe, au lieu de N allers-retours. L'ordre d'insertion de
+      // la Map est stable, donc `null` (file partagée) est traité comme les
+      // autres.
+      const parProprietaire = new Map<number | null, number[]>();
+      for (const { ligne, mouvement } of restaures) {
+        const owner = mouvement.fromUserId ?? null;
+        const groupe = parProprietaire.get(owner);
+        if (groupe) groupe.push(ligne.id);
+        else parProprietaire.set(owner, [ligne.id]);
+      }
+
+      const mouvementsHistorique: Array<{
+        contactId: number;
+        fromUserId: number | null;
+        toUserId: number | null;
+        assignedBy: number;
+        reason: string;
+        batchId: null;
+      }> = [];
+
+      for (const [owner, groupeIds] of parProprietaire) {
+        await tx
+          .update(contacts)
+          .set({ assignedTo: owner, updatedAt: maintenant })
+          .where(inArray(contacts.id, groupeIds));
+        // Mêmes règles qu'à l'application : seules les réservations `pending`
+        // sans claim actif suivent le contact. Un claim en cours reste au nom
+        // de l'agent qui a commencé le travail.
+        await syncQueueReservationsForContacts(tx, groupeIds, owner);
+        // `owner = null` est le no-op documenté : on n'efface pas
+        // l'attribution du chiffre d'affaires.
+        await moveDealsToContactOwner(tx, groupeIds, owner);
+
+        for (const id of groupeIds) {
+          const mouvement = parContact.get(id)!;
+          // Une fiche dont `from === to` n'a pas bougé : ne pas inventer de
+          // mouvement d'historique.
+          if ((mouvement.fromUserId ?? null) === (mouvement.toUserId ?? null)) continue;
+          mouvementsHistorique.push({
+            contactId: id,
+            fromUserId: mouvement.toUserId,
+            toUserId: mouvement.fromUserId,
+            assignedBy: req.user!.userId,
+            reason: 'batch_undo',
+            batchId: null,
+          });
+        }
+      }
+
+      if (mouvementsHistorique.length > 0) {
+        // `batch_id = NULL` : la ligne d'annulation n'appartient PAS au lot
+        // annulé (sinon une seconde annulation le rejouerait) ; c'est le
+        // marqueur `undone_at` qui ferme le lot.
+        await tx.insert(contactAssignments).values(mouvementsHistorique);
+      }
+
+      await tx
+        .update(contactAssignmentBatches)
+        .set({ undoneAt: maintenant, undoneBy: req.user!.userId })
+        .where(eq(contactAssignmentBatches.id, batchId));
+
+      return { batchId, restored: restaures.length, skipped, restaures };
+    });
+
+    // Audit APRÈS le COMMIT, une ligne par fiche restaurée — même modèle que
+    // l'application. `audit()` est aval : son échec ne défait pas l'annulation.
+    await auditEachContact(
+      resultat.restaures.map(({ ligne, mouvement }) => ({
+        entityId: ligne.id,
+        action: 'batch_undo',
+        before: contactAuditSnapshot(ligne),
+        after: contactAuditSnapshot({ ...ligne, assignedTo: mouvement.fromUserId ?? null }),
+      })),
+      req.user!.userId,
+    );
+
+    await emitEvent({
+      req,
+      kind: 'contact.assigned',
+      contactIds: resultat.restaures.slice(0, 200).map(({ ligne }) => ligne.id),
+      summary: `Annulation du lot ${batchId.slice(0, 8)} : ${resultat.restored} prospect(s) rendu(s) à leur propriétaire précédent`,
+      payload: {
+        batchId,
+        restored: resultat.restored,
+        skipped: resultat.skipped,
+      },
+    });
+
+    res.json({
+      batchId: resultat.batchId,
+      restored: resultat.restored,
+      skipped: resultat.skipped,
+    });
+  } catch (error) {
+    if (error instanceof RefusAnnulationLot) {
+      res.status(error.status).json({ error: error.message, ...error.details });
+      return;
+    }
+    console.error('Bulk assign undo error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
  * REMISE À ZÉRO des portefeuilles des démarcheurs.
  *
  * Le pendant de l'affectation, demandé pour redistribuer proprement : vider

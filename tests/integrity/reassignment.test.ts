@@ -1076,3 +1076,238 @@ describe('A1 — attribution par filtres : aperçu, application, protections', (
     expect(travailleReassigne.assignedTo).toBe(agentBId);
   });
 });
+
+/**
+ * A2 — annulation d'un lot sous 5 minutes.
+ *
+ * Chaque scénario construit SON lot par la route d'application réelle : c'est
+ * le seul moyen de vérifier que `batch_id`, l'historique et les compteurs sont
+ * ceux que l'annulation rencontrera en production.
+ */
+async function applyFilterBatch(
+  city: string,
+  opts: {
+    assignedTo: number | null;
+    reassignWorked?: boolean;
+    extraFilters?: Record<string, unknown>;
+  },
+): Promise<string> {
+  const filters = { city, ...(opts.extraFilters ?? {}) };
+  const reassignWorked = opts.reassignWorked ?? true;
+
+  const preview = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+    filters,
+    assignedTo: opts.assignedTo,
+    reassignWorked,
+  });
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+
+  const apply = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+    filters,
+    assignedTo: opts.assignedTo,
+    reassignWorked,
+    expectedCount: preview.body.assignable,
+    confirm: true,
+  });
+  expect(apply.status, JSON.stringify(apply.body)).toBe(200);
+  return apply.body.batchId;
+}
+
+function undoBatch(batchId: string) {
+  return auth(request(app).post(`/api/contacts/bulk-assign/${batchId}/undo`));
+}
+
+describe('A2 — annulation d’un lot : exacte, atomique, sous 5 minutes', () => {
+  it('restaure les propriétaires précédents, écrit l’historique, ramène deals et file', async () => {
+    const city = 'Ville-A2-Undo';
+    const premier = await makeFilterContact('A2 Undo un', city, { ownerId: agentAId });
+    const second = await makeFilterContact('A2 Undo deux', city, { ownerId: agentAId });
+    const [premierDeal] = await db
+      .insert(schema.deals)
+      .values({ contactId: premier.id, amount: 1500, assignedTo: agentAId, status: 'en_cours' })
+      .returning();
+    const { item: premierItem } = await makePendingItem(premier.id, agentAId);
+    // Claim actif : travaillé pour l'aperçu, et surtout jamais déplacé.
+    const claimedItem = await makeClaimedItem(second.id, agentAId);
+
+    const batchId = await applyFilterBatch(city, {
+      assignedTo: agentBId,
+      reassignWorked: true,
+      extraFilters: { assignedTo: agentAId },
+    });
+
+    // Après application : tout est à B, le claim reste à A.
+    for (const contact of [premier, second]) {
+      const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact.id));
+      expect(row.assignedTo).toBe(agentBId);
+    }
+    const [dealApresApply] = await db.select().from(schema.deals).where(eq(schema.deals.id, premierDeal.id));
+    expect(dealApresApply.assignedTo).toBe(agentBId);
+
+    const res = await undoBatch(batchId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ batchId, restored: 2, skipped: 0 });
+
+    // Propriétaires restaurés à l'identique.
+    for (const contact of [premier, second]) {
+      const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact.id));
+      expect(row.assignedTo).toBe(agentAId);
+    }
+
+    // Le deal revient avec le contact.
+    const [dealApresUndo] = await db.select().from(schema.deals).where(eq(schema.deals.id, premierDeal.id));
+    expect(dealApresUndo.assignedTo).toBe(agentAId);
+
+    // La réservation pending suit le contact…
+    const [pendingApresUndo] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, premierItem.id));
+    expect(pendingApresUndo.assignedTo).toBe(agentAId);
+
+    // …et le claim actif n'a jamais bougé.
+    const [claimedApresUndo] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, claimedItem.id));
+    expect(claimedApresUndo.assignedTo).toBe(agentAId);
+    expect(claimedApresUndo.status).toBe('claimed');
+    const activeClaims = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.queueItemId, claimedItem.id));
+    expect(activeClaims.filter((claim: any) => claim.releasedAt === null)).toHaveLength(1);
+
+    // Historique : 2 mouvements d'application + 2 mouvements d'annulation.
+    const history = await assignmentsFor([premier.id, second.id]);
+    const applyRows = history.filter((row: any) => row.batchId === batchId);
+    const undoRows = history.filter((row: any) => row.reason === 'batch_undo');
+    expect(applyRows).toHaveLength(2);
+    expect(undoRows).toHaveLength(2);
+    for (const row of undoRows) {
+      expect(row).toMatchObject({
+        fromUserId: agentBId,
+        toUserId: agentAId,
+        assignedBy: adminId,
+        reason: 'batch_undo',
+        batchId: null,
+      });
+    }
+
+    // Le lot est marqué annulé, une seule fois.
+    const [batch] = await db
+      .select()
+      .from(schema.contactAssignmentBatches)
+      .where(eq(schema.contactAssignmentBatches.id, batchId));
+    expect(batch.undoneAt).not.toBeNull();
+    expect(batch.undoneBy).toBe(adminId);
+  });
+
+  it('refuse en 410 un lot appliqué il y a plus de 5 minutes', async () => {
+    const city = 'Ville-A2-Tardif';
+    const contact = await makeFilterContact('A2 Tardif', city, { ownerId: agentAId });
+    const batchId = await applyFilterBatch(city, {
+      assignedTo: agentBId,
+      reassignWorked: false,
+      extraFilters: { assignedTo: agentAId },
+    });
+
+    await pg.query(
+      "UPDATE contact_assignment_batches SET created_at = NOW() - INTERVAL '6 minutes' WHERE id = $1",
+      [batchId],
+    );
+
+    const res = await undoBatch(batchId);
+    expect(res.status, JSON.stringify(res.body)).toBe(410);
+
+    // Aucune restauration partielle : le contact reste à la cible du lot.
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, contact.id));
+    expect(row.assignedTo).toBe(agentBId);
+
+    const [batch] = await db
+      .select()
+      .from(schema.contactAssignmentBatches)
+      .where(eq(schema.contactAssignmentBatches.id, batchId));
+    expect(batch.undoneAt).toBeNull();
+    expect(
+      (await assignmentsFor([contact.id])).filter((r: any) => r.reason === 'batch_undo'),
+    ).toHaveLength(0);
+  });
+
+  it('refuse en 409 une seconde annulation du même lot', async () => {
+    const city = 'Ville-A2-Double';
+    const contact = await makeFilterContact('A2 Double', city, { ownerId: agentAId });
+    const batchId = await applyFilterBatch(city, {
+      assignedTo: agentBId,
+      reassignWorked: false,
+      extraFilters: { assignedTo: agentAId },
+    });
+
+    const first = await undoBatch(batchId);
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    expect(first.body).toMatchObject({ restored: 1, skipped: 0 });
+
+    const second = await undoBatch(batchId);
+    expect(second.status, JSON.stringify(second.body)).toBe(409);
+
+    // Une seule ligne d'annulation malgré deux appels.
+    const undoRows = (await assignmentsFor([contact.id]))
+      .filter((row: any) => row.reason === 'batch_undo');
+    expect(undoRows).toHaveLength(1);
+  });
+
+  it('refuse en 409 tout le lot si une fiche a changé de main, sans écriture partielle', async () => {
+    const city = 'Ville-A2-Conflit';
+    const premier = await makeFilterContact('A2 Conflit un', city, { ownerId: agentAId });
+    const second = await makeFilterContact('A2 Conflit deux', city, { ownerId: agentAId });
+    const batchId = await applyFilterBatch(city, {
+      assignedTo: agentBId,
+      reassignWorked: false,
+      extraFilters: { assignedTo: agentAId },
+    });
+
+    // Le second a été réassigné APRÈS le lot : l'annulation ne peut plus être
+    // exacte, elle doit échouer sans toucher au premier.
+    await db
+      .update(schema.contacts)
+      .set({ assignedTo: agentAId })
+      .where(eq(schema.contacts.id, second.id));
+
+    const res = await undoBatch(batchId);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.conflicts).toBe(1);
+
+    const [premierApres] = await db
+      .select()
+      .from(schema.contacts)
+      .where(eq(schema.contacts.id, premier.id));
+    expect(premierApres.assignedTo).toBe(agentBId);
+
+    expect(
+      (await assignmentsFor([premier.id, second.id])).filter((row: any) => row.reason === 'batch_undo'),
+    ).toHaveLength(0);
+
+    const [batch] = await db
+      .select()
+      .from(schema.contactAssignmentBatches)
+      .where(eq(schema.contactAssignmentBatches.id, batchId));
+    expect(batch.undoneAt).toBeNull();
+  });
+
+  it('répond 404 pour un lot inconnu', async () => {
+    const res = await undoBatch('00000000-0000-4000-8000-000000000000');
+    expect(res.status, JSON.stringify(res.body)).toBe(404);
+  });
+
+  it('refuse l’annulation à un non-admin (403)', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'agent.a@f03.test', password: PASSWORD });
+    expect(login.status, JSON.stringify(login.body)).toBe(200);
+
+    const res = await request(app)
+      .post('/api/contacts/bulk-assign/00000000-0000-4000-8000-000000000000/undo')
+      .set('Authorization', `Bearer ${login.body.token}`);
+    expect(res.status).toBe(403);
+  });
+});
