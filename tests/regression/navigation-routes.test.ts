@@ -2,7 +2,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ADMIN_HOME_PATH, NAV_MATRIX, navigationForRole } from '../../src/lib/permissions';
+import {
+  ADMIN_ATTRIBUTION_PATH,
+  ADMIN_HOME_PATH,
+  NAV_MATRIX,
+  canAccessAdmin,
+  navigationForRole,
+} from '../../src/lib/permissions';
+import { AdminAttributionPage } from '../../src/pages/AdminAttributionPage';
 import { agentRoutes } from '../../src/routes/agent';
 import { AffairesRedirect } from '../../src/pages/DealsPage';
 import { adminRoutes } from '../../src/routes/admin';
@@ -121,6 +128,48 @@ describe('E0.3 — cohérence matrice / routes', () => {
     expect(formation?.agentOnly).toBeFalsy();
   });
 
+  it('l’attribution des prospects est une route admin, déclarée et gardée', () => {
+    const route = allRoutes.find((candidate) => candidate.path === ADMIN_ATTRIBUTION_PATH);
+    expect(route, `la route ${ADMIN_ATTRIBUTION_PATH} doit être déclarée`).toBeTruthy();
+    expect(route?.admin).toBe(true);
+    expect(route?.agentOnly).toBeFalsy();
+    expect(route?.manager).toBeFalsy();
+    expect(route?.coachingEditor).toBeFalsy();
+
+    expect(canAccessAdmin({ role: 'admin' })).toBe(true);
+    expect(canAccessAdmin({ role: 'agent' })).toBe(false);
+    expect(canAccessAdmin({ role: 'manager' })).toBe(false);
+  });
+
+  it('l’attribution est visible une seule fois, dans le menu admin', () => {
+    const entries = NAV_MATRIX.filter(
+      (entry) => pathOf(entry.to) === ADMIN_ATTRIBUTION_PATH,
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      key: 'admin-attribution',
+      role: 'admin',
+      section: 'Opérations',
+      to: ADMIN_ATTRIBUTION_PATH,
+      label: 'Attribution',
+      title: 'Attribution des prospects',
+    });
+
+    expect(
+      navigationForRole({ role: 'admin' }).some(
+        (entry) => pathOf(entry.to) === ADMIN_ATTRIBUTION_PATH,
+      ),
+    ).toBe(true);
+    for (const role of ['agent', 'manager'] as const) {
+      expect(
+        navigationForRole({ role }).some(
+          (entry) => pathOf(entry.to) === ADMIN_ATTRIBUTION_PATH,
+        ),
+        `le rôle ${role} ne doit jamais voir l’attribution`,
+      ).toBe(false);
+    }
+  });
+
   it('aucune route admin n’est accessible sans le drapeau admin', () => {
     for (const route of adminRoutes) {
       expect(route.admin, route.path).toBe(true);
@@ -208,5 +257,29 @@ describe('Header et menu mobile — sources uniques', () => {
     expect(headerSource).toContain('aria-controls={SIDEBAR_ID}');
     expect(sidebarSource).toContain('id={SIDEBAR_ID}');
     expect(sidebarSource).toContain("event.key === 'Escape'");
+  });
+});
+
+describe('page Attribution — module et câblage admin', () => {
+  const adminRoutesSource = readFileSync(join(sourceRoot, 'routes/admin.tsx'), 'utf8');
+  const attributionPageSource = readFileSync(
+    join(sourceRoot, 'pages/AdminAttributionPage.tsx'),
+    'utf8',
+  );
+
+  it('le module exporte le composant monté par la route', () => {
+    expect(typeof AdminAttributionPage).toBe('function');
+    expect(attributionPageSource).toContain('export function AdminAttributionPage');
+    expect(attributionPageSource).toContain('data-testid="admin-attribution-page"');
+  });
+
+  it('la route est montée avec `admin: true` et l’import paresseux de la page', () => {
+    expect(adminRoutesSource).toContain("import('../pages/AdminAttributionPage')");
+    expect(adminRoutesSource).toMatch(
+      /path:\s*['"]\/admin\/attribution['"][^}]*\badmin:\s*true/,
+    );
+    expect(adminRoutesSource).toMatch(
+      /path:\s*['"]\/admin\/attribution['"][^}]*element:\s*<AdminAttributionPage\s*\/>/,
+    );
   });
 });

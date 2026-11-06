@@ -2076,3 +2076,76 @@ path-style, client injecté, panne 503, repli db),
 `tests/chat/chat.attachments.test.ts` (PDF/ZIP, 10 Mio, quota, S3 au
 tombstone), `tests/chat/chat.maintenance.test.ts` (objet S3 d'orphelin) et
 `tests/e2e/chat.spec.ts` (documents, en-têtes, quota, cascade de compte).
+
+## 27. Attribution des prospects
+
+L'écran `/admin/attribution` (admin uniquement, entrée « Attribution » de la
+section Opérations) attribue en masse des prospects à **un seul agent actif**,
+ou les remet dans la file partagée. Le parcours est toujours : filtres →
+**aperçu en lecture seule** → confirmation → lot annulable.
+
+### 27.1 Deux périmètres
+
+| Mode | Point d'entrée | Écriture | Annulation |
+|---|---|---|---|
+| Sélection de la page | Cases cochées dans `/contacts` → `PUT /api/contacts/bulk-assign` (`ids`) | uniquement les ids explicites | aucune : pas de `batchId` |
+| Tous les résultats filtrés | `/admin/attribution` ou barre de sélection de `/contacts` → `POST /api/contacts/bulk-assign/filter/preview` puis `PUT /api/contacts/bulk-assign/filter` | ensemble recalculé et verrouillé par le serveur | 5 min via `batchId` |
+
+Le mode filtré ne fait jamais confiance au compteur du client :
+`expectedCount` doit être le nombre `assignable` renvoyé par l'aperçu. Le
+serveur recalcule ce périmètre **dans la transaction** ; s'il a changé, la
+réponse est **409** et l'aperçu doit être relancé. `assignedTo: null` remet les
+fiches dans la file partagée.
+
+### 27.2 Plafond de 5 000
+
+Un lot filtré est refusé au-delà de **5 000 prospects assignables** (422,
+`cap` et `overCap` sont renvoyés par l'aperçu pour bloquer le clic avant
+l'envoi). Il faut découper l'opération par filtre. Le plafond porte sur les
+fiches réellement assignables, pas sur le total `matched`.
+
+### 27.3 Protection des fiches travaillées
+
+- **Archivé ou fusionné** : jamais assigné.
+- **Déjà travaillé** (appel, affaire, rendez-vous, session d'appel ou claim de
+  file actif) : protégé par défaut. `reassignWorked: true` lève uniquement
+  cette protection.
+- **Détenu par un autre agent** : protégé par défaut. Il n'est déplacé que si
+  le filtre désigne explicitement ce propriétaire (`filters.assignedTo`
+  numérique) ; un filtre « toute la ville » ne vaut pas autorisation de vol.
+- Un claim de file **actif** n'est jamais déplacé : le contact peut changer de
+  propriétaire, mais la ligne réclamée reste au nom de l'agent qui a commencé
+  le travail.
+
+Une fiche unique se désassigne depuis sa fiche avec
+`PUT /api/contacts/:id` et `assignedTo: null` (champ présent ; son absence
+signifie « ne pas toucher au propriétaire »).
+
+### 27.4 Annulation 5 minutes
+
+`POST /api/contacts/bulk-assign/:batchId/undo` restaure **exactement** les
+lignes du lot à partir de `contact_assignments.batch_id`, sans rejouer les
+filtres. Réponses : **404** lot inconnu, **410** fenêtre de 5 minutes
+écoulée, **409** lot déjà annulé ou fiche dont le propriétaire a changé depuis.
+Le lot est marqué `undone_at` / `undone_by` dans
+`contact_assignment_batches`. Seul le mode filtré produit un lot annulable.
+
+### 27.5 API et stockage
+
+| Endpoint | Rôle | Effet |
+|---|---|---|
+| `POST /api/contacts/bulk-assign/filter/preview` | admin | lecture seule : `matched`, `assignable`, `protected`, `cap` |
+| `PUT /api/contacts/bulk-assign/filter` | admin | écrit `assigned_to`, l'historique et un lot ; exige `confirm: true` et `expectedCount` |
+| `POST /api/contacts/bulk-assign/:batchId/undo` | admin | annule le lot dans les 5 minutes |
+
+Migration `0047_assignment_batches.sql` (additive) : table
+`contact_assignment_batches` (`filters` JSONB, `matched`, `changed`, cible,
+auteur, marqueurs d'annulation) et colonne `contact_assignments.batch_id`.
+L'aperçu n'écrit rien ; l'application écrit le lot **avant** l'historique pour
+que chaque mouvement soit rattachable à son batch.
+
+Preuves : `tests/integrity/reassignment.test.ts` (aperçu, application, plafond,
+protections, conflits et annulation) et
+`tests/regression/navigation-routes.test.ts` +
+`tests/unit/permissions.test.ts` (route et entrée de menu admin uniques).
+

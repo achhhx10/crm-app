@@ -27,12 +27,28 @@ Conséquences :
 | --- | --- | --- |
 | `PUT /contacts/bulk-assign` (ids) | écrit `assigned_to` | réservations `pending` sans claim actif alignées |
 | `PUT /contacts/bulk-assign` (villes) | écrit `assigned_to` par lot | même alignement, lot par lot |
-| `PUT /contacts/:id` | écrit `assigned_to` | alignement de la fiche |
+| `POST /contacts/bulk-assign/filter/preview` | **aucune écriture** (lecture seule) | aucune |
+| `PUT /contacts/bulk-assign/filter` | écrit `assigned_to` par lot (`null` = pool partagé) | même alignement, lot par lot ; un claim actif n'est jamais déplacé |
+| `POST /contacts/bulk-assign/:batchId/undo` | restaure l'état d'avant le lot (5 min) | réservations réalignées |
+| `PUT /contacts/:id` | écrit `assigned_to` ; `null` = désassignation vers la file partagée | alignement de la fiche (réservations `pending` libérées) |
 | `enqueueContacts` | inchangé | nouvel item réservé au propriétaire existant |
 | `distributeCampaign` | contacts **libres uniquement** ; ownership écrit dans la transaction | item réservé au même agent |
 | `claimNext` / `claimItem` | contact libre → agent ; réservation à l'agent → transfert journalisé | claim atomique |
 | `reassignItem(item, agent)` | ownership transféré à l'agent | item réservé à l'agent |
 | `reassignItem(item, null)` | **inchangé** (pas de désassignation) | réservation libérée |
+
+La **désassignation d'une fiche unique** est un cas normal depuis A3 :
+`PUT /api/contacts/:id` avec `assignedTo: null` remet le prospect dans la file
+partagée, journalise le mouvement (`single_update`) et libère les réservations
+`pending`. Le champ doit être **présent** avec la valeur `null` ; son absence
+signifie « ne pas toucher au propriétaire ». `reassignItem(item, null)` reste,
+lui, une libération de réservation de file : il ne désassigne pas le contact.
+
+L'**affectation par filtres** (A1/A2) écrit `contact_assignments.batch_id` sur
+chaque mouvement et crée une ligne dans `contact_assignment_batches` (périmètre
+`filters`, `matched`, `changed`, cible, auteur). C'est ce `batch_id` qui rend
+l'annulation exacte pendant 5 minutes, sans rejouer les filtres. L'aperçu
+n'écrit rien. Détail opérationnel : `docs/operations.md` §27.
 
 Les raisons d'historique sont définies dans
 `server/utils/ownership.ts` (`AssignmentReason`) : `single_update`,
@@ -118,6 +134,15 @@ incohérente (item B / contact A), distribution sans vol, réaffectation,
 portefeuille soumis aux quotas, exclusions DNC/archivé/fusionné/terminal/déjà
 appelé. `tests/queue/queue.routes.test.ts` couvre le contrat HTTP, le deep link
 et `X-Queue-Reason`.
+
+`tests/integrity/reassignment.test.ts` couvre l'affectation par filtres :
+aperçu en lecture seule, plafond de 5 000, protection des fiches travaillées,
+vol d'un autre propriétaire, `expectedCount` divergent (409) et annulation
+(410 après 5 minutes, conflit signalé). `tests/contacts/contacts.routes.test.ts`
+couvre la désassignation d'une **fiche unique** (`assignedTo: null`) et
+`tests/regression/navigation-routes.test.ts` +
+`tests/unit/permissions.test.ts` verrouillent l'écran admin unique
+`/admin/attribution`.
 
 `tests/acceptance/lot0-acceptance.test.ts` est la RECETTE du lot 0 : elle
 rejoue les cinq critères d'acceptation de bout en bout sur l'application

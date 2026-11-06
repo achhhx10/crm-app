@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ADMIN_ATTRIBUTION_PATH,
   ADMIN_HOME_PATH,
   ADMIN_HOME_REDIRECT,
   ADMIN_MODERATION_PATH,
@@ -22,6 +23,14 @@ import {
   roleLabel,
   roleOf,
 } from '../../src/lib/permissions';
+
+/**
+ * Nombre d'entrées de la barre latérale admin.
+ *
+ * Centralisé : ajouter ou retirer un écran admin se répercute sur cette seule
+ * constante, pas sur chaque assertion de longueur du fichier.
+ */
+const ADMIN_NAV_ENTRY_COUNT = 16;
 
 /**
  * F0.4 — décisions de rôle canoniques.
@@ -156,8 +165,8 @@ describe('E0.3 — matrice de navigation par rôle', () => {
   });
 
   it('l’admin voit sa journée, le pilotage et la supervision — un seul accueil', () => {
-    // 16 entrées, réparties en trois sections (voir le describe dédié).
-    // `/coaching` n'est plus dans le menu : c'est un éditeur hors navigation.
+    // Trois sections (voir le describe dédié). `/coaching` n'est plus dans le
+    // menu : c'est un éditeur hors navigation.
     expect(labelsOf('admin')).toEqual([
       'Ma journée',
       'Pilotage',
@@ -176,7 +185,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Formation',
       'Messagerie',
     ]);
-    expect(labelsOf('admin')).toHaveLength(16);
+    expect(labelsOf('admin')).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
   });
 
   it('« Tableau de bord » a disparu : / n’est plus une entrée de menu', () => {
@@ -241,6 +250,29 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(pageTitleForPath(ADMIN_MODERATION_PATH)).toBe('Modération');
   });
 
+  it('l’attribution est une entrée admin unique, jamais visible ailleurs', () => {
+    const entries = NAV_MATRIX.filter((entry) => entry.key === 'admin-attribution');
+    expect(entries).toHaveLength(1);
+    expect(ADMIN_ATTRIBUTION_PATH).toBe('/admin/attribution');
+    expect(entries[0]).toMatchObject({
+      role: 'admin',
+      section: 'Opérations',
+      to: ADMIN_ATTRIBUTION_PATH,
+      label: 'Attribution',
+      title: 'Attribution des prospects',
+    });
+
+    expect(pageTitleForPath(ADMIN_ATTRIBUTION_PATH)).toBe('Attribution des prospects');
+    for (const role of ['agent', 'manager'] as const) {
+      expect(
+        navigationForRole({ role }).some(
+          (candidate) => candidate.to === ADMIN_ATTRIBUTION_PATH,
+        ),
+        `le rôle ${role} ne doit jamais voir l’attribution`,
+      ).toBe(false);
+    }
+  });
+
   it('le manager voit uniquement son espace scopé', () => {
     expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
       'Mon équipe',
@@ -264,7 +296,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
       labels: entries.map((entry) => entry.label),
     }));
 
-  it('admin — trois sections, ordre du brief, 16 entrées', () => {
+  it(`admin — trois sections, ordre du brief, ${ADMIN_NAV_ENTRY_COUNT} entrées`, () => {
     expect(shapeOf('admin')).toEqual([
       {
         section: 'Pilotage',
@@ -288,7 +320,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
         labels: ['Équipe', 'Formation', 'Messagerie'],
       },
     ]);
-    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(16);
+    expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
   });
 
   it('agent — quatre sections, ordre du brief', () => {
