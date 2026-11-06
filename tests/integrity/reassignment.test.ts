@@ -605,3 +605,474 @@ describe('E0.1b — affectation et réservations de file atomiques', () => {
     expect(claims.filter((claim: any) => claim.releasedAt === null)).toHaveLength(1);
   });
 });
+
+/**
+ * A1 — affectation par filtres.
+ *
+ * Fixtures isolées par ville : les tests ne comptent que leurs propres lignes,
+ * jamais celles créées par les scénarios F0.3/E0.1b ci-dessus.
+ */
+async function makeFilterContact(
+  name: string,
+  city: string,
+  opts: {
+    ownerId?: number | null;
+    activity?: string | null;
+    siteStatus?: string | null;
+    phone?: string | null;
+    archivedAt?: Date | null;
+    mergedInto?: number | null;
+  } = {},
+) {
+  const [contact] = await db
+    .insert(schema.contacts)
+    .values({
+      businessName: name,
+      city,
+      assignedTo: opts.ownerId ?? null,
+      activity: opts.activity ?? null,
+      siteStatus: opts.siteStatus ?? 'pas_de_site',
+      phone: opts.phone ?? null,
+      archivedAt: opts.archivedAt ?? null,
+      mergedInto: opts.mergedInto ?? null,
+    })
+    .returning();
+  return contact;
+}
+
+async function batchCount(): Promise<number> {
+  const { rows } = await pg.query<{ count: number }>(
+    'SELECT COUNT(*)::int AS count FROM contact_assignment_batches',
+  );
+  return rows[0].count;
+}
+
+describe('A1 — attribution par filtres : aperçu, application, protections', () => {
+  it('aperçu : compte matched / assignable et la partition des protections', async () => {
+    const city = 'Ville-A1-Apercu';
+    const libre = await makeFilterContact('A1 Aperçu libre', city, { phone: '+41790000001' });
+    await makeFilterContact('A1 Aperçu possédé', city, { ownerId: agentAId });
+    const travaille = await makeFilterContact('A1 Aperçu travaillé', city);
+    await db.insert(schema.calls).values({
+      contactId: travaille.id,
+      userId: agentAId,
+      result: 'interesse',
+    });
+    await makeFilterContact('A1 Aperçu archivé', city, { archivedAt: new Date() });
+    await makeFilterContact('A1 Aperçu fusionné', city, { mergedInto: libre.id });
+
+    const res = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: false,
+    });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      matched: 5,
+      assignable: 1,
+      protected: { worked: 1, archived: 2, otherOwner: 1 },
+      target: { id: agentBId, name: 'Agent B' },
+      cap: 5000,
+      overCap: false,
+      reassignWorked: false,
+    });
+    // La partition doit se réconcilier exactement.
+    expect(
+      res.body.assignable
+        + res.body.protected.worked
+        + res.body.protected.archived
+        + res.body.protected.otherOwner,
+    ).toBe(res.body.matched);
+  });
+
+  it('respecte le vocabulaire des filtres (activité, site, téléphone, q)', async () => {
+    const city = 'Ville-A1-Filtres';
+    await makeFilterContact('A1 Filtres cible', city, {
+      activity: 'boulangerie',
+      siteStatus: 'site_fonctionnel',
+      phone: '+41790000002',
+    });
+    await makeFilterContact('A1 Filtres sans téléphone', city, {
+      activity: 'boulangerie',
+      siteStatus: 'site_fonctionnel',
+      phone: null,
+    });
+    await makeFilterContact('A1 Filtres autre activité', city, {
+      activity: 'garage',
+      siteStatus: 'pas_de_site',
+      phone: '+41790000003',
+    });
+
+    const res = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: {
+        city,
+        activity: 'boulangerie',
+        siteStatus: 'site_fonctionnel',
+        hasPhone: true,
+        q: 'cible',
+      },
+      assignedTo: agentBId,
+    });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({
+      matched: 1,
+      assignable: 1,
+      protected: { worked: 0, archived: 0, otherOwner: 0 },
+    });
+  });
+
+  it('applique le lot : batch_id, deals, réservations pending, claim actif intact', async () => {
+    const city = 'Ville-A1-Apply';
+    const libre = await makeFilterContact('A1 Apply libre', city);
+    const { item: pendingItem } = await makePendingItem(libre.id, agentAId);
+
+    const travaille = await makeFilterContact('A1 Apply travaillé', city);
+    await db.insert(schema.calls).values({
+      contactId: travaille.id,
+      userId: agentAId,
+      result: 'interesse',
+    });
+    const [deal] = await db
+      .insert(schema.deals)
+      .values({ contactId: travaille.id, amount: 1400, assignedTo: agentAId, status: 'en_cours' })
+      .returning();
+
+    const claimContact = await makeFilterContact('A1 Apply claim', city);
+    await db.insert(schema.calls).values({
+      contactId: claimContact.id,
+      userId: agentAId,
+      result: 'a_rappeler',
+    });
+    const claimedItem = await makeClaimedItem(claimContact.id, agentAId);
+
+    const preview = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: true,
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({
+      matched: 3,
+      assignable: 3,
+      // reassignWorked=true : les deux fiches travaillées ne sont plus
+      // « protégées » (elles sont dans assignable), donc le compteur est 0.
+      protected: { worked: 0, archived: 0, otherOwner: 0 },
+    });
+
+    const batchAvant = await batchCount();
+    const res = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: true,
+      expectedCount: preview.body.assignable,
+      confirm: true,
+    });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ matched: 3, updated: 3, changed: 3 });
+    expect(typeof res.body.batchId).toBe('string');
+    expect(res.body.batchId).toHaveLength(36);
+
+    for (const contact of [libre, travaille, claimContact]) {
+      const [row] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.id, contact.id));
+      expect(row.assignedTo).toBe(agentBId);
+    }
+
+    // Le deal suit le contact.
+    const [movedDeal] = await db
+      .select()
+      .from(schema.deals)
+      .where(eq(schema.deals.id, deal.id));
+    expect(movedDeal.assignedTo).toBe(agentBId);
+
+    // La réservation pending suit le contact…
+    const [pendingAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, pendingItem.id));
+    expect(pendingAfter.assignedTo).toBe(agentBId);
+
+    // …mais l'item déjà réclamé reste à l'agent qui a commencé le travail.
+    const [claimedAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, claimedItem.id));
+    expect(claimedAfter.assignedTo).toBe(agentAId);
+    expect(claimedAfter.status).toBe('claimed');
+    const claims = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.queueItemId, claimedItem.id));
+    expect(claims.filter((claim: any) => claim.releasedAt === null)).toHaveLength(1);
+
+    // Historique : une ligne par mouvement, TOUTES rattachées au lot.
+    const history = await assignmentsFor([libre.id, travaille.id, claimContact.id]);
+    expect(history).toHaveLength(3);
+    for (const row of history) {
+      expect(row).toMatchObject({
+        fromUserId: null,
+        toUserId: agentBId,
+        assignedBy: adminId,
+        reason: 'bulk_assign',
+        batchId: res.body.batchId,
+      });
+    }
+
+    // Le lot est complet et non annulé.
+    const [batch] = await db
+      .select()
+      .from(schema.contactAssignmentBatches)
+      .where(eq(schema.contactAssignmentBatches.id, res.body.batchId));
+    expect(batch).toMatchObject({
+      createdBy: adminId,
+      targetUserId: agentBId,
+      matched: 3,
+      changed: 3,
+      undoneAt: null,
+    });
+    expect(batch.filters).toMatchObject({ city: [city] });
+    expect(await batchCount()).toBe(batchAvant + 1);
+  });
+
+  it('désassigne un portefeuille filtré sans effacer l’attribution des deals', async () => {
+    const city = 'Ville-A1-Unassign';
+    const first = await makeFilterContact('A1 Unassign un', city, { ownerId: agentAId });
+    const { item } = await makePendingItem(first.id, agentAId);
+    const second = await makeFilterContact('A1 Unassign deux', city, { ownerId: agentAId });
+    const [deal] = await db
+      .insert(schema.deals)
+      .values({ contactId: second.id, amount: 900, assignedTo: agentAId, status: 'signe' })
+      .returning();
+
+    const preview = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city, assignedTo: agentAId },
+      assignedTo: null,
+      reassignWorked: true,
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({
+      matched: 2,
+      assignable: 2,
+      // Le deal du second contact est une trace de travail ; reassignWorked
+      // l'autorise, donc il n'est plus compté comme protégé.
+      protected: { worked: 0, archived: 0, otherOwner: 0 },
+      target: null,
+    });
+
+    const res = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+      filters: { city, assignedTo: agentAId },
+      assignedTo: null,
+      reassignWorked: true,
+      expectedCount: preview.body.assignable,
+      confirm: true,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ matched: 2, updated: 2, changed: 2 });
+
+    for (const contact of [first, second]) {
+      const [row] = await db
+        .select()
+        .from(schema.contacts)
+        .where(eq(schema.contacts.id, contact.id));
+      expect(row.assignedTo).toBeNull();
+    }
+
+    // Retour à la file partagée : la réservation pending est libérée.
+    const [releasedItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(releasedItem.assignedTo).toBeNull();
+
+    // Le chiffre d'affaires reste attribué à son commercial.
+    const [keptDeal] = await db
+      .select()
+      .from(schema.deals)
+      .where(eq(schema.deals.id, deal.id));
+    expect(keptDeal.assignedTo).toBe(agentAId);
+
+    const history = await assignmentsFor([first.id, second.id]);
+    expect(history).toHaveLength(2);
+    for (const row of history) {
+      expect(row).toMatchObject({
+        fromUserId: agentAId,
+        toUserId: null,
+        assignedBy: adminId,
+        batchId: res.body.batchId,
+      });
+    }
+  });
+
+  it('refuse en 409 quand expectedCount ne correspond plus, sans rien écrire', async () => {
+    const city = 'Ville-A1-Conflit';
+    const contact = await makeFilterContact('A1 Conflit', city);
+    const preview = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city },
+      assignedTo: agentBId,
+    });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body.assignable).toBe(1);
+
+    const batchAvant = await batchCount();
+    const res = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      expectedCount: 2,
+      confirm: true,
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body).toMatchObject({ attendu: 2, assignable: 1 });
+
+    const [row] = await db
+      .select()
+      .from(schema.contacts)
+      .where(eq(schema.contacts.id, contact.id));
+    expect(row.assignedTo).toBeNull();
+    expect(await batchCount()).toBe(batchAvant);
+  });
+
+  it('refuse en 422 au-delà du plafond de 5 000 lignes assignables', async () => {
+    const city = 'Ville-A1-Plafond';
+    try {
+      await pg.query(
+        `INSERT INTO contacts (business_name, city)
+         SELECT 'A1 Plafond ' || g, $1 FROM generate_series(1, 5001) g`,
+        [city],
+      );
+
+      const preview = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+        filters: { city },
+        assignedTo: agentBId,
+      });
+      expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+      expect(preview.body).toMatchObject({
+        matched: 5001,
+        assignable: 5001,
+        cap: 5000,
+        overCap: true,
+      });
+
+      const batchAvant = await batchCount();
+      const res = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+        filters: { city },
+        assignedTo: agentBId,
+        expectedCount: 5001,
+        confirm: true,
+      });
+      expect(res.status, JSON.stringify(res.body)).toBe(422);
+      expect(res.body).toMatchObject({ assignable: 5001, cap: 5000 });
+      expect(await batchCount()).toBe(batchAvant);
+
+      const { rows } = await pg.query<{ count: number }>(
+        `SELECT COUNT(*)::int AS count FROM contacts WHERE city = $1 AND assigned_to IS NOT NULL`,
+        [city],
+      );
+      expect(rows[0].count).toBe(0);
+    } finally {
+      await pg.query('DELETE FROM contacts WHERE city = $1', [city]);
+    }
+  });
+
+  it('refuse les deux routes à un non-admin (403)', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'agent.a@f03.test', password: PASSWORD });
+    expect(login.status, JSON.stringify(login.body)).toBe(200);
+    const agentToken = login.body.token;
+
+    const preview = await request(app)
+      .post('/api/contacts/bulk-assign/filter/preview')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({ filters: { city: 'Ville-A1-Apercu' }, assignedTo: agentBId });
+    expect(preview.status).toBe(403);
+
+    const apply = await request(app)
+      .put('/api/contacts/bulk-assign/filter')
+      .set('Authorization', `Bearer ${agentToken}`)
+      .send({
+        filters: { city: 'Ville-A1-Apercu' },
+        assignedTo: agentBId,
+        expectedCount: 0,
+        confirm: true,
+      });
+    expect(apply.status).toBe(403);
+  });
+
+  it('reassignWorked=false protège les contacts travaillés, true les réassigne', async () => {
+    const city = 'Ville-A1-Travail';
+    const libre = await makeFilterContact('A1 Travail libre', city);
+    const travaille = await makeFilterContact('A1 Travail travaillé', city);
+    await db.insert(schema.calls).values({
+      contactId: travaille.id,
+      userId: agentAId,
+      result: 'pas_decroche',
+    });
+
+    const previewProtege = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: false,
+    });
+    expect(previewProtege.status, JSON.stringify(previewProtege.body)).toBe(200);
+    expect(previewProtege.body).toMatchObject({
+      matched: 2,
+      assignable: 1,
+      protected: { worked: 1, archived: 0, otherOwner: 0 },
+    });
+
+    const applyProtege = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: false,
+      expectedCount: previewProtege.body.assignable,
+      confirm: true,
+    });
+    expect(applyProtege.status, JSON.stringify(applyProtege.body)).toBe(200);
+    expect(applyProtege.body).toMatchObject({ updated: 1, changed: 1 });
+
+    const [travailleProtege] = await db
+      .select()
+      .from(schema.contacts)
+      .where(eq(schema.contacts.id, travaille.id));
+    expect(travailleProtege.assignedTo).toBeNull();
+    const [libreApres] = await db
+      .select()
+      .from(schema.contacts)
+      .where(eq(schema.contacts.id, libre.id));
+    expect(libreApres.assignedTo).toBe(agentBId);
+
+    const previewReassigne = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: true,
+    });
+    expect(previewReassigne.status, JSON.stringify(previewReassigne.body)).toBe(200);
+    expect(previewReassigne.body).toMatchObject({
+      matched: 2,
+      assignable: 2,
+      protected: { worked: 0, archived: 0, otherOwner: 0 },
+    });
+
+    const applyReassigne = await auth(request(app).put('/api/contacts/bulk-assign/filter')).send({
+      filters: { city },
+      assignedTo: agentBId,
+      reassignWorked: true,
+      expectedCount: previewReassigne.body.assignable,
+      confirm: true,
+    });
+    expect(applyReassigne.status, JSON.stringify(applyReassigne.body)).toBe(200);
+    // Le libre était déjà à la cible : écrit mais pas « changé ».
+    expect(applyReassigne.body).toMatchObject({ updated: 2, changed: 1 });
+
+    const [travailleReassigne] = await db
+      .select()
+      .from(schema.contacts)
+      .where(eq(schema.contacts.id, travaille.id));
+    expect(travailleReassigne.assignedTo).toBe(agentBId);
+  });
+});

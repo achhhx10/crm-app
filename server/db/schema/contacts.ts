@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, jsonb, pgTable, real, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, pgTable, real, serial, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { users } from './users';
 
 /**
@@ -80,6 +80,39 @@ export const cityAliases = pgTable('city_aliases', {
 }));
 
 /**
+ * LOT D'ATTRIBUTION PAR FILTRES (A1).
+ *
+ * Chaque opération d'affectation par filtres crée UNE ligne : elle fige le
+ * périmètre demandé (`filters`), la cible et les compteurs, et sert de point
+ * d'ancrage à l'annulation d'un lot. L'identifiant UUID est généré par
+ * l'application (`crypto.randomUUID()`), pas par la base : aucune extension
+ * (`pgcrypto`) n'est nécessaire et le même identifiant est écrit dans
+ * `contact_assignments.batch_id` au moment du mouvement.
+ *
+ * `matched` = prospects correspondant aux filtres (archivés/fusionnés et
+ * protégés compris) ; `changed` = mouvements d'ownership réellement écrits.
+ * `undone_at` / `undone_by` restent NULL tant que le lot n'a pas été annulé.
+ */
+export const contactAssignmentBatches = pgTable(
+  'contact_assignment_batches',
+  {
+    id: uuid('id').primaryKey(),
+    createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+    targetUserId: integer('target_user_id').references(() => users.id, { onDelete: 'set null' }),
+    filters: jsonb('filters').$type<Record<string, unknown>>().notNull(),
+    matched: integer('matched').notNull(),
+    changed: integer('changed').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    undoneAt: timestamp('undone_at', { withTimezone: true }),
+    undoneBy: integer('undone_by').references(() => users.id, { onDelete: 'set null' }),
+  },
+  (table) => ({
+    created: index('idx_contact_assignment_batches_created').on(table.createdAt),
+    target: index('idx_contact_assignment_batches_target').on(table.targetUserId, table.createdAt),
+  }),
+);
+
+/**
  * Historique d'assignation d'un prospect (F0.3).
  *
  * `contacts.assigned_to` est la source de vérité de l'ownership : il ne dit que
@@ -92,6 +125,9 @@ export const cityAliases = pgTable('city_aliases', {
  * Append-only : rien dans l'application ne met à jour ni ne supprime ces
  * lignes. Les FK utilisateurs sont en SET NULL pour que l'historique survive à
  * la suppression d'un compte, comme calls.user_id.
+ *
+ * `batch_id` (A1) relie le mouvement au lot d'attribution par filtres : c'est
+ * la clé d'une annulation exacte, sans dépendre d'un rejeu des filtres.
  */
 export const contactAssignments = pgTable('contact_assignments', {
   id: serial('id').primaryKey(),
@@ -103,7 +139,10 @@ export const contactAssignments = pgTable('contact_assignments', {
   assignedBy: integer('assigned_by').references(() => users.id, { onDelete: 'set null' }),
   assignedAt: timestamp('assigned_at').defaultNow().notNull(),
   reason: text('reason'),
-});
+  batchId: uuid('batch_id').references(() => contactAssignmentBatches.id, { onDelete: 'set null' }),
+}, (table) => ({
+  batch: index('idx_contact_assignments_batch').on(table.batchId),
+}));
 
 // Every stage movement of a prospect, append-only. Powers the detail-page
 // timeline and lets the funnel be audited retroactively (who moved what, when).

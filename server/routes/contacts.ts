@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { ipKeyGenerator } from 'express-rate-limit';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
-import { contacts, users, calls, contactStageHistory, contactPreferences, contactSavedViews, contactNotes, callReviews, queueItems, campaigns, briefs } from '../db/schema.js';
+import { contacts, users, calls, contactStageHistory, contactPreferences, contactSavedViews, contactNotes, callReviews, queueItems, campaigns, briefs, contactAssignments, contactAssignmentBatches } from '../db/schema.js';
 import { eq, desc, asc, gt, sql, and, count, or, isNull, isNotNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -2552,6 +2553,708 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
     });
   } catch (error) {
     console.error('Bulk assign error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// A1 — AFFECTATION PAR FILTRES : aperçu, application, lot annulable
+// ---------------------------------------------------------------------------
+//
+// Contrat : `POST /contacts/bulk-assign/filter/preview` (lecture seule) puis
+// `PUT /contacts/bulk-assign/filter` (écriture confirmée). L'aperçu et
+// l'application partagent EXACTEMENT les mêmes prédicats : sans cela,
+// `expectedCount` validerait un compte qui ne décrit pas l'ensemble écrit.
+//
+// LA PROTECTION PAR DÉFAUT — décision de produit la plus importante ici :
+//
+//   1. archivé ou fusionné  → jamais assigné (le prospect n'est plus actif) ;
+//   2. déjà travaillé       → jamais réassigné sans `reassignWorked: true` ;
+//   3. propriétaire autre    → jamais volé, SAUF si l'appelant a explicitement
+//                              filtré ce propriétaire (`filters.assignedTo`
+//                              numérique). Un filtre « portefeuille de A » est
+//                              une intention explicite de le déplacer ; un
+//                              filtre « toute la ville » ne l'est pas.
+//
+// Le « travaillé » est une trace de travail DÉJÀ POSÉE sur la fiche, pas un
+// état de la file : appels (calls), affaires (deals), rendez-vous (meetings),
+// sessions d'appel (call_sessions) et claim de file ACTIF (queue_claims non
+// libéré et non expiré). Un import ou une distribution ne crée aucune de ces
+// traces : les 33 771 prospects non assignés restent donc attribuables en
+// masse. En revanche, une fiche qu'un agent a commencé à appeler est protégée.
+//
+// Un claim ACTIF n'est JAMAIS déplacé : `syncQueueReservationsForContacts` ne
+// touche que les items `pending` sans claim actif. Le contact peut changer de
+// propriétaire (c'est le sens d'une réassignation explicite), mais la ligne de
+// file réclamée reste au nom de l'agent qui a commencé le travail.
+
+/** Plafond dur, identique à l'affectation par villes : 5 000 lignes par lot. */
+const PLAFOND_AFFECTATION_FILTRE = PLAFOND_AFFECTATION_VILLE;
+
+/** Vocabulaire fermé des filtres acceptés (aucun filtre ignoré en silence). */
+const FILTRES_AFFECTATION_CONNUS = new Set([
+  'assignedTo', 'city', 'activity', 'siteStatus', 'hasPhone', 'q',
+  // Alias du vocabulaire existant : `GET /contacts` utilise `search` et
+  // `reach`; l'affectation par villes utilise `site` (`avec`/`sans`).
+  'search', 'reach', 'site',
+]);
+
+interface FiltresAttributionResolus {
+  conditions: SQL[];
+  /**
+   * Propriétaire filtré explicitement :
+   *   • `undefined` = aucun filtre de propriétaire ;
+   *   • `null`      = file partagée (`assigned_to IS NULL`) ;
+   *   • nombre      = portefeuille de cet utilisateur.
+   *
+   * Ce n'est PAS la cible de l'affectation : c'est l'état ACTUEL demandé.
+   */
+  explicitOwner: number | null | undefined;
+  /** Forme JSON-safe figée dans `contact_assignment_batches.filters`. */
+  snapshot: Record<string, unknown>;
+}
+
+type ResolutionFiltresAttribution =
+  | ({ ok: true } & FiltresAttributionResolus)
+  | { ok: false; status: number; error: string };
+
+/**
+ * Valide et normalise `filters`.
+ *
+ * Réutilise le vocabulaire et les helpers du reste du module :
+ * `searchCondition` (même recherche que la liste), `normalizeCityText` /
+ * `applyCityAlias` (mêmes villes que le sélecteur), et les valeurs
+ * `unassigned` / `none` / `all` / `me` déjà servies par `GET /contacts`.
+ * Aucun vocabulaire parallèle n'est inventé pour les filtres existants.
+ */
+async function resoudreFiltresAttribution(
+  brut: unknown,
+  req: AuthRequest,
+): Promise<ResolutionFiltresAttribution> {
+  if (brut !== undefined && brut !== null && (typeof brut !== 'object' || Array.isArray(brut))) {
+    return { ok: false, status: 400, error: 'filters doit être un objet' };
+  }
+  const source = (brut ?? {}) as Record<string, unknown>;
+  for (const cle of Object.keys(source)) {
+    if (!FILTRES_AFFECTATION_CONNUS.has(cle)) {
+      return { ok: false, status: 400, error: `Filtre inconnu : ${cle}` };
+    }
+  }
+
+  const conditions: SQL[] = [];
+  const snapshot: Record<string, unknown> = {};
+  let explicitOwner: number | null | undefined;
+
+  // --- Propriétaire ACTUEL ------------------------------------------------
+  if ('assignedTo' in source) {
+    const valeur = source.assignedTo;
+    if (valeur === null || valeur === '') {
+      explicitOwner = null;
+      conditions.push(isNull(contacts.assignedTo));
+      snapshot.assignedTo = null;
+    } else if (typeof valeur === 'string' && (valeur === 'unassigned' || valeur === 'none')) {
+      explicitOwner = null;
+      conditions.push(isNull(contacts.assignedTo));
+      snapshot.assignedTo = null;
+    } else if (valeur === 'all' || valeur === '*') {
+      // Explicitement « tous » : aucun prédicat de propriétaire. La protection
+      // « autre propriétaire » reste active (voir predicaAutreProprietaire) :
+      // « tous » décrit un filtre d'affichage, pas une autorisation de vol.
+      snapshot.assignedTo = 'all';
+    } else {
+      const ownerId = valeur === 'me' ? req.user!.userId : Number(valeur);
+      if (!Number.isInteger(ownerId) || ownerId <= 0) {
+        return { ok: false, status: 400, error: 'filters.assignedTo invalide' };
+      }
+      explicitOwner = ownerId;
+      conditions.push(eq(contacts.assignedTo, ownerId));
+      snapshot.assignedTo = ownerId;
+    }
+  }
+
+  // --- Ville(s) -----------------------------------------------------------
+  if (source.city !== undefined && source.city !== null) {
+    const valeurs = Array.isArray(source.city) ? source.city : [source.city];
+    if (valeurs.length > MAX_VILLES) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Trop de villes demandées (${valeurs.length}) : maximum ${MAX_VILLES}.`,
+      };
+    }
+    const aliases = await loadCityAliasMap();
+    const villes: string[] = [];
+    const vues = new Set<string>();
+    let villeVide = false;
+
+    for (const valeur of valeurs) {
+      if (typeof valeur !== 'string') {
+        return { ok: false, status: 400, error: 'Chaque ville doit être une chaîne de caractères' };
+      }
+      const texte = valeur.trim();
+      if (texte === '') continue;
+      if (texte === '__empty__') {
+        villeVide = true;
+        continue;
+      }
+      if (texte.length > 120) {
+        return { ok: false, status: 400, error: `Nom de ville trop long (${texte.length} caractères, maximum 120)` };
+      }
+      const propre = normalizeCityText(texte);
+      if (!propre) continue;
+      const canonique = applyCityAlias(propre, aliases) ?? propre;
+      const cle = cityAliasKey(canonique) ?? canonique.toLowerCase();
+      if (vues.has(cle)) continue;
+      vues.add(cle);
+      villes.push(canonique);
+    }
+
+    if (villeVide || villes.length > 0) {
+      const morceaux: SQL[] = [];
+      if (villeVide) morceaux.push(sql`(${contacts.city} IS NULL OR ${contacts.city} = '')`);
+      if (villes.length === 1) morceaux.push(eq(contacts.city, villes[0]));
+      else if (villes.length > 1) morceaux.push(inArray(contacts.city, villes));
+      conditions.push(or(...morceaux) as SQL);
+      snapshot.city = villeVide ? [...villes, '__empty__'] : villes;
+    }
+  }
+
+  // --- Activité -----------------------------------------------------------
+  if (source.activity !== undefined && source.activity !== null) {
+    if (typeof source.activity !== 'string') {
+      return { ok: false, status: 400, error: 'filters.activity doit être une chaîne' };
+    }
+    const activite = source.activity.trim();
+    if (activite !== '' && activite !== 'all') {
+      if (activite.length > 200) {
+        return { ok: false, status: 400, error: 'filters.activity est trop long (maximum 200)' };
+      }
+      if (activite === '__empty__') {
+        conditions.push(sql`(${contacts.activity} IS NULL OR ${contacts.activity} = '')`);
+      } else {
+        conditions.push(eq(contacts.activity, activite));
+      }
+      snapshot.activity = activite;
+    }
+  }
+
+  // --- Statut du site -----------------------------------------------------
+  // `siteStatus` est le vocabulaire de la COLONNE (`site_fonctionnel` /
+  // `pas_de_site` / `__empty__`) ; `site` est l'alias fermé de l'affectation
+  // par villes (`tous` / `avec` / `sans`). Les deux lisent `site_status`,
+  // jamais `has_site` qui porte encore des `'non'` hérités.
+  if (source.siteStatus !== undefined && source.siteStatus !== null && source.siteStatus !== '') {
+    if (typeof source.siteStatus !== 'string') {
+      return { ok: false, status: 400, error: 'filters.siteStatus doit être une chaîne' };
+    }
+    const site = source.siteStatus.trim();
+    if (site !== '' && site !== 'all') {
+      if (site.length > 50) {
+        return { ok: false, status: 400, error: 'filters.siteStatus est trop long (maximum 50)' };
+      }
+      if (site === '__empty__') {
+        conditions.push(isNull(contacts.siteStatus));
+      } else {
+        conditions.push(eq(contacts.siteStatus, site));
+      }
+      snapshot.siteStatus = site;
+    }
+  } else if (source.site !== undefined && source.site !== null && source.site !== '') {
+    if (typeof source.site !== 'string') {
+      return { ok: false, status: 400, error: 'filters.site doit être une chaîne' };
+    }
+    const site = source.site.trim();
+    if (site !== '' && site !== 'all' && site !== 'tous') {
+      if (site === 'avec') {
+        conditions.push(eq(contacts.siteStatus, 'site_fonctionnel'));
+      } else if (site === 'sans') {
+        conditions.push(sql`coalesce(${contacts.siteStatus}, 'pas_de_site') <> 'site_fonctionnel'`);
+      } else {
+        return { ok: false, status: 400, error: 'filters.site doit valoir "tous", "avec" ou "sans"' };
+      }
+      snapshot.site = site;
+    }
+  }
+
+  // --- Téléphone présent --------------------------------------------------
+  const phoneBrut = source.hasPhone ?? source.reach;
+  if (phoneBrut !== undefined && phoneBrut !== null && phoneBrut !== '') {
+    let hasPhone: boolean;
+    if (phoneBrut === true || phoneBrut === 'true' || phoneBrut === 1 || phoneBrut === '1') {
+      hasPhone = true;
+    } else if (phoneBrut === false || phoneBrut === 'false' || phoneBrut === 0 || phoneBrut === '0') {
+      hasPhone = false;
+    } else {
+      return { ok: false, status: 400, error: 'filters.hasPhone doit être un booléen' };
+    }
+    conditions.push(
+      hasPhone
+        ? sql`btrim(COALESCE(${contacts.phone}, '')) <> ''`
+        : sql`btrim(COALESCE(${contacts.phone}, '')) = ''`,
+    );
+    snapshot.hasPhone = hasPhone;
+  }
+
+  // --- Recherche texte ----------------------------------------------------
+  // `q` est le nom du nouveau contrat ; `search` est l'alias historique. La
+  // condition est la MÊME que la liste (`searchCondition`) : nom, contact,
+  // ville, activité, e-mail, notes, objection, site, téléphone.
+  const rechercheBrute = source.q ?? source.search;
+  if (rechercheBrute !== undefined && rechercheBrute !== null && rechercheBrute !== '') {
+    if (typeof rechercheBrute !== 'string') {
+      return { ok: false, status: 400, error: 'filters.q doit être une chaîne' };
+    }
+    const recherche = rechercheBrute.trim();
+    if (recherche !== '') {
+      if (recherche.length > 200) {
+        return { ok: false, status: 400, error: 'filters.q est trop long (maximum 200)' };
+      }
+      conditions.push(searchCondition(recherche));
+      snapshot.q = recherche;
+    }
+  }
+
+  return { ok: true, conditions, explicitOwner, snapshot };
+}
+
+type ResolutionCibleAttribution =
+  | { ok: true; id: number | null; name: string | null }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Résout la CIBLE de l'affectation : `null` = désassignation, sinon un agent
+ * ACTIF. Un admin n'est pas une cible : la page d'attribution sert à confier
+ * un portefeuille à un commercial, pas à alimenter un compte d'administration.
+ */
+async function resoudreCibleAttribution(brut: unknown): Promise<ResolutionCibleAttribution> {
+  if (brut === undefined || brut === null || brut === '') {
+    return { ok: true, id: null, name: null };
+  }
+  const ownerId = Number(brut);
+  if (!Number.isInteger(ownerId) || ownerId <= 0) {
+    return { ok: false, status: 400, error: 'assignedTo invalide' };
+  }
+  const [owner] = await db
+    .select({ id: users.id, name: users.name, role: users.role, disabledAt: users.disabledAt })
+    .from(users)
+    .where(eq(users.id, ownerId));
+  if (!owner) {
+    return { ok: false, status: 400, error: 'Utilisateur inconnu' };
+  }
+  if (!(AGENT_ROLES as readonly string[]).includes(owner.role) || owner.disabledAt) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'assignedTo doit désigner un agent actif (rôle agent, compte non désactivé).',
+    };
+  }
+  return { ok: true, id: owner.id, name: owner.name };
+}
+
+/**
+ * « Trace de travail déjà posée sur la fiche ».
+ *
+ * Choix assumés :
+ *   • `calls` : tout appel, quel qu'en soit l'auteur. Un compte rendu est un
+ *     fait historique ; le réassigner effacerait le travail déjà fait.
+ *   • `deals` : toute affaire, même perdue. Une affaire close reste une trace
+ *     commerciale et son attribution ne doit pas être déplacée en silence.
+ *   • `meetings` : tout rendez-vous, quel que soit son statut.
+ *   • `call_sessions` : toute session, même non aboutie. Ouvrir le poste
+ *     d'appel sur une fiche est déjà un début de travail.
+ *   • claim de file ACTIF : `released_at IS NULL AND expires_at > NOW()`.
+ *     Un claim expiré n'est plus un travail en cours ; il n'est donc pas
+ *     compté ici (mais l'item n'est de toute façon déplacé que s'il est
+ *     `pending` sans claim actif).
+ *
+ * Un import en masse ne crée AUCUNE de ces lignes : la file initiale reste
+ * attribuable. C'est exactement la distinction demandée entre « donnée
+ * importée » et « contact déjà travaillé ».
+ */
+function predicaTravaille(): SQL {
+  return sql`(
+    EXISTS (SELECT 1 FROM calls c WHERE c.contact_id = ${contacts.id})
+    OR EXISTS (SELECT 1 FROM deals d WHERE d.contact_id = ${contacts.id})
+    OR EXISTS (SELECT 1 FROM meetings m WHERE m.contact_id = ${contacts.id})
+    OR EXISTS (SELECT 1 FROM call_sessions cs WHERE cs.contact_id = ${contacts.id})
+    OR EXISTS (
+      SELECT 1
+        FROM queue_claims qc
+        JOIN queue_items qi ON qi.id = qc.queue_item_id
+       WHERE qi.contact_id = ${contacts.id}
+         AND qc.released_at IS NULL
+         AND qc.expires_at > NOW()
+    )
+  )`;
+}
+
+/** Archivé OU fusionné : les deux sont des fiches non actives. */
+function predicaArchive(): SQL {
+  return sql`(${contacts.archivedAt} IS NOT NULL OR ${contacts.mergedInto} IS NOT NULL)`;
+}
+
+/**
+ * Propriétaire « autre » que la cible.
+ *
+ * Aucune protection quand l'appelant a filtré un propriétaire explicite :
+ * demander « le portefeuille de A » puis le confier à B est une intention
+ * lisible. En revanche, sans filtre de propriétaire, reprendre les fiches
+ * déjà attribuées serait un vol silencieux — on les compte et on les protège.
+ */
+function predicaAutreProprietaire(
+  explicitOwner: number | null | undefined,
+  targetId: number | null,
+): SQL | null {
+  if (explicitOwner !== undefined) return null;
+  if (targetId === null) return sql`${contacts.assignedTo} IS NOT NULL`;
+  return sql`${contacts.assignedTo} IS NOT NULL AND ${contacts.assignedTo} IS DISTINCT FROM ${targetId}`;
+}
+
+/** Périmètre ÉCRIT : filtres + protection. Même prédicat que le comptage. */
+function perimetreAffectationFiltre(
+  conditions: SQL[],
+  explicitOwner: number | null | undefined,
+  targetId: number | null,
+  reassignWorked: boolean,
+): SQL {
+  const morceaux: SQL[] = [...conditions, sql`NOT (${predicaArchive()})`];
+  if (!reassignWorked) morceaux.push(sql`NOT (${predicaTravaille()})`);
+  const autre = predicaAutreProprietaire(explicitOwner, targetId);
+  if (autre) morceaux.push(sql`NOT (${autre})`);
+  return and(...morceaux) as SQL;
+}
+
+interface CompteAffectationFiltre {
+  matched: number;
+  assignable: number;
+  archived: number;
+  worked: number;
+  otherOwner: number;
+}
+
+/**
+ * Compte l'aperçu EN UNE SEULE REQUÊTE et en SQL.
+ *
+ * `matched` inclut archivés/fusionnés et protégés : c'est le nombre de fiches
+ * que les filtres désignent, celui que l'admin doit lire. Les trois catégories
+ * de protection sont une PARTITION exacte :
+ *
+ *   matched = assignable + archived + worked + otherOwner
+ *
+ * priorité : archivé/fusionné, puis « autre propriétaire », puis « travaillé ».
+ * `protected.worked` ne compte que les fiches RÉELLEMENT protégées : avec
+ * `reassignWorked: true`, elles sont assignables et le compteur retombe à 0 —
+ * sinon elles seraient comptées deux fois et l'écran afficherait une somme
+ * fausse. `matched` et `assignable` disent déjà combien de fiches travaillées
+ * sont concernées (leur écart).
+ */
+async function compterAffectationFiltre(
+  database: any,
+  conditions: SQL[],
+  explicitOwner: number | null | undefined,
+  targetId: number | null,
+  reassignWorked: boolean,
+): Promise<CompteAffectationFiltre> {
+  const archive = predicaArchive();
+  const travaille = predicaTravaille();
+  const travailleProtege = reassignWorked ? sql`FALSE` : travaille;
+  const autre = predicaAutreProprietaire(explicitOwner, targetId);
+  const autreSql = autre ?? sql`FALSE`;
+  const nonAutre = autre ? sql`NOT (${autreSql})` : sql`TRUE`;
+  const nonTravaille = reassignWorked ? sql`TRUE` : sql`NOT (${travaille})`;
+  const filtreWhere = conditions.length > 0 ? and(...conditions) : sql`TRUE`;
+
+  const [ligne] = await database
+    .select({
+      matched: sql<number>`count(*)::int`,
+      archived: sql<number>`(count(*) FILTER (WHERE ${archive}))::int`,
+      worked: sql<number>`(count(*) FILTER (WHERE NOT (${archive}) AND ${nonAutre} AND (${travailleProtege})))::int`,
+      otherOwner: sql<number>`(count(*) FILTER (WHERE NOT (${archive}) AND (${autreSql})))::int`,
+      assignable: sql<number>`(count(*) FILTER (WHERE NOT (${archive}) AND ${nonAutre} AND ${nonTravaille}))::int`,
+    })
+    .from(contacts)
+    .where(filtreWhere);
+
+  return {
+    matched: Number(ligne?.matched ?? 0),
+    assignable: Number(ligne?.assignable ?? 0),
+    archived: Number(ligne?.archived ?? 0),
+    worked: Number(ligne?.worked ?? 0),
+    otherOwner: Number(ligne?.otherOwner ?? 0),
+  };
+}
+
+/** Refus métier d'une application : le statut et le corps sont portés ensemble. */
+class RefusAffectationFiltre extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'RefusAffectationFiltre';
+  }
+}
+
+/**
+ * POST /contacts/bulk-assign/filter/preview — LECTURE SEULE.
+ *
+ * Aucune écriture, aucun verrou : la réponse décrit exactement ce que le
+ * `PUT` ferait, et `assignable` est la valeur à renvoyer dans `expectedCount`.
+ * `overCap` laisse l'interface bloquer AVANT l'appel : le 422 de l'application
+ * est un refus définitif, pas une invite à réessayer.
+ */
+router.post('/bulk-assign/filter/preview', authMiddleware, requireRole('admin'), apercuAffectationLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    const cible = await resoudreCibleAttribution(req.body?.assignedTo);
+    if (!cible.ok) {
+      res.status(cible.status).json({ error: cible.error });
+      return;
+    }
+    const filtres = await resoudreFiltresAttribution(req.body?.filters, req);
+    if (!filtres.ok) {
+      res.status(filtres.status).json({ error: filtres.error });
+      return;
+    }
+
+    const reassignWorked = req.body?.reassignWorked === true;
+    const compte = await compterAffectationFiltre(
+      db,
+      filtres.conditions,
+      filtres.explicitOwner,
+      cible.id,
+      reassignWorked,
+    );
+
+    res.json({
+      matched: compte.matched,
+      assignable: compte.assignable,
+      protected: {
+        worked: compte.worked,
+        archived: compte.archived,
+        otherOwner: compte.otherOwner,
+      },
+      target: cible.id === null ? null : { id: cible.id, name: cible.name },
+      cap: PLAFOND_AFFECTATION_FILTRE,
+      overCap: compte.assignable > PLAFOND_AFFECTATION_FILTRE,
+      // Additif : le périmètre normalisé est utile à l'écran et à l'audit.
+      filters: filtres.snapshot,
+      reassignWorked,
+    });
+  } catch (error) {
+    console.error('Bulk assign filter preview error:', error);
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * PUT /contacts/bulk-assign/filter — application CONFIRMÉE.
+ *
+ * Trois garde-fous, dans cet ordre :
+ *   1. `confirm: true` et `expectedCount` entier (400 sinon) ;
+ *   2. plafond de 5 000 lignes assignables (422, refus définitif) ;
+ *   3. `expectedCount` recalculé DANS la transaction (409 si la base a bougé).
+ *
+ * La transaction sélectionne et verrouille les lignes (`FOR UPDATE`), puis
+ * écrit contact + historique + deals + réservations de file. Un échec annule
+ * tout : aucun lot à moitié appliqué, aucun `batch_id` orphelin.
+ */
+router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectationLimiter, async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.body?.confirm !== true) {
+      res.status(400).json({
+        error: 'Confirmation requise : renvoyer "confirm": true après avoir affiché l\'aperçu.',
+      });
+      return;
+    }
+    if (!Number.isInteger(req.body?.expectedCount) || req.body.expectedCount < 0) {
+      res.status(400).json({
+        error: 'expectedCount est requis et doit être le nombre "assignable" annoncé par l\'aperçu (entier >= 0).',
+      });
+      return;
+    }
+    const expectedCount = Number(req.body.expectedCount);
+
+    const cible = await resoudreCibleAttribution(req.body?.assignedTo);
+    if (!cible.ok) {
+      res.status(cible.status).json({ error: cible.error });
+      return;
+    }
+    const filtres = await resoudreFiltresAttribution(req.body?.filters, req);
+    if (!filtres.ok) {
+      res.status(filtres.status).json({ error: filtres.error });
+      return;
+    }
+
+    const reassignWorked = req.body?.reassignWorked === true;
+    const raison = typeof req.body?.reason === 'string' && req.body.reason.trim() !== ''
+      ? req.body.reason.trim().slice(0, 200)
+      : 'bulk_assign';
+    const batchId = randomUUID();
+    const maintenant = new Date();
+
+    const resultat = await db.transaction(async (tx) => {
+      const compte = await compterAffectationFiltre(
+        tx,
+        filtres.conditions,
+        filtres.explicitOwner,
+        cible.id,
+        reassignWorked,
+      );
+
+      if (compte.assignable > PLAFOND_AFFECTATION_FILTRE) {
+        throw new RefusAffectationFiltre(
+          422,
+          `Opération refusée : ${compte.assignable} prospect(s) assignables dépassent le plafond de ${PLAFOND_AFFECTATION_FILTRE}. Découpez l'opération par filtre.`,
+          { assignable: compte.assignable, cap: PLAFOND_AFFECTATION_FILTRE },
+        );
+      }
+      if (compte.assignable !== expectedCount) {
+        throw new RefusAffectationFiltre(
+          409,
+          `Opération annulée : l'aperçu annonçait ${expectedCount} prospect(s) assignables, la base en contient maintenant ${compte.assignable}. `
+            + `Relancez l'aperçu et confirmez sur les nouveaux chiffres.`,
+          { attendu: expectedCount, assignable: compte.assignable },
+        );
+      }
+
+      const perimetre = perimetreAffectationFiltre(
+        filtres.conditions,
+        filtres.explicitOwner,
+        cible.id,
+        reassignWorked,
+      );
+
+      // `FOR UPDATE` fige l'ensemble entre la lecture et l'écriture : deux
+      // applications concurrentes ne peuvent pas se voler leurs lignes.
+      // Le `+ 1` permet de détecter une croissance au-delà du plafond sans
+      // ramener 33 000 lignes en mémoire.
+      const lignes = await tx
+        .select()
+        .from(contacts)
+        .where(perimetre)
+        .orderBy(asc(contacts.id))
+        .limit(PLAFOND_AFFECTATION_FILTRE + 1)
+        .for('update');
+
+      if (lignes.length > PLAFOND_AFFECTATION_FILTRE) {
+        throw new RefusAffectationFiltre(
+          422,
+          `Opération refusée : plus de ${PLAFOND_AFFECTATION_FILTRE} prospects assignables. Découpez l'opération par filtre.`,
+          { assignable: lignes.length, cap: PLAFOND_AFFECTATION_FILTRE },
+        );
+      }
+      if (lignes.length !== expectedCount) {
+        throw new RefusAffectationFiltre(
+          409,
+          `Opération annulée : l'aperçu annonçait ${expectedCount} prospect(s) assignables, la base en contient maintenant ${lignes.length}. `
+            + `Relancez l'aperçu et confirmez sur les nouveaux chiffres.`,
+          { attendu: expectedCount, assignable: lignes.length },
+        );
+      }
+
+      const mouvements = lignes.filter((ligne: any) => ligne.assignedTo !== cible.id);
+
+      // Le lot est écrit AVANT l'historique : `contact_assignments.batch_id`
+      // porte une FK vers lui. Le compteur `changed` est connu ici (les lignes
+      // sont verrouillées), donc aucun UPDATE de compteur n'est nécessaire.
+      await tx.insert(contactAssignmentBatches).values({
+        id: batchId,
+        createdBy: req.user!.userId,
+        targetUserId: cible.id,
+        filters: filtres.snapshot,
+        matched: compte.matched,
+        changed: mouvements.length,
+      });
+
+      const ids = lignes.map((ligne: any) => ligne.id);
+      // Lot vide (`expectedCount = 0`) : le lot est tout de même journalisé —
+      // l'admin a confirmé une opération, elle doit rester traçable — mais on
+      // n'émet aucun `IN ()` inutile.
+      if (ids.length === 0) {
+        return { batchId, matched: compte.matched, updated: 0, changed: 0, mouvementsReels: [] };
+      }
+
+      const updated = await tx
+        .update(contacts)
+        .set({ assignedTo: cible.id, updatedAt: maintenant })
+        .where(and(inArray(contacts.id, ids), perimetre))
+        .returning({ id: contacts.id });
+      const updatedIds = updated.map((ligne: any) => ligne.id);
+      const updatedSet = new Set(updatedIds);
+
+      // Aligne les réservations `pending` sans claim actif. Les claims en
+      // cours ne sont JAMAIS déplacés (voir services/ownership.ts).
+      await syncQueueReservationsForContacts(tx, updatedIds, cible.id);
+
+      const mouvementsReels = mouvements.filter((ligne: any) => updatedSet.has(ligne.id));
+      if (mouvementsReels.length > 0) {
+        // Insertion directe plutôt que `recordContactAssignments` : le helper
+        // partagé ne connaît pas `batch_id`, et cette colonne est la clé de
+        // l'annulation exacte du lot (cellule A2).
+        await tx.insert(contactAssignments).values(
+          mouvementsReels.map((ligne: any) => ({
+            contactId: ligne.id,
+            fromUserId: ligne.assignedTo ?? null,
+            toUserId: cible.id,
+            assignedBy: req.user!.userId,
+            reason: raison,
+            batchId,
+          })),
+        );
+        // Les deals suivent le nouveau propriétaire. `target = null` est un
+        // no-op assumé : on n'efface pas l'attribution du chiffre d'affaires.
+        await moveDealsToContactOwner(tx, mouvementsReels.map((ligne: any) => ligne.id), cible.id);
+      }
+
+      return {
+        batchId,
+        matched: compte.matched,
+        updated: updatedIds.length,
+        changed: mouvementsReels.length,
+        mouvementsReels,
+      };
+    });
+
+    // Audit APRÈS le COMMIT, une ligne par prospect réellement déplacé —
+    // même modèle que les deux modes de `/bulk-assign`.
+    await auditEachContact(resultat.mouvementsReels.map((ligne: any) => ({
+      entityId: ligne.id,
+      action: cible.id === null ? 'unassign' : 'assign',
+      before: contactAuditSnapshot(ligne),
+      after: contactAuditSnapshot({ ...ligne, assignedTo: cible.id }),
+    })), req.user!.userId);
+
+    await emitEvent({
+      req,
+      kind: 'contact.assigned',
+      // Échantillon borné : `emitEvent` résout la visibilité des reps avec un
+      // `id = ANY(...)`; inutile d'y verser 5 000 identifiants.
+      contactIds: resultat.mouvementsReels.slice(0, 200).map((ligne: any) => ligne.id),
+      summary: cible.id === null
+        ? `Fin d'assignation sur ${resultat.changed} prospect(s) (lot ${batchId.slice(0, 8)})`
+        : `${resultat.changed} prospect(s) assigné(s) à ${cible.name ?? 'un agent'} (lot ${batchId.slice(0, 8)})`,
+      payload: {
+        assignedTo: cible.id,
+        batchId,
+        matched: resultat.matched,
+        count: resultat.changed,
+        filters: filtres.snapshot,
+      },
+    });
+
+    res.json({
+      batchId: resultat.batchId,
+      matched: resultat.matched,
+      updated: resultat.updated,
+      changed: resultat.changed,
+    });
+  } catch (error) {
+    if (error instanceof RefusAffectationFiltre) {
+      res.status(error.status).json({ error: error.message, ...error.details });
+      return;
+    }
+    console.error('Bulk assign filter error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
