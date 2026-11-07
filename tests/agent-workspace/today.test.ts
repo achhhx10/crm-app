@@ -35,10 +35,15 @@ import type { AgentBriefCard, PersonalKpis } from '../../src/lib/api';
  *      l'espace agent n'est pas accessible à un admin.
  */
 
-const authState = vi.hoisted(() => ({
-  role: 'agent' as 'admin' | 'agent',
-  status: 'authenticated' as 'authenticated' | 'loading' | 'anonymous',
-}));
+/**
+ * État mutable lu par le mock d'authentification. La factory `vi.mock` ne
+ * touche pas cet objet : `useAuth` le lit au moment du rendu, après
+ * l'initialisation du module.
+ */
+const authState: { role: 'admin' | 'agent'; status: 'authenticated' | 'loading' | 'anonymous' } = {
+  role: 'agent',
+  status: 'authenticated',
+};
 
 vi.mock('../../src/lib/auth', () => ({
   useAuth: () => ({
@@ -493,7 +498,7 @@ describe('E1.1 — raccourcis', () => {
     expect(html).toContain('href="/coaching"');
     // `/terrain` n'a pas d'entrée de menu : il reste joignable depuis l'accueil.
     expect(html).toContain('href="/terrain"');
-    expect(html).toContain('Aller au phoning');
+    expect(html).toContain('Aller au poste d’appel');
     expect(html).toContain(shown('Ma formation'));
     expect(html).toContain(shown('Revues d’appels'));
   });

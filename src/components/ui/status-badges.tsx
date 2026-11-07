@@ -1,9 +1,18 @@
 import React from 'react';
 import { Badge, BadgeVariant } from './badge';
 import { cn } from '../../lib/utils';
-import { CALL_RESULTS, STAGES } from '../../lib/utils';
 import { normalizeRole, roleLabel } from '../../lib/permissions';
-import { Shield, User, Ban } from 'lucide-react';
+import { Shield, User } from 'lucide-react';
+import {
+  ÉTAPE,
+  NE_PAS_APPELER,
+  VENTE,
+  callResultLabel,
+  dncReasonLabel,
+  saleStatusLabel,
+  stageColor,
+  stageLabel,
+} from '../../lib/vocabulary';
 
 const CALL_RESULT_VARIANTS: Record<string, BadgeVariant> = {
   rdv_obtenu: 'success',
@@ -16,30 +25,35 @@ const CALL_RESULT_VARIANTS: Record<string, BadgeVariant> = {
 export function CallResultBadge({ result, className = '' }: { result: string | null | undefined; className?: string }) {
   return (
     <Badge variant={CALL_RESULT_VARIANTS[result || ''] || 'outline'} className={cn('whitespace-nowrap', className)}>
-      {CALL_RESULTS[result || ''] || result || '-'}
+      {callResultLabel(result)}
     </Badge>
   );
 }
 
 export function StageBadge({ stage, className = '' }: { stage: string | null | undefined; className?: string }) {
-  const info = STAGES[stage || 'identifie'] || STAGES.identifie;
+  const label = stageLabel(stage);
   return (
-    <Badge variant='outline' className={cn(info?.color, 'whitespace-nowrap', className)}>
-      {info?.label || stage || '—'}
+    <Badge
+      variant='outline'
+      title={`${ÉTAPE} : ${label}`}
+      className={cn(stageColor(stage), 'whitespace-nowrap', className)}
+    >
+      {label}
     </Badge>
   );
 }
 
 const DEAL_STATUS_META: Record<string, { label: string; variant: BadgeVariant }> = {
-  en_cours: { label: 'En cours', variant: 'info' },
-  signe: { label: 'Signé', variant: 'success' },
-  perdu: { label: 'Perdu', variant: 'destructive' },
+  en_cours: { label: saleStatusLabel('en_cours'), variant: 'info' },
+  signe: { label: saleStatusLabel('signe'), variant: 'success' },
+  perdu: { label: saleStatusLabel('perdu'), variant: 'destructive' },
 };
 
 export function DealStatusBadge({ status, className = '' }: { status: string | null | undefined; className?: string }) {
-  const meta = DEAL_STATUS_META[status || ''] || { label: status || '-', variant: 'secondary' as BadgeVariant };
+  const label = saleStatusLabel(status);
+  const meta = DEAL_STATUS_META[status || ''] || { label, variant: 'secondary' as BadgeVariant };
   return (
-    <Badge variant={meta.variant} className={cn('whitespace-nowrap', className)}>
+    <Badge variant={meta.variant} title={`${VENTE} : ${label}`} className={cn('whitespace-nowrap', className)}>
       {meta.label}
     </Badge>
   );
@@ -81,8 +95,8 @@ export function DncBadge({
   children?: React.ReactNode;
 }) {
   return (
-    <Badge variant='destructive' title={reason || 'Ne plus appeler'} className={cn('whitespace-nowrap', className)}>
-      {children ?? 'Ne pas appeler'}
+    <Badge variant='destructive' title={dncReasonLabel(reason)} className={cn('whitespace-nowrap', className)}>
+      {children ?? NE_PAS_APPELER}
     </Badge>
   );
 }

@@ -276,11 +276,12 @@ describe('V3 — Ma session avant les KPI', () => {
     expect(html).toContain('Démarrer ma prospection');
     // Non certifié : la formation reste le CTA primaire, la prospection secondaire.
     expect(html.indexOf('session-training-cta')).toBeLessThan(html.indexOf('session-prospecting-cta'));
-    // La ligne de contexte demandée : appels, RDV, relances, progression N1.
+    // La ligne de contexte demandée : appels, RDV, relances, progression de la
+    // formation initiale.
     expect(html).toContain('12 appels aujourd’hui');
     expect(html).toContain('3 RDV');
     expect(html).toContain('4 relances dues');
-    expect(html).toContain('Modules N1 : 0/2');
+    expect(html).toContain('Formation initiale : 0/2 modules');
   });
 
   it('inverse les CTA quand l’agent est certifié : prospection d’abord', () => {
@@ -356,7 +357,7 @@ describe('V3 — Ma session avant les KPI', () => {
     expect(html).toContain('Session de prospection en cours');
     expect(html).toContain('3 / 5 appels');
     expect(html).toContain('1 / 1 RDV');
-    expect(html).toContain('Retour au cockpit');
+    expect(html).toContain('Retour au poste d’appel');
   });
 
   it('limite la liste à TROIS actions, dans l’ordre du serveur', () => {

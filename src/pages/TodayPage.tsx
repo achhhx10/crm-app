@@ -19,6 +19,18 @@ import {
   type TrainingCatalogModule,
 } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import {
+  ÉTAPE,
+  FORMATION_INITIALE,
+  MES_PROSPECTS,
+  MISE_EN_SITUATION,
+  POSTE_APPEL,
+  PROSPECT,
+  meetingModeLabel,
+  meetingStatusLabel,
+  reasonLabel,
+  requestStatusLabel,
+} from '../lib/vocabulary';
 import { AGENT_ACADEMY_PATH, AGENT_COACHING_PATH, AGENT_PHONING_PATH, ADMIN_HOME_PATH as ADMIN_HOME_CANONICAL_PATH } from '../lib/permissions';
 import { AdminTodayPage } from './AdminTodayPage';
 import { ProspectingHistoryCard } from './phoning/ProspectingHistoryCard';
@@ -45,7 +57,7 @@ const KIND_META: Record<string, { label: string; icon: React.ComponentType<{ cla
   rdv: { label: 'Rendez-vous', icon: CalendarClock, badge: 'default' },
   relance: { label: 'Relance', icon: Phone, badge: 'destructive' },
   devis: { label: 'Devis', icon: Target, badge: 'secondary' },
-  lead: { label: 'Lead', icon: UserCheck, badge: 'outline' },
+  lead: { label: PROSPECT, icon: UserCheck, badge: 'outline' },
 };
 
 const PRESENCE_OPTIONS = [
@@ -372,7 +384,7 @@ export function nextTrainingStep(catalog: TrainingCatalog | null): NextTrainingS
     return {
       href: AGENT_ACADEMY_PATH,
       kind: 'catalog',
-      detail: 'Parcours de certification N1',
+      detail: `Parcours de ${FORMATION_INITIALE.toLowerCase()}`,
     };
   }
 
@@ -404,7 +416,7 @@ export function nextTrainingStep(catalog: TrainingCatalog | null): NextTrainingS
     return {
       href,
       kind: 'roleplay',
-      detail: `Jeux de rôle ${catalog.status.roleplays.published}/${catalog.status.roleplays.required} publiés`,
+      detail: `${MISE_EN_SITUATION} : ${catalog.status.roleplays.published}/${catalog.status.roleplays.required} publiées`,
     };
   }
   return {
@@ -467,7 +479,7 @@ export function ActiveProspectingSessionBanner({ data }: { data: ProspectingSess
         </div>
         <Button asChild className="min-h-[44px] gap-2">
           <Link to={AGENT_PHONING_PATH}>
-            {paused ? 'Reprendre la session' : 'Retour au cockpit'}
+            {paused ? 'Reprendre la session' : `Retour au ${POSTE_APPEL.toLowerCase()}`}
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </Button>
@@ -538,8 +550,8 @@ export function SessionBlock({
               <p className="mt-1 text-sm text-muted-foreground" data-testid="today-session-context">
                 {callsLabel} · {rdvLabel} · {dueLabel} ·{' '}
                 {modulesTotal === null
-                  ? 'N1 : chargement'
-                  : `Modules N1 : ${modulesDone ?? 0}/${modulesTotal}`}
+                  ? `${FORMATION_INITIALE} : chargement`
+                  : `${FORMATION_INITIALE} : ${modulesDone ?? 0}/${modulesTotal} modules`}
               </p>
             </div>
             <Badge
@@ -553,18 +565,22 @@ export function SessionBlock({
                     : 'border-warning/40 bg-warning/10 text-warning'
               }
             >
-              {canCall === null ? 'N1' : canCall ? 'N1 validée' : 'N1 à valider'}
+              {canCall === null
+                ? FORMATION_INITIALE
+                : canCall
+                  ? `${FORMATION_INITIALE} validée`
+                  : `${FORMATION_INITIALE} à valider`}
             </Badge>
           </div>
 
           <div>
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>Parcours de certification N1</span>
+              <span>Parcours de {FORMATION_INITIALE.toLowerCase()}</span>
               <span className="tabular-nums font-medium text-foreground">{percent} %</span>
             </div>
             <div
               role="progressbar"
-              aria-label="Progression du parcours N1"
+              aria-label={`Progression de la ${FORMATION_INITIALE.toLowerCase()}`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent}
@@ -574,7 +590,7 @@ export function SessionBlock({
               <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${percent}%` }} />
             </div>
             <p className="mt-1.5 text-xs text-muted-foreground" data-testid="today-next-training">
-              Prochaine étape : {step.detail}
+              Prochaine {ÉTAPE.toLowerCase()} : {step.detail}
             </p>
           </div>
 
@@ -711,7 +727,7 @@ export function QueueCard({
     <Card id="file" className="border-0 shadow-none">
       <CardHeader className="px-1 pt-1">
         <CardTitle>File de priorité</CardTitle>
-        <CardDescription>RDV à préparer, puis relances échues, devis et leads sans site.</CardDescription>
+        <CardDescription>RDV à préparer, puis relances échues, devis et {PROSPECT.toLowerCase()}s sans site.</CardDescription>
       </CardHeader>
       <CardContent className="px-1 pb-1">
         {!error && !data && (
@@ -864,7 +880,7 @@ export function NextActionsPanel({
     { key: 'queue', label: 'Fiches dans la file', count: queueCount, to: '#file', icon: ListChecks },
   ];
   const context = [
-    { key: 'portfolio', label: 'Mes prospects', count: portfolio, to: '/contacts', icon: Users },
+    { key: 'portfolio', label: MES_PROSPECTS, count: portfolio, to: '/contacts', icon: Users },
   ];
 
   const known = actions.filter((a) => a.count !== null);
@@ -1002,15 +1018,15 @@ export function ShortcutsRow() {
     {
       key: 'phoning',
       to: AGENT_PHONING_PATH,
-      title: 'Aller au phoning',
-      description: 'Composer, appeler et noter le résultat sans quitter le poste.',
+      title: `Aller au ${POSTE_APPEL.toLowerCase()}`,
+      description: `Composer, appeler et noter le résultat sans quitter le ${POSTE_APPEL.toLowerCase()}.`,
       icon: PhoneCall,
     },
     {
       key: 'training',
       to: AGENT_ACADEMY_PATH,
       title: 'Ma formation',
-      description: 'Parcours de certification N1 : modules, quiz et jeux de rôle.',
+      description: `Parcours de ${FORMATION_INITIALE.toLowerCase()} : leçons, exercices et mises en situation.`,
       icon: GraduationCap,
     },
     {
@@ -1070,14 +1086,14 @@ function MyRequests() {
         <ul className="divide-y text-sm">
           {rows.map((r) => (
             <li key={r.id} className="py-2">
-              <p className="font-medium">{r.reasonCode} — {r.contactName ?? 'sans prospect'}</p>
+              <p className="font-medium">{reasonLabel(r.reasonCode)} — {r.contactName ?? 'sans prospect'}</p>
               {r.message && <p className="text-muted-foreground">{r.message}</p>}
               {r.answer && (
                 <p className="mt-1 rounded-md bg-primary/5 p-2 text-sm">
                   <span className="font-medium">Réponse : </span>{r.answer}
                 </p>
               )}
-              <p className="mt-0.5 text-xs text-muted-foreground">{r.status} · {new Date(r.openedAt).toLocaleString('fr-CH')}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">{requestStatusLabel(r.status)} · {new Date(r.openedAt).toLocaleString('fr-CH')}</p>
             </li>
           ))}
         </ul>
@@ -1128,7 +1144,7 @@ function MyMeetings() {
                       {m.businessName}
                     </Link>
                   )}{' '}
-                  <span className="text-muted-foreground">· {m.mode}{m.address ? ` · ${m.address}` : ''}</span>
+                  <span className="text-muted-foreground">· {meetingModeLabel(m.mode)}{m.address ? ` · ${m.address}` : ''}</span>
                 </span>
                 {m.status === 'planifie' ? (
                   <span className="flex gap-2">
@@ -1143,7 +1159,7 @@ function MyMeetings() {
                     </Button>
                   </span>
                 ) : (
-                  <Badge variant="secondary">{m.status}</Badge>
+                  <Badge variant="secondary">{meetingStatusLabel(m.status)}</Badge>
                 )}
               </li>
             ))}
