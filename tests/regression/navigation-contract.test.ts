@@ -712,8 +712,8 @@ describe('contrat — onglets deep-linkables', () => {
   it('l’écran « users » (5e écran à onglets) est couvert', () => {
     expect(PAGE_TABS.users, 'PAGE_TABS.users a disparu alors que /users a des onglets').toEqual([
       'comptes',
+      'equipes',
       'candidats',
-      'recrutement',
     ]);
   });
 });

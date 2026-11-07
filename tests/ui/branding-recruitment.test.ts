@@ -128,11 +128,11 @@ describe('parcours recrutement', () => {
 
   it('ajoute l’onglet Recrutement à l’espace admin', () => {
     const tabs = read('src/lib/tabParams.ts');
-    expect(tabs).toContain("users: ['comptes', 'candidats', 'recrutement']");
+    expect(tabs).toContain("users: ['comptes', 'equipes', 'candidats']");
     const users = read('src/pages/UsersPage.tsx');
     expect(users).toContain('RecruitmentPanel');
-    expect(users).toContain('recrutement: \'Recrutement\'');
-    expect(users).toContain("tab === 'recrutement'");
+    expect(users).toContain("candidats: 'Tests de recrutement'");
+    expect(users).toContain("tab === 'candidats'");
 
     const panel = read('src/components/admin/RecruitmentPanel.tsx');
     expect(panel).toContain('Nouvelles recrues');

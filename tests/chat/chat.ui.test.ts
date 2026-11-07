@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { CHAT_PAGE_TITLE, ChatDialog, FORWARD_MAX_TARGETS, buildChannelMenuItems, channelNotifyLevel, chatChannelLink, chatReportErrorMessage, leaveBehaviorFor } from '../../src/pages/ChatPage';
+import { CHAT_PAGE_TITLE, ChatDialog, FORWARD_MAX_TARGETS, buildChannelMenuItems, buildConversationMenuItems, channelNotifyLevel, chatChannelLink, chatReportErrorMessage, leaveBehaviorFor } from '../../src/pages/ChatPage';
 import {
   MESSAGE_REACTIONS,
   MessageList,
@@ -171,6 +171,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       'new-channel',
       'rename',
       'archive',
+      'hide',
       'edit',
       'delete',
       'members',
@@ -194,7 +195,7 @@ describe('VAGUE 3 — l’erreur d’action est visible dans la modale', () => {
       pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g) ??
       [];
     expect(wiredErrors).toHaveLength(scopes.length);
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(14);
   });
 
   it('ne route plus les erreurs d’action vers la bannière de page', () => {
@@ -425,10 +426,10 @@ describe('C4 — menu de canal', () => {
     const leave = items.find((item) => 'id' in item && item.id === 'leave');
     expect(read && 'disabled' in read ? read.disabled : null).toBe(true);
     expect(archive && 'label' in archive ? archive.label : null).toBe(
-      'Réafficher la conversation',
+      'Remettre dans ma liste',
     );
     expect(leave && 'label' in leave ? leave.label : null).toBe(
-      'Quitter la conversation…',
+      'Quitter la conversation',
     );
   });
 
@@ -537,6 +538,89 @@ describe('C4 — menu de canal', () => {
   });
 });
 
+describe('A5 — menu unique de la conversation', () => {
+  const noop = () => {};
+  const actions = {
+    newMessage: noop,
+    createChannel: noop,
+    bookmarks: noop,
+    pins: noop,
+    refresh: noop,
+    archive: noop,
+    leave: noop,
+    members: noop,
+    rename: noop,
+    leaveRequests: noop,
+    archivedChannels: noop,
+    adminDirects: noop,
+    deleteChannel: noop,
+  };
+  const prefs = {
+    pinned: false,
+    muted: false,
+    archived: false,
+    notifyLevel: 'all' as const,
+    pinnedAt: null,
+    mutedAt: null,
+    archivedAt: null,
+  };
+
+  it('regroupe créer, renommer, membres, quitter et archiver dans un seul menu', () => {
+    const ids = buildConversationMenuItems({
+      kind: 'custom',
+      prefs,
+      canLeave: true,
+      isAdmin: true,
+      canManage: true,
+      actions,
+    })
+      .filter((item) => item.type !== 'separator')
+      .map((item) => ('id' in item ? item.id : ''));
+
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'new-message',
+        'new-channel',
+        'members',
+        'rename',
+        'leave',
+        'archive',
+        'delete-channel',
+        'admin-directs',
+      ]),
+    );
+    // Une seule suppression définitive, réservée au menu admin.
+    expect(ids.filter((id) => id === 'delete-channel')).toHaveLength(1);
+  });
+
+  it('nomme les deux sorties sans jargon et garde la suppression définitive côté admin', () => {
+    const agent = buildConversationMenuItems({
+      kind: 'direct',
+      prefs,
+      canLeave: true,
+      isAdmin: false,
+      canManage: false,
+      actions,
+    });
+    const archive = agent.find((item) => 'id' in item && item.id === 'archive');
+    const leave = agent.find((item) => 'id' in item && item.id === 'leave');
+    expect(archive && 'label' in archive ? archive.label : null).toBe('Supprimer de ma liste');
+    expect(leave && 'label' in leave ? leave.label : null).toBe('Quitter la conversation');
+    expect(agent.some((item) => 'id' in item && item.id === 'delete-channel')).toBe(false);
+
+    expect(pageSource).toContain('buildConversationMenuItems({');
+    expect(pageSource).toContain('kebabLabel="Ouvrir le menu de la conversation"');
+    expect(pageSource).toContain('Supprimer de votre liste ?');
+    expect(pageSource).toContain('Elle n’est pas supprimée');
+  });
+
+  it('parle d’informations, plus de métadonnées, dans l’écran admin', () => {
+    expect(pageSource).toContain('Informations sur les messages directs');
+    expect(pageSource).not.toContain('Métadonnées des messages directs');
+    expect(pageSource).not.toContain('Messages directs — métadonnées');
+  });
+});
+
 describe('C4 — matrice de sortie selon le type de canal', () => {
   it('custom : sortie immédiate, avertissement si dernier membre', () => {
     const behavior = leaveBehaviorFor('custom', { lastMember: true });
@@ -549,7 +633,7 @@ describe('C4 — matrice de sortie selon le type de canal', () => {
     const behavior = leaveBehaviorFor('direct');
     expect(behavior.leavable).toBe(true);
     expect(behavior.description).toContain('réapparaîtra');
-    expect(behavior.confirmLabel).toBe('Masquer la conversation');
+    expect(behavior.confirmLabel).toBe('Quitter la conversation');
   });
 
   it('general/team/admin : non quittable, alternative sourdine/masquage', () => {
@@ -889,12 +973,13 @@ describe('Lot 2 — fils de discussion', () => {
     expect(messageListSource).toContain('Ouvrir le fil');
   });
 
-  it('garde 13 portées de modale et branche le panneau dans la page', () => {
+  it('garde 14 portées de modale et branche le panneau dans la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
       'rename',
       'archive',
+      'hide',
       'edit',
       'delete',
       'members',
@@ -905,7 +990,7 @@ describe('Lot 2 — fils de discussion', () => {
       'report',
       'forward',
     ];
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(14);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1564,12 +1649,13 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
     expect(messageListSource).toContain('data-read-receipt');
   });
 
-  it('laisse intacte la matrice des 13 portées de modale', () => {
+  it('laisse intacte la matrice des 14 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
       'rename',
       'archive',
+      'hide',
       'edit',
       'delete',
       'members',
@@ -1580,7 +1666,7 @@ describe('Lot 3 — frappe et accusés de lecture', () => {
       'report',
       'forward',
     ];
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(14);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1675,12 +1761,13 @@ describe('Lot 3 — brouillons de message', () => {
     expect(threadPanelSource).toContain('onDraftClear={draft.clear}');
   });
 
-  it('laisse intacte la matrice des 13 portées de modale', () => {
+  it('laisse intacte la matrice des 14 portées de modale', () => {
     const scopes = [
       'new-direct',
       'new-channel',
       'rename',
       'archive',
+      'hide',
       'edit',
       'delete',
       'members',
@@ -1691,7 +1778,7 @@ describe('Lot 3 — brouillons de message', () => {
       'report',
       'forward',
     ];
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(14);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
     }
@@ -1825,12 +1912,13 @@ describe('Lot 4a — badges de fil non lu', () => {
     expect(apiSource).toContain('threadUnread: number');
   });
 
-  it('laisse intactes les 13 portées de modale de la page', () => {
+  it('laisse intactes les 14 portées de modale de la page', () => {
     const scopes = [
       'new-direct',
       'new-channel',
       'rename',
       'archive',
+      'hide',
       'edit',
       'delete',
       'members',
@@ -1841,7 +1929,7 @@ describe('Lot 4a — badges de fil non lu', () => {
       'report',
       'forward',
     ];
-    expect(scopes).toHaveLength(13);
+    expect(scopes).toHaveLength(14);
     for (const scope of scopes) {
       expect(pageSource).toContain(`modalError?.scope === '${scope}'`);
       expect(pageSource).toContain(
@@ -2126,19 +2214,19 @@ describe('Lot 4a — signets et épingles UI', () => {
     expect(eventsSource).toContain("'chat.channel.pin'");
   });
 
-  it('laisse exactement 13 portées de modale, dont report et forward', () => {
+  it('laisse exactement 14 portées de modale, dont report et forward', () => {
     const start = pageSource.indexOf('export type ChatDialogScope =');
     expect(start).toBeGreaterThan(-1);
     const end = pageSource.indexOf(';', start);
     const block = pageSource.slice(start, end);
     const values = [...block.matchAll(/'([^']+)'/g)].map((match) => match[1]);
 
-    expect(values).toHaveLength(13);
+    expect(values).toHaveLength(14);
     expect(values).toContain('report');
     expect(values).toContain('forward');
     expect(values).not.toContain('bookmarks');
     expect(values).not.toContain('pins');
-    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(13);
+    expect(pageSource.match(/error=\{modalError\?\.scope === '[^']+' \? modalError\.message : null\}/g)).toHaveLength(14);
   });
 });
 
@@ -2497,7 +2585,7 @@ describe('Lot 4c — transférer un message', () => {
     const values = [...pageSource.slice(start, end).matchAll(/'([^']+)'/g)].map(
       (match) => match[1],
     );
-    expect(values).toHaveLength(13);
+    expect(values).toHaveLength(14);
     expect(values).toContain('forward');
   });
 

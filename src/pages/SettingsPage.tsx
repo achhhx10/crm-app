@@ -15,6 +15,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { ErrorState } from '../components/ui/error-state';
+import { Skeleton } from '../components/ui/skeleton';
 import { RoleBadge } from '../components/ui/status-badges';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import {
@@ -190,7 +191,7 @@ export function mfaEnabledAtLabel(value: string | null | undefined): string | nu
   }
 }
 
-/** Message de chargement/état MFA. */
+/** Message de chargement/état de la double authentification. */
 export function mfaSettingsErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 429) {
@@ -202,7 +203,7 @@ export function mfaSettingsErrorMessage(error: unknown): string {
       return 'La double authentification est imposée aux administrateurs : elle ne peut pas être désactivée.';
     }
     if (error.code === 'mfa_invalid_code') {
-      return 'Code MFA incorrect. Vérifiez les 6 chiffres de votre application.';
+      return 'Code de double authentification incorrect. Vérifiez les 6 chiffres de votre application.';
     }
     if (error.code === 'mfa_invalid_password') {
       return 'Mot de passe incorrect.';
@@ -219,9 +220,9 @@ export function mfaSettingsErrorMessage(error: unknown): string {
     if (error.code === 'mfa_enrollment_expired') {
       return 'Le délai d’enrôlement est écoulé. Recommencez l’activation.';
     }
-    return error.message || 'L’opération MFA a échoué.';
+    return error.message || 'L’opération de double authentification a échoué.';
   }
-  return userFacingErrorMessage(error, 'L’opération MFA a échoué. Réessayez.');
+  return userFacingErrorMessage(error, 'L’opération de double authentification a échoué. Réessayez.');
 }
 
 export function SettingsPage() {
@@ -239,12 +240,14 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [nameError, setNameError] = useState('');
+  const [nameSaved, setNameSaved] = useState(false);
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwdError, setPwdError] = useState('');
+  const [pwdSaved, setPwdSaved] = useState(false);
   const [savingPwd, setSavingPwd] = useState(false);
 
   // Défaut global de notifications chat : chargé depuis `/auth/me`, enregistré
@@ -252,12 +255,14 @@ export function SettingsPage() {
   const [chatNotifyDefault, setChatNotifyDefault] = useState<ChatNotifyLevel>('all');
   const [savingNotify, setSavingNotify] = useState(false);
   const [notifyError, setNotifyError] = useState('');
+  const [notifySaved, setNotifySaved] = useState(false);
 
   // --- Double authentification (MFA) ------------------------------------
   const [mfaStatus, setMfaStatus] = useState<MfaStatus | null>(null);
   const [mfaLoading, setMfaLoading] = useState(true);
   const [mfaLoadError, setMfaLoadError] = useState('');
   const [mfaActionError, setMfaActionError] = useState('');
+  const [mfaSuccess, setMfaSuccess] = useState('');
 
   const [enrollOpen, setEnrollOpen] = useState(false);
   const [enrollStarting, setEnrollStarting] = useState(false);
@@ -343,15 +348,18 @@ export function SettingsPage() {
     const previous = chatNotifyDefault;
     setChatNotifyDefault(value);
     setNotifyError('');
+    setNotifySaved(false);
     setSavingNotify(true);
     try {
       const updated = await api.me.updatePreferences({ chatNotifyDefault: value });
       const saved = normalizeChatNotifyDefault(updated.chatNotifyDefault);
       setChatNotifyDefault(saved);
+      setNotifySaved(true);
       syncStoredUser({ chatNotifyDefault: saved });
       toast('Préférence de notifications enregistrée', 'success');
     } catch (error) {
       setChatNotifyDefault(previous);
+      setNotifySaved(false);
       setNotifyError(settingsChatNotifyErrorMessage(error));
     } finally {
       setSavingNotify(false);
@@ -363,6 +371,7 @@ export function SettingsPage() {
     if (!me) return;
     const trimmed = name.trim();
     setNameError('');
+    setNameSaved(false);
     if (!trimmed) {
       setNameError('Le nom affiché ne peut pas être vide.');
       return;
@@ -372,6 +381,7 @@ export function SettingsPage() {
       const updated = await api.auth.updateMe({ name: trimmed });
       setMe((prev: any) => ({ ...prev, name: updated.name }));
       setName(updated.name || trimmed);
+      setNameSaved(true);
       syncStoredUser({ name: updated.name });
       toast('Profil mis à jour', 'success');
     } catch (err: any) {
@@ -384,6 +394,7 @@ export function SettingsPage() {
   const savePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwdError('');
+    setPwdSaved(false);
     if (newPassword.length < 8) {
       setPwdError('Le nouveau mot de passe doit contenir au moins 8 caractères');
       return;
@@ -398,6 +409,7 @@ export function SettingsPage() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPwdSaved(true);
       toast('Mot de passe modifié', 'success');
     } catch (err: any) {
       setPwdError(err?.message || 'Erreur lors du changement de mot de passe');
@@ -409,6 +421,7 @@ export function SettingsPage() {
   // --- Double authentification (MFA) ------------------------------------
   const openEnrollment = async () => {
     setMfaActionError('');
+    setMfaSuccess('');
     setEnrollOpen(true);
     setEnrollStart(null);
     setEnrollCode('');
@@ -437,9 +450,10 @@ export function SettingsPage() {
       const result = await completeEnrollment({ code: enrollCode });
       setEnrollOpen(false);
       setIssuedCodes(result.recoveryCodes);
-      setIssuedCodesOrigin('Codes de récupération MFA');
+      setIssuedCodesOrigin('Codes de récupération de la double authentification');
       setCopiedCodes(false);
       await loadMfa();
+      setMfaSuccess('Double authentification activée.');
       toast('Double authentification activée', 'success');
     } catch (error) {
       setMfaActionError(mfaSettingsErrorMessage(error));
@@ -478,6 +492,7 @@ export function SettingsPage() {
       setDisablePassword('');
       setDisableCode('');
       await loadMfa();
+      setMfaSuccess('Double authentification désactivée. Votre compte est de nouveau protégé par le seul mot de passe.');
       toast('Double authentification désactivée', 'success');
     } catch (error) {
       setDisableError(mfaSettingsErrorMessage(error));
@@ -494,9 +509,10 @@ export function SettingsPage() {
       const result = await api.auth.mfaRegenerateRecoveryCodes();
       setRegenOpen(false);
       setIssuedCodes(result.recoveryCodes);
-      setIssuedCodesOrigin('Nouveaux codes de récupération MFA');
+      setIssuedCodesOrigin('Nouveaux codes de récupération de la double authentification');
       setCopiedCodes(false);
       await loadMfa();
+      setMfaSuccess('Nouveaux codes de récupération générés.');
       toast('Nouveaux codes générés — les anciens ne fonctionnent plus', 'success');
     } catch (error) {
       setRegenError(mfaSettingsErrorMessage(error));
@@ -522,8 +538,18 @@ export function SettingsPage() {
 
   if (viewState === 'loading') {
     return (
-      <div className="flex items-center justify-center h-64">
-        <p className="text-muted-foreground">Chargement...</p>
+      <div className="space-y-6" aria-busy="true" aria-label="Chargement des réglages">
+        <div className="space-y-2">
+          <Skeleton className="h-8 w-48" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        {[0, 1, 2].map((index) => (
+          <div key={index} className="space-y-3 rounded-lg border p-4">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton variant="row" className="h-10" />
+            <Skeleton variant="row" className="h-10 w-2/3" />
+          </div>
+        ))}
       </div>
     );
   }
@@ -534,8 +560,8 @@ export function SettingsPage() {
     return (
       <div className="space-y-6">
         <div>
-          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Mon compte</h1>
-          <p className="text-sm text-muted-foreground">Modifiez votre profil et votre mot de passe.</p>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Réglages</h1>
+          <p className="text-sm text-muted-foreground">Mon compte, sécurité et notifications.</p>
         </div>
         <ErrorState
           title="Impossible de charger votre profil"
@@ -549,10 +575,10 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       <div>
-        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Mon compte</h1>
-        <p className="text-sm text-muted-foreground">Modifiez votre profil et votre mot de passe.</p>
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Réglages</h1>
+        <p className="text-sm text-muted-foreground">Mon compte, sécurité et notifications.</p>
       </div>
 
       {loadError && (
@@ -565,6 +591,12 @@ export function SettingsPage() {
           onRetry={() => void loadProfile()}
         />
       )}
+
+      <section aria-labelledby="settings-account-heading" className="space-y-4">
+        <div>
+          <h2 id="settings-account-heading" className="text-lg font-semibold">Mon compte</h2>
+          <p className="text-sm text-muted-foreground">Votre identité et votre mot de passe de connexion.</p>
+        </div>
 
       <Card>
         <CardHeader>
@@ -601,51 +633,13 @@ export function SettingsPage() {
               </Button>
             </div>
             {nameError && <p role="alert" className="text-sm text-destructive">{nameError}</p>}
+            {nameSaved && (
+              <p role="status" className="text-sm text-success">Profil enregistré.</p>
+            )}
           </form>
           <p className="text-xs text-muted-foreground">
             Votre email est votre identifiant de connexion — seul un administrateur peut le modifier.
           </p>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base font-medium">
-            <Bell className="h-4 w-4 text-primary" /> Notifications de la messagerie
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="max-w-md space-y-1">
-            <label htmlFor="settings-chat-notify" className="text-sm font-medium">
-              Par défaut, me notifier pour
-            </label>
-            <Select
-              id="settings-chat-notify"
-              value={chatNotifyDefault}
-              disabled={savingNotify}
-              onChange={(event) =>
-                void changeChatNotifyDefault(event.target.value as ChatNotifyLevel)
-              }
-            >
-              {CHAT_NOTIFY_DEFAULT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
-            <p className="text-xs text-muted-foreground">{selectedNotifyOption.description}</p>
-            {savingNotify && (
-              <p role="status" className="text-xs text-muted-foreground">
-                Enregistrement…
-              </p>
-            )}
-            {notifyError && (
-              <p role="alert" className="text-sm text-destructive">
-                {notifyError}
-              </p>
-            )}
-          </div>
-          <p className="max-w-2xl text-xs text-muted-foreground">{CHAT_NOTIFY_DEFAULT_HELP}</p>
         </CardContent>
       </Card>
 
@@ -696,6 +690,9 @@ export function SettingsPage() {
               />
             </div>
             {pwdError && <p className="text-sm text-destructive">{pwdError}</p>}
+            {pwdSaved && (
+              <p role="status" className="text-sm text-success">Mot de passe modifié.</p>
+            )}
             <div className="flex justify-end">
               <Button type="submit" disabled={savingPwd}>
                 {savingPwd ? 'Enregistrement…' : 'Changer le mot de passe'}
@@ -704,24 +701,34 @@ export function SettingsPage() {
           </form>
         </CardContent>
       </Card>
+      </section>
+
+      <section aria-labelledby="settings-security-heading" className="space-y-4">
+        <div>
+          <h2 id="settings-security-heading" className="text-lg font-semibold">Sécurité</h2>
+          <p className="text-sm text-muted-foreground">
+            La double authentification protège votre compte même si votre mot de passe est volé.
+          </p>
+        </div>
 
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base font-medium">
-            <ShieldCheck className="h-4 w-4 text-primary" /> Sécurité
+            <ShieldCheck className="h-4 w-4 text-primary" /> Double authentification
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           {mfaLoading && !mfaStatus && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Chargement de l’état de la double authentification…
-            </p>
+            <div className="space-y-2" aria-busy="true" aria-label="Chargement de la double authentification">
+              <Skeleton className="h-4 w-48" />
+              <Skeleton variant="row" className="h-10" />
+            </div>
           )}
 
           {!mfaLoading && mfaLoadError && !mfaStatus && (
             <ErrorState
               variant="inline"
-              title="Impossible de charger l’état MFA"
+              title="Impossible de charger l’état de la double authentification"
               description={mfaLoadError}
               onRetry={() => void loadMfa()}
             />
@@ -731,10 +738,10 @@ export function SettingsPage() {
             <>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-medium">Double authentification (TOTP)</p>
+                  <p className="text-sm font-medium">Double authentification</p>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Un code temporaire de votre application d’authentification est demandé à
-                    chaque connexion, en plus du mot de passe.
+                    Elle protège votre compte : à chaque connexion, un code temporaire de votre
+                    application d’authentification s’ajoute au mot de passe.
                   </p>
                 </div>
                 <span
@@ -786,6 +793,11 @@ export function SettingsPage() {
                   {mfaActionError}
                 </p>
               )}
+              {mfaSuccess && (
+                <p role="status" className="text-sm text-success">
+                  {mfaSuccess}
+                </p>
+              )}
 
               <div className="flex flex-wrap gap-2">
                 {!mfaStatus.enabled && (
@@ -801,6 +813,7 @@ export function SettingsPage() {
                       variant="outline"
                       onClick={() => {
                         setRegenError('');
+                        setMfaSuccess('');
                         setRegenOpen(true);
                       }}
                       disabled={mfaStatus.locked}
@@ -816,17 +829,18 @@ export function SettingsPage() {
                         setDisableError('');
                         setDisablePassword('');
                         setDisableCode('');
+                        setMfaSuccess('');
                         setDisableOpen(true);
                       }}
                       disabled={mfaStatus.enforced || mfaStatus.locked}
                       title={
                         mfaStatus.enforced
-                          ? 'Impossible : la MFA est imposée aux administrateurs'
+                          ? 'Impossible : la double authentification est imposée aux administrateurs'
                           : undefined
                       }
                     >
                       <ShieldOff className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Désactiver la MFA
+                      Désactiver la double authentification
                     </Button>
                   </>
                 )}
@@ -835,6 +849,62 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+      </section>
+
+      <section aria-labelledby="settings-notifications-heading" className="space-y-4">
+        <div>
+          <h2 id="settings-notifications-heading" className="text-lg font-semibold">Notifications</h2>
+          <p className="text-sm text-muted-foreground">
+            Choisissez ce que vous voulez recevoir de la messagerie interne.
+          </p>
+        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base font-medium">
+              <Bell className="h-4 w-4 text-primary" /> Notifications de la messagerie
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="max-w-md space-y-1">
+              <label htmlFor="settings-chat-notify" className="text-sm font-medium">
+                Par défaut, me notifier pour
+              </label>
+              <Select
+                id="settings-chat-notify"
+                value={chatNotifyDefault}
+                disabled={savingNotify}
+                onChange={(event) => {
+                  setNotifySaved(false);
+                  void changeChatNotifyDefault(event.target.value as ChatNotifyLevel);
+                }}
+              >
+                {CHAT_NOTIFY_DEFAULT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </Select>
+              <p className="text-xs text-muted-foreground">{selectedNotifyOption.description}</p>
+              {savingNotify && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  Enregistrement…
+                </p>
+              )}
+              {notifySaved && (
+                <p role="status" className="text-sm text-success">
+                  Préférence de notifications enregistrée.
+                </p>
+              )}
+              {notifyError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {notifyError}
+                </p>
+              )}
+            </div>
+            <p className="max-w-2xl text-xs text-muted-foreground">{CHAT_NOTIFY_DEFAULT_HELP}</p>
+          </CardContent>
+        </Card>
+      </section>
 
       {/* --- Activation MFA : QR + secret + premier code ------------------- */}
       <Dialog
@@ -866,7 +936,7 @@ export function SettingsPage() {
               />
               <p className="mt-2 text-xs text-muted-foreground">
                 Scannez ce QR code avec Google Authenticator, 1Password, Authy ou toute
-                application TOTP compatible.
+                application d’authentification compatible.
               </p>
             </div>
 
@@ -931,7 +1001,7 @@ export function SettingsPage() {
                   Annuler
                 </Button>
                 <Button type="submit" loading={enrollBusy}>
-                  Activer la MFA
+                  Activer la double authentification
                 </Button>
               </DialogFooter>
             </form>

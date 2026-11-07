@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, userFacingErrorMessage, type Team, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
@@ -16,6 +16,7 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { EmptyState } from '../components/ui/empty-state';
 import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
+import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
 import { useToast } from '../components/ui/toast';
 import { RecruitmentPanel } from '../components/admin/RecruitmentPanel';
 import { CandidateTestsPanel } from '../components/admin/CandidateTestsPanel';
@@ -97,7 +98,7 @@ export function UsersLoadFailure({
 }
 
 /* ------------------------------------------------------------------ *
- * Onglets Comptes / Tests candidats — deep links `?tab=`
+ * Onglets Comptes / Équipes / Tests de recrutement — deep links `?tab=`
  * ------------------------------------------------------------------ */
 
 export type UsersTab = TabOf<'users'>;
@@ -105,16 +106,22 @@ export type UsersTab = TabOf<'users'>;
 /**
  * Catalogue des onglets, exposé tel quel au contrat d'URL (`?tab=`).
  *
- * Les tests candidats ne sont plus mélangés à la liste des comptes : ils ont
- * leur propre onglet. Le fonctionnement du panneau (API, décisions, lots) est
- * inchangé — seule sa place dans l'écran change.
+ * Trois domaines distincts, trois onglets : les comptes, les équipes et les
+ * tests de recrutement. Les demandes de recrutement restent dans le troisième
+ * onglet, à côté des tests, au lieu d'être empilées sous la liste des comptes.
  */
 export const USERS_TABS = PAGE_TABS.users;
 
-const USERS_TAB_LABELS: Record<UsersTab, string> = {
+export const USERS_TAB_LABELS: Record<UsersTab, string> = {
   comptes: 'Comptes',
-  candidats: 'Tests candidats',
-  recrutement: 'Recrutement',
+  equipes: 'Équipes',
+  candidats: 'Tests de recrutement',
+};
+
+const USERS_TAB_ICONS: Record<UsersTab, React.ComponentType<{ className?: string }>> = {
+  comptes: UsersRound,
+  equipes: UserCog,
+  candidats: FlaskConical,
 };
 
 export function UsersTabs({
@@ -127,28 +134,27 @@ export function UsersTabs({
   return (
     <div
       role="tablist"
-      aria-label="Comptes, tests candidats et recrutement"
+      aria-label="Comptes, équipes et tests de recrutement"
       data-testid="users-tabs"
       className="flex flex-wrap gap-2"
     >
-      {USERS_TABS.map((id) => (
-        <Button
-          key={id}
-          type="button"
-          role="tab"
-          aria-selected={tab === id}
-          variant={tab === id ? 'default' : 'outline'}
-          size="sm"
-          onClick={() => onChange(id)}
-        >
-          {id === 'comptes' ? (
-            <UsersRound className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <FlaskConical className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          )}
-          {USERS_TAB_LABELS[id]}
-        </Button>
-      ))}
+      {USERS_TABS.map((id) => {
+        const Icon = USERS_TAB_ICONS[id];
+        return (
+          <Button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            variant={tab === id ? 'default' : 'outline'}
+            size="sm"
+            onClick={() => onChange(id)}
+          >
+            <Icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+            {USERS_TAB_LABELS[id]}
+          </Button>
+        );
+      })}
     </div>
   );
 }
@@ -488,7 +494,106 @@ export function ManagerScopeNotice({
 }
 
 /**
- * Conséquences de la suppression d'un département, nommées explicitement.
+ * Actions de ligne des comptes.
+ *
+ * Une seule action primaire reste visible (« Modifier »). Le menu sépare les
+ * opérations courantes des « Actions sensibles » : désactivation, reset de la
+ * double authentification, révocation de sessions et suppression définitive.
+ * Chaque action sensible ouvre une confirmation avant tout appel serveur.
+ */
+export interface UserRowMenuActions {
+  view: () => void;
+  resetPassword: () => void;
+  toggleActive: () => void;
+  revokeSessions: () => void;
+  resetMfa: () => void;
+  purge: () => void;
+}
+
+export function buildUserRowMenuItems(args: {
+  user: Pick<TeamUser, 'name' | 'role' | 'disabledAt'>;
+  isSelf: boolean;
+  canPurge: boolean;
+  canView: boolean;
+  actions: UserRowMenuActions;
+}): ContextMenuItem[] {
+  const { isSelf, canPurge, canView, actions } = args;
+  if (isSelf) {
+    return [
+      {
+        id: 'self-account',
+        label: 'Votre compte se gère dans « Réglages »',
+        icon: <UserCog className="h-4 w-4" />,
+        disabled: true,
+      },
+    ];
+  }
+
+  const items: ContextMenuItem[] = [];
+  if (canView) {
+    items.push({
+      id: 'view',
+      label: 'Voir la fiche',
+      icon: <Eye className="h-4 w-4" />,
+      onSelect: actions.view,
+    });
+    items.push({ type: 'separator' });
+  }
+
+  items.push({
+    id: 'reset-password',
+    label: 'Réinitialiser le mot de passe…',
+    icon: <KeyRound className="h-4 w-4" />,
+    onSelect: actions.resetPassword,
+  });
+
+  items.push(
+    { type: 'separator' },
+    {
+      id: 'sensitive-heading',
+      label: 'Actions sensibles',
+      icon: <AlertTriangle className="h-4 w-4" />,
+      disabled: true,
+    },
+    {
+      id: 'toggle-active',
+      label: args.user.disabledAt ? 'Réactiver le compte' : 'Désactiver le compte…',
+      icon: args.user.disabledAt ? (
+        <RotateCcw className="h-4 w-4" />
+      ) : (
+        <UserX className="h-4 w-4" />
+      ),
+      destructive: !args.user.disabledAt,
+      onSelect: actions.toggleActive,
+    },
+    {
+      id: 'reset-mfa',
+      label: 'Réinitialiser la double authentification…',
+      icon: <ShieldX className="h-4 w-4" />,
+      onSelect: actions.resetMfa,
+    },
+    {
+      id: 'revoke-sessions',
+      label: 'Révoquer les sessions…',
+      icon: <ShieldOff className="h-4 w-4" />,
+      onSelect: actions.revokeSessions,
+    },
+  );
+
+  if (canPurge) {
+    items.push({
+      id: 'purge',
+      label: 'Supprimer définitivement…',
+      icon: <Trash2 className="h-4 w-4" />,
+      destructive: true,
+      onSelect: actions.purge,
+    });
+  }
+
+  return items;
+}
+
+/** Conséquences de la suppression d'un département, nommées explicitement.
  * Exporté pour être figé par un test de rendu : le nom du département et les
  * deux conséquences (irréversibilité, refus si encore utilisé) doivent rester
  * visibles avant le clic.
@@ -556,11 +661,16 @@ function formFromUser(user: TeamUser): FormState {
 
 export function UsersPage() {
   const { toast } = useToast();
+  const navigate = useNavigate();
   const { user: currentUser } = useAuth();
   const currentUserId = currentUser?.id;
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const tab = readTab('users', searchParams);
+  // Ancien deep link `?tab=recrutement` : le panneau de recrutement vit
+  // désormais dans l'onglet « Tests de recrutement ». On le redirige au lieu
+  // de retomber silencieusement sur la liste des comptes.
+  const tab: UsersTab =
+    searchParams.get('tab') === 'recrutement' ? 'candidats' : readTab('users', searchParams);
   const selectTab = (next: UsersTab) =>
     setSearchParams((prev) => withTab('users', prev, next));
 
@@ -608,7 +718,6 @@ export function UsersPage() {
   const [editForm, setEditForm] = useState<FormState>(EMPTY_FORM);
   const [editError, setEditError] = useState('');
   const [enabling, setEnabling] = useState(false);
-  const [actingId, setActingId] = useState<number | null>(null);
 
   // --- Réinitialisation de mot de passe ---------------------------------
   const [resetTarget, setResetTarget] = useState<TeamUser | null>(null);
@@ -627,8 +736,6 @@ export function UsersPage() {
   const [mfaResetTarget, setMfaResetTarget] = useState<TeamUser | null>(null);
 
   // --- Équipes -----------------------------------------------------------
-  const [teamsOpen, setTeamsOpen] = useState(false);
-  const [departmentsOpen, setDepartmentsOpen] = useState(false);
   const [departmentName, setDepartmentName] = useState('');
   const [departmentError, setDepartmentError] = useState<string | null>(null);
   const [departmentBusy, setDepartmentBusy] = useState(false);
@@ -956,7 +1063,6 @@ export function UsersPage() {
 
   /** Réactivation : pas de confirmation, c'est l'annulation de la désactivation. */
   const doEnableUser = async (u: TeamUser) => {
-    setActingId(u.id);
     try {
       await api.auth.enableUser(u.id);
       // On relit la roster plutôt que de deviner l'état localement : l'écran
@@ -965,8 +1071,6 @@ export function UsersPage() {
       toast('Compte réactivé — il peut de nouveau se connecter et recevoir des prospects', 'success');
     } catch (err: any) {
       toast(err?.message || 'Erreur lors de la réactivation', 'error');
-    } finally {
-      setActingId(null);
     }
   };
 
@@ -1084,12 +1188,12 @@ export function UsersPage() {
       const result = await api.auth.resetUserMfa(mfaResetTarget.id);
       toast(
         result.wasEnabled
-          ? `MFA de ${mfaResetTarget.name} réinitialisée — ses sessions sont révoquées, elle devra ré-enrôler son application`
-          : `Aucune MFA active sur le compte de ${mfaResetTarget.name} — ses sessions ont été révoquées`,
+          ? `Double authentification de ${mfaResetTarget.name} réinitialisée — ses sessions sont révoquées, elle devra ré-enrôler son application`
+          : `Aucune double authentification active sur le compte de ${mfaResetTarget.name} — ses sessions ont été révoquées`,
         'success',
       );
     } catch (err: any) {
-      toast(err?.message || 'Réinitialisation MFA impossible', 'error');
+      toast(err?.message || 'Réinitialisation de la double authentification impossible', 'error');
       throw err;
     }
   };
@@ -1149,17 +1253,171 @@ export function UsersPage() {
   /** Frappe en cours (debounce) : on ne peut pas encore conclure « aucun compte ». */
   const searchPending = filters.q.trim() !== debouncedQ;
 
+  const pageTitle =
+    tab === 'equipes' ? 'Équipes' : tab === 'candidats' ? 'Tests de recrutement' : 'Comptes';
+  const pageSubtitle =
+    tab === 'equipes'
+      ? 'Organisez les équipes et les départements qui structurent les comptes.'
+      : tab === 'candidats'
+        ? 'Suivez les tests et les demandes de recrutement des futurs agents.'
+        : 'Créez et gérez les comptes qui accèdent au CRM.';
+
   return (
     <div className="space-y-4">
-      <PageHeader title={tab === 'recrutement' ? 'Recrutement' : 'Équipe'} />
-      {/* Les tests candidats et le recrutement ont leur propre onglet : deep
-          link `?tab=comptes|candidats|recrutement`, premier onglet par défaut. */}
+      <PageHeader
+        title={pageTitle}
+        subtitle={pageSubtitle}
+        actions={
+          tab === 'comptes' ? (
+            <Button onClick={() => { setFormError(''); setShowForm(true); }}>
+              <Plus className="h-4 w-4 mr-1" /> Ajouter un utilisateur
+            </Button>
+          ) : undefined
+        }
+      />
+      {/* Trois onglets, trois domaines : comptes, équipes, tests de recrutement.
+          Deep link `?tab=comptes|equipes|candidats`, premier onglet par défaut. */}
       <UsersTabs tab={tab} onChange={selectTab} />
 
-      {tab === 'recrutement' ? (
-        <RecruitmentPanel />
+      {tab === 'equipes' ? (
+        <div className="space-y-4">
+          {supportError && (
+            <ErrorState
+              variant="inline"
+              title="Données des équipes incomplètes"
+              description={supportError}
+              onRetry={() => void loadSupport()}
+            />
+          )}
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          <Card>
+            <CardContent className="space-y-4 p-4">
+              <div>
+                <h2 className="text-base font-medium">Équipes</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Une équipe regroupe des agents. L’affectation principale d’un compte se règle
+                  dans sa fiche, colonne « Équipe ».
+                </p>
+              </div>
+
+              <div className="max-h-80 divide-y overflow-auto rounded-md border">
+                {teams.map((team) => (
+                  <div key={team.id} className="flex items-center gap-2 px-3 py-2">
+                    {renamingTeamId === team.id ? (
+                      <>
+                        <Input
+                          value={renameValue}
+                          onChange={(e) => setRenameValue(e.target.value)}
+                          className="h-8"
+                          aria-label={`Nouveau nom de l'équipe ${team.name}`}
+                          autoFocus
+                        />
+                        <Button type="button" size="icon" className="h-11 w-11 shrink-0" title="Enregistrer"
+                          disabled={teamBusy || !renameValue.trim()} onClick={() => saveTeamRename(team)}>
+                          <Check className="h-3 w-3" />
+                        </Button>
+                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0" title="Annuler"
+                          onClick={() => setRenamingTeamId(null)}>
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex-1 truncate text-sm font-medium">{team.name}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {team.members?.length ?? 0} membre(s)
+                        </span>
+                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
+                          title={`Renommer l'équipe ${team.name}`}
+                          onClick={() => { setRenamingTeamId(team.id); setRenameValue(team.name); setTeamError(null); }}>
+                          <Pencil className="h-3 w-3" />
+                        </Button>
+                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
+                          title={`Supprimer l'équipe ${team.name}`}
+                          onClick={() => setTeamDeleteTarget(team)}>
+                          <Trash2 className="h-3 w-3 text-destructive" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                ))}
+                {teams.length === 0 && (
+                  <p className="px-3 py-6 text-center text-sm text-muted-foreground">Aucune équipe</p>
+                )}
+              </div>
+
+              <form onSubmit={handleCreateTeam} className="flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="text-sm font-medium" htmlFor="new-team-name">Nouvelle équipe</label>
+                  <Input
+                    id="new-team-name"
+                    value={newTeamName}
+                    onChange={(e) => setNewTeamName(e.target.value)}
+                    placeholder="Ex. Équipe Neuchâtel"
+                    className="mt-1"
+                  />
+                </div>
+                <Button type="submit" loading={teamBusy} disabled={!newTeamName.trim()}>
+                  <Plus className="h-4 w-4 mr-1" /> Créer
+                </Button>
+              </form>
+
+              {teamError && <p role="alert" className="text-sm text-destructive">{teamError}</p>}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="space-y-4 p-4">
+              <div>
+                <h2 className="text-base font-medium">Départements</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Les départements servent au périmètre des managers. Un département encore utilisé
+                  par un compte ne peut pas être supprimé.
+                </p>
+              </div>
+              {departmentError && (
+                <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                  {departmentError}
+                </p>
+              )}
+              <ul className="divide-y rounded-lg border">
+                {departments.length === 0 ? (
+                  <li className="px-3 py-3 text-sm text-muted-foreground">Aucun département.</li>
+                ) : departments.map((department) => (
+                  <li key={department.id} className="flex items-center gap-3 px-3 py-2">
+                    <span className="min-w-0 flex-1 truncate text-sm">{department.name}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-11 w-11"
+                      title={`Supprimer le département ${department.name}`}
+                      onClick={() => setDepartmentToDelete({ id: department.id, name: department.name })}
+                      disabled={departmentBusy}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+              <form onSubmit={(event) => void createDepartment(event)} className="flex gap-2">
+                <Input
+                  value={departmentName}
+                  onChange={(event) => setDepartmentName(event.target.value)}
+                  placeholder="Nom du département"
+                  maxLength={120}
+                  disabled={departmentBusy}
+                />
+                <Button type="submit" loading={departmentBusy} disabled={!departmentName.trim()}>
+                  Ajouter
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+        </div>
       ) : tab === 'candidats' ? (
-        <>
+        <div className="space-y-6">
           {supportError && (
             <ErrorState
               variant="inline"
@@ -1172,7 +1430,18 @@ export function UsersPage() {
             users={candidateUsers.length > 0 ? candidateUsers : users}
             onChanged={refreshUsers}
           />
-        </>
+          <section aria-labelledby="recruitment-requests-heading" className="space-y-3">
+            <div>
+              <h2 id="recruitment-requests-heading" className="text-base font-medium">
+                Demandes de recrutement
+              </h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Invitations et candidatures à valider avant de créer un compte agent.
+              </p>
+            </div>
+            <RecruitmentPanel />
+          </section>
+        </div>
       ) : (
         <>
           {loadError && users.length > 0 && (
@@ -1208,17 +1477,6 @@ export function UsersPage() {
                     <> — dont <span className="font-medium text-destructive">{disabledTotal} désactivé(s)</span>, toujours listés et réactivables</>
                   )}
                 </span>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" onClick={() => { setTeamsOpen(true); setTeamError(null); }}>
-                    <UsersRound className="h-4 w-4 mr-1" /> Équipes
-                  </Button>
-                  <Button variant="outline" onClick={() => { setDepartmentsOpen(true); setDepartmentError(null); }}>
-                    <UserCog className="h-4 w-4 mr-1" /> Départements
-                  </Button>
-                  <Button onClick={() => { setFormError(''); setShowForm(true); }}>
-                    <Plus className="h-4 w-4 mr-1" /> Ajouter un utilisateur
-                  </Button>
-                </div>
               </div>
 
               <UsersFilters
@@ -1252,6 +1510,23 @@ export function UsersPage() {
                         const active = !u.disabledAt;
                         const isSelf = u.id === currentUserId;
                         const teamName = u.teamId ? teamNames.get(u.teamId) : null;
+                        const rowMenuItems = buildUserRowMenuItems({
+                          user: u,
+                          isSelf,
+                          canPurge: normalizeRole(u.role) !== 'admin',
+                          canView: normalizeRole(u.role) === 'agent',
+                          actions: {
+                            view: () => navigate(`/admin/agents/${u.id}`),
+                            resetPassword: () => openReset(u),
+                            toggleActive: () => {
+                              if (active) setDisableTarget(u);
+                              else void doEnableUser(u);
+                            },
+                            revokeSessions: () => setRevokeTarget(u),
+                            resetMfa: () => setMfaResetTarget(u),
+                            purge: () => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); },
+                          },
+                        });
                         return (
                           <TableRow key={u.id} className="border-b transition-colors hover:bg-muted/50">
                             <TableCell className="px-4 py-3 font-medium">{u.name}</TableCell>
@@ -1279,68 +1554,24 @@ export function UsersPage() {
                             </TableCell>
                             <TableCell className="px-4 py-3 text-right">
                               <div className="flex items-center justify-end gap-1">
-                                {normalizeRole(u.role) === 'agent' && (
-                                  <Button asChild variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                    title={`Voir ${u.name} en lecture seule`}>
-                                    <Link to={`/admin/agents/${u.id}`}>
-                                      <Eye className="h-3 w-3" />
-                                    </Link>
-                                  </Button>
-                                )}
-                                <Button variant="ghost" size="icon" className="min-h-11 min-w-11" title={`Modifier ${u.name}`}
-                                  onClick={() => openEdit(u)}>
-                                  <Pencil className="h-3 w-3" />
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="min-h-11"
+                                  title={`Modifier ${u.name}`}
+                                  onClick={() => openEdit(u)}
+                                >
+                                  <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                                  Modifier
                                 </Button>
-                                {/* Le serveur refuse l'auto-désactivation comme l'auto-réactivation :
-                                    on n'affiche donc pas de bouton sur sa propre ligne plutôt que d'en
-                                    afficher un qui échouerait. Réinitialiser son propre mot de passe ou
-                                    révoquer sa propre session est possible côté serveur, mais couperait
-                                    la session de l'admin en pleine opération : ces actions restent dans
-                                    « Paramètres » pour son propre compte. */}
-                                {!isSelf && (
-                                  <>
-                                    {active ? (
-                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                        title={`Désactiver le compte de ${u.name}`}
-                                        onClick={() => setDisableTarget(u)}>
-                                        <UserX className="h-3 w-3 text-destructive" />
-                                      </Button>
-                                    ) : (
-                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                        disabled={actingId === u.id}
-                                        title={`Réactiver le compte de ${u.name}`}
-                                        onClick={() => doEnableUser(u)}>
-                                        <RotateCcw className="h-3 w-3 text-success" />
-                                      </Button>
-                                    )}
-                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                      title={`Réinitialiser le mot de passe de ${u.name}`}
-                                      onClick={() => openReset(u)}>
-                                      <KeyRound className="h-3 w-3" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                      title={`Révoquer toutes les sessions de ${u.name}`}
-                                      onClick={() => setRevokeTarget(u)}>
-                                      <ShieldOff className="h-3 w-3" />
-                                    </Button>
-                                    <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                      title={`Réinitialiser la double authentification de ${u.name}`}
-                                      onClick={() => setMfaResetTarget(u)}>
-                                      <ShieldX className="h-3 w-3" />
-                                    </Button>
-                                    {/* Suppression DÉFINITIVE : réservée aux agents.
-                                        Le serveur refuse aussi les admins et les comptes
-                                        qui détiennent encore des prospects actifs — le
-                                        bouton n'annonce donc jamais un refus certain. */}
-                                    {normalizeRole(u.role) !== 'admin' && (
-                                      <Button variant="ghost" size="icon" className="min-h-11 min-w-11"
-                                        title={`Supprimer définitivement le compte de ${u.name}`}
-                                        onClick={() => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); }}>
-                                        <Trash2 className="h-3 w-3 text-destructive" />
-                                      </Button>
-                                    )}
-                                  </>
-                                )}
+                                <ContextMenu
+                                  label={`Actions pour ${u.name}`}
+                                  items={rowMenuItems}
+                                  kebabLabel={`Plus d'actions pour ${u.name}`}
+                                  className="shrink-0"
+                                >
+                                  <span className="sr-only">Actions pour {u.name}</span>
+                                </ContextMenu>
                               </div>
                             </TableCell>
                           </TableRow>
@@ -1383,59 +1614,6 @@ export function UsersPage() {
           )}
         </>
       )}
-
-      <Dialog open={departmentsOpen} onClose={() => { if (!departmentBusy) setDepartmentsOpen(false); }}>
-        <DialogHeader>
-          <DialogTitle>Départements</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            Les départements servent au périmètre des managers. Un département encore utilisé par
-            un compte ne peut pas être supprimé.
-          </p>
-          {departmentError && (
-            <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {departmentError}
-            </p>
-          )}
-          <ul className="divide-y rounded-lg border">
-            {departments.length === 0 ? (
-              <li className="px-3 py-3 text-sm text-muted-foreground">Aucun département.</li>
-            ) : departments.map((department) => (
-              <li key={department.id} className="flex items-center gap-3 px-3 py-2">
-                <span className="min-w-0 flex-1 truncate text-sm">{department.name}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  title={`Supprimer le département ${department.name}`}
-                  onClick={() => setDepartmentToDelete({ id: department.id, name: department.name })}
-                  disabled={departmentBusy}
-                >
-                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                </Button>
-              </li>
-            ))}
-          </ul>
-          <form onSubmit={(event) => void createDepartment(event)} className="flex gap-2">
-            <Input
-              value={departmentName}
-              onChange={(event) => setDepartmentName(event.target.value)}
-              placeholder="Nom du département"
-              maxLength={120}
-              disabled={departmentBusy}
-            />
-            <Button type="submit" loading={departmentBusy} disabled={!departmentName.trim()}>
-              Ajouter
-            </Button>
-          </form>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDepartmentsOpen(false)} disabled={departmentBusy}>
-              Fermer
-            </Button>
-          </DialogFooter>
-        </div>
-      </Dialog>
 
       <DepartmentDeleteDialog
         department={departmentToDelete}
@@ -1796,12 +1974,12 @@ export function UsersPage() {
         title={`Réinitialiser la double authentification de "${mfaResetTarget?.name}" ?`}
         description={
           "À utiliser quand la personne a perdu son téléphone ET ses codes de récupération.\n\n" +
-          "• Le secret TOTP et tous les codes de récupération seront supprimés.\n" +
+          "• La clé secrète de la double authentification et tous les codes de récupération seront supprimés.\n" +
           "• Toutes ses sessions seront immédiatement révoquées.\n" +
-          "• Aucun nouveau secret n'est affiché ici : à sa prochaine connexion, elle devra ré-enrôler son application d'authentification (obligatoire pour un administrateur).\n\n" +
-          "Cette action ne change pas son mot de passe. Si la MFA n'était pas active, elle coupe simplement ses sessions."
+          "• Aucun nouvel identifiant n'est affiché ici : à sa prochaine connexion, elle devra ré-enrôler son application d'authentification (obligatoire pour un administrateur).\n\n" +
+          "Cette action ne change pas son mot de passe. Si la double authentification n'était pas active, elle coupe simplement ses sessions."
         }
-        confirmLabel="Réinitialiser la MFA"
+        confirmLabel="Réinitialiser la double authentification"
         destructive
         onConfirm={doResetUserMfa}
         onClose={() => setMfaResetTarget(null)}
@@ -1862,87 +2040,6 @@ export function UsersPage() {
           <Button type="button" variant="destructive" loading={purging} disabled={purgeName.trim() !== (purgeTarget?.name ?? '')}
             onClick={doPurgeUser}>
             {purging ? 'Suppression…' : 'Supprimer définitivement'}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      {/* --- Équipes -------------------------------------------------------- */}
-      <Dialog open={teamsOpen} onClose={() => { if (!teamBusy) { setTeamsOpen(false); setTeamError(null); setRenamingTeamId(null); } }}>
-        <DialogHeader>
-          <DialogTitle>Équipes</DialogTitle>
-        </DialogHeader>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Une équipe regroupe des agents. L'affectation principale d'un compte se règle
-          dans sa fiche (colonne « Équipe »).
-        </p>
-
-        <div className="mt-4 max-h-64 divide-y overflow-auto rounded-md border">
-          {teams.map((team) => (
-            <div key={team.id} className="flex items-center gap-2 px-3 py-2">
-              {renamingTeamId === team.id ? (
-                <>
-                  <Input
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                    className="h-8"
-                    aria-label={`Nouveau nom de l'équipe ${team.name}`}
-                    autoFocus
-                  />
-                  <Button type="button" size="icon" className="h-8 w-8 shrink-0" title="Enregistrer"
-                    disabled={teamBusy || !renameValue.trim()} onClick={() => saveTeamRename(team)}>
-                    <Check className="h-3 w-3" />
-                  </Button>
-                  <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0" title="Annuler"
-                    onClick={() => setRenamingTeamId(null)}>
-                    <X className="h-3 w-3" />
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <span className="flex-1 truncate text-sm font-medium">{team.name}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {team.members?.length ?? 0} membre(s)
-                  </span>
-                  <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0"
-                    title={`Renommer l'équipe ${team.name}`}
-                    onClick={() => { setRenamingTeamId(team.id); setRenameValue(team.name); setTeamError(null); }}>
-                    <Pencil className="h-3 w-3" />
-                  </Button>
-                  <Button type="button" size="icon" variant="ghost" className="h-8 w-8 shrink-0"
-                    title={`Supprimer l'équipe ${team.name}`}
-                    onClick={() => setTeamDeleteTarget(team)}>
-                    <Trash2 className="h-3 w-3 text-destructive" />
-                  </Button>
-                </>
-              )}
-            </div>
-          ))}
-          {teams.length === 0 && (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">Aucune équipe</p>
-          )}
-        </div>
-
-        <form onSubmit={handleCreateTeam} className="mt-4 flex items-end gap-2">
-          <div className="flex-1">
-            <label className="text-sm font-medium" htmlFor="new-team-name">Nouvelle équipe</label>
-            <Input
-              id="new-team-name"
-              value={newTeamName}
-              onChange={(e) => setNewTeamName(e.target.value)}
-              placeholder="Ex. Équipe Neuchâtel"
-              className="mt-1"
-            />
-          </div>
-          <Button type="submit" loading={teamBusy} disabled={!newTeamName.trim()}>
-            <Plus className="h-4 w-4 mr-1" /> Créer
-          </Button>
-        </form>
-
-        {teamError && <p className="mt-2 text-sm text-destructive">{teamError}</p>}
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => { setTeamsOpen(false); setTeamError(null); }}>
-            Fermer
           </Button>
         </DialogFooter>
       </Dialog>

@@ -22,6 +22,28 @@ import { ApiError } from '../../src/lib/api';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const source = readFileSync(join(ROOT, 'src/pages/SettingsPage.tsx'), 'utf8');
 
+describe('A5 — réglages en trois sections', () => {
+  const source = readFileSync(new URL('../../src/pages/SettingsPage.tsx', import.meta.url), 'utf8');
+
+  it('ordonne Mon compte, Sécurité puis Notifications', () => {
+    const account = source.indexOf('settings-account-heading');
+    const security = source.indexOf('settings-security-heading');
+    const notifications = source.indexOf('settings-notifications-heading');
+    expect(account).toBeGreaterThan(-1);
+    expect(security).toBeGreaterThan(account);
+    expect(notifications).toBeGreaterThan(security);
+  });
+
+  it('rend un skeleton et un succès explicite, sans jargon TOTP', () => {
+    expect(source).toContain('<Skeleton');
+    expect(source).toContain('Profil enregistré.');
+    expect(source).toContain('Mot de passe modifié.');
+    expect(source).toContain('Préférence de notifications enregistrée.');
+    expect(source).not.toContain('TOTP');
+    expect(source).toContain('Désactiver la double authentification');
+  });
+});
+
 describe('réglages — notifications chat globales', () => {
   it('charge le défaut depuis /auth/me avec repli all', () => {
     expect(source).toContain('api.auth.me()');

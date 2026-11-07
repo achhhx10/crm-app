@@ -113,7 +113,7 @@ export function CandidateTestsPanel({
       toast(
         result.test.prospectsTotal < result.requested
           ? `Test créé avec ${result.test.prospectsTotal} prospect(s) sur ${result.requested} demandé(s).`
-          : `Test candidat créé : ${result.test.prospectsTotal} prospect(s).`,
+          : `Test de recrutement créé : ${result.test.prospectsTotal} prospect(s).`,
         result.test.prospectsTotal < result.requested ? 'info' : 'success',
       );
     } catch (err) {
@@ -184,7 +184,7 @@ export function CandidateTestsPanel({
           <div>
             <CardTitle className="flex items-center gap-2">
               <FlaskConical className="h-4 w-4 text-primary" aria-hidden="true" />
-              Tests candidats
+              Tests de recrutement
             </CardTitle>
             <CardDescription>
               Lots de vrais prospects réservés à un candidat. Aucune durée fixe : la décision
@@ -197,7 +197,7 @@ export function CandidateTestsPanel({
               size="sm"
               onClick={() => void load()}
               disabled={loading}
-              aria-label="Actualiser les tests candidats"
+              aria-label="Actualiser les tests de recrutement"
               title="Actualiser"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -231,7 +231,7 @@ export function CandidateTestsPanel({
             </div>
           ) : tests.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Aucun test candidat. Créez-en un pour un agent actif : le lot utilisera les premiers
+              Aucun test de recrutement. Créez-en un pour un agent actif : le lot utilisera les premiers
               prospects éligibles de la file partagée.
             </p>
           ) : (
@@ -334,7 +334,7 @@ export function CandidateTestsPanel({
       {/* Création */}
       <Dialog open={createOpen} onClose={() => setCreateOpen(false)}>
         <DialogHeader>
-          <DialogTitle>Nouveau test candidat</DialogTitle>
+          <DialogTitle>Nouveau test de recrutement</DialogTitle>
         </DialogHeader>
         <form onSubmit={(event) => void create(event)} className="space-y-4">
           <p className="text-sm text-muted-foreground">

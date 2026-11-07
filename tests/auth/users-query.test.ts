@@ -12,6 +12,7 @@ import {
   UsersFilters,
   UsersPagination,
   UsersTabs,
+  buildUserRowMenuItems,
   hasUsersFilters,
   usersEmptyMessage,
   usersViewState,
@@ -76,13 +77,13 @@ describe('VAGUE 3 — contrat de requête de la roster', () => {
   });
 });
 
-describe('VAGUE 3 — onglets comptes / candidats', () => {
+describe('VAGUE 3 — onglets comptes / équipes / tests de recrutement', () => {
   it('le catalogue déclare les onglets, Comptes par défaut', () => {
-    expect(PAGE_TABS.users).toEqual(['comptes', 'candidats', 'recrutement']);
+    expect(PAGE_TABS.users).toEqual(['comptes', 'equipes', 'candidats']);
     expect(USERS_TABS).toBe(PAGE_TABS.users);
     expect(readTab('users', new URLSearchParams())).toBe('comptes');
+    expect(readTab('users', new URLSearchParams('tab=equipes'))).toBe('equipes');
     expect(readTab('users', new URLSearchParams('tab=candidats'))).toBe('candidats');
-    expect(readTab('users', new URLSearchParams('tab=recrutement'))).toBe('recrutement');
   });
 
   it('une valeur inconnue retombe sur Comptes sans écran vide', () => {
@@ -90,16 +91,17 @@ describe('VAGUE 3 — onglets comptes / candidats', () => {
     expect(readTab('users', new URLSearchParams('tab='))).toBe('comptes');
   });
 
-  it('rend les deux onglets et marque l’onglet courant', () => {
+  it('rend les trois onglets et marque l’onglet courant', () => {
     const html = plain(render(React.createElement(UsersTabs, { tab: 'comptes', onChange: () => {} })));
     expect(html).toContain('role="tablist"');
     expect(html).toContain('Comptes');
-    expect(html).toContain('Tests candidats');
-    expect(html).toContain('Recrutement');
+    expect(html).toContain('Équipes');
+    expect(html).toContain('Tests de recrutement');
+    expect(html).not.toContain('Tests candidats');
     expect(html).toMatch(/aria-selected="true"[^>]*>.*Comptes/s);
   });
 
-  it('la page lit l’onglet dans l’URL et rend le panneau candidats sous condition', () => {
+  it('la page lit l’onglet dans l’URL et rend chaque domaine sous condition', () => {
     const source = readFileSync(join(projectRoot, 'src/pages/UsersPage.tsx'), 'utf8');
     expect(source).toContain("readTab('users'");
     expect(source).toContain("withTab('users'");
@@ -107,10 +109,15 @@ describe('VAGUE 3 — onglets comptes / candidats', () => {
     expect(source).toMatch(/api\.auth\.users\(\{[\s\S]{0,500}sort,/);
     // Le message de vide est gardé derrière l'état de chargement/recherche.
     expect(source).toContain('refreshing || loading || searchPending');
-    expect(source).toMatch(/tab === 'recrutement'[\s\S]{0,700}RecruitmentPanel/);
-    expect(source).toMatch(/tab === 'candidats'[\s\S]{0,700}CandidateTestsPanel/);
+    expect(source).toContain("tab === 'equipes' ?");
+    expect(source).toContain('>Départements</h2>');
+    expect(source).toContain("tab === 'candidats' ?");
+    expect(source).toContain('<CandidateTestsPanel');
+    expect(source).toContain('<RecruitmentPanel');
     // Un seul rendu du panneau : il n'est plus empilé sous la table.
     expect(source.match(/<CandidateTestsPanel/g)?.length).toBe(1);
+    // Ancien deep link conservé : il ouvre l'onglet des tests de recrutement.
+    expect(source).toContain("searchParams.get('tab') === 'recrutement' ? 'candidats'");
   });
 });
 
@@ -186,6 +193,63 @@ describe('VAGUE 3 — pagination', () => {
     }));
     expect(first).toMatch(/aria-label="Page précédente"[^>]*disabled/);
     expect(last).toMatch(/aria-label="Page suivante"[^>]*disabled/);
+  });
+});
+
+describe('A5 — actions de ligne des comptes', () => {
+  const noop = () => {};
+  const actions = {
+    view: noop,
+    resetPassword: noop,
+    toggleActive: noop,
+    revokeSessions: noop,
+    resetMfa: noop,
+    purge: noop,
+  };
+
+  it('garde une action primaire et range les actions sensibles derrière le menu', () => {
+    const ids = buildUserRowMenuItems({
+      user: { name: 'Alice', role: 'agent', disabledAt: null },
+      isSelf: false,
+      canPurge: true,
+      canView: true,
+      actions,
+    })
+      .filter((item) => item.type !== 'separator')
+      .map((item) => ('id' in item ? item.id : ''));
+
+    expect(ids).toEqual([
+      'view',
+      'reset-password',
+      'sensitive-heading',
+      'toggle-active',
+      'reset-mfa',
+      'revoke-sessions',
+      'purge',
+    ]);
+  });
+
+  it('n’expose aucune action sensible sur son propre compte', () => {
+    const ids = buildUserRowMenuItems({
+      user: { name: 'Admin', role: 'admin', disabledAt: null },
+      isSelf: true,
+      canPurge: false,
+      canView: false,
+      actions,
+    }).map((item) => ('id' in item ? item.id : ''));
+
+    expect(ids).toEqual(['self-account']);
+  });
+
+  it('la source câble « Modifier » en primaire et les confirmations existantes', () => {
+    const source = readFileSync(join(projectRoot, 'src/pages/UsersPage.tsx'), 'utf8');
+    expect(source).toContain('buildUserRowMenuItems({');
+    expect(source).toContain('Plus d\'actions pour ${u.name}');
+    expect(source).toContain('Actions sensibles');
+    expect(source).toContain('Réinitialiser la double authentification…');
+    expect(source).toContain('setMfaResetTarget(u)');
+    expect(source).toContain('setDisableTarget(u)');
+    expect(source).toContain('setRevokeTarget(u)');
   });
 });
 

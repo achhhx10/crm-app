@@ -36,6 +36,7 @@ import { TypingIndicator } from '../components/chat/TypingIndicator';
 import { ChatSearchPanel } from '../components/chat/ChatSearchPanel';
 import { chatBadgeLabel, type MentionCandidate } from '../components/chat/mentions';
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu';
+import { Button } from '../components/ui/button';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
 import { chatForwardErrorMessage, chatReadReceiptLabel, useChat } from '../hooks/useChat';
@@ -174,17 +175,17 @@ export function leaveBehaviorFor(
       leavable: true,
       title: 'Quitter cette conversation ?',
       description:
-        'La conversation sera masquée pour vous uniquement. Elle réapparaîtra à la prochaine activité ou si vous la rouvrez depuis « Nouveau message ».',
-      confirmLabel: 'Masquer la conversation',
+        'Elle disparaît de votre liste. Vous pouvez la retrouver via « Afficher les archivés » ; elle réapparaîtra aussi à la prochaine activité. Pour un simple rangement, utilisez plutôt « Supprimer de ma liste ».',
+      confirmLabel: 'Quitter la conversation',
     };
   }
   return {
     leavable: false,
     title: 'Ce canal est obligatoire',
     description:
-      'Les canaux général, équipe et admin ne peuvent pas être quittés. Vous pouvez les mettre en sourdine ou les masquer de votre liste.',
+      'Les canaux général, équipe et admin ne peuvent pas être quittés. Vous pouvez les mettre en sourdine ou les supprimer de votre liste.',
     explanation:
-      'La sourdine coupe les notifications et le badge de non-lu. Le masquage retire le canal de votre liste sans supprimer votre accès.',
+      'La sourdine coupe les notifications et le badge de non-lu. « Supprimer de ma liste » retire le canal de votre liste sans supprimer votre accès.',
   };
 }
 
@@ -270,14 +271,7 @@ export function buildChannelMenuItems(args: {
 }): ContextMenuItem[] {
   const { kind, prefs, unread, actions, canLeave } = args;
   const notifyLevel = channelNotifyLevel(prefs);
-  const archivedLabel =
-    kind === 'direct'
-      ? prefs.archived
-        ? 'Réafficher la conversation'
-        : 'Masquer la conversation'
-      : prefs.archived
-        ? 'Réafficher dans la liste'
-        : 'Archiver pour moi';
+  const archivedLabel = prefs.archived ? 'Remettre dans ma liste' : 'Supprimer de ma liste';
   return [
     {
       id: 'open',
@@ -366,7 +360,7 @@ export function buildChannelMenuItems(args: {
       ? [
           {
             id: 'leave',
-            label: kind === 'direct' ? 'Quitter la conversation…' : 'Quitter le canal…',
+            label: kind === 'direct' ? 'Quitter la conversation' : 'Quitter le canal',
             icon: <LogOut className="h-4 w-4" />,
             destructive: true,
             onSelect: actions.leave,
@@ -374,6 +368,152 @@ export function buildChannelMenuItems(args: {
         ]
       : []),
   ];
+}
+
+/**
+ * Menu unique de l'en-tête d'une conversation.
+ *
+ * Les actions de gestion du canal (créer, renommer, membres, quitter,
+ * archiver) sont regroupées ici : la barre d'en-tête ne garde que la
+ * recherche, « Nouveau message » et ce menu. Les outils d'administration
+ * (demandes de retrait, canaux archivés, informations sur les messages
+ * directs, suppression réservée aux admins) restent dans la même liste pour
+ * éviter une seconde barre d'icônes.
+ */
+export interface ConversationMenuActions {
+  newMessage: () => void;
+  createChannel: () => void;
+  bookmarks: () => void;
+  pins: () => void;
+  refresh: () => void;
+  archive: () => void;
+  leave: () => void;
+  members: () => void;
+  rename: () => void;
+  leaveRequests: () => void;
+  archivedChannels: () => void;
+  adminDirects: () => void;
+  deleteChannel: () => void;
+}
+
+export function buildConversationMenuItems(args: {
+  kind: ChatChannel['kind'];
+  prefs: ChatChannelPrefs;
+  canLeave: boolean;
+  isAdmin: boolean;
+  canManage: boolean;
+  actions: ConversationMenuActions;
+}): ContextMenuItem[] {
+  const { kind, prefs, canLeave, isAdmin, canManage, actions } = args;
+  const items: ContextMenuItem[] = [
+    {
+      id: 'new-message',
+      label: 'Nouveau message',
+      icon: <Plus className="h-4 w-4" />,
+      onSelect: actions.newMessage,
+    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'new-channel',
+            label: 'Créer un canal',
+            icon: <Plus className="h-4 w-4" />,
+            onSelect: actions.createChannel,
+          } satisfies ContextMenuItem,
+        ]
+      : []),
+    { type: 'separator' },
+    {
+      id: 'bookmarks',
+      label: 'Messages enregistrés',
+      icon: <Bookmark className="h-4 w-4" />,
+      onSelect: actions.bookmarks,
+    },
+    {
+      id: 'pins',
+      label: 'Messages épinglés',
+      icon: <Pin className="h-4 w-4" />,
+      onSelect: actions.pins,
+    },
+    {
+      id: 'refresh',
+      label: 'Actualiser la conversation',
+      icon: <RefreshCw className="h-4 w-4" />,
+      onSelect: actions.refresh,
+    },
+    { type: 'separator' },
+    {
+      id: 'archive',
+      label: prefs.archived ? 'Remettre dans ma liste' : 'Supprimer de ma liste',
+      icon: <Archive className="h-4 w-4" />,
+      checked: prefs.archived,
+      onSelect: actions.archive,
+    },
+    ...(canLeave
+      ? [
+          {
+            id: 'leave',
+            label: kind === 'direct' ? 'Quitter la conversation' : 'Quitter le canal',
+            icon: <LogOut className="h-4 w-4" />,
+            destructive: true,
+            onSelect: actions.leave,
+          } satisfies ContextMenuItem,
+        ]
+      : []),
+  ];
+
+  if (isAdmin) {
+    items.push(
+      { type: 'separator' },
+      {
+        id: 'members',
+        label: 'Gérer les membres',
+        icon: <Users className="h-4 w-4" />,
+        disabled: !canManage,
+        onSelect: actions.members,
+      },
+      {
+        id: 'rename',
+        label: 'Renommer le canal',
+        icon: <Pencil className="h-4 w-4" />,
+        disabled: !canManage,
+        onSelect: actions.rename,
+      },
+      {
+        id: 'leave-requests',
+        label: 'Demandes de retrait',
+        icon: <UserMinus className="h-4 w-4" />,
+        onSelect: actions.leaveRequests,
+      },
+      {
+        id: 'archived-channels',
+        label: 'Canaux archivés',
+        icon: <Archive className="h-4 w-4" />,
+        onSelect: actions.archivedChannels,
+      },
+      {
+        id: 'admin-directs',
+        label: 'Informations sur les messages directs',
+        icon: <Shield className="h-4 w-4" />,
+        onSelect: actions.adminDirects,
+      },
+    );
+  }
+
+  if (isAdmin && canManage) {
+    items.push(
+      { type: 'separator' },
+      {
+        id: 'delete-channel',
+        label: 'Supprimer le canal (admin)…',
+        icon: <AlertTriangle className="h-4 w-4" />,
+        destructive: true,
+        onSelect: actions.deleteChannel,
+      },
+    );
+  }
+
+  return items;
 }
 
 const dateTimeFormatter = new Intl.DateTimeFormat('fr-FR', {
@@ -405,6 +545,7 @@ export type ChatDialogScope =
   | 'new-channel'
   | 'rename'
   | 'archive'
+  | 'hide'
   | 'edit'
   | 'delete'
   | 'members'
@@ -676,6 +817,9 @@ export function ChatPage() {
   const [archivedLoading, setArchivedLoading] = useState(false);
   const [leaveTarget, setLeaveTarget] = useState<ChatChannel | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
+  /** « Supprimer de ma liste » : masquage personnel, réversible et expliqué. */
+  const [hideTarget, setHideTarget] = useState<ChatChannel | null>(null);
+  const [hideBusy, setHideBusy] = useState(false);
   const [leaveRequestsOpen, setLeaveRequestsOpen] = useState(false);
   const [leaveRequests, setLeaveRequests] = useState<Array<{ id: number; channelId: number; channelName: string; userId: number; userName: string; createdAt: string }>>([]);
   const [leaveRequestsLoading, setLeaveRequestsLoading] = useState(false);
@@ -1066,7 +1210,7 @@ export function ChatPage() {
         setModalError((current) => (current?.scope === 'admin-directs' ? null : current));
       })
       .catch((err) => {
-        setDialogError('admin-directs', err, 'Chargement des métadonnées impossible');
+        setDialogError('admin-directs', err, 'Chargement des informations impossible');
       })
       .finally(() => setAdminDirectsLoading(false));
   };
@@ -1143,12 +1287,36 @@ export function ChatPage() {
   const toggleMute = (channel: ChatChannel) =>
     setNotifyLevel(channel, channelNotifyLevel(channel.prefs) === 'none' ? 'all' : 'none');
 
-  const toggleArchive = (channel: ChatChannel) =>
-    void applyChannelPrefs(
-      channel,
-      { archived: !channel.prefs.archived },
-      channel.prefs.archived ? 'Canal réaffiché dans la liste.' : 'Canal masqué de votre liste.',
+  /**
+   * Masquage personnel : toujours expliqué avant application. Il ne supprime
+   * ni le canal ni son historique — seul l'admin peut retirer un canal pour
+   * tout le monde depuis le menu de gestion.
+   */
+  const toggleArchive = (channel: ChatChannel) => {
+    setModalError(null);
+    setHideTarget(channel);
+  };
+
+  const confirmHide = async () => {
+    if (!hideTarget || hideBusy) return;
+    const channel = hideTarget;
+    const hiding = !channel.prefs.archived;
+    setHideBusy(true);
+    const prefs = await setChannelPrefs(channel.id, { archived: hiding });
+    if (!prefs) {
+      setModalError({ scope: 'hide', message: 'Suppression de votre liste impossible. Réessayez.' });
+      setHideBusy(false);
+      return;
+    }
+    toast(
+      hiding
+        ? 'Conversation supprimée de votre liste. Vous pouvez la retrouver via « Afficher les archivés ».'
+        : 'Conversation remise dans votre liste.',
+      'success',
     );
+    setHideTarget(null);
+    setHideBusy(false);
+  };
 
   const muteFromLeaveDialog = async () => {
     if (!leaveTarget) return;
@@ -1165,10 +1333,10 @@ export function ChatPage() {
     if (!leaveTarget) return;
     const prefs = await setChannelPrefs(leaveTarget.id, { archived: true });
     if (!prefs) {
-      toast('Masquage impossible. Réessayez.', 'error');
+      toast('Suppression de votre liste impossible. Réessayez.', 'error');
       return;
     }
-    toast('Canal masqué de votre liste.', 'success');
+    toast('Conversation supprimée de votre liste.', 'success');
     setLeaveTarget(null);
   };
 
@@ -1487,6 +1655,51 @@ export function ChatPage() {
   const threadPanelVisible =
     threadRoot !== null || (threadLoading && mobileView === 'thread-panel');
 
+  // Un admin n'est membre explicite que s'il figure dans channel.members :
+  // sur un custom implicite, « Quitter » produirait un 409 not_member.
+  const activeCanLeave = activeChannel
+    ? isAdmin
+      ? (activeChannel.kind === 'custom' || activeChannel.kind === 'direct') &&
+        Boolean(currentUserId) &&
+        activeChannel.members.some((member) => member.id === currentUserId)
+      : true
+    : false;
+  const activeCanManage = Boolean(isAdmin && activeChannel?.kind === 'custom');
+  const conversationMenuItems: ContextMenuItem[] = activeChannel
+    ? buildConversationMenuItems({
+        kind: activeChannel.kind,
+        prefs: activeChannel.prefs,
+        canLeave: activeCanLeave,
+        isAdmin,
+        canManage: activeCanManage,
+        actions: {
+          newMessage: openNewDirect,
+          createChannel: openNewChannel,
+          bookmarks: openBookmarks,
+          pins: () => {
+            const next = !pinsExpanded;
+            setPinsExpanded(next);
+            if (next) void loadPins(activeChannel.id);
+          },
+          refresh: () => void refresh(),
+          archive: () => {
+            setModalError(null);
+            setHideTarget(activeChannel);
+          },
+          leave: () => {
+            setModalError(null);
+            setLeaveTarget(activeChannel);
+          },
+          members: () => openMembers(activeChannel),
+          rename: () => openRename(activeChannel),
+          leaveRequests: openLeaveRequests,
+          archivedChannels: openArchived,
+          adminDirects: openAdminDirects,
+          deleteChannel: () => openArchive(activeChannel),
+        },
+      })
+    : [];
+
   const clearErrors = () => {
     setModalError(null);
     clearError();
@@ -1651,28 +1864,12 @@ export function ChatPage() {
                 aria-label="Nouveau message"
                 title="Nouveau message"
                 className={cn(
-                'inline-flex min-h-11 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground',
-                FOCUS_RING,
-              )}
+                  'inline-flex h-11 w-11 items-center justify-center rounded-md border border-input bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+                  FOCUS_RING,
+                )}
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Message
+                <Plus className="h-4 w-4" aria-hidden="true" />
               </button>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={openNewChannel}
-                  aria-label="Nouveau canal"
-                  title="Nouveau canal"
-                  className={cn(
-                'inline-flex min-h-11 items-center gap-1 rounded-md border border-input bg-background px-2 text-[11px] font-medium transition-colors hover:bg-accent hover:text-accent-foreground',
-                FOCUS_RING,
-              )}
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Canal
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -1776,40 +1973,11 @@ export function ChatPage() {
             <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {includeArchived ? 'Masquer les archivés' : 'Afficher les archivés'}
           </button>
-          {isAdmin && (
-            <div className="mb-2 space-y-1">
-              <button
-                type="button"
-                onClick={openLeaveRequests}
-                className={cn(
-                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
-              >
-                Demandes de retrait
-              </button>
-              <button
-                type="button"
-                onClick={openAdminDirects}
-                className={cn(
-                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
-              >
-                Métadonnées des messages directs
-              </button>
-              <button
-                type="button"
-                onClick={openArchived}
-                className={cn(
-                  'min-h-11 w-full rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
-              >
-                Canaux archivés
-              </button>
-            </div>
-          )}
+          <p className="mb-2 px-1 text-[10px] leading-snug text-muted-foreground">
+            {isAdmin
+              ? 'La gestion des canaux et les outils d’administration sont dans le menu de la conversation.'
+              : 'Les actions de la conversation sont dans le menu.'}
+          </p>
           <div className="flex items-center gap-2 text-[11px] text-muted-foreground" aria-live="polite">
             {connected ? (
               <Wifi className="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -1868,104 +2036,9 @@ export function ChatPage() {
                       : ''}
                 </p>
               </div>
-              {isAdmin && activeChannel.kind === 'custom' && (
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => openMembers(activeChannel)}
-                    aria-label="Gérer les membres du canal"
-                    title="Membres"
-                    className={cn(
-                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                      FOCUS_RING,
-                    )}
-                  >
-                    <Users className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openRename(activeChannel)}
-                    aria-label="Renommer le canal"
-                    title="Renommer"
-                    className={cn(
-                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                      FOCUS_RING,
-                    )}
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openLeaveRequests}
-                    aria-label="Demandes de retrait"
-                    title="Demandes de retrait des agents"
-                    className={cn(
-                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                      FOCUS_RING,
-                    )}
-                  >
-                    <UserMinus className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openArchive(activeChannel)}
-                    aria-label="Supprimer le fil"
-                    title="Supprimer — l’historique reste lisible"
-                    className={cn(
-                      'flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                      FOCUS_RING,
-                    )}
-                  >
-                    <Archive className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-              {!isAdmin && activeChannel.kind === 'custom' && user && activeChannel.members.some((member) => member.id === user.id) && (
-                <button
-                  type="button"
-                  onClick={() => { setModalError(null); setLeaveTarget(activeChannel); }}
-                  aria-label="Quitter ce canal"
-                  title="Quitter ce canal"
-                  className={cn(
-                    'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                    FOCUS_RING,
-                  )}
-                >
-                  <LogOut className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={openBookmarks}
-                aria-label="Messages enregistrés"
-                aria-pressed={bookmarksOpen}
-                title="Messages enregistrés"
-                className={cn(
-                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  bookmarksOpen && 'text-primary',
-                  FOCUS_RING,
-                )}
-              >
-                <Bookmark className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !pinsExpanded;
-                  setPinsExpanded(next);
-                  if (next) void loadPins(activeChannel.id);
-                }}
-                aria-label="Messages épinglés"
-                aria-expanded={pinsExpanded}
-                title="Messages épinglés"
-                className={cn(
-                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  pinsExpanded && 'text-primary',
-                  FOCUS_RING,
-                )}
-              >
-                <Pin className="h-4 w-4" />
-              </button>
+              {/* Une seule action par zone : recherche, nouveau message, menu.
+                  Tout le reste (signets, épingles, actualisation, gestion du
+                  canal, sorties, outils admin) vit dans ce menu. */}
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
@@ -1980,16 +2053,24 @@ export function ChatPage() {
               </button>
               <button
                 type="button"
-                onClick={() => void refresh()}
-                aria-label="Actualiser la conversation"
-                title="Actualiser"
+                onClick={openNewDirect}
+                aria-label="Nouveau message"
+                title="Nouveau message"
                 className={cn(
                   'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
                   FOCUS_RING,
                 )}
               >
-                <RefreshCw className={cn('h-4 w-4', (loadingMessages || loadingChannels) && 'animate-spin')} />
+                <Plus className="h-4 w-4" />
               </button>
+              <ContextMenu
+                label="Actions de la conversation"
+                items={conversationMenuItems}
+                kebabLabel="Ouvrir le menu de la conversation"
+                className="shrink-0"
+              >
+                <span className="sr-only">Actions de la conversation</span>
+              </ContextMenu>
             </>
           ) : (
             <div className="min-w-0 flex-1">
@@ -2160,6 +2241,12 @@ export function ChatPage() {
               Le canal général est créé automatiquement. Contactez un administrateur si vous pensez
               qu'un canal devrait être visible.
             </p>
+            {isAdmin && (
+              <Button onClick={openNewChannel} className="mt-2">
+                <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Créer un canal
+              </Button>
+            )}
           </div>
         )}
 
@@ -2338,7 +2425,51 @@ export function ChatPage() {
         </ChatDialog>
       )}
 
-      {/* Dialogues — Archiver un canal custom */}
+      {/* Dialogue — Supprimer de ma liste (masquage personnel réversible) */}
+      {hideTarget && (
+        <ChatDialog
+          title={hideTarget.prefs.archived ? 'Remettre dans votre liste ?' : 'Supprimer de votre liste ?'}
+          description={
+            hideTarget.prefs.archived
+              ? 'La conversation réapparaîtra dans la liste des canaux et messages directs, à sa place habituelle.'
+              : 'La conversation ne s’affichera plus dans votre liste. Elle n’est pas supprimée : retrouvez-la via « Afficher les archivés », et elle réapparaîtra si quelqu’un vous écrit.'
+          }
+          error={modalError?.scope === 'hide' ? modalError.message : null}
+          onClose={() => setHideTarget(null)}
+        >
+          <p className="mb-4 text-sm">
+            {hideTarget.kind === 'direct' ? 'Conversation avec' : 'Canal'}{' '}
+            <span className="font-medium">
+              {hideTarget.kind === 'direct'
+                ? directPeerName(hideTarget, currentUserId)
+                : `#${hideTarget.name}`}
+            </span>
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setHideTarget(null)}
+              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={hideBusy}
+              onClick={() => void confirmHide()}
+              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+            >
+              {hideBusy
+                ? 'Enregistrement…'
+                : hideTarget.prefs.archived
+                  ? 'Remettre dans ma liste'
+                  : 'Supprimer de ma liste'}
+            </button>
+          </div>
+        </ChatDialog>
+      )}
+
+      {/* Dialogue — Quitter un canal / une conversation */}
       {leaveTarget && (() => {
         const lastMember =
           leaveTarget.kind === 'custom' &&
@@ -2412,7 +2543,7 @@ export function ChatPage() {
                   onClick={() => void archiveFromLeaveDialog()}
                   className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
                 >
-                  Masquer de ma liste
+                  Supprimer de ma liste
                 </button>
               </div>
             )}
@@ -2466,13 +2597,17 @@ export function ChatPage() {
 
       {archiveTarget && (
         <ChatDialog
-          title="Supprimer ce fil ?"
-          description="Le fil sera retiré de la liste. Son historique reste conservé et lisible par les membres. Aucun message n’est supprimé."
+          title="Supprimer ce canal pour tout le monde ?"
+          description="Le canal sera archivé : il disparaîtra de la liste de tous ses membres. Son historique reste conservé et lisible. Aucun message n’est supprimé et un administrateur peut restaurer le canal."
           error={modalError?.scope === 'archive' ? modalError.message : null}
           onClose={() => setArchiveTarget(null)}
         >
           <p className="mb-4 text-sm">
             Canal : <span className="font-medium">#{archiveTarget.name}</span>
+          </p>
+          <p className="mb-4 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+            Cette action concerne tous les membres. Pour un simple rangement personnel, utilisez
+            « Supprimer de ma liste ».
           </p>
           <div className="flex justify-end gap-2">
             <button
@@ -2486,9 +2621,9 @@ export function ChatPage() {
               type="button"
               disabled={busyAction}
               onClick={() => void archiveChannel()}
-              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
+              className={`min-h-11 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
-              Supprimer le fil
+              Archiver le canal
             </button>
           </div>
         </ChatDialog>
@@ -2887,10 +3022,10 @@ export function ChatPage() {
         </ChatDialog>
       )}
 
-      {/* Dialogues — Métadonnées admin des fils directs (jamais de contenu) */}
+      {/* Dialogues — Informations admin des fils directs (jamais de contenu) */}
       {adminDirectsOpen && (
         <ChatDialog
-          title="Messages directs — métadonnées"
+          title="Informations sur les messages directs"
           description="Participants, volume et dernière activité. Le contenu des conversations n'est jamais exposé ici."
           error={modalError?.scope === 'admin-directs' ? modalError.message : null}
           onClose={() => setAdminDirectsOpen(false)}

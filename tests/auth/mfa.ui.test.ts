@@ -262,6 +262,13 @@ describe('W3 — carte Sécurité (Paramètres)', () => {
     expect(settingsSource).toContain('settings-recovery-codes');
     expect(settingsSource).toContain('ne seront plus jamais affichés');
     expect(settingsSource).toContain('completeEnrollment({ code: enrollCode })');
+    // Trois sections seulement, et plus de « TOTP » dans les libellés.
+    expect(settingsSource).toContain('settings-account-heading');
+    expect(settingsSource).toContain('settings-security-heading');
+    expect(settingsSource).toContain('settings-notifications-heading');
+    expect(settingsSource).not.toContain('Double authentification (TOTP)');
+    expect(settingsSource).not.toContain('application TOTP compatible');
+    expect(settingsSource).toContain('Désactiver la double authentification');
   });
 });
 
@@ -270,7 +277,8 @@ describe('W3 — action admin de réinitialisation MFA', () => {
     expect(usersSource).toContain('api.auth.resetUserMfa(mfaResetTarget.id)');
     expect(usersSource).toContain('Réinitialiser la double authentification');
     expect(usersSource).toContain('setMfaResetTarget(u)');
-    expect(usersSource).toContain('Le secret TOTP et tous les codes de récupération seront supprimés');
+    expect(usersSource).toContain('La clé secrète de la double authentification et tous les codes de récupération seront supprimés');
+    expect(usersSource).not.toContain('Le secret TOTP');
     expect(usersSource).toContain('Toutes ses sessions seront immédiatement révoquées');
   });
 });
