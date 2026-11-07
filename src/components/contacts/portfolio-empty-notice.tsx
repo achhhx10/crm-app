@@ -1,5 +1,5 @@
 import React from 'react';
-import { Inbox, RotateCcw, ShieldQuestion } from 'lucide-react';
+import { Inbox, RefreshCw, RotateCcw, ShieldQuestion } from 'lucide-react';
 import { Card, CardContent } from '../ui/card';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
@@ -20,6 +20,8 @@ interface PortfolioEmptyNoticeProps {
   isAdmin?: boolean;
   /** Proposé seulement quand `filtered` : remet la vue à zéro. */
   onResetFilters?: () => void;
+  /** Toujours disponible : relance le chargement sans changer les filtres. */
+  onRefresh?: () => void;
   className?: string;
 }
 
@@ -41,6 +43,7 @@ export function PortfolioEmptyNotice({
   filtered = false,
   isAdmin = false,
   onResetFilters,
+  onRefresh,
   className,
 }: PortfolioEmptyNoticeProps) {
   const title = filtered
@@ -55,7 +58,7 @@ export function PortfolioEmptyNotice({
       : 'Votre portefeuille n’est peut-être pas vide : c’est la combinaison de filtres qui ne rend rien.'
     : isAdmin
       ? 'La base ne contient aucun prospect actif. Importez un fichier pour commencer à travailler.'
-      : 'C’est un cas de départ normal : beaucoup de reps n’ont pas encore reçu de prospects. Demandez à votre administrateur de vous en confier — il le fait depuis la page Prospects, avec le bouton « Affecter par ville ».';
+      : 'C’est un cas de départ normal : beaucoup de reps n’ont pas encore reçu de prospects. Demandez à votre administrateur de vous en confier — il le fait depuis la page Prospects, avec le menu « Affecter un lot ».';
 
   return (
     <Card className={cn('border-dashed', className)}>
@@ -70,6 +73,11 @@ export function PortfolioEmptyNotice({
               <Button type="button" variant="outline" size="sm" onClick={onResetFilters}>
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Retirer tous les filtres
+              </Button>
+            ) : onRefresh ? (
+              <Button type="button" variant="outline" size="sm" onClick={onRefresh}>
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                Actualiser la liste
               </Button>
             ) : undefined
           }

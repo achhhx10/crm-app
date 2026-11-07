@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
-  scopeSuffix, SHARED_QUEUE_FILTER_VALUE,
+  scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL,
   PLAFOND_AFFECTATION,
   type AttributionFilters, type BulkAssignFilterPreview, type BulkAssignPreview,
   type ContactMetrics, type ContactSavedView, type FiltreSite, type TeamUser,
@@ -16,19 +16,30 @@ import { Card, CardContent } from '../components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
+import { ErrorState } from '../components/ui/error-state';
+import { Skeleton } from '../components/ui/skeleton';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
 import { PortfolioEmptyNotice } from '../components/contacts/portfolio-empty-notice';
 import { ProspectDrawer, ProspectNameButton, type ProspectDrawerTab } from '../components/contacts/ProspectDrawer';
+import { ContactCard } from '../components/contacts/ContactCard';
+import {
+  ContactsFiltersDrawer,
+  FiltersField,
+  FiltersPresetButton,
+  FiltersSection,
+} from '../components/contacts/ContactsFiltersDrawer';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
+import { FOCUS_RING } from '../components/ui/focus';
 import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
   MapPin, Users, Check, CheckCircle2, ChevronLeft, ChevronRight, AlertTriangle, Loader2,
-  ShieldAlert, Hash, Undo2,
+  ShieldAlert, Hash, Undo2, SlidersHorizontal,
   Bookmark, Save, Trash2, Upload, Phone,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
-import { STAGES, OBJECTIONS, CALL_RESULTS, LANGUAGES, formatDate, cn } from '../lib/utils';
+import { STAGES, LANGUAGES, formatDate, cn } from '../lib/utils';
+import { ÉTAPE, NE_PAS_APPELER, callResultLabel } from '../lib/vocabulary';
 import { StageBadge, DncBadge } from '../components/ui/status-badges';
 import type { Contact } from '../types';
 
@@ -231,6 +242,135 @@ export function RowActionsMenu({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Menu secondaire d'attribution
+ * ------------------------------------------------------------------ */
+
+export interface SecondaryActionItem {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  onSelect: () => void;
+}
+
+/**
+ * Menu déroulant discret pour les actions de lot secondaires.
+ *
+ * « Affecter par ville » ne vit plus sur la barre principale : l'entrée
+ * d'attribution visible reste la sélection, et ce menu propose les deux
+ * parcours de gros lot (par ville, ou la page Attribution par filtres).
+ * Le menu reprend le comportement clavier/pointer du menu d'actions de ligne.
+ */
+export function SecondaryActionsMenu({
+  label,
+  items,
+  triggerLabel,
+  triggerIcon,
+}: {
+  label: string;
+  items: SecondaryActionItem[];
+  triggerLabel: string;
+  triggerIcon?: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onClickWhileOpen = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyWhileOpen = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onClickWhileOpen);
+    document.addEventListener('keydown', onKeyWhileOpen);
+    return () => {
+      document.removeEventListener('mousedown', onClickWhileOpen);
+      document.removeEventListener('keydown', onKeyWhileOpen);
+    };
+  }, [open]);
+
+  return (
+    <div className="relative inline-block" ref={ref}>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="min-h-11"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {triggerIcon}
+        {triggerLabel}
+        <ChevronDown
+          className={cn('ml-1 h-3.5 w-3.5 transition-transform', open && 'rotate-180')}
+          aria-hidden="true"
+        />
+      </Button>
+      {open && (
+        <div
+          role="menu"
+          aria-label={label}
+          className="absolute right-0 top-12 z-30 w-64 rounded-md border border-border bg-card py-1 text-card-foreground shadow-lg"
+        >
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              className={cn(
+                'flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-muted/50',
+                FOCUS_RING,
+              )}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.icon}
+              <span className="min-w-0 flex-1">
+                <span className="block">{item.label}</span>
+                {item.description && (
+                  <span className="block text-xs font-normal text-muted-foreground">
+                    {item.description}
+                  </span>
+                )}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * États de chargement / liste
+ * ------------------------------------------------------------------ */
+
+/** Squelette de liste : garde la page et sa hiérarchie pendant le chargement. */
+export function ProspectsListSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Chargement des prospects" className="space-y-3">
+      <div className="space-y-2 md:hidden">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <Skeleton key={index} variant="card" className="h-36 w-full" />
+        ))}
+      </div>
+      <Card className="hidden md:block">
+        <CardContent className="space-y-2 p-3">
+          {Array.from({ length: 8 }).map((_, index) => (
+            <Skeleton key={index} variant="row" className="w-full" />
+          ))}
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -637,7 +777,7 @@ export function contactsAttributionFilters(input: ContactsFilterInput): Contacts
   if (input.calledFilter !== 'all') omitted.push('Historique d’appel');
   if (input.hasReviewsFilter !== 'all' || input.minReviews !== '') omitted.push('Avis');
   if (input.minRating !== '') omitted.push('Note minimale');
-  if (input.dncFilter !== 'exclude') omitted.push('Appelabilité (DNC)');
+  if (input.dncFilter !== 'exclude') omitted.push(NE_PAS_APPELER);
   if (input.archivedFilter !== 'exclude') omitted.push('Archives');
   if (input.hiddenView) omitted.push('Prospects masqués');
   // La vue par défaut ne porte que sur la journée ; l'API d'affectation, elle,
@@ -1448,7 +1588,7 @@ export function BulkAssignSelectionDialog({
     }
     const count = filteredScope ? preview?.data.assignable ?? 0 : selectedCount;
     const noun = `${count.toLocaleString('fr-CH')} prospect${count > 1 ? 's' : ''}`;
-    if (isRemoval) return `${noun} → retour au pool partagé.`;
+    if (isRemoval) return `${noun} → retour à la file partagée.`;
     return `${noun} → ${selectedAgent?.name ?? 'l’agent choisi'}.`;
   })();
 
@@ -1499,7 +1639,7 @@ export function BulkAssignSelectionDialog({
                   : ''}
               </option>
             ))}
-            <option value="none">Personne (retour au pool partagé)</option>
+            <option value="none">Personne (retour à la file partagée)</option>
           </Select>
           {agents.length === 0 && (
             <p className="mt-1 text-xs text-warning">
@@ -1528,9 +1668,9 @@ export function BulkAssignSelectionDialog({
           <>
             <div className="rounded-md border border-border px-3 py-2.5">
               <p className="text-sm text-foreground">
-                Par défaut, les fiches <strong>déjà travaillées</strong> (appel, affaire, RDV,
-                session, claim actif) sont ignorées. Les fiches archivées et celles détenues par un
-                autre agent restent protégées.
+                Par défaut, les prospects <strong>déjà travaillés</strong> (appel, affaire, RDV,
+                session, claim actif) sont ignorés. Les prospects archivés et ceux détenus par un
+                autre agent restent protégés.
               </p>
               <label
                 htmlFor="bulk-selection-reassign-worked"
@@ -1543,7 +1683,7 @@ export function BulkAssignSelectionDialog({
                   onChange={(event) => setReassignWorked(event.target.checked)}
                   className="h-4 w-4 rounded border-input accent-primary"
                 />
-                Réassigner les fiches travaillées
+                Réassigner les prospects travaillés
               </label>
             </div>
 
@@ -1586,7 +1726,7 @@ export function BulkAssignSelectionDialog({
                 )}
                 {preview.data.assignable === 0 && (
                   <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning">
-                    Aucun prospect assignable : toutes les fiches filtrées sont protégées.
+                    Aucun prospect assignable : tous les prospects filtrés sont protégés.
                   </p>
                 )}
               </div>
@@ -1603,7 +1743,7 @@ export function BulkAssignSelectionDialog({
 
         {!filteredScope && (
           <p className="text-xs text-muted-foreground">
-            Seules les {selectedCount.toLocaleString('fr-CH')} fiches cochées seront touchées ;
+            Seuls les {selectedCount.toLocaleString('fr-CH')} prospects cochés seront touchés ;
             aucun autre prospect ne sera modifié.
           </p>
         )}
@@ -1706,7 +1846,6 @@ export function ContactsPage() {
   const navigate = useNavigate();
   const user = currentUser() || {};
   const isAdmin = isAdminUser();
-  const defaultReach: 'all' | 'true' | 'false' = isAdmin ? 'all' : 'true';
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [total, setTotal] = useState(0);
   // Filters live in the URL so Back, refresh and sharing a link all behave.
@@ -1761,17 +1900,25 @@ export function ContactsPage() {
   const cityFilter = urlStr('city', 'all');
   const countryFilter = urlStr('country', 'all');
   const languageFilter = urlStr('language', 'all');
-  const reachFilter = urlStr('reach', defaultReach) as 'all' | 'true' | 'false';
   const hasReviewsFilter = urlStr('hasReviews', 'all');
   const minReviews = urlStr('minReviews', '');
   const activePreset = searchParams.get('preset');
   const dncFilterUrl = urlStr('dnc', 'exclude');
   const calledFilter = urlStr('called', 'all');
   const archivedFilter = urlStr('archived', 'exclude');
-  // Lot 3 — la vue par défaut est « à appeler aujourd'hui », et « masqués »
-  // est une vue à part qui ignore ce filtre pour permettre de tout rétablir.
+  // Lot 3 — la vue par défaut est « à appeler », et « masqués » est une vue à
+  // part qui ignore ce filtre pour permettre de tout rétablir.
   const hiddenView = searchParams.get('hidden') === 'only';
   const dueTodayFilter = hiddenView ? 'all' : urlStr('dueToday', 'today');
+  /**
+   * Téléphone attendu par la VUE, pas par le rôle :
+   *   • « À appeler » → avec téléphone, pour que la liste soit appelable ;
+   *   • « Tous » / masqués → tous, sinon la vue mentirait sur ce qu'elle montre.
+   * Les liens entrants qui fixent `reach` (ex. sans téléphone) restent
+   * prioritaires : ce défaut ne s'applique qu'en l'absence de paramètre.
+   */
+  const defaultReach: 'all' | 'true' | 'false' = dueTodayFilter === 'today' ? 'true' : 'all';
+  const reachFilter = urlStr('reach', defaultReach) as 'all' | 'true' | 'false';
   // `?assignedTo=` vit dans l'URL : un lien copié, un signet ou une session
   // vieille peut le laisser à `unassigned` pour un rep qui n'a plus le droit de
   // le choisir. On le neutralise ICI, avant qu'il n'atteigne la requête — sinon
@@ -1815,7 +1962,7 @@ export function ContactsPage() {
   const [saveViewName, setSaveViewName] = useState('');
   const [saveViewDefault, setSaveViewDefault] = useState(false);
   const [savingView, setSavingView] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [filtersDrawerOpen, setFiltersDrawerOpen] = useState(false);
   const [bulkStage, setBulkStage] = useState('');
   const dncFilter = dncFilterUrl;
   const [team, setTeam] = useState<TeamUser[]>([]);
@@ -2141,7 +2288,7 @@ export function ContactsPage() {
       setSelectedIds(new Set());
       setBulkStage('');
       loadContacts();
-    } catch (err) { toast('Erreur lors du changement de stage', 'error'); }
+    } catch (err) { toast('Erreur lors du changement d’étape', 'error'); }
   };
 
   // Un aperçu de périmètre filtré ne survit ni à un changement de filtre ni à
@@ -2383,24 +2530,54 @@ export function ContactsPage() {
   // jamais comme un portefeuille vide (voir `prospectsListState`).
   const listState = prospectsListState(loading, visibleContacts.length, listError);
   const totalPages = Math.ceil(total / 100);
-  const advancedCount = [
-    calledFilter !== 'all',
-    dncFilter !== 'exclude',
+
+  /**
+   * Compteur du tiroir : uniquement les filtres qui y vivent. La recherche,
+   * la vue et l'étape restent visibles (trois contrôles maximum) et ne sont
+   * donc pas comptées ici. `reach` est compté seulement s'il s'écarte du
+   * défaut de la vue : « À appeler » promet déjà les prospects joignables.
+   */
+  const reachIsViewDefault = reachFilter === defaultReach;
+  const drawerFilterCount = [
+    Boolean(activePreset),
+    cityFilter !== 'all',
     activityFilter !== 'all',
     hasSiteFilter !== 'all',
-    cityFilter !== 'all',
+    languageFilter !== 'all',
     countryFilter !== 'all',
     hasReviewsFilter !== 'all' || minReviews !== '',
+    minRating !== '',
+    calledFilter !== 'all',
+    dncFilter !== 'exclude',
+    archivedFilter !== 'exclude',
+    isAdmin && assigneeFilter !== 'all',
+    hiddenView,
+    !reachIsViewDefault,
   ].filter(Boolean).length;
 
   /* --- Vues enregistrées (serveur, par utilisateur) ------------------ */
 
+  /**
+   * La vue est un MACRO-filtre, pas une simple étiquette :
+   *   • « À appeler » → relances dues ou jamais appelés + téléphone présent ;
+   *   • « Tous »       → tout le portefeuille visible, sans filtre téléphone.
+   * Les liens entrants (`?dueToday=today`, `?dueToday=all`) restent la source
+   * de vérité au chargement : cette fonction ne s'exécute qu'au clic.
+   */
   const setDueTodayView = useCallback((value: string) => {
     setSearchParams(prev => {
+      const hidden = prev.get('hidden') === 'only';
+      const current = prev.get('dueToday') ?? 'today';
+      if (!hidden && current === value) return prev;
       const next = new URLSearchParams(prev);
       next.delete('hidden');
-      if (value === 'today') next.delete('dueToday');
-      else next.set('dueToday', 'all');
+      if (value === 'today') {
+        next.delete('dueToday');
+        next.set('reach', 'true');
+      } else {
+        next.set('dueToday', 'all');
+        next.set('reach', 'all');
+      }
       next.delete('page');
       next.delete('preset');
       return next;
@@ -2489,7 +2666,7 @@ export function ContactsPage() {
     || cityFilter !== 'all' || countryFilter !== 'all' || languageFilter !== 'all' || calledFilter !== 'all'
     || archivedFilter !== 'exclude' || dncFilter !== 'exclude'
     || hasReviewsFilter !== 'all' || minRating !== '' || minReviews !== ''
-    || reachFilter !== defaultReach
+    || !reachIsViewDefault
     || dueTodayFilter === 'today' || hiddenView
     || (isAdmin && assigneeFilter !== 'all'),
   );
@@ -2519,9 +2696,25 @@ export function ContactsPage() {
     setSearchParams(new URLSearchParams({ dueToday: 'all' }), { replace: true });
   }, [setSearchParams]);
 
-  if (loading && contacts.length === 0) {
-    return <div className="flex items-center justify-center h-64"><div className="animate-pulse text-muted-foreground">Chargement des prospects...</div></div>;
-  }
+  /**
+   * Réinitialise les filtres du tiroir sans toucher aux trois contrôles
+   * visibles (recherche, vue, étape). La vue reste la promesse de l'écran :
+   * on ne la fait pas basculer sur « Tous » à la place de l'utilisateur.
+   */
+  const resetDrawerFilters = useCallback(() => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      for (const key of [
+        'preset', 'city', 'activity', 'hasSite', 'language', 'country',
+        'hasReviews', 'minReviews', 'minRating', 'called', 'dnc', 'archived',
+        'assignedTo', 'sortBy', 'sortDir', 'page',
+      ]) {
+        next.delete(key);
+      }
+      next.set('reach', defaultReach);
+      return next;
+    }, { replace: true });
+  }, [setSearchParams, defaultReach]);
 
   return (
     <div className="space-y-4">
@@ -2547,298 +2740,490 @@ export function ContactsPage() {
           </>
         }
         actions={
-          <>
-            {isAdmin && (
+          isAdmin ? (
+            <>
               <Button asChild variant="outline">
                 <Link to="/import">
                   <Upload className="h-4 w-4 mr-1" aria-hidden="true" /> Importer
                 </Link>
               </Button>
-            )}
-            <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
-              <Plus className="h-4 w-4 mr-1" /> Ajouter
-            </Button>
-          </>
+              <Button onClick={() => { setEditingContact(null); setShowForm(true); }}>
+                <Plus className="h-4 w-4 mr-1" aria-hidden="true" /> Nouveau prospect
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button asChild>
+                <Link to="/phoning">
+                  <Phone className="h-4 w-4 mr-1" aria-hidden="true" /> Appeler
+                </Link>
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => { setEditingContact(null); setShowForm(true); }}
+              >
+                <Plus className="h-4 w-4 mr-1" aria-hidden="true" /> Nouveau prospect
+              </Button>
+            </>
+          )
         }
       />
 
-      {/* Smart views (presets) */}
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-muted-foreground">Vues rapides:</span>
-        {PRESETS.map(p => (
-          <Button
-            key={p.id}
-            size="sm"
-            variant={activePreset === p.id ? 'default' : 'outline'}
-            title={p.hint}
-            onClick={() => applyPreset(p.id)}
-            className={activePreset === p.id ? '' : 'text-muted-foreground'}
-          >
-            <p.icon className="h-3.5 w-3.5 mr-1" /> {p.label}
-          </Button>
-        ))}
+      {/* Barre de contrôle : trois filtres visibles maximum (recherche, vue, étape). */}
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1 basis-full sm:basis-auto sm:min-w-[220px]">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              placeholder="Rechercher un prospect, une ville…"
+              aria-label="Rechercher un prospect"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+              className="pl-9"
+            />
+          </div>
 
-        {/* Vues enregistrées : stockées côté serveur, donc identiques sur
-            chaque poste et chaque navigateur. */}
-        <div className="relative">
-          <Button
-            size="sm"
-            variant={viewsPanelOpen ? 'default' : 'outline'}
-            onClick={() => setViewsPanelOpen((open) => !open)}
-            aria-expanded={viewsPanelOpen}
-            aria-haspopup="dialog"
+          <Segmented
+            ariaLabel="Vue des prospects"
+            value={hiddenView ? 'all' : dueTodayFilter}
+            onChange={setDueTodayView}
+            options={[
+              {
+                value: 'today',
+                label: 'À appeler',
+                title: 'Rappels dus ou jamais appelés, avec téléphone',
+              },
+              {
+                value: 'all',
+                label: 'Tous',
+                title: 'Tout le portefeuille visible, sans filtre de relance',
+              },
+            ]}
+          />
+
+          <Select
+            id="f-stage"
+            className="w-auto min-w-[10rem]"
+            aria-label="Filtrer par étape"
+            value={stageFilter}
+            onChange={(e) => patch({ preset: null, stage: e.target.value, page: null })}
           >
-            <Bookmark className="h-3.5 w-3.5 mr-1" />
-            Vues{savedViews.length > 0 ? ` (${savedViews.length})` : ''}
+            <option value="all">Toutes les étapes</option>
+            {Object.entries(STAGES).map(([key, s]) => (
+              <option key={key} value={key}>{s.label}</option>
+            ))}
+          </Select>
+
+          <Button
+            variant={filtersDrawerOpen || drawerFilterCount > 0 ? 'default' : 'outline'}
+            onClick={() => setFiltersDrawerOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={filtersDrawerOpen}
+          >
+            <SlidersHorizontal className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Filtres
+            {drawerFilterCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="ml-2"
+                aria-label={`${drawerFilterCount} filtre${drawerFilterCount > 1 ? 's' : ''} actif${drawerFilterCount > 1 ? 's' : ''}`}
+              >
+                {drawerFilterCount}
+              </Badge>
+            )}
           </Button>
-          {viewsPanelOpen && (
-            <div role="dialog" aria-label="Vues enregistrées" className="absolute left-0 top-9 z-20 w-80 rounded-md border bg-card p-2 shadow-lg">
-              {savedViews.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">Aucune vue enregistrée pour le moment.</p>
-              ) : (
-                <ul className="space-y-0.5">
-                  {savedViews.map((view) => (
-                    <li key={view.id} className="flex items-center gap-1 rounded hover:bg-muted/50">
-                      <button
-                        type="button"
-                        onClick={() => applySavedView(view)}
-                        className="min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
-                        title={`Appliquer « ${view.name} »`}
-                      >
-                        {view.name}
-                        {view.isDefault && <Badge variant="secondary" className="ml-1.5">défaut</Badge>}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void makeViewDefault(view)}
-                        aria-label={view.isDefault ? `Retirer « ${view.name} » comme vue par défaut` : `Définir « ${view.name} » comme vue par défaut`}
-                        title={view.isDefault ? 'Retirer la vue par défaut' : 'Ouvrir cette vue par défaut'}
-                        className={`rounded p-1.5 hover:bg-accent ${view.isDefault ? 'text-warning' : 'text-muted-foreground'}`}
-                      >
-                        <Star className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteSavedView(view)}
-                        aria-label={`Supprimer la vue « ${view.name} »`}
-                        title="Supprimer la vue"
-                        className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="mt-2 border-t pt-2">
-                {saveViewOpen ? (
-                  <div className="space-y-2 px-1">
-                    <Input
-                      autoFocus
-                      value={saveViewName}
-                      onChange={(e) => setSaveViewName(e.target.value)}
-                      placeholder="Nom de la vue (ex. À rappeler demain)"
-                      maxLength={60}
-                      onKeyDown={(e) => { if (e.key === 'Enter') void saveCurrentView(); }}
-                    />
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <input type="checkbox" checked={saveViewDefault} onChange={(e) => setSaveViewDefault(e.target.checked)} />
-                      Ouvrir cette vue par défaut
-                    </label>
-                    <div className="flex justify-end gap-2">
-                      <Button type="button" size="sm" variant="ghost" onClick={() => setSaveViewOpen(false)}>Annuler</Button>
-                      <Button type="button" size="sm" onClick={() => void saveCurrentView()} loading={savingView} disabled={!saveViewName.trim()}>
-                        <Save className="h-3.5 w-3.5 mr-1" /> {savingView ? 'Enregistrement…' : 'Enregistrer'}
-                      </Button>
-                    </div>
-                  </div>
+
+          {/* Vues enregistrées : stockées côté serveur, donc identiques sur
+              chaque poste et chaque navigateur. */}
+          <div className="relative">
+            <Button
+              size="sm"
+              variant={viewsPanelOpen ? 'default' : 'outline'}
+              onClick={() => setViewsPanelOpen((open) => !open)}
+              aria-expanded={viewsPanelOpen}
+              aria-haspopup="dialog"
+            >
+              <Bookmark className="h-3.5 w-3.5 mr-1" aria-hidden="true" />
+              Vues{savedViews.length > 0 ? ` (${savedViews.length})` : ''}
+            </Button>
+            {viewsPanelOpen && (
+              <div
+                role="dialog"
+                aria-label="Vues enregistrées"
+                className="absolute left-0 top-12 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-md border border-border bg-card p-2 shadow-lg"
+              >
+                {savedViews.length === 0 ? (
+                  <p className="px-2 py-1.5 text-xs text-muted-foreground">Aucune vue enregistrée pour le moment.</p>
                 ) : (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-full"
-                    onClick={() => setSaveViewOpen(true)}
-                  >
-                    <Save className="h-3.5 w-3.5 mr-1" /> Enregistrer la vue actuelle
-                  </Button>
+                  <ul className="space-y-0.5">
+                    {savedViews.map((view) => (
+                      <li key={view.id} className="flex items-center gap-1 rounded hover:bg-muted/50">
+                        <button
+                          type="button"
+                          onClick={() => applySavedView(view)}
+                          className="min-h-11 min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
+                          title={`Appliquer « ${view.name} »`}
+                        >
+                          {view.name}
+                          {view.isDefault && <Badge variant="secondary" className="ml-1.5">défaut</Badge>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void makeViewDefault(view)}
+                          aria-label={view.isDefault ? `Retirer « ${view.name} » comme vue par défaut` : `Définir « ${view.name} » comme vue par défaut`}
+                          title={view.isDefault ? 'Retirer la vue par défaut' : 'Ouvrir cette vue par défaut'}
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded hover:bg-accent"
+                        >
+                          <Star className={`h-3.5 w-3.5 ${view.isDefault ? 'text-warning' : 'text-muted-foreground'}`} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteSavedView(view)}
+                          aria-label={`Supprimer la vue « ${view.name} »`}
+                          title="Supprimer la vue"
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
+                <div className="mt-2 border-t pt-2">
+                  {saveViewOpen ? (
+                    <div className="space-y-2 px-1">
+                      <Input
+                        autoFocus
+                        value={saveViewName}
+                        onChange={(e) => setSaveViewName(e.target.value)}
+                        placeholder="Nom de la vue (ex. À rappeler demain)"
+                        maxLength={60}
+                        onKeyDown={(e) => { if (e.key === 'Enter') void saveCurrentView(); }}
+                      />
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <input type="checkbox" checked={saveViewDefault} onChange={(e) => setSaveViewDefault(e.target.checked)} />
+                        Ouvrir cette vue par défaut
+                      </label>
+                      <div className="flex justify-end gap-2">
+                        <Button type="button" size="sm" variant="ghost" onClick={() => setSaveViewOpen(false)}>Annuler</Button>
+                        <Button type="button" size="sm" onClick={() => void saveCurrentView()} loading={savingView} disabled={!saveViewName.trim()}>
+                          <Save className="h-3.5 w-3.5 mr-1" aria-hidden="true" /> {savingView ? 'Enregistrement…' : 'Enregistrer'}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      onClick={() => setSaveViewOpen(true)}
+                    >
+                      <Save className="h-3.5 w-3.5 mr-1" aria-hidden="true" /> Enregistrer la vue actuelle
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        {(hiddenCount > 0 || hiddenView) && (
-          <Button
-            size="sm"
-            variant={hiddenView ? 'default' : 'outline'}
-            onClick={hiddenView ? leaveHiddenView : openHiddenView}
-            title="Prospects masqués pour vous uniquement"
+        {hiddenView && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-sm"
           >
-            <EyeOff className="h-3.5 w-3.5 mr-1" />
-            {hiddenView ? 'Quitter les masqués' : `Masqués (${hiddenCount})`}
-          </Button>
+            <EyeOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="font-medium">Vue « prospects masqués »</span>
+            <span className="text-muted-foreground">Ces prospects ne sont visibles que par vous.</span>
+            <Button type="button" size="sm" variant="ghost" className="ml-auto" onClick={leaveHiddenView}>
+              <X className="mr-1 h-4 w-4" aria-hidden="true" /> Quitter
+            </Button>
+          </div>
         )}
-
-        <div className="flex-1" />
-        <Segmented
-          ariaLabel="À appeler aujourd'hui ou tout le portefeuille"
-          value={dueTodayFilter}
-          onChange={setDueTodayView}
-          options={[
-            { value: 'today', label: "Aujourd'hui", title: 'À appeler aujourd’hui' },
-            { value: 'all', label: 'Tous', title: 'Tout le portefeuille' },
-          ]}
-        />
-        <Segmented
-          ariaLabel="Joignabilité"
-          value={reachFilter}
-          onChange={patchReach}
-          options={[
-            { value: 'all', label: 'Tous' },
-            { value: 'true', label: 'Joignables' },
-            { value: 'false', label: 'Sans tél.', title: 'Prospects sans téléphone' },
-          ]}
-        />
       </div>
 
-      {/* Filters: primary row + collapsible advanced grid */}
-      <Card className="border-0 bg-transparent shadow-none">
-        <CardContent className="p-0 space-y-3">
-          <div className="flex flex-wrap gap-2 items-center">
-            <div className="flex-1 min-w-[200px]">
-              <div className="relative">
-                <Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Rechercher entreprise, contact, ville..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-                  className="pl-9"
-                />
-              </div>
-            </div>
-            <Select id="f-stage" className="w-auto min-w-[10rem]" value={stageFilter} onChange={(e) => patch({ preset: null, stage: e.target.value, page: null })}>
-              <option value="all">Tous les stages</option>
-              {Object.entries(STAGES).map(([key, s]) => <option key={key} value={key}>{s.label}</option>)}
+      <ContactsFiltersDrawer
+        open={filtersDrawerOpen}
+        onClose={() => setFiltersDrawerOpen(false)}
+        activeCount={drawerFilterCount}
+        onReset={resetDrawerFilters}
+        resultCount={listError || loading ? null : total}
+      >
+        <FiltersSection
+          title="Vues rapides"
+          description="Des combinaisons prêtes à filtrer le portefeuille."
+        >
+          <div className="flex flex-wrap gap-2">
+            {PRESETS.map((preset) => (
+              <FiltersPresetButton
+                key={preset.id}
+                active={activePreset === preset.id}
+                label={preset.label}
+                hint={preset.hint}
+                icon={<preset.icon className="h-3.5 w-3.5" aria-hidden="true" />}
+                onClick={() => applyPreset(preset.id)}
+              />
+            ))}
+          </div>
+          {activePreset && (
+            <p className="text-xs text-muted-foreground">
+              {PRESETS.find((preset) => preset.id === activePreset)?.hint}
+            </p>
+          )}
+        </FiltersSection>
+
+        <FiltersSection title="Joignabilité">
+          <FiltersField label="Téléphone" htmlFor="f-reach">
+            <Select
+              id="f-reach"
+              value={reachFilter}
+              onChange={(e) => patchReach(e.target.value as 'all' | 'true' | 'false')}
+            >
+              <option value="all">Tous les prospects</option>
+              <option value="true">Avec téléphone</option>
+              <option value="false">Sans téléphone</option>
             </Select>
-            <Select className="w-auto min-w-[9rem]" value={languageFilter} onChange={(e) => patch({ preset: null, language: e.target.value, page: null })}>
-              <option value="all">Toutes langues</option>
-              {Object.entries(LANGUAGES).map(([key, l]) => <option key={key} value={key}>{l.label}</option>)}
-              <option value="__empty__">Indéterminée</option>
-            </Select>
-            {isAdmin ? (
-              <Select className="w-auto min-w-[10rem]" value={assigneeFilter} onChange={(e) => patch({ preset: null, assignedTo: e.target.value, page: null })}
-                aria-label="Filtrer par agent assigné">
-                <option value="all">Tous les agents</option>
-                <option value={SHARED_QUEUE_FILTER_VALUE}>Non assignés (file partagée)</option>
+          </FiltersField>
+        </FiltersSection>
+
+        {isAdmin && (
+          <FiltersSection title="Portefeuille">
+            <FiltersField label="Propriétaire" htmlFor="f-assignee">
+              <Select
+                id="f-assignee"
+                value={assigneeFilter}
+                onChange={(e) => patch({ preset: null, assignedTo: e.target.value, page: null })}
+              >
+                <option value="all">Tous les portefeuilles</option>
+                <option value={SHARED_QUEUE_FILTER_VALUE}>{SHARED_QUEUE_LABEL} (sans propriétaire)</option>
                 {/* Un rep désactivé garde son historique : il reste filtrable, mais
                     le mot « désactivé » est écrit — pas de brut dans l'interface.
                     `repLabel()` est la source unique de cette formulation. */}
-                {team.map(u => (
-                  <option key={u.id} value={String(u.id)}>
-                    {repLabel(u)}
+                {team.map((member) => (
+                  <option key={member.id} value={String(member.id)}>
+                    {repLabel(member)}
                   </option>
                 ))}
               </Select>
-            ) : null}
-            <Select className="w-auto min-w-[9rem]" value={archivedFilter} onChange={(e) => patch({ preset: null, archived: e.target.value, page: null })}
-              aria-label="Filtrer les prospects archivés">
+            </FiltersField>
+          </FiltersSection>
+        )}
+
+        <FiltersSection title="Prospect">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FiltersField label="Ville" htmlFor="f-city">
+              <Select
+                id="f-city"
+                value={cityFilter}
+                onChange={(e) => patch({ preset: null, city: e.target.value, page: null })}
+              >
+                <option value="all">Toutes les villes</option>
+                <option value="__empty__">Sans ville</option>
+                {cities.map((city) => <option key={city} value={city}>{city}</option>)}
+              </Select>
+            </FiltersField>
+            <FiltersField label="Activité" htmlFor="f-activity">
+              <Select
+                id="f-activity"
+                value={activityFilter}
+                onChange={(e) => patch({ preset: null, activity: e.target.value, page: null })}
+              >
+                <option value="all">Toutes les activités</option>
+                {activities.map((activity) => <option key={activity} value={activity}>{activity}</option>)}
+              </Select>
+            </FiltersField>
+            <FiltersField label="Site internet" htmlFor="f-site">
+              <Select
+                id="f-site"
+                value={hasSiteFilter}
+                onChange={(e) => patch({ preset: null, hasSite: e.target.value, page: null })}
+              >
+                <option value="all">Tous les sites</option>
+                <option value="pas_de_site">Pas de site</option>
+                <option value="site_fonctionnel">Site fonctionnel</option>
+                <option value="site_vetuste">Site vétuste</option>
+              </Select>
+            </FiltersField>
+            <FiltersField label="Langue" htmlFor="f-language">
+              <Select
+                id="f-language"
+                value={languageFilter}
+                onChange={(e) => patch({ preset: null, language: e.target.value, page: null })}
+              >
+                <option value="all">Toutes les langues</option>
+                {Object.entries(LANGUAGES).map(([key, language]) => (
+                  <option key={key} value={key}>{language.label}</option>
+                ))}
+                <option value="__empty__">Indéterminée</option>
+              </Select>
+            </FiltersField>
+            <FiltersField label="Pays" htmlFor="f-country">
+              <Select
+                id="f-country"
+                value={countryFilter}
+                onChange={(e) => patch({ preset: null, country: e.target.value, page: null })}
+              >
+                <option value="all">Tous les pays</option>
+                <option value="CH">Suisse</option>
+                <option value="FR">France</option>
+                <option value="DE">Allemagne</option>
+              </Select>
+            </FiltersField>
+          </div>
+        </FiltersSection>
+
+        <FiltersSection title="Avis Google">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FiltersField label="Nombre d’avis" htmlFor="f-reviews">
+              <Select
+                id="f-reviews"
+                value={hasReviewsFilter === 'all' ? 'all' : (minReviews || 'true')}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  patch(value === 'all'
+                    ? { preset: null, hasReviews: null, minReviews: null, page: null }
+                    : { preset: null, hasReviews: 'true', minReviews: value === 'true' ? null : value, page: null });
+                }}
+              >
+                <option value="all">Tous les avis</option>
+                <option value="true">Avec avis</option>
+                <option value="10">10 avis ou plus</option>
+                <option value="50">50 avis ou plus</option>
+                <option value="100">100 avis ou plus</option>
+              </Select>
+            </FiltersField>
+            <FiltersField label="Note minimale" htmlFor="f-min-rating">
+              <Input
+                id="f-min-rating"
+                type="number"
+                min="0"
+                max="5"
+                step="0.5"
+                placeholder="0"
+                value={minRating}
+                onChange={(e) => patch({ preset: null, minRating: e.target.value, page: null })}
+              />
+            </FiltersField>
+          </div>
+        </FiltersSection>
+
+        <FiltersSection title="Appels">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FiltersField label="Historique d’appel" htmlFor="f-called">
+              <Select
+                id="f-called"
+                value={calledFilter}
+                onChange={(e) => patch({ preset: null, called: e.target.value, page: null })}
+              >
+                <option value="all">Tous les prospects</option>
+                <option value="never">Jamais appelés</option>
+                <option value="already">Déjà appelés</option>
+              </Select>
+            </FiltersField>
+            <FiltersField
+              label={NE_PAS_APPELER}
+              htmlFor="f-dnc"
+              hint="Ces prospects restent consultables mais sortent des listes d’appel."
+            >
+              <Select
+                id="f-dnc"
+                value={dncFilter}
+                onChange={(e) => patch({ preset: null, dnc: e.target.value, page: null })}
+              >
+                <option value="exclude">Prospects appelables</option>
+                <option value="only">Ne pas appeler uniquement</option>
+                <option value="include">Tous</option>
+              </Select>
+            </FiltersField>
+          </div>
+        </FiltersSection>
+
+        <FiltersSection title="Archives">
+          <FiltersField label="Prospects archivés" htmlFor="f-archived">
+            <Select
+              id="f-archived"
+              value={archivedFilter}
+              onChange={(e) => patch({ preset: null, archived: e.target.value, page: null })}
+            >
               <option value="exclude">Hors archives</option>
               <option value="only">Archives uniquement</option>
               <option value="include">Tous</option>
             </Select>
-            <Button
-              variant={showAdvanced || advancedCount > 0 ? 'default' : 'outline'}
-              onClick={() => setShowAdvanced(!showAdvanced)}
-              aria-expanded={showAdvanced}
+          </FiltersField>
+        </FiltersSection>
+
+        <FiltersSection title="Tri">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FiltersField label="Trier par" htmlFor="f-sort">
+              <Select
+                id="f-sort"
+                value={sortField}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  patch({
+                    sortBy: value === 'opportunity' ? null : value,
+                    sortDir: sortDir === 'asc' ? 'asc' : null,
+                    page: null,
+                  });
+                }}
+              >
+                <option value="opportunity">Opportunité</option>
+                <option value="businessName">Nom du prospect</option>
+                <option value="phone">Téléphone</option>
+                <option value="city">Ville</option>
+                <option value="stage">{ÉTAPE}</option>
+                <option value="lastCall">Dernier appel</option>
+              </Select>
+            </FiltersField>
+            <FiltersField
+              label="Ordre"
+              htmlFor="f-sort-dir"
+              hint={sortField === 'opportunity' ? 'Le tri Opportunité est toujours décroissant.' : undefined}
             >
-              <ChevronDown className={`h-4 w-4 mr-1 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
-              Filtres avancés{advancedCount > 0 ? ` (${advancedCount})` : ''}
-            </Button>
+              <Select
+                id="f-sort-dir"
+                value={sortDir}
+                disabled={sortField === 'opportunity'}
+                onChange={(e) => patch({ sortDir: e.target.value === 'asc' ? 'asc' : null, page: null })}
+              >
+                <option value="desc">Décroissant</option>
+                <option value="asc">Croissant</option>
+              </Select>
+            </FiltersField>
           </div>
-          {showAdvanced && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-x-3 gap-y-2 border-t pt-3">
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Historique d'appel</span>
-                <Select value={calledFilter} onChange={(e) => patch({ preset: null, called: e.target.value, page: null })}
-                  aria-label="Filtrer par historique d'appel">
-                  <option value="all">Tous</option>
-                  <option value="never">Jamais appelés</option>
-                  <option value="already">Déjà appelés</option>
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Appelabilité</span>
-                <Select value={dncFilter} onChange={(e) => patch({ preset: null, dnc: e.target.value, page: null })}
-                  aria-label="Filtrer les prospects ayant refusé un appel">
-                  <option value="exclude">Appelables uniquement</option>
-                  <option value="only">Refus d'appel uniquement</option>
-                  <option value="include">Tous</option>
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Activité</span>
-                <Select value={activityFilter} onChange={(e) => patch({ preset: null, activity: e.target.value, page: null })}>
-                  <option value="all">Toutes activités</option>
-                  {activities.map(a => <option key={a} value={a}>{a}</option>)}
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Site</span>
-                <Select value={hasSiteFilter} onChange={(e) => patch({ preset: null, hasSite: e.target.value, page: null })}>
-                  <option value="all">Tous sites</option>
-                  <option value="pas_de_site">Pas de site</option>
-                  <option value="site_fonctionnel">Site fonctionnel</option>
-                  <option value="site_vetuste">Site vétuste</option>
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Ville</span>
-                <Select value={cityFilter} onChange={(e) => patch({ preset: null, city: e.target.value, page: null })}>
-                  <option value="all">Toutes villes</option>
-                  <option value="__empty__">Sans ville</option>
-                  {cities.map(c => <option key={c} value={c}>{c}</option>)}
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Pays</span>
-                <Select value={countryFilter} onChange={(e) => patch({ preset: null, country: e.target.value, page: null })}>
-                  <option value="all">Tous pays</option>
-                  <option value="CH">Suisse</option>
-                  <option value="FR">France</option>
-                  <option value="DE">Allemagne</option>
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Avis</span>
-                <Select
-                  value={hasReviewsFilter === 'all' ? 'all' : (minReviews || 'true')}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    patch(v === 'all'
-                      ? { preset: null, hasReviews: null, minReviews: null, page: null }
-                      : { preset: null, hasReviews: 'true', minReviews: v === 'true' ? null : v, page: null });
-                  }}
-                >
-                  <option value="all">Tous avis</option>
-                  <option value="true">Avec avis</option>
-                  <option value="10">10+ avis</option>
-                  <option value="50">50+ avis</option>
-                  <option value="100">100+ avis</option>
-                </Select>
-              </div>
-              <div>
-                <span className="mb-1 block text-xs font-medium text-muted-foreground">Note min.</span>
-                <Input
-                  type="number" min="0" max="5" step="0.5" placeholder="0"
-                  value={minRating} onChange={(e) => patch({ preset: null, minRating: e.target.value, page: null })}
-                />
-              </div>
-            </div>
+        </FiltersSection>
+
+        <FiltersSection
+          title="Prospects masqués"
+          description="Le masquage est une préférence personnelle : il ne change aucun chiffre."
+        >
+          {hiddenView ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => { leaveHiddenView(); setFiltersDrawerOpen(false); }}
+            >
+              <Eye className="mr-1 h-4 w-4" aria-hidden="true" /> Quitter la vue des prospects masqués
+            </Button>
+          ) : hiddenCount > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => { openHiddenView(); setFiltersDrawerOpen(false); }}
+            >
+              <EyeOff className="mr-1 h-4 w-4" aria-hidden="true" />
+              Afficher mes {hiddenCount.toLocaleString('fr-CH')} prospect{hiddenCount > 1 ? 's' : ''} masqué{hiddenCount > 1 ? 's' : ''}
+            </Button>
+          ) : (
+            <p className="text-sm text-muted-foreground">Aucun prospect masqué pour vous.</p>
           )}
-        </CardContent>
-      </Card>
+        </FiltersSection>
+      </ContactsFiltersDrawer>
 
       {/* Bulk actions bar */}
       <div className="flex flex-wrap gap-3 items-center">
@@ -2906,8 +3291,8 @@ export function ContactsPage() {
               </div>
             )}
 
-            <Select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)}>
-              <option value="">Changer le stage...</option>
+            <Select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)} aria-label="Changer l’étape des prospects sélectionnés">
+              <option value="">Changer l’étape…</option>
               {Object.entries(STAGES).map(([key, s]) => <option key={key} value={key}>{s.label}</option>)}
             </Select>
             <Button size="sm" onClick={handleBulkStage} disabled={!bulkStage}>Appliquer</Button>
@@ -2933,26 +3318,39 @@ export function ContactsPage() {
             <div className="hidden h-6 w-px self-center bg-border sm:block" aria-hidden="true" />
           </>
         )}
-        {isAdmin && (
-          // Toujours visible, sélection ou non : une affectation par ville ne
-          // dépend pas des cases à cocher de la page courante.
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setBulkCitiesOpen(true)}
-            aria-haspopup="dialog"
-            title="Affecter ou retirer tous les prospects de villes entières"
-          >
-            <MapPin className="h-3 w-3 mr-1" /> Affecter par ville
-          </Button>
-        )}
         <div className="flex-1" />
+        {/* Une seule entrée d'attribution secondaire : le parcours par ville
+            et le renvoi vers la page d'attribution pour les gros lots vivent
+            dans le même menu. La barre de sélection reste le chemin principal. */}
+        {isAdmin && (
+          <SecondaryActionsMenu
+            label="Attribution de lots de prospects"
+            triggerLabel="Attribuer un lot"
+            triggerIcon={<Users className="mr-1 h-3.5 w-3.5" aria-hidden="true" />}
+            items={[
+              {
+                id: 'cities',
+                label: 'Affecter par ville…',
+                description: 'Tous les prospects de villes entières.',
+                icon: <MapPin className="h-4 w-4 text-primary" aria-hidden="true" />,
+                onSelect: () => setBulkCitiesOpen(true),
+              },
+              {
+                id: 'attribution',
+                label: 'Gros lot : attribution par filtres',
+                description: 'Ouvrir la page dédiée pour un lot important.',
+                icon: <SlidersHorizontal className="h-4 w-4 text-muted-foreground" aria-hidden="true" />,
+                onSelect: () => navigate('/admin/attribution'),
+              },
+            ]}
+          />
+        )}
         {/* Export = outil de pilotage, réservé à l'admin. Masqué entièrement
             côté terrain (pas de bouton désactivé qui laisserait croire à un
             droit perdu) ; la vraie garde est serveur (requireRole admin). */}
         {isAdmin && (
           <Button size="sm" variant="outline" onClick={handleExport}>
-            <Download className="h-3 w-3 mr-1" /> Export CSV
+            <Download className="h-3 w-3 mr-1" aria-hidden="true" /> Export CSV
           </Button>
         )}
       </div>
@@ -2971,7 +3369,7 @@ export function ContactsPage() {
               {lastBulkBatch.changed.toLocaleString('fr-CH')} prospect
               {lastBulkBatch.changed > 1 ? 's' : ''}{' '}
               {lastBulkBatch.assignedTo === null
-                ? 'remis au pool partagé'
+                ? 'remis à la file partagée'
                 : `attribués à ${lastBulkBatch.targetName ?? `compte #${lastBulkBatch.assignedTo}`}`}
               .
             </p>
@@ -3003,32 +3401,86 @@ export function ContactsPage() {
 
       {/* Erreur de chargement : bandeau PERSISTANT, y compris quand des lignes
           précédentes sont encore affichées. « Réessayer » rejoue la requête. */}
-      {listError && (
+      {listError && listState !== 'error' && (
         <ProspectsListErrorBanner
           message={listError}
           onRetry={() => { void loadContacts(); }}
         />
       )}
 
-      {/* Table */}
-      <Card>
-        <CardContent className="p-0">
-          {/*
-            Liste vide : on remplace la table par un état vide explicite.
-            Laisser une table à en-têtes avec « Aucun prospect trouvé » revient
-            à constater le vide sans dire quoi en faire — et le mot « trouvé »
-            se lit comme « il en existe, mais pas ceux-là », ce qui est faux
-            quand le portefeuille est réellement vide.
-          */}
-          {listState === 'empty' ? (
-            <PortfolioEmptyNotice
-              filtered={emptyBecauseFiltered}
-              isAdmin={isAdmin}
-              onResetFilters={resetAllFilters}
-              className="border-0"
-            />
-          ) : listState === 'table' ? (
-          <>
+      {/* États de la liste, puis table (desktop) et cartes (mobile). */}
+      {listState === 'loading' && <ProspectsListSkeleton />}
+
+      {listState === 'error' && (
+        <ErrorState
+          title="Impossible de charger les prospects"
+          description={listError}
+          onRetry={() => { void loadContacts(); }}
+        />
+      )}
+
+      {listState === 'empty' && (
+        <PortfolioEmptyNotice
+          filtered={emptyBecauseFiltered}
+          isAdmin={isAdmin}
+          onResetFilters={resetAllFilters}
+          onRefresh={() => { void loadContacts(); }}
+        />
+      )}
+
+      {listState === 'table' && (
+        <>
+          {/* Mobile < md : la table de 1190 px est remplacée par des cartes. */}
+          <div className="space-y-2 md:hidden">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.size === visibleContacts.length && visibleContacts.length > 0}
+                  onChange={toggleSelectAll}
+                  aria-label="Sélectionner tous les prospects de cette page"
+                  className="h-5 w-5 rounded border-input accent-primary"
+                />
+                Tout sélectionner
+              </label>
+              <span className="text-xs text-muted-foreground">
+                {visibleContacts.length} sur cette page
+              </span>
+            </div>
+            {visibleContacts.map((contact) => (
+              <ContactCard
+                key={contact.id}
+                contact={contact}
+                selected={selectedIds.has(contact.id)}
+                onToggleSelect={() => toggleSelect(contact.id)}
+                onOpen={() => openDrawer(contact)}
+                ownerLabel={
+                  isAdmin
+                    ? contact.assignedTo
+                      ? teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`
+                      : SHARED_QUEUE_LABEL
+                    : null
+                }
+                actions={
+                  <RowActionsMenu
+                    contact={contact}
+                    isHidden={hiddenView || hiddenIds.has(contact.id)}
+                    isAdmin={isAdmin}
+                    onCall={() => navigate(`/phoning?contact=${contact.id}`)}
+                    onView={() => openDrawer(contact)}
+                    onEdit={() => handleEdit(contact)}
+                    onHide={() => handleHideFromRow(contact)}
+                    onArchive={() => handleArchive(contact.id)}
+                    onRestore={() => handleRestore(contact.id)}
+                  />
+                }
+              />
+            ))}
+          </div>
+
+          {/* Desktop >= md : la table complète. */}
+          <Card className="hidden md:block">
+            <CardContent className="p-0">
           {/*
             tableLayout:fixed sizes columns from the header row. The declared
             widths total more than the panel, so the browser used to shrink every
@@ -3079,10 +3531,10 @@ export function ContactsPage() {
                 </TableHead>
                 <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Étape" field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 {isAdmin && (
                   <TableHead className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
-                    Agent assigné
+                    Propriétaire
                   </TableHead>
                 )}
                 <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
@@ -3137,7 +3589,7 @@ export function ContactsPage() {
                             {teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}
                           </span>
                         ) : (
-                          <span className="text-muted-foreground">Non assigné</span>
+                          <span className="text-muted-foreground">{SHARED_QUEUE_LABEL}</span>
                         )}
                       </TableCell>
                     )}
@@ -3146,7 +3598,9 @@ export function ContactsPage() {
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs font-medium">{formatDate(contact.lastCallAt)}</span>
                           <span className="text-xs text-muted-foreground">
-                            {CALL_RESULTS[contact.lastCallResult || ''] || contact.lastCallResult || 'Appelé'}
+                            {contact.lastCallResult
+                              ? callResultLabel(contact.lastCallResult)
+                              : 'Appelé'}
                             {contact.callCount ? ` · ${contact.callCount}×` : ''}
                           </span>
                         </div>
@@ -3188,13 +3642,13 @@ export function ContactsPage() {
               })}
             </TableBody>
           </Table>
-          </>
-          ) : null}
-        </CardContent>
-      </Card>
+            </CardContent>
+          </Card>
+        </>
+      )}
 
       {/* Pagination */}
-      {totalPages > 1 && (
+      {listState === 'table' && totalPages > 1 && (
         <div className="flex justify-center gap-2">
           <Button variant="outline" disabled={page === 1} onClick={() => setPage(page - 1)}>Précédent</Button>
           <span className="flex items-center px-4 text-sm text-muted-foreground">Page {page} / {totalPages}</span>
