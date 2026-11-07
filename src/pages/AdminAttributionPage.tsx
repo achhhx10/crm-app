@@ -1,15 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Briefcase,
+  Check,
   CheckCircle2,
-  Eye,
+  ChevronRight,
+  Globe,
+  MapPin,
+  Phone,
   RefreshCw,
   SearchX,
   ShieldCheck,
+  SlidersHorizontal,
   Undo2,
   UserRoundCheck,
   Users,
   UserX,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   api,
@@ -22,7 +31,8 @@ import {
   type FiltreSite,
   type TeamUser,
 } from '../lib/api';
-import { roleLabel } from '../lib/permissions';
+import { cn } from '../lib/utils';
+import { ContactsFiltersDrawer, FiltersField, FiltersSection } from '../components/contacts/ContactsFiltersDrawer';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { EmptyState } from '../components/ui/empty-state';
@@ -36,28 +46,50 @@ import { useToast } from '../components/ui/toast';
 /**
  * ATTRIBUTION DES PROSPECTS — `/admin/attribution`.
  *
- * Un seul écran pour filtrer, vérifier le périmètre, puis confier les fiches à
- * UN agent (ou les remettre au pool partagé). Le parcours est en trois temps :
+ * L'écran est un assistant en TROIS étapes, pas un mur de filtres :
  *
- *   1. périmètre (filtres) + destinataire ;
- *   2. APERÇU en lecture seule — rien n'est écrit ;
- *   3. confirmation, puis annulation possible pendant 5 minutes.
+ *   1. « Quoi ? »    — des cartes de présélection répondent à la question ;
+ *   2. « À qui ? »   — un seul commercial actif, ou le retour au pool partagé ;
+ *   3. « Vérifier »  — une phrase en français dit exactement ce qui va se passer.
+ *
+ * Le compteur apparaît dès le premier choix : l'API d'aperçu est en lecture
+ * seule, aucun prospect n'est déplacé avant « Confirmer ». Après confirmation,
+ * un panneau « Annuler » reste disponible cinq minutes, y compris après un
+ * rechargement de la page : l'identifiant du lot est conservé localement.
  *
  * Règles de produit portées par l'API et rendues lisibles ici :
  *   • archivés/fusionnés : jamais déplacés ;
  *   • fiches déjà travaillées (appel, affaire, RDV, session, claim actif) :
  *     protégées par défaut ;
  *   • fiches détenues par un autre agent : protégées par défaut ;
- *   • plafond de 5 000 prospects par lot.
+ *   • plafond de 5 000 prospects par opération.
  *
- * Aucune écriture optimiste : le compteur affiché et le panneau d'annulation
- * viennent tous deux de la réponse du serveur.
+ * Aucune écriture optimiste : les chiffres affichés viennent toujours de la
+ * réponse du serveur.
  */
 
 /** Fenêtre d'annulation garantie par `POST /contacts/bulk-assign/:id/undo`. */
 export const ATTRIBUTION_UNDO_WINDOW_MS = 5 * 60 * 1000;
 
-/** Statut de propriété actuel proposé par le filtre. */
+/** Clé locale du dernier lot annulable : survit à un rechargement de page. */
+export const ATTRIBUTION_UNDO_STORAGE_KEY = 'crm-app.attribution.last-batch.v1';
+
+export type AssistantStep = 1 | 2 | 3;
+
+export const ATTRIBUTION_STEPS: ReadonlyArray<{
+  id: AssistantStep;
+  label: string;
+  hint: string;
+}> = [
+  { id: 1, label: 'Quoi ?', hint: 'Les prospects concernés' },
+  { id: 2, label: 'À qui ?', hint: 'Le commercial destinataire' },
+  { id: 3, label: 'Vérifier', hint: 'Le résumé avant confirmation' },
+];
+
+/** Présélections de l'étape 1 ; « Affiner » ajoute des critères à la base choisie. */
+export type ScopePreset = 'unassigned' | 'city' | 'activity' | 'no-site';
+
+/** Statut de propriété ACTUEL proposé par « Affiner ». */
 type OwnerStatus = 'unassigned' | 'all' | 'agent';
 
 interface AppliedBatch {
@@ -80,11 +112,11 @@ export function attributionErrorMessage(err: unknown): string {
         return 'Vos droits ne permettent pas cette attribution (réservée à l’administration).';
       case 409:
         return serverMessage
-          || 'La base a changé depuis l’aperçu : le nombre de prospects ne correspond plus. Relancez l’aperçu.';
+          || 'La base a changé depuis la vérification : relancez la vérification.';
       case 410:
         return serverMessage || 'La fenêtre d’annulation de 5 minutes est écoulée.';
       case 422:
-        return serverMessage || 'Le plafond d’attribution est dépassé : affinez les filtres.';
+        return serverMessage || 'Le plafond d’attribution est dépassé : affinez votre choix à l’étape 1.';
       default:
         return serverMessage || `Erreur serveur (${err.status}).`;
     }
@@ -100,10 +132,138 @@ export function formatUndoCountdown(remainingMs: number): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** Option de destinataire : `''` = pas encore choisi, `'none'` = pool partagé. */
-type TargetValue = '' | 'none' | string;
+/** Pluriel français simple : au-delà de un, on accorde. */
+function plural(count: number, singular: string, pluralForm: string): string {
+  return count > 1 ? pluralForm : singular;
+}
 
-/** Compteur affiché dans l'aperçu. */
+function formatNumber(value: number): string {
+  return value.toLocaleString('fr-CH');
+}
+
+/** Initiales d'un nom, pour l'avatar des cartes destinataire. */
+function initials(name: string): string {
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part.charAt(0).toUpperCase())
+      .join('') || '?'
+  );
+}
+
+export interface AttributionSummaryInput {
+  assignable: number;
+  worked: number;
+  archived: number;
+  otherOwner: number;
+  targetName: string | null;
+  reassignWorked: boolean;
+}
+
+export interface AttributionSummary {
+  headline: string;
+  worked: string;
+  archived: string | null;
+  otherOwner: string | null;
+}
+
+/**
+ * Résumé en langage naturel de l'étape 3. Fonction pure : les tests peuvent
+ * figer le vocabulaire sans navigateur ni serveur.
+ */
+export function buildAttributionSummary({
+  assignable,
+  worked,
+  archived,
+  otherOwner,
+  targetName,
+  reassignWorked,
+}: AttributionSummaryInput): AttributionSummary {
+  const headline = targetName
+    ? assignable === 0
+      ? `Aucun prospect ne sera attribué à ${targetName}.`
+      : `${formatNumber(assignable)} ${plural(assignable, 'prospect', 'prospects')} ${plural(assignable, 'sera attribué', 'seront attribués')} à ${targetName}.`
+    : assignable === 0
+      ? 'Aucun prospect ne sera remis au pool partagé.'
+      : `${formatNumber(assignable)} ${plural(assignable, 'prospect', 'prospects')} ${plural(assignable, 'reviendra', 'reviendront')} au pool partagé.`;
+
+  const workedSentence = reassignWorked
+    ? worked === 0
+      ? 'Aucune fiche en cours n’est concernée par cette reprise.'
+      : `${formatNumber(worked)} ${plural(worked, 'fiche en cours sera également réattribuée', 'fiches en cours seront également réattribuées')}.`
+    : worked === 0
+      ? 'Aucune fiche en cours ne sera ignorée.'
+      : `${formatNumber(worked)} ${plural(worked, 'fiche en cours sera ignorée', 'fiches en cours seront ignorées')}.`;
+
+  return {
+    headline,
+    worked: workedSentence,
+    archived:
+      archived > 0
+        ? `${formatNumber(archived)} ${plural(archived, 'fiche archivée restera', 'fiches archivées resteront')} hors du lot.`
+        : null,
+    otherOwner:
+      otherOwner > 0
+        ? `${formatNumber(otherOwner)} ${plural(otherOwner, 'fiche détenue par un autre commercial restera protégée', 'fiches détenues par un autre commercial resteront protégées')}.`
+        : null,
+  };
+}
+
+/** Lit le dernier lot annulable, en ignorant tout contenu expiré ou invalide. */
+function readStoredBatch(): AppliedBatch | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ATTRIBUTION_UNDO_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppliedBatch>;
+    if (
+      typeof parsed.batchId !== 'string'
+      || typeof parsed.changed !== 'number'
+      || typeof parsed.appliedAt !== 'number'
+      || (parsed.targetId !== null && typeof parsed.targetId !== 'number')
+      || (parsed.targetName !== null && typeof parsed.targetName !== 'string')
+    ) {
+      window.localStorage.removeItem(ATTRIBUTION_UNDO_STORAGE_KEY);
+      return null;
+    }
+    if (parsed.appliedAt + ATTRIBUTION_UNDO_WINDOW_MS <= Date.now()) {
+      window.localStorage.removeItem(ATTRIBUTION_UNDO_STORAGE_KEY);
+      return null;
+    }
+    return {
+      batchId: parsed.batchId,
+      changed: parsed.changed,
+      targetId: parsed.targetId ?? null,
+      targetName: parsed.targetName ?? null,
+      appliedAt: parsed.appliedAt,
+    };
+  } catch {
+    try {
+      window.localStorage.removeItem(ATTRIBUTION_UNDO_STORAGE_KEY);
+    } catch {
+      // Stockage indisponible : rien à nettoyer.
+    }
+    return null;
+  }
+}
+
+/** Écrit (ou efface) le lot annulable. Les erreurs de stockage sont sans effet. */
+function persistBatch(batch: AppliedBatch | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (batch) {
+      window.localStorage.setItem(ATTRIBUTION_UNDO_STORAGE_KEY, JSON.stringify(batch));
+    } else {
+      window.localStorage.removeItem(ATTRIBUTION_UNDO_STORAGE_KEY);
+    }
+  } catch {
+    // Navigation privée ou quota plein : le panneau reste utilisable en mémoire.
+  }
+}
+
+/** Compteur compact réutilisé à l'étape 1 et dans le résumé. */
 function PreviewStat({
   label,
   value,
@@ -124,7 +284,7 @@ function PreviewStat({
   return (
     <div className={`rounded-md border px-3 py-2.5 ${toneClass}`} data-testid={testId}>
       <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p className="mt-0.5 text-xl font-semibold tabular-nums">{value.toLocaleString('fr-CH')}</p>
+      <p className="mt-0.5 text-xl font-semibold tabular-nums">{formatNumber(value)}</p>
     </div>
   );
 }
@@ -157,6 +317,193 @@ function ErrorBanner({
   );
 }
 
+/** Carte de présélection de l'étape 1 (bouton radio). */
+function PresetCard({
+  active,
+  icon: Icon,
+  title,
+  description,
+  onClick,
+  testId,
+  children,
+}: {
+  active: boolean;
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  onClick: () => void;
+  testId?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        'flex flex-col rounded-lg border bg-card transition-colors',
+        active ? 'border-primary bg-primary/5' : 'border-border',
+      )}
+      data-testid={testId}
+    >
+      <button
+        type="button"
+        role="radio"
+        aria-checked={active}
+        onClick={onClick}
+        className={cn('flex min-h-24 w-full items-start gap-3 p-4 text-left', FOCUS_RING)}
+      >
+        <span
+          className={cn(
+            'flex h-10 w-10 shrink-0 items-center justify-center rounded-md',
+            active ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
+          )}
+        >
+          <Icon className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
+            {title}
+            {active && <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />}
+          </span>
+          <span className="mt-1 block text-xs text-muted-foreground">{description}</span>
+        </span>
+      </button>
+      {active && children && <div className="border-t border-border p-4 pt-3">{children}</div>}
+    </div>
+  );
+}
+
+/** Carte destinataire de l'étape 2 (bouton radio). */
+function TargetCard({
+  active,
+  title,
+  meta,
+  onClick,
+  testId,
+  icon: Icon,
+  initialsText,
+}: {
+  active: boolean;
+  title: string;
+  meta: React.ReactNode;
+  onClick: () => void;
+  testId?: string;
+  icon?: LucideIcon;
+  initialsText?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      onClick={onClick}
+      data-testid={testId}
+      className={cn(
+        'flex min-h-16 w-full items-center gap-3 rounded-lg border bg-card p-4 text-left transition-colors',
+        FOCUS_RING,
+        active ? 'border-primary bg-primary/5' : 'border-border hover:bg-accent/40',
+      )}
+    >
+      <span
+        className={cn(
+          'flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold',
+          active ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
+        )}
+        aria-hidden="true"
+      >
+        {Icon ? <Icon className="h-5 w-5" /> : initialsText}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          {title}
+          {active && <Check className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />}
+        </span>
+        <span className="mt-0.5 block text-xs text-muted-foreground">{meta}</span>
+      </span>
+    </button>
+  );
+}
+
+/** Stepper visible ; compact sur mobile (une étape par écran). */
+function AssistantStepper({
+  current,
+  onGoBack,
+}: {
+  current: AssistantStep;
+  onGoBack: (step: AssistantStep) => void;
+}) {
+  return (
+    <nav aria-label="Étapes de l’attribution" data-testid="attribution-stepper" className="space-y-2">
+      <div className="flex items-center justify-between gap-3 sm:hidden" data-testid="attribution-mobile-step">
+        <p className="text-sm font-semibold">Étape {current} sur 3</p>
+        <p className="text-sm text-muted-foreground">{ATTRIBUTION_STEPS[current - 1].label}</p>
+      </div>
+
+      <ol className="hidden items-center gap-1 sm:flex">
+        {ATTRIBUTION_STEPS.map((item, index) => {
+          const done = item.id < current;
+          const active = item.id === current;
+          return (
+            <li key={item.id} className="flex min-w-0 flex-1 items-center gap-1">
+              {index > 0 && (
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              )}
+              <button
+                type="button"
+                onClick={() => onGoBack(item.id)}
+                disabled={item.id > current}
+                aria-current={active ? 'step' : undefined}
+                className={cn(
+                  'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left',
+                  FOCUS_RING,
+                  done ? 'hover:bg-accent' : 'cursor-default',
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
+                    active
+                      ? 'bg-primary text-primary-foreground'
+                      : done
+                        ? 'bg-success/15 text-success'
+                        : 'bg-muted text-muted-foreground',
+                  )}
+                  aria-hidden="true"
+                >
+                  {done ? <Check className="h-4 w-4" /> : item.id}
+                </span>
+                <span className="min-w-0">
+                  <span
+                    className={cn(
+                      'block truncate text-sm font-medium',
+                      active ? 'text-foreground' : 'text-muted-foreground',
+                    )}
+                  >
+                    {item.label}
+                  </span>
+                  <span className="hidden truncate text-[11px] text-muted-foreground lg:block">
+                    {item.hint}
+                  </span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+
+      <div className="flex gap-1.5 sm:hidden" aria-hidden="true">
+        {ATTRIBUTION_STEPS.map((item) => (
+          <span
+            key={item.id}
+            className={cn(
+              'h-1.5 flex-1 rounded-full',
+              item.id <= current ? 'bg-primary' : 'bg-muted',
+            )}
+          />
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 export function AdminAttributionPage() {
   const { toast } = useToast();
 
@@ -167,38 +514,46 @@ export function AdminAttributionPage() {
   const [cities, setCities] = useState<string[]>([]);
   const [activities, setActivities] = useState<string[]>([]);
 
-  // --- Filtres -----------------------------------------------------------
+  // --- Assistant ---------------------------------------------------------
+  const [step, setStep] = useState<AssistantStep>(1);
+  const [preset, setPreset] = useState<ScopePreset>('unassigned');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // --- Périmètre (étape 1) ----------------------------------------------
   const [ownerStatus, setOwnerStatus] = useState<OwnerStatus>('unassigned');
   const [ownerId, setOwnerId] = useState('');
   const [city, setCity] = useState('');
   const [activity, setActivity] = useState('');
   const [site, setSite] = useState<FiltreSite>('tous');
-  const [hasPhone, setHasPhone] = useState(false);
   const [search, setSearch] = useState('');
 
-  // --- Cible -------------------------------------------------------------
-  const [target, setTarget] = useState<TargetValue>('');
+  // --- Destinataire (étape 2) -------------------------------------------
+  const [target, setTarget] = useState<'' | 'none' | string>('');
 
-  // --- Aperçu / application ---------------------------------------------
+  // --- Vérification / application ---------------------------------------
+  const [reassignWorked, setReassignWorked] = useState(false);
   const [preview, setPreview] = useState<{ data: BulkAssignFilterPreview; key: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(0);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
-  const [lastBatch, setLastBatch] = useState<AppliedBatch | null>(null);
+  const [lastBatch, setLastBatch] = useState<AppliedBatch | null>(readStoredBatch);
   const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+
+  const previewSeq = useRef(0);
+  const expiredPersisted = useRef(false);
 
   const loadAgents = useCallback(async () => {
     setAgentsLoading(true);
     setAgentsError(null);
     try {
       const users = await api.auth.users();
-      // On conserve TOUT le roster (désactivés et admins compris) pour le
-      // filtre « portefeuille actuel » : un compte parti ou administrateur peut
-      // encore détenir des fiches qu'il faut pouvoir retirer. La cible, elle,
-      // est strictement filtrée sur les agents actifs plus bas.
+      // On conserve TOUT le roster pour les sélecteurs de portefeuille :
+      // un compte parti ou administrateur peut encore détenir des fiches. La
+      // cible, elle, est strictement filtrée sur les agents actifs plus bas.
       setRoster(users);
     } catch (err) {
       setRoster([]);
@@ -208,11 +563,7 @@ export function AdminAttributionPage() {
     }
   }, []);
 
-  /**
-   * Rafraîchit les portefeuilles APRÈS une écriture confirmée. Silencieux :
-   * l'écran ne doit pas repasser en chargement pour une simple actualisation
-   * de compteur, et aucune valeur n'est affichée avant la réponse serveur.
-   */
+  /** Rafraîchit les portefeuilles après une écriture, sans repasser en chargement. */
   const refreshAgentsQuietly = useCallback(() => {
     invalidateApiCache('auth.users');
     api.auth.users()
@@ -226,8 +577,8 @@ export function AdminAttributionPage() {
 
   useEffect(() => {
     let cancelled = false;
-    // Les référentiels ville/activité sont une commodité de saisie : leur
-    // échec ne bloque pas l'écran, les champs restent libres.
+    // Les référentiels ville/activité sont une commodité : leur échec ne bloque
+    // pas l'écran, la saisie libre reste possible.
     Promise.allSettled([api.contacts.cities(), api.contacts.activities()]).then(
       ([villes, activites]) => {
         if (cancelled) return;
@@ -240,14 +591,25 @@ export function AdminAttributionPage() {
     };
   }, []);
 
-  // Compte à rebours de la fenêtre d'annulation : un seul intervalle, actif
-  // uniquement tant qu'un lot annulable est affiché.
+  // Compte à rebours de la fenêtre d'annulation : un seul intervalle.
   useEffect(() => {
     if (!lastBatch) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [lastBatch]);
+
+  // Ne pas laisser un lot expiré revenir au prochain rechargement.
+  useEffect(() => {
+    if (!lastBatch) {
+      expiredPersisted.current = false;
+      return;
+    }
+    if (lastBatch.appliedAt + ATTRIBUTION_UNDO_WINDOW_MS <= now && !expiredPersisted.current) {
+      expiredPersisted.current = true;
+      persistBatch(null);
+    }
+  }, [lastBatch, now]);
 
   const filters = useMemo<AttributionFilters>(() => {
     const ownerFilter: AttributionOwnerFilter | undefined =
@@ -259,75 +621,158 @@ export function AdminAttributionPage() {
             ? Number(ownerId)
             : undefined;
 
-    const next: AttributionFilters = {};
+    const next: AttributionFilters = {
+      // Toujours inclus : les fiches sans numéro ne sont jamais proposées.
+      hasPhone: true,
+    };
     if (ownerFilter !== undefined) next.assignedTo = ownerFilter;
     if (city.trim()) next.city = city.trim();
     if (activity.trim()) next.activity = activity.trim();
     if (site !== 'tous') next.site = site;
-    if (hasPhone) next.hasPhone = true;
     if (search.trim()) next.q = search.trim();
     return next;
-  }, [ownerStatus, ownerId, city, activity, site, hasPhone, search]);
+  }, [ownerStatus, ownerId, city, activity, site, search]);
+
+  const filtersReady = ownerStatus !== 'agent' || ownerId !== '';
+  // Une présélection « ville » ou « activité » sans valeur ne décrit rien :
+  // on n'affiche pas le compteur tant que le choix n'est pas complet, sinon il
+  // montrerait le total de tous les non attribués et induirait en erreur.
+  const scopeComplete =
+    !(preset === 'city' && !city.trim())
+    && !(preset === 'activity' && !activity.trim());
 
   const activeAgents = useMemo(
     () => roster.filter((user) => user.role === 'agent' && !user.disabledAt),
     [roster],
   );
-  const targetId: number | null = target === 'none' || target === '' ? null : Number(target);
   const selectedAgent = useMemo(
     () => activeAgents.find((agent) => String(agent.id) === target) ?? null,
     [activeAgents, target],
   );
-  // Un filtre « portefeuille d'un agent » sans agent choisi ne décrit rien :
-  // l'aperçu est bloqué plutôt que d'élargir silencieusement à tous.
-  const ownerFilterReady = ownerStatus !== 'agent' || ownerId !== '';
+  const targetId: number | null = target === '' || target === 'none' ? null : Number(target);
 
-  /**
-   * Empreinte du périmètre + de la cible. Un aperçu ne vaut que pour CETTE
-   * empreinte : changer un filtre ou le destinataire désactive la confirmation
-   * au lieu de laisser un nombre devenu faux sous le bouton.
-   */
   const currentKey = useMemo(
-    () => JSON.stringify({ filters, target: target === '' ? null : target }),
-    [filters, target],
+    () => JSON.stringify({
+      filters,
+      target: target === '' ? null : target,
+      reassignWorked,
+    }),
+    [filters, target, reassignWorked],
   );
   const previewMatches = preview !== null && preview.key === currentKey;
 
-  const runPreview = async () => {
-    if (target === '' || !ownerFilterReady) return;
+  // Vérification automatique, légèrement différée pour ne pas appeler l'API à
+  // chaque frappe. Chaque requête porte un numéro : une réponse tardive ne peut
+  // pas écraser un choix plus récent.
+  useEffect(() => {
+    if (!filtersReady || !scopeComplete) {
+      previewSeq.current += 1;
+      setPreview(null);
+      setPreviewError(null);
+      setPreviewing(false);
+      return;
+    }
+    const seq = ++previewSeq.current;
     const key = currentKey;
     setPreviewing(true);
     setPreviewError(null);
-    setApplyError(null);
-    try {
-      const data = await api.contacts.bulkAssignFilterPreview({
+    const timer = window.setTimeout(() => {
+      api.contacts.bulkAssignFilterPreview({
         filters,
+        // À l'étape 1, aucun destinataire n'est encore choisi : la vérification
+        // décrit le pool partagé, ce qui suffit pour compter les prospects.
         assignedTo: targetId,
-        reassignWorked: false,
-      });
-      setPreview({ data, key });
-    } catch (err) {
-      setPreview(null);
-      setPreviewError(attributionErrorMessage(err));
-    } finally {
-      setPreviewing(false);
+        reassignWorked,
+      })
+        .then((data) => {
+          if (seq !== previewSeq.current) return;
+          setPreview({ data, key });
+        })
+        .catch((err) => {
+          if (seq !== previewSeq.current) return;
+          setPreview(null);
+          setPreviewError(attributionErrorMessage(err));
+        })
+        .finally(() => {
+          if (seq === previewSeq.current) setPreviewing(false);
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [currentKey, filtersReady, filters, targetId, reassignWorked, previewNonce, scopeComplete]);
+
+  const retryPreview = () => setPreviewNonce((value) => value + 1);
+
+  const canGoNextFromScope = filtersReady && scopeComplete;
+  const targetReady = target === 'none' || selectedAgent !== null;
+  const canGoNext = step === 1
+    ? canGoNextFromScope
+    : step === 2
+      ? target !== '' && targetReady
+      : false;
+
+  const goNext = () => {
+    if (!canGoNext) return;
+    setStep((value) => (value < 3 ? ((value + 1) as AssistantStep) : value));
+  };
+  const goBack = () => setStep((value) => (value > 1 ? ((value - 1) as AssistantStep) : value));
+
+  /** Applique une présélection et remet les critères incompatibles à zéro. */
+  const choosePreset = (next: ScopePreset) => {
+    setPreset(next);
+    setOwnerStatus('unassigned');
+    setOwnerId('');
+    setSearch('');
+    if (next === 'unassigned') {
+      setCity('');
+      setActivity('');
+      setSite('tous');
+    } else if (next === 'city') {
+      setActivity('');
+      setSite('tous');
+    } else if (next === 'activity') {
+      setCity('');
+      setSite('tous');
+    } else if (next === 'no-site') {
+      setCity('');
+      setActivity('');
+      setSite('sans');
     }
   };
 
-  const canPreview = target !== '' && ownerFilterReady && !previewing;
+  /**
+   * « Réinitialiser » dans le tiroir : on ne touche qu'aux critères avancés.
+   * La présélection de base (ville, activité, sans site) reste intacte.
+   */
+  const resetAdvancedFilters = () => {
+    setOwnerStatus('unassigned');
+    setOwnerId('');
+    setSearch('');
+    setSite(preset === 'no-site' ? 'sans' : 'tous');
+  };
+
+  const advancedCount =
+    (ownerStatus !== 'unassigned' ? 1 : 0)
+    + (search.trim() ? 1 : 0)
+    + (site !== 'tous' && preset !== 'no-site' ? 1 : 0);
 
   const canApply =
     previewMatches
     && preview !== null
     && target !== ''
-    && ownerFilterReady
+    && targetReady
+    && filtersReady
     && preview.data.assignable > 0
     && !preview.data.overCap
     && !previewing
     && !applying;
 
   const apply = async () => {
-    if (!preview || !previewMatches || target === '') return;
+    if (
+      !preview
+      || !previewMatches
+      || target === ''
+      || (target !== 'none' && !selectedAgent)
+    ) return;
     setApplying(true);
     setApplyError(null);
     try {
@@ -335,43 +780,60 @@ export function AdminAttributionPage() {
         filters,
         assignedTo: targetId,
         expectedCount: preview.data.assignable,
+        reassignWorked,
         confirm: true,
       });
 
       const targetName = targetId === null ? null : selectedAgent?.name ?? null;
-      if (result.changed > 0) {
-        setLastBatch({
-          batchId: result.batchId,
-          changed: result.changed,
-          targetId,
-          targetName,
-          appliedAt: Date.now(),
-        });
-      } else {
-        setLastBatch(null);
+      const nextBatch: AppliedBatch | null = result.changed > 0
+        ? {
+            batchId: result.batchId,
+            changed: result.changed,
+            targetId,
+            targetName,
+            appliedAt: Date.now(),
+          }
+        : null;
+
+      if (nextBatch) {
+        setLastBatch(nextBatch);
+        persistBatch(nextBatch);
+        expiredPersisted.current = false;
+        setNow(Date.now());
       }
 
-      if (targetId === null) {
-        toast(`${result.changed} prospect(s) remis au pool partagé.`, 'success');
+      if (result.changed === 0) {
+        toast('Aucun prospect n’a été déplacé.', 'info');
+      } else if (targetId === null) {
+        toast(
+          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect remis', 'prospects remis')} au pool partagé.`,
+          'success',
+        );
       } else {
         toast(
-          `${result.changed} prospect(s) attribué(s) à ${targetName ?? 'cet agent'}.`,
+          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect attribué', 'prospects attribués')} à ${targetName ?? 'cet agent'}.`,
           'success',
         );
       }
 
-      // L'aperçu ne décrit plus la base : on le retire pour forcer une relecture
-      // avant toute nouvelle application.
+      // Le périmètre vient de changer : la vérification est relancée pour
+      // afficher le nouveau nombre, et l'assistant revient au premier choix.
       setPreview(null);
+      setPreviewNonce((value) => value + 1);
+      setStep(1);
       refreshAgentsQuietly();
+      // Le panneau de succès vit en haut de page : on y ramène l'utilisateur,
+      // sinon le bouton « Annuler » reste hors écran après la confirmation.
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } catch (err) {
       const message = attributionErrorMessage(err);
       setApplyError(message);
       toast(message, 'error');
-      // 409/422 : le périmètre affiché n'est plus valide. Le retirer évite de
-      // laisser un nombre faux sous un bouton encore cliquable.
       if (err instanceof ApiError && (err.status === 409 || err.status === 422)) {
         setPreview(null);
+        retryPreview();
       }
     } finally {
       setApplying(false);
@@ -385,11 +847,13 @@ export function AdminAttributionPage() {
     try {
       const result = await api.contacts.bulkAssignBatchUndo(lastBatch.batchId);
       toast(
-        `${result.restored} prospect(s) restauré(s)`
-          + (result.skipped > 0 ? `, ${result.skipped} ignoré(s).` : '.'),
+        `${formatNumber(result.restored)} ${plural(result.restored, 'prospect restauré', 'prospects restaurés')}`
+          + (result.skipped > 0 ? `, ${formatNumber(result.skipped)} ignoré${result.skipped > 1 ? 's' : ''}.` : '.'),
         'success',
       );
       setLastBatch(null);
+      persistBatch(null);
+      setPreviewNonce((value) => value + 1);
       refreshAgentsQuietly();
     } catch (err) {
       const message = attributionErrorMessage(err);
@@ -398,23 +862,65 @@ export function AdminAttributionPage() {
       if (err instanceof ApiError) {
         const conflicted = err.payload !== null && 'conflicts' in err.payload;
         // Lot expiré ou déjà annulé : plus rien à proposer.
-        if (err.status === 410 || (err.status === 409 && !conflicted)) setLastBatch(null);
+        if (err.status === 410 || (err.status === 409 && !conflicted)) {
+          setLastBatch(null);
+          persistBatch(null);
+        }
       }
     } finally {
       setUndoing(false);
     }
   };
 
+  const dismissBatch = () => {
+    setLastBatch(null);
+    setUndoError(null);
+    persistBatch(null);
+  };
+
   const remainingMs = lastBatch
-    ? Math.max(0, lastBatch.appliedAt + ATTRIBUTION_UNDO_WINDOW_MS - now)
+    ? Math.min(
+        ATTRIBUTION_UNDO_WINDOW_MS,
+        Math.max(0, lastBatch.appliedAt + ATTRIBUTION_UNDO_WINDOW_MS - now),
+      )
     : 0;
   const undoOpen = lastBatch !== null && remainingMs > 0;
 
-  const ownerStatusOptions: Array<{ value: OwnerStatus; label: string }> = [
-    { value: 'unassigned', label: 'Non assignés (pool partagé)' },
-    { value: 'all', label: 'Tous les prospects' },
-    { value: 'agent', label: 'Portefeuille d’un agent' },
-  ];
+  const cityOptions = city && !cities.includes(city) ? [city, ...cities] : cities;
+  const activityOptions = activity && !activities.includes(activity) ? [activity, ...activities] : activities;
+
+  const scopeLabel =
+    preset === 'city'
+      ? city.trim()
+        ? `Ville de ${city.trim()}`
+        : 'Une ville à choisir'
+      : preset === 'activity'
+        ? activity.trim()
+          ? `Activité « ${activity.trim()} »`
+          : 'Une activité à choisir'
+        : preset === 'no-site'
+          ? 'Prospects sans site web'
+          : 'Prospects non attribués';
+
+  const targetLabel = targetId === null
+    ? 'Personne (retour au pool partagé)'
+    : selectedAgent?.name ?? `Compte #${targetId}`;
+
+  const selectedOwner = roster.find((user) => String(user.id) === ownerId) ?? null;
+  const ownerFilterLabel = ownerStatus === 'all'
+    ? 'tous'
+    : selectedOwner
+      ? repLabel(selectedOwner)
+      : 'à choisir';
+
+  const summary = buildAttributionSummary({
+    assignable: preview?.data.assignable ?? 0,
+    worked: preview?.data.protected.worked ?? 0,
+    archived: preview?.data.protected.archived ?? 0,
+    otherOwner: preview?.data.protected.otherOwner ?? 0,
+    targetName: targetId === null ? null : targetLabel,
+    reassignWorked,
+  });
 
   return (
     <div className="space-y-4" data-testid="admin-attribution-page">
@@ -423,10 +929,10 @@ export function AdminAttributionPage() {
         title="Attribution des prospects"
         subtitle={
           <>
-            Filtrez les prospects, vérifiez le nombre exact qui sera déplacé, puis confiez-les à
-            un seul agent. Les fiches archivées, déjà travaillées ou détenues par un autre agent
-            sont protégées par défaut. Plafond : 5 000 prospects par opération, annulation
-            possible pendant 5 minutes.
+            Trois étapes pour confier des prospects à un commercial : choisissez lesquels,
+            à qui, puis vérifiez le résumé. Les fiches en cours et les fiches archivées
+            sont protégées. Plafond : 5 000 prospects par opération, annulation possible
+            pendant 5 minutes.
           </>
         }
         actions={
@@ -447,7 +953,7 @@ export function AdminAttributionPage() {
             <CheckCircle2 className="h-5 w-5 shrink-0 text-success" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium">
-                {lastBatch.changed.toLocaleString('fr-CH')} prospect(s){' '}
+                {formatNumber(lastBatch.changed)} {plural(lastBatch.changed, 'prospect', 'prospects')}{' '}
                 {lastBatch.targetId === null
                   ? 'remis au pool partagé'
                   : `attribués à ${lastBatch.targetName ?? `compte #${lastBatch.targetId}`}`}
@@ -456,7 +962,7 @@ export function AdminAttributionPage() {
               <p className="text-xs text-muted-foreground">
                 {undoOpen
                   ? `Annulation possible encore ${formatUndoCountdown(remainingMs)}.`
-                  : 'La fenêtre d’annulation de 5 minutes est écoulée ; l’historique conserve la trace du lot.'}
+                  : 'La fenêtre d’annulation de 5 minutes est écoulée ; l’historique conserve la trace de l’opération.'}
               </p>
             </div>
             {undoOpen ? (
@@ -471,7 +977,7 @@ export function AdminAttributionPage() {
                 Annuler
               </Button>
             ) : (
-              <Button variant="ghost" size="sm" onClick={() => setLastBatch(null)}>
+              <Button variant="ghost" size="sm" onClick={dismissBatch}>
                 Fermer
               </Button>
             )}
@@ -484,385 +990,589 @@ export function AdminAttributionPage() {
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Eye className="h-4 w-4 text-primary" aria-hidden="true" />
-              Périmètre
-            </CardTitle>
-            <CardDescription>
-              Les filtres décrivent l’état ACTUEL des fiches. « Non assignés » est le choix par
-              défaut pour vider le pool partagé ; « Portefeuille d’un agent » permet de retirer
-              ou de transférer un portefeuille précis.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="attribution-owner-status" className="text-sm font-medium">
-                  Statut de propriété
-                </label>
-                <Select
-                  id="attribution-owner-status"
-                  className="mt-1"
-                  value={ownerStatus}
-                  onChange={(event) => setOwnerStatus(event.target.value as OwnerStatus)}
-                >
-                  {ownerStatusOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              {ownerStatus === 'agent' && (
-                <div>
-                  <label htmlFor="attribution-owner" className="text-sm font-medium">
-                    Portefeuille actuel
-                  </label>
-                  <Select
-                    id="attribution-owner"
-                    className="mt-1"
-                    value={ownerId}
-                    onChange={(event) => setOwnerId(event.target.value)}
-                  >
-                    <option value="">Choisir un compte…</option>
-                    {roster.map((agent) => (
-                      <option key={agent.id} value={String(agent.id)}>
-                        {repLabel(agent)}
-                        {agent.role === 'agent' ? '' : ` (${roleLabel(agent.role)})`}
-                        {typeof agent.prospectsActifs === 'number'
-                          ? ` — ${agent.prospectsActifs.toLocaleString('fr-CH')} prospect(s)`
-                          : ''}
-                      </option>
-                    ))}
-                  </Select>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Nécessaire pour retirer ou transférer un portefeuille précis : le serveur
-                    protège les fiches des autres agents.
-                  </p>
-                </div>
-              )}
-
-              <div>
-                <label htmlFor="attribution-city" className="text-sm font-medium">
-                  Ville
-                </label>
-                <Input
-                  id="attribution-city"
-                  list="attribution-cities"
-                  className="mt-1"
-                  value={city}
-                  onChange={(event) => setCity(event.target.value)}
-                  placeholder="Toutes les villes"
-                  autoComplete="off"
-                />
-                <datalist id="attribution-cities">
-                  {cities.map((value) => (
-                    <option key={value} value={value} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div>
-                <label htmlFor="attribution-activity" className="text-sm font-medium">
-                  Activité
-                </label>
-                <Input
-                  id="attribution-activity"
-                  list="attribution-activities"
-                  className="mt-1"
-                  value={activity}
-                  onChange={(event) => setActivity(event.target.value)}
-                  placeholder="Toutes les activités"
-                  autoComplete="off"
-                />
-                <datalist id="attribution-activities">
-                  {activities.map((value) => (
-                    <option key={value} value={value} />
-                  ))}
-                </datalist>
-              </div>
-
-              <div>
-                <label htmlFor="attribution-site" className="text-sm font-medium">
-                  Site internet
-                </label>
-                <Select
-                  id="attribution-site"
-                  className="mt-1"
-                  value={site}
-                  onChange={(event) => setSite(event.target.value as FiltreSite)}
-                >
-                  <option value="tous">Tous</option>
-                  <option value="avec">Avec site</option>
-                  <option value="sans">Sans site</option>
-                </Select>
-              </div>
-
-              <div>
-                <span className="mb-1 block text-sm font-medium">Téléphone</span>
-                <label
-                  htmlFor="attribution-has-phone"
-                  className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-md border border-input bg-background px-3 text-sm ${FOCUS_RING}`}
-                >
-                  <input
-                    id="attribution-has-phone"
-                    type="checkbox"
-                    checked={hasPhone}
-                    onChange={(event) => setHasPhone(event.target.checked)}
-                    className="h-4 w-4 rounded border-input accent-primary"
-                  />
-                  Téléphone présent uniquement
-                </label>
-              </div>
-
-              <div>
-                <label htmlFor="attribution-search" className="text-sm font-medium">
-                  Recherche
-                </label>
-                <Input
-                  id="attribution-search"
-                  className="mt-1"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Nom, contact, e-mail, ville…"
-                />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Users className="h-4 w-4 text-primary" aria-hidden="true" />
-              Destinataire
-            </CardTitle>
-            <CardDescription>
-              Un seul agent actif par opération. Choisissez « Personne » pour retirer les
-              prospects et les remettre au pool partagé.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {agentsLoading ? (
-              <>
-                <Skeleton className="h-11 w-full" />
-                <Skeleton variant="text" className="w-2/3" />
-              </>
-            ) : agentsError ? (
-              <ErrorBanner
-                message={agentsError}
-                onRetry={() => void loadAgents()}
-                retrying={agentsLoading}
-                testId="attribution-agents-error"
-              />
-            ) : activeAgents.length === 0 ? (
-              <EmptyState
-                variant="inline"
-                icon={UserX}
-                title="Aucun agent actif"
-                description="Activez un compte agent avant de lui confier des prospects."
-              />
-            ) : (
-              <>
-                <label htmlFor="attribution-target" className="text-sm font-medium">
-                  Agent cible
-                </label>
-                <Select
-                  id="attribution-target"
-                  value={target}
-                  onChange={(event) => setTarget(event.target.value)}
-                >
-                  <option value="">Choisir un agent…</option>
-                  {activeAgents.map((agent) => (
-                    <option key={agent.id} value={String(agent.id)}>
-                      {agent.name}
-                      {typeof agent.prospectsActifs === 'number'
-                        ? ` — ${agent.prospectsActifs.toLocaleString('fr-CH')} prospect(s) actif(s)`
-                        : ''}
-                    </option>
-                  ))}
-                  <option value="none">Personne (retour au pool partagé)</option>
-                </Select>
-
-                {selectedAgent && typeof selectedAgent.prospectsActifs === 'number' && (
-                  <p className="text-xs text-muted-foreground">
-                    Portefeuille actuel de {selectedAgent.name} :{' '}
-                    <span className="font-medium tabular-nums text-foreground">
-                      {selectedAgent.prospectsActifs.toLocaleString('fr-CH')}
-                    </span>{' '}
-                    prospect(s) actif(s).
-                  </p>
-                )}
-                {target === 'none' && (
-                  <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
-                    Les prospects sélectionnés n’auront plus de propriétaire : ils reviendront
-                    dans la file partagée.
-                  </p>
-                )}
-              </>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card data-testid="attribution-preview-card">
+      <Card data-testid="attribution-assistant">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
-            Aperçu avant attribution
+            Attribution guidée
           </CardTitle>
           <CardDescription>
-            Rien n’est écrit tant que vous n’avez pas confirmé. L’aperçu relit exactement les
-            mêmes filtres et protège les fiches déjà travaillées.
+            Une question à la fois. Rien n’est modifié avant la confirmation de l’étape 3.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              onClick={() => void runPreview()}
-              disabled={!canPreview}
-              loading={previewing}
-              data-testid="attribution-preview-button"
-            >
-              <Eye className="mr-1 h-4 w-4" aria-hidden="true" />
-              Prévisualiser
-            </Button>
-            {target === '' && (
-              <span className="text-xs text-muted-foreground">
-                Choisissez d’abord un destinataire.
-              </span>
-            )}
-            {!ownerFilterReady && (
-              <span className="text-xs text-muted-foreground">
-                Choisissez d’abord le portefeuille à filtrer.
-              </span>
-            )}
-          </div>
+        <CardContent className="space-y-5">
+          <AssistantStepper current={step} onGoBack={(next) => {
+            if (next < step) setStep(next);
+          }} />
 
-          {previewError && (
-            <ErrorBanner
-              message={previewError}
-              onRetry={() => void runPreview()}
-              retrying={previewing}
-              testId="attribution-preview-error"
-            />
-          )}
+          {/* ---------------------------------------------------------- */}
+          {/* Étape 1 — Quoi ?                                            */}
+          {/* ---------------------------------------------------------- */}
+          {step === 1 && (
+            <section className="space-y-4" data-testid="attribution-step-scope" aria-labelledby="attribution-scope-title">
+              <div>
+                <h3 id="attribution-scope-title" className="text-base font-semibold">
+                  Quels prospects voulez-vous attribuer ?
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Choisissez une catégorie. Le nombre se met à jour tout de suite, sans rien modifier.
+                </p>
+              </div>
 
-          {previewing && (
-            <div className="space-y-2" data-testid="attribution-preview-loading">
-              <Skeleton variant="row" />
-              <Skeleton variant="row" />
-              <Skeleton variant="row" />
-            </div>
-          )}
-
-          {!previewing && !preview && !previewError && (
-            <div className="flex items-center gap-2 rounded-md border border-dashed border-border px-4 py-6 text-sm text-muted-foreground">
-              <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Lancez « Prévisualiser » pour connaître le nombre exact de prospects concernés.
-            </div>
-          )}
-
-          {preview && (
-            <div className="space-y-3" data-testid="attribution-preview-result">
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
-                <PreviewStat label="Filtrés" value={preview.data.matched} testId="preview-matched" />
-                <PreviewStat
-                  label="Assignables"
-                  value={preview.data.assignable}
-                  tone={preview.data.assignable > 0 ? 'primary' : 'warning'}
-                  testId="preview-assignable"
+              <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Prospects concernés">
+                <PresetCard
+                  active={preset === 'unassigned'}
+                  icon={Users}
+                  title="Tous les prospects non attribués"
+                  description="Le choix par défaut : ceux qui attendent dans le pool partagé."
+                  onClick={() => choosePreset('unassigned')}
+                  testId="attribution-preset-unassigned"
                 />
-                <PreviewStat
-                  label="Déjà travaillés"
-                  value={preview.data.protected.worked}
-                  tone="warning"
-                  testId="preview-worked"
-                />
-                <PreviewStat
-                  label="Archivés exclus"
-                  value={preview.data.protected.archived}
-                  testId="preview-archived"
-                />
-                <PreviewStat
-                  label="Autre portefeuille"
-                  value={preview.data.protected.otherOwner}
-                  tone="warning"
-                  testId="preview-other-owner"
+                <PresetCard
+                  active={preset === 'city'}
+                  icon={MapPin}
+                  title="Ceux d’une ville"
+                  description="Tous les prospects non attribués d’une ville précise."
+                  onClick={() => choosePreset('city')}
+                  testId="attribution-preset-city"
+                >
+                  <label htmlFor="attribution-city" className="block text-sm font-medium">
+                    Ville
+                  </label>
+                  {cityOptions.length > 0 ? (
+                    <Select
+                      id="attribution-city"
+                      className="mt-1"
+                      value={city}
+                      onChange={(event) => setCity(event.target.value)}
+                    >
+                      <option value="">Choisir une ville…</option>
+                      {cityOptions.map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      id="attribution-city"
+                      className="mt-1"
+                      value={city}
+                      onChange={(event) => setCity(event.target.value)}
+                      placeholder="Saisir une ville"
+                      autoComplete="off"
+                    />
+                  )}
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    La liste vient des fiches existantes.
+                  </p>
+                </PresetCard>
+                <PresetCard
+                  active={preset === 'activity'}
+                  icon={Briefcase}
+                  title="Ceux d’une activité"
+                  description="Tous les prospects non attribués d’un secteur d’activité."
+                  onClick={() => choosePreset('activity')}
+                  testId="attribution-preset-activity"
+                >
+                  <label htmlFor="attribution-activity" className="block text-sm font-medium">
+                    Activité
+                  </label>
+                  {activityOptions.length > 0 ? (
+                    <Select
+                      id="attribution-activity"
+                      className="mt-1"
+                      value={activity}
+                      onChange={(event) => setActivity(event.target.value)}
+                    >
+                      <option value="">Choisir une activité…</option>
+                      {activityOptions.map((value) => (
+                        <option key={value} value={value}>
+                          {value}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      id="attribution-activity"
+                      className="mt-1"
+                      value={activity}
+                      onChange={(event) => setActivity(event.target.value)}
+                      placeholder="Saisir une activité"
+                      autoComplete="off"
+                    />
+                  )}
+                </PresetCard>
+                <PresetCard
+                  active={preset === 'no-site'}
+                  icon={Globe}
+                  title="Sans site web"
+                  description="Les prospects non attribués qui n’ont pas encore de site fonctionnel."
+                  onClick={() => choosePreset('no-site')}
+                  testId="attribution-preset-no-site"
                 />
               </div>
 
-              <p className="text-xs text-muted-foreground">
-                Plafond serveur : {preview.data.cap.toLocaleString('fr-CH')} prospects par lot.
-                {preview.data.target
-                  ? ` Destination : ${preview.data.target.name}.`
-                  : ' Destination : pool partagé (aucun propriétaire).'}
-              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div
+                  className="flex min-h-16 items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 p-4"
+                  data-testid="attribution-preset-phone"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                    <Phone className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                      Avec téléphone
+                      <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary">
+                        Inclus
+                      </span>
+                    </span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      Toujours inclus : les fiches sans numéro ne sont jamais proposées.
+                    </span>
+                  </span>
+                </div>
 
-              {!previewMatches && (
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(true)}
+                  data-testid="attribution-preset-refine"
+                  className={cn(
+                    'flex min-h-16 items-center gap-3 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent/40',
+                    FOCUS_RING,
+                  )}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                    <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                      Affiner
+                      {advancedCount > 0 && (
+                        <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-medium text-primary">
+                          {advancedCount} critère{advancedCount > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      Portefeuille actuel, site internet, recherche…
+                    </span>
+                  </span>
+                </button>
+              </div>
+
+              {/* Compteur immédiat */}
+              <div className="rounded-lg border border-border bg-muted/20 p-4" data-testid="attribution-scope-counter">
+                {!filtersReady ? (
+                  <p className="text-sm text-destructive">
+                    Choisissez le portefeuille à affiner dans « Affiner » pour connaître le nombre.
+                  </p>
+                ) : !scopeComplete ? (
+                  <p className="text-sm text-muted-foreground">
+                    {preset === 'city'
+                      ? 'Choisissez une ville pour afficher le nombre de prospects.'
+                      : 'Choisissez une activité pour afficher le nombre de prospects.'}
+                  </p>
+                ) : previewError ? (
+                  <ErrorBanner
+                    message={previewError}
+                    onRetry={retryPreview}
+                    retrying={previewing}
+                    testId="attribution-scope-error"
+                  />
+                ) : previewing || (preview !== null && !previewMatches) ? (
+                  <div className="space-y-2" data-testid="attribution-scope-loading">
+                    <p className="text-sm text-muted-foreground">Calcul du nombre de prospects…</p>
+                    <Skeleton variant="row" />
+                  </div>
+                ) : preview && previewMatches ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1" aria-live="polite" aria-atomic="true">
+                      <span className="text-3xl font-semibold tabular-nums" data-testid="attribution-scope-count">
+                        {formatNumber(preview.data.assignable)}
+                      </span>
+                      <span className="text-sm text-muted-foreground">
+                        {plural(preview.data.assignable, 'prospect à attribuer', 'prospects à attribuer')}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <PreviewStat label="À attribuer" value={preview.data.assignable} tone="primary" testId="scope-assignable" />
+                      <PreviewStat label="Fiches en cours" value={preview.data.protected.worked} tone="warning" testId="scope-worked" />
+                      <PreviewStat label="Archivées" value={preview.data.protected.archived} testId="scope-archived" />
+                      <PreviewStat label="Autres portefeuilles" value={preview.data.protected.otherOwner} testId="scope-other-owner" />
+                    </div>
+                    {preview.data.overCap && (
+                      <p
+                        role="alert"
+                        className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                        data-testid="attribution-scope-over-cap"
+                      >
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                        Plus de {formatNumber(preview.data.cap)} prospects : réduisez votre choix à
+                        l’étape 1 avant de continuer.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Le nombre de prospects s’affichera ici dès que le choix sera complet.
+                  </p>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* ---------------------------------------------------------- */}
+          {/* Étape 2 — À qui ?                                           */}
+          {/* ---------------------------------------------------------- */}
+          {step === 2 && (
+            <section className="space-y-4" data-testid="attribution-step-target" aria-labelledby="attribution-target-title">
+              <div>
+                <h3 id="attribution-target-title" className="text-base font-semibold">
+                  À qui confier ces prospects ?
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Un seul commercial peut recevoir le lot. Choisissez « Personne » pour remettre
+                  les fiches au pool partagé.
+                </p>
+              </div>
+
+              {agentsLoading ? (
+                <div className="space-y-2">
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                </div>
+              ) : agentsError ? (
+                <ErrorBanner
+                  message={agentsError}
+                  onRetry={() => void loadAgents()}
+                  retrying={agentsLoading}
+                  testId="attribution-agents-error"
+                />
+              ) : activeAgents.length === 0 ? (
+                <EmptyState
+                  variant="inline"
+                  icon={UserX}
+                  title="Aucun agent actif"
+                  description="Activez un compte agent avant de lui confier des prospects."
+                />
+              ) : (
+                <div className="space-y-2" role="radiogroup" aria-label="Commercial destinataire">
+                  {activeAgents.map((agent) => {
+                    const load = typeof agent.prospectsActifs === 'number'
+                      ? `${formatNumber(agent.prospectsActifs)} prospects en portefeuille`
+                      : 'Portefeuille actuel inconnu';
+                    const after =
+                      ownerStatus === 'unassigned'
+                      && previewMatches
+                      && preview?.data.target?.id === agent.id
+                      && preview.data.assignable > 0
+                        ? ` Après attribution : ${formatNumber((agent.prospectsActifs ?? 0) + preview.data.assignable)}.`
+                        : '';
+                    return (
+                      <TargetCard
+                        key={agent.id}
+                        active={target === String(agent.id)}
+                        title={agent.name}
+                        meta={`${load}.${after}`}
+                        initialsText={initials(agent.name)}
+                        onClick={() => setTarget(String(agent.id))}
+                        testId={`attribution-target-${agent.id}`}
+                      />
+                    );
+                  })}
+                  <TargetCard
+                    active={target === 'none'}
+                    title="Personne (retour au pool partagé)"
+                    meta="Les fiches n’auront plus de propriétaire et reviendront dans la file partagée."
+                    icon={UserX}
+                    onClick={() => setTarget('none')}
+                    testId="attribution-target-none"
+                  />
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ---------------------------------------------------------- */}
+          {/* Étape 3 — Vérifier                                          */}
+          {/* ---------------------------------------------------------- */}
+          {step === 3 && (
+            <section className="space-y-4" data-testid="attribution-step-review" aria-labelledby="attribution-review-title">
+              <div>
+                <h3 id="attribution-review-title" className="text-base font-semibold">
+                  Vérifiez avant de confirmer
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Voici exactement ce qui va se passer. Rien n’a encore été modifié.
+                </p>
+              </div>
+
+              <div className="rounded-lg border border-primary/30 bg-primary/5 p-4" data-testid="attribution-review-summary">
+                {previewError ? (
+                  <ErrorBanner
+                    message={previewError}
+                    onRetry={retryPreview}
+                    retrying={previewing}
+                    testId="attribution-review-error"
+                  />
+                ) : previewing && !previewMatches ? (
+                  <p className="text-sm text-muted-foreground">Vérification en cours…</p>
+                ) : previewMatches && preview ? (
+                  <div className="space-y-2">
+                    <p className="text-base font-semibold text-foreground">{summary.headline}</p>
+                    <p className="text-sm text-muted-foreground">{summary.worked}</p>
+                    {summary.archived && <p className="text-sm text-muted-foreground">{summary.archived}</p>}
+                    {summary.otherOwner && <p className="text-sm text-muted-foreground">{summary.otherOwner}</p>}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    La vérification se met à jour… Le bouton « Confirmer » s’activera dès qu’elle sera terminée.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                  Choix : <span className="font-medium text-foreground">{scopeLabel}</span>
+                </span>
+                <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                  Destinataire : <span className="font-medium text-foreground">{targetLabel}</span>
+                </span>
+                <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                  <span className="font-medium text-foreground">Avec téléphone</span> inclus
+                </span>
+                {ownerStatus !== 'unassigned' && (
+                  <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                    Portefeuille actuel :{' '}
+                    <span className="font-medium text-foreground">{ownerFilterLabel}</span>
+                  </span>
+                )}
+                {site !== 'tous' && preset !== 'no-site' && (
+                  <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                    Site :{' '}
+                    <span className="font-medium text-foreground">
+                      {site === 'avec' ? 'avec site' : 'sans site'}
+                    </span>
+                  </span>
+                )}
+                {search.trim() && (
+                  <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
+                    Recherche : <span className="font-medium text-foreground">« {search.trim()} »</span>
+                  </span>
+                )}
+              </div>
+
+              <label
+                htmlFor="attribution-reassign-worked"
+                className={cn(
+                  'flex min-h-11 cursor-pointer items-start gap-3 rounded-md border border-border bg-card p-3',
+                  FOCUS_RING,
+                )}
+              >
+                <input
+                  id="attribution-reassign-worked"
+                  type="checkbox"
+                  checked={reassignWorked}
+                  onChange={(event) => setReassignWorked(event.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-input accent-primary"
+                  data-testid="attribution-reassign-worked"
+                />
+                <span>
+                  <span className="block text-sm font-medium">Réassigner les fiches déjà travaillées</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Désactivé par défaut : ces fiches restent à leur commercial actuel. Ne cochez
+                    que si vous voulez vraiment les déplacer.
+                  </span>
+                </span>
+              </label>
+
+              {reassignWorked && (
                 <p
                   role="alert"
-                  className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
-                  data-testid="attribution-preview-stale"
+                  className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
                 >
-                  Les filtres ou le destinataire ont changé depuis cet aperçu. Relancez
-                  « Prévisualiser » avant de confirmer.
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  Les fiches en cours seront retirées à leur commercial actuel.
                 </p>
               )}
 
-              {preview.data.overCap && (
+              {previewMatches && preview?.data.overCap && (
                 <p
                   role="alert"
                   className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-                  data-testid="attribution-over-cap"
+                  data-testid="attribution-review-over-cap"
                 >
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                  Le périmètre dépasse le plafond : affinez les filtres. L’attribution est
-                  bloquée avant l’appel.
+                  Le choix dépasse la limite de {formatNumber(preview.data.cap)} prospects.
+                  Revenez à l’étape 1 pour réduire votre choix.
                 </p>
               )}
 
-              {preview.data.assignable === 0 && (
+              {previewMatches && preview?.data.assignable === 0 && (
                 <EmptyState
                   variant="inline"
                   icon={SearchX}
-                  title="Aucun prospect assignable"
-                  description="Tous les prospects filtrés sont protégés (archivés, déjà travaillés ou détenus par un autre agent)."
+                  title="Aucun prospect à attribuer"
+                  description="Tous les prospects de ce choix sont protégés : archivés, déjà travaillés, ou détenus par un autre commercial."
                 />
               )}
-            </div>
+
+              {applyError && <ErrorBanner message={applyError} testId="attribution-apply-error" />}
+
+              <p className="text-xs text-muted-foreground" data-testid="attribution-confirm-hint">
+                {previewing
+                  ? 'Vérification en cours…'
+                  : !previewMatches
+                    ? 'La vérification se met à jour : le nombre affiché doit correspondre au choix.'
+                    : preview?.data.overCap
+                      ? 'Plafond dépassé : la confirmation reste désactivée.'
+                      : preview?.data.assignable === 0
+                        ? 'Aucun prospect à attribuer pour ce choix.'
+                        : 'Le nombre affiché est exactement celui qui sera déplacé.'}
+              </p>
+            </section>
           )}
 
-          {applyError && <ErrorBanner message={applyError} testId="attribution-apply-error" />}
-
-          <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
-            <Button
-              onClick={() => void apply()}
-              disabled={!canApply}
-              loading={applying}
-              data-testid="attribution-confirm"
-            >
-              <CheckCircle2 className="mr-1 h-4 w-4" aria-hidden="true" />
-              {target === 'none' ? 'Confirmer le retrait' : 'Confirmer l’attribution'}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {preview === null
-                ? 'La confirmation s’active après un aperçu réussi.'
-                : !previewMatches
-                  ? 'Relancez l’aperçu : le périmètre a changé.'
-                  : preview.data.overCap
-                    ? 'Plafond dépassé : la confirmation reste désactivée.'
-                    : preview.data.assignable === 0
-                      ? 'Aucun prospect à attribuer.'
-                      : 'Le nombre confirmé est exactement celui de l’aperçu.'}
-            </p>
+          {/* ---------------------------------------------------------- */}
+          {/* Navigation entre étapes                                     */}
+          {/* ---------------------------------------------------------- */}
+          <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              {step > 1 && (
+                <Button variant="outline" onClick={goBack} data-testid="attribution-prev">
+                  <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
+                  Précédent
+                </Button>
+              )}
+            </div>
+            <div className="flex flex-col items-stretch gap-2 sm:items-end">
+              {step < 3 ? (
+                <>
+                  <Button onClick={goNext} disabled={!canGoNext} data-testid="attribution-next">
+                    Suivant
+                    <ArrowRight className="ml-1 h-4 w-4" aria-hidden="true" />
+                  </Button>
+                  {step === 1 && !canGoNextFromScope && (
+                    <p className="text-xs text-muted-foreground">
+                      {!filtersReady
+                        ? 'Choisissez le portefeuille à affiner dans « Affiner ».'
+                        : preset === 'city'
+                          ? 'Choisissez une ville pour continuer.'
+                          : 'Choisissez une activité pour continuer.'}
+                    </p>
+                  )}
+                  {step === 2 && target === '' && (
+                    <p className="text-xs text-muted-foreground">
+                      Choisissez un commercial ou « Personne » pour continuer.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <Button
+                  onClick={() => void apply()}
+                  disabled={!canApply}
+                  loading={applying}
+                  data-testid="attribution-confirm"
+                >
+                  <CheckCircle2 className="mr-1 h-4 w-4" aria-hidden="true" />
+                  Confirmer
+                </Button>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>
+
+      <ContactsFiltersDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        activeCount={advancedCount}
+        onReset={resetAdvancedFilters}
+        resultCount={previewMatches ? preview?.data.assignable ?? null : null}
+      >
+        <FiltersSection
+          title="Portefeuille actuel"
+          description="Par défaut, seules les fiches non attribuées sont proposées."
+        >
+          <FiltersField label="État actuel" htmlFor="attribution-owner-status">
+            <Select
+              id="attribution-owner-status"
+              value={ownerStatus}
+              onChange={(event) => {
+                const value = event.target.value as OwnerStatus;
+                setOwnerStatus(value);
+                if (value !== 'agent') setOwnerId('');
+              }}
+            >
+              <option value="unassigned">Non attribués (pool partagé)</option>
+              <option value="all">Tous les prospects</option>
+              <option value="agent">Portefeuille d’un commercial</option>
+            </Select>
+          </FiltersField>
+          {ownerStatus === 'agent' && (
+            <FiltersField
+              label="Commercial concerné"
+              htmlFor="attribution-owner"
+              hint="Le serveur protège les fiches des autres commerciaux tant que leur portefeuille n’est pas choisi explicitement."
+            >
+              <Select
+                id="attribution-owner"
+                value={ownerId}
+                onChange={(event) => {
+                  setOwnerId(event.target.value);
+                }}
+              >
+                <option value="">Choisir un compte…</option>
+                {roster.map((agent) => (
+                  <option key={agent.id} value={String(agent.id)}>
+                    {repLabel(agent)}
+                    {typeof agent.prospectsActifs === 'number'
+                      ? ` — ${formatNumber(agent.prospectsActifs)} prospect(s)`
+                      : ''}
+                  </option>
+                ))}
+              </Select>
+            </FiltersField>
+          )}
+        </FiltersSection>
+
+        <FiltersSection title="Site internet">
+          <FiltersField label="Site" htmlFor="attribution-site">
+            <Select
+              id="attribution-site"
+              value={site}
+              onChange={(event) => {
+                const value = event.target.value as FiltreSite;
+                setSite(value);
+                // « Sans site » est une présélection : la quitter quand le
+                // tiroir choisit un autre site évite une carte qui ment.
+                if (preset === 'no-site' && value !== 'sans') setPreset('unassigned');
+                if (preset === 'unassigned' && value === 'sans') setPreset('no-site');
+              }}
+            >
+              <option value="tous">Tous</option>
+              <option value="avec">Avec site</option>
+              <option value="sans">Sans site</option>
+            </Select>
+          </FiltersField>
+        </FiltersSection>
+
+        <FiltersSection title="Recherche">
+          <FiltersField label="Nom, contact, e-mail, ville…" htmlFor="attribution-search">
+            <Input
+              id="attribution-search"
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+              }}
+              placeholder="Rechercher dans les prospects"
+            />
+          </FiltersField>
+        </FiltersSection>
+      </ContactsFiltersDrawer>
     </div>
   );
 }
