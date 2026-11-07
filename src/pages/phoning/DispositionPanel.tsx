@@ -16,6 +16,7 @@ import {
 } from './dispositions';
 import { Kbd } from './LeadCard';
 import { formatElapsed } from './timer';
+import { FIN_APPEL, RESULTAT_APPEL } from '../../lib/vocabulary';
 
 interface DispositionPanelProps {
   draft: DispositionDraft;
@@ -81,14 +82,14 @@ export function DispositionPanel({
     <Card className="overflow-hidden border-primary/20">
       <CardHeader className="gap-2 border-b bg-primary/5 p-4">
         <div className="flex items-center justify-between gap-2">
-          <CardTitle className="text-base">Compte rendu</CardTitle>
+          <CardTitle className="text-base">{RESULTAT_APPEL}</CardTitle>
           <Badge variant={anomaly ? 'destructive' : 'secondary'} className="tabular-nums">
             <Clock3 className="mr-1 h-3 w-3" />
-            {formatElapsed(elapsed)}
+            {FIN_APPEL} · {formatElapsed(elapsed)}
           </Badge>
         </div>
         <p className="text-xs text-muted-foreground">
-          Choisissez une issue. La durée est calculée par le serveur, jamais par le poste.
+          Choisissez le résultat. La durée est calculée par le serveur, jamais par le poste.
         </p>
         {anomaly && (
           <p className="flex items-center gap-1.5 rounded-md bg-destructive/10 p-2 text-xs text-destructive">
@@ -99,7 +100,7 @@ export function DispositionPanel({
       </CardHeader>
 
       <CardContent className="space-y-4 p-4">
-        <div role="group" aria-label="Disposition de l’appel" className="grid grid-cols-2 gap-2">
+        <div role="group" aria-label={`${RESULTAT_APPEL} — choix de l’issue`} className="grid grid-cols-2 gap-2">
           {DISPOSITIONS.map((item) => {
             const active = draft.disposition === item.key;
             const styles = TONE_STYLES[item.tone] ?? TONE_STYLES.neutral;

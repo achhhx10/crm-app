@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Ban,
   Building2,
@@ -17,8 +17,13 @@ import {
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
+import {
+  ContextMenu,
+  type ContextMenuItem,
+} from '../../components/ui/context-menu';
 import { DncBadge, StageBadge } from '../../components/ui/status-badges';
 import { formatDateTime } from '../../lib/utils';
+import { PROSPECT } from '../../lib/vocabulary';
 import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { dispositionMeta } from './dispositions';
 import type { CallPhase } from '../../hooks/useCallSession';
@@ -79,6 +84,7 @@ interface LeadCardProps {
  * appeler, et le serveur ne les envoie pas.
  */
 export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onPrimaryChange, queueRemaining = null }: LeadCardProps) {
+  const navigate = useNavigate();
   const { contact, item, campaign, reasoning } = lead;
   const dnc = isDnc(contact);
   const callActive = callPhase !== 'idle' && callPhase !== 'ended';
@@ -88,6 +94,41 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
   const lastOutcome = dispositionMeta(item.lastOutcome)?.label ?? item.lastOutcome ?? null;
   // `item.id = 0` signale une fiche de portefeuille (aucun item/claim réel).
   const queueBacked = item.id > 0;
+  const secondaryActions: ContextMenuItem[] = [
+    {
+      id: 'skip',
+      label: queueBacked ? 'Passer la fiche' : 'Prospect suivant',
+      icon: <SkipForward className="h-4 w-4" />,
+      shortcut: 'S',
+      disabled: !online || busy || callActive,
+      onSelect: onSkip,
+    },
+    ...(queueBacked
+      ? [
+          {
+            id: 'release',
+            label: 'Libérer la fiche',
+            icon: <Undo2 className="h-4 w-4" />,
+            shortcut: 'R',
+            disabled: !online || busy || callActive,
+            onSelect: onRelease,
+          } satisfies ContextMenuItem,
+        ]
+      : []),
+    { type: 'separator', id: 'secondary-separator' },
+    {
+      id: 'open',
+      label: 'Ouvrir la fiche complète',
+      icon: <ExternalLink className="h-4 w-4" />,
+      onSelect: () => navigate(`/contacts/${contact.id}`),
+    },
+    {
+      id: 'google',
+      label: 'Rechercher sur Google',
+      icon: <Search className="h-4 w-4" />,
+      onSelect: () => window.open(googleSearchUrl(contact), '_blank', 'noopener,noreferrer'),
+    },
+  ];
 
   return (
     <Card className="overflow-hidden" data-testid="lead-card">
@@ -144,7 +185,7 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           >
             <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-primary">
               <Lightbulb className="h-3.5 w-3.5" aria-hidden="true" />
-              Pourquoi ce lead
+              Pourquoi ce prospect
             </p>
             <p className="mt-1 text-sm font-semibold">{reasoning.primary}</p>
             {reasoning.details.length > 0 && (
@@ -212,8 +253,9 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
 
         {/* UN SEUL CTA : il démarre la session ET compose le numéro. L'ancien
             écran séparait `tel:` de « Démarrer l'appel », ce qui permettait
-            d'appeler sans chrono ou de démarrer sans composer. */}
-        <div>
+            d'appeler sans chrono ou de démarrer sans composer. Sur mobile, le
+            même geste vit dans la barre collée en bas de l'écran. */}
+        <div className="hidden md:block">
           <Button
             type="button"
             size="lg"
@@ -245,51 +287,19 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3 text-sm">
-          <a
-            href={googleSearchUrl(contact)}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        <div className="flex items-center justify-between gap-2 border-t pt-3">
+          <p className="text-xs text-muted-foreground">
+            {queueBacked
+              ? 'Passer ou libérer la fiche depuis le menu.'
+              : `${PROSPECT} du portefeuille — aucune réservation à rendre.`}
+          </p>
+          <ContextMenu
+            label="Actions sur le prospect"
+            items={secondaryActions}
+            kebabLabel="Plus d’actions sur ce prospect"
           >
-            <Search className="h-4 w-4" /> Rechercher sur Google
-            <ExternalLink className="h-3 w-3" />
-          </a>
-          <Link
-            to={`/contacts/${contact.id}`}
-            className="inline-flex items-center gap-1.5 text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ExternalLink className="h-3.5 w-3.5" /> Fiche complète
-          </Link>
-
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onSkip}
-              disabled={!online || busy || callActive}
-              title={queueBacked ? 'Passer cette fiche (S)' : 'Passer au prospect suivant (S)'}
-            >
-              <SkipForward className="h-4 w-4" /> {queueBacked ? 'Passer' : 'Prochain'} <Kbd>S</Kbd>
-            </Button>
-            {queueBacked ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={onRelease}
-                disabled={!online || busy || callActive}
-                title="Rendre la fiche à la file (R)"
-              >
-                <Undo2 className="h-4 w-4" /> Libérer <Kbd>R</Kbd>
-              </Button>
-            ) : (
-              <span className="text-xs text-muted-foreground">
-                Prospect du portefeuille — « Prochain » passe simplement à la fiche suivante.
-              </span>
-            )}
-          </div>
+            <span className="sr-only">Actions sur le prospect</span>
+          </ContextMenu>
         </div>
       </CardContent>
     </Card>

@@ -3,7 +3,9 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
+  ClipboardCheck,
   Coffee,
   GraduationCap,
   Loader2,
@@ -15,16 +17,19 @@ import {
   ShieldAlert,
   Target,
   TimerReset,
+  UserRound,
   WifiOff,
 } from 'lucide-react';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { FOCUS_RING } from '../../components/ui/focus';
 import { PageHeader } from '../../components/ui/page-header';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useToast } from '../../components/ui/toast';
+import { cn } from '../../lib/utils';
 import {
   ApiError,
   api,
@@ -41,7 +46,7 @@ import {
   type QueueReason,
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
-import { POSTE_APPEL } from '../../lib/vocabulary';
+import { POSTE_APPEL, PROSPECT, RESULTAT_APPEL } from '../../lib/vocabulary';
 import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
@@ -82,6 +87,28 @@ import { resolveShortcut, type CockpitPhase, type KeyTargetLike } from './keyboa
 type LeadStatus = 'loading' | 'ready' | 'empty' | 'error' | 'forbidden' | 'training';
 
 const ACTIVE_STATES = new Set(['dialing', 'in_call', 'wrap_up']);
+
+/** Panneaux du poste sur mobile : un seul visible à la fois. */
+type WorkspacePanel = 'prospect' | 'script' | 'result';
+
+type MobilePrimaryAction = {
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  onClick: () => void;
+  disabled?: boolean;
+  variant?: 'default' | 'success' | 'outline';
+  loading?: boolean;
+};
+
+const WORKSPACE_PANELS: Array<{
+  id: WorkspacePanel;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'prospect', label: PROSPECT, icon: UserRound },
+  { id: 'script', label: 'Script', icon: BookOpen },
+  { id: 'result', label: 'Résultat', icon: ClipboardCheck },
+];
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
@@ -167,7 +194,7 @@ function queueReasonCopy(reason: QueueReason | null): {
     case 'no_items':
     default:
       return {
-        title: 'Aucun lead à appeler pour le moment',
+        title: 'Aucun prospect à appeler pour le moment',
         description:
           'Votre file et votre portefeuille sont vides pour l’instant : aucun prospect ne vous est assigné et aucune campagne active ne vous en destine.',
         action:
@@ -265,7 +292,7 @@ export function AgentWorkspacePage() {
   const [nextLoading, setNextLoading] = useState(false);
   const [mine, setMine] = useState<AgentClaim[]>([]);
   const [pendingAction, setPendingAction] = useState<'skip' | 'release' | null>(null);
-  const [skipConfirmOpen, setSkipConfirmOpen] = useState(false);
+  const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false);
   const [undoSkip, setUndoSkip] = useState<{ lead: CockpitLead; itemId: number } | null>(null);
   const undoSkipTimer = useRef<number | null>(null);
   const leadHistory = useRef<CockpitLead[]>([]);
@@ -296,14 +323,13 @@ export function AgentWorkspacePage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [debrief, setDebrief] = useState<ProspectingSessionDebrief | null>(null);
-  const [endSessionConfirmOpen, setEndSessionConfirmOpen] = useState(false);
-  const sessionActive = prospectingSession?.status === 'active';
 
   const [draft, setDraft] = useState<DispositionDraft>(EMPTY_DRAFT);
   const [draftErrors, setDraftErrors] = useState<DraftErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
-  const [scriptOpen, setScriptOpen] = useState(false);
+  /** Panneau mobile actif : un seul contenu visible sous `md`. */
+  const [activePanel, setActivePanel] = useState<WorkspacePanel>('prospect');
 
   const [online, setOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
@@ -633,8 +659,8 @@ export function AgentWorkspacePage() {
     }
   }, [prospectingSession, sessionBusy, toast]);
 
-  const handleResumeSession = useCallback(async () => {
-    if (!prospectingSession || prospectingSession.status !== 'paused' || sessionBusy) return;
+  const handleResumeSession = useCallback(async (): Promise<boolean> => {
+    if (!prospectingSession || prospectingSession.status !== 'paused' || sessionBusy) return false;
     setSessionBusy(true);
     try {
       const result = await api.prospectingSessions.resume(prospectingSession.id);
@@ -649,8 +675,10 @@ export function AgentWorkspacePage() {
       }
       toast('Session reprise.', 'success');
       if (!lead) await loadNext();
+      return true;
     } catch (error) {
       toast(errorMessage(error), 'error');
+      return false;
     } finally {
       setSessionBusy(false);
     }
@@ -677,8 +705,8 @@ export function AgentWorkspacePage() {
     [prospectingSession, sessionBusy, toast],
   );
 
-  const handleEndSession = useCallback(async () => {    if (!prospectingSession || sessionBusy) return;
-    setEndSessionConfirmOpen(false);
+  const handleEndSession = useCallback(async () => {
+    if (!prospectingSession || sessionBusy) return;
     setSessionBusy(true);
     try {
       const result = await api.prospectingSessions.end(prospectingSession.id);
@@ -740,7 +768,7 @@ export function AgentWorkspacePage() {
         setLead(null);
         setLeadStatus('error');
         setLeadError(
-          "Une session d'appel est déjà en cours mais sa fiche n'est plus accessible. Annulez l'appel depuis le bandeau avant de recharger un lead.",
+          "Une session d'appel est déjà en cours mais sa fiche n'est plus accessible. Annulez l'appel depuis le bandeau avant de recharger un prospect.",
         );
         return true;
       }
@@ -841,7 +869,6 @@ export function AgentWorkspacePage() {
    */
   useEffect(() => {
     if (!lead || leadStatus !== 'ready' || callPhase !== 'idle') return;
-    if (!sessionActive) return;
     if (autoSkippedIds.current.has(lead.contact.id)) return;
 
     const reason = autoSkipReason(lead.contact);
@@ -902,13 +929,38 @@ export function AgentWorkspacePage() {
       return;
     }
     void loadNext();
-  }, [lead, leadStatus, callPhase, sessionActive, prospectingSession?.id, loadNext, toast]);
+  }, [lead, leadStatus, callPhase, prospectingSession?.id, loadNext, toast]);
 
   useEffect(() => {
     setDraft(EMPTY_DRAFT);
     setDraftErrors({});
-    setScriptOpen(false);
+    setActivePanel('prospect');
   }, [lead?.item.id, lead?.contact.id]);
+
+  // Le résultat s'ouvre de lui-même dès que la conversation est terminée :
+  // l'agent n'a plus à chercher le panneau de saisie pendant qu'il est au
+  // téléphone.
+  useEffect(() => {
+    if (callPhase === 'wrap_up' || callPhase === 'ending') setActivePanel('result');
+  }, [callPhase]);
+
+  // Changement d'onglet mobile : le panneau actif remonte dans le viewport.
+  // Sans cela, un agent qui lisait le bas du script basculerait sur une zone
+  // vide en revenant au prospect. Aucun effet sur desktop, où les panneaux
+  // sont tous visibles. Le premier rendu est ignoré : on ne cache pas l'en-tête
+  // du poste sous prétexte d'aligner le panneau.
+  const panelScrollReady = useRef(false);
+  useEffect(() => {
+    if (!panelScrollReady.current) {
+      panelScrollReady.current = true;
+      return;
+    }
+    if (typeof window === 'undefined') return;
+    if (window.matchMedia('(min-width: 768px)').matches) return;
+    document
+      .getElementById(`workspace-panel-${activePanel}`)
+      ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [activePanel]);
 
   /* ------------------------------------------------------------------ *
    * Actions appel
@@ -960,19 +1012,51 @@ export function AgentWorkspacePage() {
   }, [lead, trainingBlock, online, presence, clearCallError, startCall, toast, loadPreview]);
 
   /**
-   * CTA UNIQUE « Appeler » : il démarre la session côté serveur, PUIS compose
-   * le numéro. L'ancien écran avait deux boutons (un `tel:` et « Démarrer ») :
-   * l'agent pouvait appeler sans chrono, ou démarrer sans composer. Ici l'ordre
-   * est garanti — pas de numéro composé sans session, pas de session sans appel.
+   * LA SESSION NE BLOQUE PLUS L'APPEL.
+   *
+   * L'ancien poste exigeait de démarrer une session avant de pouvoir appeler.
+   * Ici, si aucune session n'est ouverte, le premier clic sur « Appeler »
+   * démarre la session avec les derniers objectifs connus ; si elle est en
+   * pause, il la reprend. L'agent arrive donc de « Aujourd'hui » prêt à
+   * appeler, sans formulaire intermédiaire.
+   */
+  const ensureProspectingSession = useCallback(async (): Promise<boolean> => {
+    if (prospectingSession?.status === 'active') return true;
+    if (prospectingSession?.status === 'paused') return handleResumeSession();
+    const started = await startSession({
+      objectiveCalls: lastObjectives.objectiveCalls,
+      objectiveRdv: lastObjectives.objectiveRdv,
+    });
+    if (!started) return false;
+    // Nouvelle session = nouvelle distribution, comme dans le démarrage
+    // explicite : les fiches écartées de la session précédente redeviennent
+    // éligibles et la liste « mes fiches réservées » se rafraîchit.
+    autoSkippedIds.current.clear();
+    setAutoSkipped({ missingPhone: 0, dnc: 0 });
+    leadHistory.current = [];
+    void loadMine();
+    return true;
+  }, [
+    prospectingSession,
+    handleResumeSession,
+    startSession,
+    lastObjectives,
+    loadMine,
+  ]);
+
+  /**
+   * CTA UNIQUE « Appeler » : il garantit une session, démarre l'appel côté
+   * serveur, PUIS compose le numéro. Pas de numéro composé sans chrono, pas de
+   * session sans appel — mais aucun préalable bloquant côté écran.
    */
   const handleCall = useCallback(async () => {
     if (!lead) return;
-    if (!prospectingSession) {
-      toast('Démarrez votre session de prospection avant d’appeler.', 'error');
+    if (trainingBlock) {
+      toast('Formation requise : le poste d’appel est fermé tant que la N1 n’est pas validée.', 'error');
       return;
     }
-    if (prospectingSession.status === 'paused') {
-      toast('Session en pause : reprenez-la avant d’appeler.', 'info');
+    if (!online) {
+      toast('Hors ligne : impossible de démarrer un appel.', 'error');
       return;
     }
     // Le clavier peut déclencher « Appeler » là où le bouton est désactivé :
@@ -988,10 +1072,24 @@ export function AgentWorkspacePage() {
       return;
     }
     const href = telHref(lead.contact.phone);
+    if (!href) {
+      toast('Aucun numéro composable sur cette fiche.', 'error');
+      return;
+    }
+    const sessionReady = await ensureProspectingSession();
+    if (!sessionReady) return;
     const started = await handleStart();
-    if (!started || !href) return;
+    if (!started) return;
+    setActivePanel('prospect');
     window.location.href = href;
-  }, [lead, prospectingSession, handleStart, toast]);
+  }, [
+    lead,
+    trainingBlock,
+    online,
+    ensureProspectingSession,
+    handleStart,
+    toast,
+  ]);
 
   const handlePrimaryChange = useCallback((kind: 'phone' | 'email', value: string) => {
     setLead((previous) => {
@@ -1046,7 +1144,7 @@ export function AgentWorkspacePage() {
     const validation = validateDispositionDraft(draft);
     if (!validation.ok) {
       setDraftErrors(validation.errors);
-      toast('Complétez le compte rendu avant d’enregistrer.', 'error');
+      toast('Complétez le résultat de l’appel avant d’enregistrer.', 'error');
       return;
     }
 
@@ -1059,11 +1157,12 @@ export function AgentWorkspacePage() {
         toast(result.error ?? 'Enregistrement impossible.', 'error');
         return;
       }
-      toast('Appel enregistré. Lead suivant…', 'success');
+      toast('Appel enregistré. Prospect suivant…', 'success');
       setDraft(EMPTY_DRAFT);
       resetCall();
       setLead(null);
       setLeadStatus('loading');
+      setActivePanel('prospect');
       await refreshAfterCall();
     } finally {
       setSubmitting(false);
@@ -1082,17 +1181,8 @@ export function AgentWorkspacePage() {
     undoSkipTimer.current = window.setTimeout(() => setUndoSkip(null), 10_000);
   }, []);
 
-  const requestSkip = useCallback(() => {
-    if (!lead || interactionBusy || callPhase !== 'idle') return;
-    setSkipConfirmOpen(true);
-  }, [lead, interactionBusy, callPhase]);
-
   const skipLead = useCallback(async () => {
     if (!lead || interactionBusy || callPhase !== 'idle') return;
-    if (!sessionActive) {
-      toast('Démarrez votre session de prospection avant de passer une fiche.', 'info');
-      return;
-    }
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -1127,7 +1217,6 @@ export function AgentWorkspacePage() {
     lead,
     interactionBusy,
     callPhase,
-    sessionActive,
     trainingBlock,
     online,
     toast,
@@ -1185,13 +1274,20 @@ export function AgentWorkspacePage() {
     if (undoSkipTimer.current) window.clearTimeout(undoSkipTimer.current);
   }, []);
 
+  /**
+   * Libérer une fiche est la SEULE autre action qui mérite une confirmation :
+   * elle sort la fiche de la file et ne produit aucun compte rendu. Passer une
+   * fiche, changer d'onglet ou fermer un panneau ne demandent plus rien.
+   */
+  const requestRelease = useCallback(() => {
+    if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
+    setReleaseConfirmOpen(true);
+  }, [lead, interactionBusy, callPhase]);
+
   const releaseLead = useCallback(async () => {
     // Idem : le portefeuille n'est pas une réservation de file.
     if (!lead || lead.item.id <= 0 || interactionBusy || callPhase !== 'idle') return;
-    if (!sessionActive) {
-      toast('Démarrez votre session de prospection avant de libérer une fiche.', 'info');
-      return;
-    }
+    setReleaseConfirmOpen(false);
     if (trainingBlock) {
       toast('Formation requise : la prise en charge est fermée.', 'error');
       return;
@@ -1216,7 +1312,7 @@ export function AgentWorkspacePage() {
     } finally {
       setPendingAction(null);
     }
-  }, [lead, interactionBusy, callPhase, sessionActive, trainingBlock, online, toast, loadMine]);
+  }, [lead, interactionBusy, callPhase, trainingBlock, online, toast, loadMine]);
 
   const loadClaim = useCallback((claim: AgentClaim) => {
     commitLead(toLead(claim));
@@ -1285,16 +1381,12 @@ export function AgentWorkspacePage() {
   }, [leadStatus, submitting, callPhase, lead]);
 
   const closeOverlays = useCallback(() => {
-    if (callPhase === 'wrap_up') {
-      closeWrapUpPanel();
-      return;
-    }
-    setScriptOpen(false);
+    if (callPhase === 'wrap_up') closeWrapUpPanel();
   }, [callPhase, closeWrapUpPanel]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (cancelConfirmOpen || endSessionConfirmOpen || skipConfirmOpen) return;
+      if (cancelConfirmOpen || releaseConfirmOpen) return;
       // Le panneau de capture a ses propres raccourcis (Échap, Entrée) : les
       // commandes du cockpit ne doivent pas changer de fiche derrière lui.
       const action = resolveShortcut({
@@ -1335,7 +1427,7 @@ export function AgentWorkspacePage() {
       }
       if (action.type === 'skip') {
         event.preventDefault();
-        requestSkip();
+        void skipLead();
         return;
       }
       if (action.type === 'previous') {
@@ -1345,7 +1437,7 @@ export function AgentWorkspacePage() {
       }
       if (action.type === 'release') {
         event.preventDefault();
-        void releaseLead();
+        requestRelease();
         return;
       }
       event.preventDefault();
@@ -1356,17 +1448,16 @@ export function AgentWorkspacePage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     cancelConfirmOpen,
-    endSessionConfirmOpen,
+    releaseConfirmOpen,
     cockpitPhase,
     selectDisposition,
     handleCall,
     handleConnect,
     handleWrapUp,
     handleSaveDisposition,
-    skipConfirmOpen,
-    requestSkip,
+    skipLead,
     goPrevious,
-    releaseLead,
+    requestRelease,
     closeOverlays,
   ]);
 
@@ -1382,15 +1473,61 @@ export function AgentWorkspacePage() {
       : callPhase === 'dialing'
         ? 'Sonnerie'
         : callPhase === 'wrap_up'
-          ? 'Compte rendu'
+          ? RESULTAT_APPEL
           : leadStatus === 'ready'
             ? 'Prêt'
             : leadStatus === 'loading'
               ? 'Chargement'
-              : 'Sans lead';
+              : 'Sans prospect';
+  const mobilePhoneHref = lead ? telHref(lead.contact.phone) : null;
+  const mobileCallBlocked =
+    !online ||
+    interactionBusy ||
+    Boolean(trainingBlock) ||
+    !mobilePhoneHref ||
+    (lead ? autoSkipReason(lead.contact) !== null : true);
+  let mobileAction: MobilePrimaryAction;
+  if (callPhase === 'starting') {
+    mobileAction = {
+      label: 'Démarrage…',
+      icon: Loader2,
+      onClick: () => undefined,
+      disabled: true,
+    };
+  } else if (callPhase === 'dialing') {
+    mobileAction = {
+      label: 'Décroché',
+      icon: PhoneCall,
+      onClick: () => void handleConnect(),
+      disabled: callBusy || !online,
+      variant: 'success',
+    };
+  } else if (callPhase === 'in_call') {
+    mobileAction = {
+      label: 'Terminer l’appel',
+      icon: CheckCircle2,
+      onClick: handleWrapUp,
+      disabled: callBusy || !online,
+    };
+  } else if (wrapUpVisible) {
+    mobileAction = {
+      label: callPhase === 'ending' ? 'Enregistrement…' : 'Enregistrer et continuer',
+      icon: callPhase === 'ending' ? Loader2 : CheckCircle2,
+      onClick: () => void handleSaveDisposition(),
+      disabled: callPhase === 'ending' || submitting || !online,
+      loading: callPhase === 'ending' || submitting,
+    };
+  } else {
+    mobileAction = {
+      label: mobilePhoneHref ? `Appeler · ${lead?.contact.phone}` : 'Numéro absent',
+      icon: Phone,
+      onClick: () => void handleCall(),
+      disabled: mobileCallBlocked,
+    };
+  }
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4">
+    <div className="mx-auto max-w-7xl space-y-4 pb-44 md:pb-0">
       {/* En-tête unique de l'écran : le poste d'appel n'a plus un titre
           « Prospection » hérité du menu, mais son vrai nom métier. */}
       <PageHeader
@@ -1429,7 +1566,7 @@ export function AgentWorkspacePage() {
         <div className="ml-auto flex items-center gap-2">
           {prospectingSession && (
             <Button asChild variant="ghost" size="sm">
-              <Link to="/today">Quitter le cockpit</Link>
+              <Link to="/today">Quitter le poste</Link>
             </Button>
           )}
           <div className="flex items-center gap-1.5">
@@ -1447,30 +1584,6 @@ export function AgentWorkspacePage() {
               <option value="off">Hors ligne</option>
             </Select>
           </div>
-          {!callActive &&
-            (leadStatus === 'empty' || leadStatus === 'error' || leadStatus === 'training') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void loadNext()}
-                title="Charger le prochain lead"
-              >
-                <RefreshCw className="h-4 w-4" />
-                Prochain lead
-              </Button>
-            )}
-          {lead && !callActive && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="xl:hidden"
-              onClick={() => setScriptOpen(true)}
-            >
-              Script
-            </Button>
-          )}
         </div>
       </div>
 
@@ -1480,7 +1593,7 @@ export function AgentWorkspacePage() {
           <p className="flex-1">{callError}</p>
           <button
             type="button"
-            className="text-xs font-medium underline-offset-2 hover:underline"
+            className="min-h-11 rounded-md px-2 text-xs font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             onClick={clearCallError}
           >
             Fermer
@@ -1495,7 +1608,7 @@ export function AgentWorkspacePage() {
       )}
 
       {sessionLoading ? (
-        <Skeleton className="h-24 w-full" />
+        <Skeleton className="h-14 w-full" />
       ) : prospectingSession ? (
         <SessionBar
           session={prospectingSession}
@@ -1504,7 +1617,7 @@ export function AgentWorkspacePage() {
           busy={sessionBusy || submitting}
           onPause={() => void handlePauseSession()}
           onResume={() => void handleResumeSession()}
-          onEnd={() => setEndSessionConfirmOpen(true)}
+          onEnd={() => void handleEndSession()}
           onUpdateObjectives={handleUpdateObjectives}
         />
       ) : (
@@ -1520,11 +1633,22 @@ export function AgentWorkspacePage() {
         <p role="alert" className="text-xs text-destructive">{sessionError}</p>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
-        <div className="min-w-0 space-y-4">
+      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_24rem]">
+        {/* Panneau 1 — PROSPECT. Sur mobile, c'est le seul contenu visible
+            tant que l'agent n'a pas choisi un autre onglet. Sur desktop, il
+            occupe la colonne principale. */}
+        <section
+          id="workspace-panel-prospect"
+          data-panel="prospect"
+          aria-label={PROSPECT}
+          className={cn(
+            'min-w-0 space-y-4 md:col-start-1 md:row-start-1',
+            activePanel !== 'prospect' && 'hidden md:block',
+          )}
+        >
           <ZoneLabel
             index={1}
-            title="Lead & contexte"
+            title={`${PROSPECT} & contexte`}
             hint="Qui appeler, pourquoi maintenant"
           />
           {callActive && (
@@ -1537,7 +1661,6 @@ export function AgentWorkspacePage() {
               onConnect={() => void handleConnect()}
               onWrapUp={handleWrapUp}
               onCancel={() => setCancelConfirmOpen(true)}
-              onOpenScript={() => setScriptOpen(true)}
             />
           )}
 
@@ -1563,7 +1686,7 @@ export function AgentWorkspacePage() {
           {leadStatus === 'error' && (
             <StateCard
               icon={AlertCircle}
-              title={callActive ? 'Session d’appel à clôturer' : 'Impossible de charger un lead'}
+              title={callActive ? 'Session d’appel à clôturer' : 'Impossible de charger un prospect'}
               description={leadError ?? 'Erreur réseau. Aucune écriture locale n’a été effectuée.'}
               action={
                 callActive ? (
@@ -1592,62 +1715,192 @@ export function AgentWorkspacePage() {
           )}
 
           {lead && leadStatus === 'ready' && (
-            <>
-              <LeadCard
-                lead={lead}
-                callPhase={callPhase}
-                // Bloqué par le gate : les boutons de prise en charge et d'appel
-                // sont désactivés, pas seulement inaccessibles.
-                busy={interactionBusy || Boolean(trainingBlock) || !sessionActive}
-                online={online}
-                onStart={() => void handleCall()}
-                onSkip={requestSkip}
-                onRelease={() => void releaseLead()}
-                onPrimaryChange={handlePrimaryChange}
-                queueRemaining={queueRemaining}
-              />
+            <LeadCard
+              lead={lead}
+              callPhase={callPhase}
+              // Bloqué par le gate : les boutons de prise en charge et d'appel
+              // sont désactivés, pas seulement inaccessibles. La session n'est
+              // plus un préalable : « Appeler » la démarre au premier clic.
+              busy={interactionBusy || Boolean(trainingBlock)}
+              online={online}
+              onStart={() => void handleCall()}
+              onSkip={() => void skipLead()}
+              onRelease={requestRelease}
+              onPrimaryChange={handlePrimaryChange}
+              queueRemaining={queueRemaining}
+            />
+          )}
+        </section>
 
-              <ZoneLabel index={3} title="Disposition & suite" hint="Issue, prochaine action" />
-              {wrapUpVisible ? (
-                <DispositionPanel
-                  draft={draft}
-                  errors={draftErrors}
-                  busy={submitting}
-                  online={online}
-                  elapsed={elapsedSeconds}
-                  anomaly={anomaly}
-                  onSelect={selectDisposition}
-                  onChange={patchDraft}
-                  onSubmit={() => void handleSaveDisposition()}
-                  onClose={closeWrapUpPanel}
-                />
-              ) : (
-                <Card>
-                  <CardContent className="p-4 text-sm text-muted-foreground">
-                    La disposition s’ouvre quand vous terminez la conversation. Elle reste
-                    ici, sous la fiche, pour enchaîner sans scroller dans une colonne.
-                  </CardContent>
-                </Card>
-              )}
+        {/* Panneau 2 — SCRIPT. Onglet mobile, colonne droite sticky sur
+            desktop (plus jamais caché sous `xl`). */}
+        <section
+          id="workspace-panel-script"
+          data-panel="script"
+          aria-label="Script d’appel"
+          className={cn(
+            'min-w-0 space-y-4 md:sticky md:top-24 md:col-start-2 md:row-span-2 md:row-start-1 md:self-start',
+            activePanel !== 'script' && 'hidden md:block',
+          )}
+        >
+          <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
+          {lead ? (
+            <ScriptPanel lead={lead} draft={draft} />
+          ) : (
+            <Card>
+              <CardContent className="p-4 text-sm text-muted-foreground">
+                Le script apparaîtra dès qu’un prospect sera chargé.
+              </CardContent>
+            </Card>
+          )}
+          <CoachingTipsCard axes={sessionCoaching} />
+          <div className="hidden md:block">
+            <ShortcutCard />
+          </div>
+        </section>
+
+        {/* Panneau 3 — RÉSULTAT. Il s'ouvre automatiquement en fin d'appel,
+            et reste consultable ensuite. */}
+        <section
+          id="workspace-panel-result"
+          data-panel="result"
+          aria-label={RESULTAT_APPEL}
+          className={cn(
+            'min-w-0 space-y-4 md:col-start-1 md:row-start-2',
+            activePanel !== 'result' && 'hidden md:block',
+          )}
+        >
+          <ZoneLabel index={3} title={`${RESULTAT_APPEL} & suite`} hint="Issue, prochaine action" />
+          {wrapUpVisible ? (
+            <DispositionPanel
+              draft={draft}
+              errors={draftErrors}
+              busy={submitting}
+              online={online}
+              elapsed={elapsedSeconds}
+              anomaly={anomaly}
+              onSelect={selectDisposition}
+              onChange={patchDraft}
+              onSubmit={() => void handleSaveDisposition()}
+              onClose={closeWrapUpPanel}
+            />
+          ) : (
+            <Card>
+              <CardContent className="p-4 text-sm text-muted-foreground">
+                Le résultat s’ouvre quand vous terminez la conversation. Sur mobile, un seul
+                panneau est affiché à la fois : la fiche et le script restent à un onglet.
+              </CardContent>
+            </Card>
+          )}
+          {lead && leadStatus === 'ready' && (
+            <>
               <TargetProgressCard refreshKey={kpis?.today.calls ?? 0} />
               <DaySummaryCard refreshKey={kpis?.today.calls ?? 0} today={kpis?.today ?? null} />
             </>
           )}
-        </div>
-
-        <aside className="hidden xl:block">
-          <div className="sticky top-24 space-y-4">
-            {lead ? (
-              <>
-                <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
-                <ScriptPanel lead={lead} draft={draft} />
-                <CoachingTipsCard axes={sessionCoaching} />
-              </>
-            ) : null}
-            <ShortcutCard />
-          </div>
-        </aside>
+        </section>
       </div>
+
+      {/* BARRE MOBILE — le pouce reste sur l'action principale.
+          Ordre vertical : bouton d'appel (≥ 56 px), onglets, navigation
+          globale. Les trois panneaux au-dessus ne s'empilent plus : un seul
+          est visible à la fois. */}
+      {(callActive || (lead && leadStatus === 'ready')) && (
+        <div
+          className="fixed inset-x-0 z-30 md:hidden"
+          style={{ bottom: 'calc(52px + env(safe-area-inset-bottom))' }}
+          data-testid="mobile-call-dock"
+        >
+          <div className="mx-auto max-w-lg space-y-2 px-3 pb-2">
+            <div className="flex items-center gap-2">
+              {callActive && (
+                <span
+                  className="flex min-h-14 items-center rounded-lg border bg-card px-3 font-mono text-sm font-semibold tabular-nums shadow-lg"
+                  role="timer"
+                  aria-label="Temps d’appel"
+                  aria-live="off"
+                >
+                  {formatElapsed(elapsedSeconds)}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant={mobileAction.variant ?? 'default'}
+                className="min-h-14 flex-1 gap-2 px-4 text-base shadow-lg"
+                onClick={mobileAction.onClick}
+                disabled={mobileAction.disabled}
+                loading={mobileAction.loading}
+                data-testid="mobile-call-primary"
+              >
+                <mobileAction.icon className="h-5 w-5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{mobileAction.label}</span>
+              </Button>
+              {callPhase === 'dialing' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="min-h-14 min-w-14 shadow-lg"
+                  onClick={() => setCancelConfirmOpen(true)}
+                  disabled={callBusy}
+                  aria-label="Annuler l’appel"
+                >
+                  <PhoneOff className="h-5 w-5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="Sections du poste d’appel"
+              className="grid grid-cols-3 overflow-hidden rounded-lg border bg-card shadow-lg"
+              data-testid="workspace-tabs"
+            >
+              {WORKSPACE_PANELS.map((panel) => {
+                const Icon = panel.icon;
+                const selected = activePanel === panel.id;
+                return (
+                  <button
+                    key={panel.id}
+                    type="button"
+                    role="tab"
+                    id={`workspace-tab-${panel.id}`}
+                    aria-selected={selected}
+                    aria-controls={`workspace-panel-${panel.id}`}
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setActivePanel(panel.id)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+                      event.preventDefault();
+                      const index = WORKSPACE_PANELS.findIndex(
+                        (candidate) => candidate.id === panel.id,
+                      );
+                      const offset = event.key === 'ArrowRight' ? 1 : -1;
+                      const next =
+                        WORKSPACE_PANELS[
+                          (index + offset + WORKSPACE_PANELS.length) %
+                            WORKSPACE_PANELS.length
+                        ];
+                      setActivePanel(next.id);
+                      document.getElementById(`workspace-tab-${next.id}`)?.focus();
+                    }}
+                    className={cn(
+                      'flex min-h-12 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors',
+                      FOCUS_RING,
+                      selected
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                    {panel.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Les KPI ne sont plus un péage avant la fiche : ils restent disponibles,
           repliés, pour l'agent qui veut lire sa journée ou sa semaine. */}
@@ -1664,21 +1917,8 @@ export function AgentWorkspacePage() {
         </details>
       )}
 
-      {scriptOpen && lead && (
-        <div className="fixed inset-0 z-40 xl:hidden">
-          <div
-            className="absolute inset-0 bg-black/50"
-            onClick={() => setScriptOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="absolute right-0 top-0 h-full w-full max-w-md overflow-y-auto bg-background p-4 shadow-2xl">
-            <ScriptPanel lead={lead} draft={draft} onClose={() => setScriptOpen(false)} />
-          </div>
-        </div>
-      )}
-
       {undoSkip && (
-        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-card px-4 py-2 text-sm shadow-lg">
+        <div className="fixed bottom-[calc(11rem_+_env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-card px-4 py-2 text-sm shadow-lg md:bottom-4">
           <span>Fiche passée.</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void handleUndoSkip()}>
             Annuler (10 s)
@@ -1686,19 +1926,9 @@ export function AgentWorkspacePage() {
         </div>
       )}
 
-      <ConfirmDialog
-        open={skipConfirmOpen}
-        title="Passer à la fiche suivante ?"
-        description="La fiche sera passée. Vous aurez 10 secondes pour annuler immédiatement après."
-        confirmLabel="Passer"
-        cancelLabel="Rester sur la fiche"
-        onConfirm={() => {
-          setSkipConfirmOpen(false);
-          void skipLead();
-        }}
-        onClose={() => setSkipConfirmOpen(false)}
-      />
-
+      {/* Seules deux actions demandent encore une confirmation : abandonner un
+          appel en cours, et libérer une fiche. Passer une fiche reste annulable
+          pendant 10 s, les onglets et la fermeture du résultat ne demandent rien. */}
       <ConfirmDialog
         open={cancelConfirmOpen}
         title="Annuler cet appel ?"
@@ -1711,13 +1941,14 @@ export function AgentWorkspacePage() {
       />
 
       <ConfirmDialog
-        open={endSessionConfirmOpen}
-        title="Terminer la session ?"
-        description="Le débrief sera calculé côté serveur à partir des appels terminés. Vous pourrez démarrer une nouvelle session ensuite."
-        confirmLabel="Terminer la session"
-        cancelLabel="Continuer la session"
-        onConfirm={() => void handleEndSession()}
-        onClose={() => setEndSessionConfirmOpen(false)}
+        open={releaseConfirmOpen}
+        title="Libérer cette fiche ?"
+        description="Elle redeviendra disponible pour la file. Aucun compte rendu n’est enregistré, mais votre chrono d’appel n’est pas concerné : terminez d’abord l’appel en cours."
+        confirmLabel="Libérer la fiche"
+        cancelLabel="Garder la fiche"
+        destructive
+        onConfirm={() => void releaseLead()}
+        onClose={() => setReleaseConfirmOpen(false)}
       />
 
       <SessionDebriefDialog
@@ -1808,7 +2039,6 @@ function CallTimerBar({
   onConnect,
   onWrapUp,
   onCancel,
-  onOpenScript,
 }: {
   phase: CallPhase;
   elapsed: number;
@@ -1818,7 +2048,6 @@ function CallTimerBar({
   onConnect: () => void;
   onWrapUp: () => void;
   onCancel: () => void;
-  onOpenScript: () => void;
 }) {
   return (
     <Card className="border-primary/30 bg-primary/5">
@@ -1845,9 +2074,6 @@ function CallTimerBar({
         )}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button type="button" variant="ghost" size="sm" className="xl:hidden" onClick={onOpenScript}>
-            Script
-          </Button>
           {phase === 'dialing' && (
             <>
               <Button type="button" variant="success" onClick={onConnect} disabled={busy || !online}>
@@ -1870,7 +2096,7 @@ function CallTimerBar({
               ) : (
                 <ArrowRight className="h-3 w-3" />
               )}
-              {phase === 'ending' ? 'Enregistrement…' : 'Saisissez le compte rendu'}
+              {phase === 'ending' ? 'Enregistrement…' : 'Saisissez le résultat'}
             </Badge>
           )}
         </div>
@@ -2158,7 +2384,7 @@ function ShortcutCard() {
           <Kbd>T</Kbd>
         </p>
         <p className="flex items-center justify-between gap-2">
-          <span>Disposition (compte rendu)</span>
+          <span>{RESULTAT_APPEL}</span>
           <span>
             <Kbd>1</Kbd>–<Kbd>8</Kbd>
           </span>

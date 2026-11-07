@@ -120,7 +120,7 @@ export function ScriptPanel({ lead, draft, onClose }: ScriptPanelProps) {
     <button
       type="button"
       onClick={() => void copy(key, text)}
-      className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+      className="inline-flex min-h-11 items-center gap-1 px-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
       aria-label="Copier le script"
     >
       {copied === key ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
@@ -148,7 +148,7 @@ export function ScriptPanel({ lead, draft, onClose }: ScriptPanelProps) {
             type="button"
             variant="ghost"
             size="icon"
-            className="ml-auto h-8 w-8"
+            className="ml-auto"
             onClick={onClose}
             aria-label="Fermer le script"
           >
@@ -175,7 +175,7 @@ export function ScriptPanel({ lead, draft, onClose }: ScriptPanelProps) {
           <div className="space-y-2">
             {objections.map((objection) => (
               <details key={objection.id} className="group rounded-lg border">
-                <summary className="flex cursor-pointer list-none items-center gap-2 p-2.5 text-sm font-medium">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 p-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
                   <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
                   {objection.label}
                 </summary>

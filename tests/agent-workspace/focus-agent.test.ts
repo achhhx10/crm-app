@@ -15,6 +15,7 @@ import {
 import { trainingBadgeFor } from '../../src/components/layout/Sidebar';
 import { ToastProvider } from '../../src/components/ui/toast';
 import { LeadCard, type CockpitLead } from '../../src/pages/phoning/LeadCard';
+import { SessionStartCard } from '../../src/pages/phoning/SessionStartCard';
 import { SESSION_GOAL_CALLS, SESSION_GOAL_RDV, SessionGoalCard } from '../../src/pages/phoning/AgentWorkspacePage';
 import { RowActionsMenu } from '../../src/pages/ContactsPage';
 import { ProspectDrawer } from '../../src/components/contacts/ProspectDrawer';
@@ -555,7 +556,7 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
       }),
     );
 
-    expect(html).toContain('Pourquoi ce lead');
+    expect(html).toContain('Pourquoi ce prospect');
     expect(html).toContain('Relance due');
     expect(html).toContain('4 restantes');
   });
@@ -566,6 +567,50 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
     expect(html).toContain(`${3} / ${SESSION_GOAL_CALLS}`);
     expect(html).toContain(`${1} / ${SESSION_GOAL_RDV}`);
     expect(html).not.toContain('Objectif du mois');
+  });
+
+  it('démarre la session en UN clic sans bloquer la fiche', () => {
+    const html = render(
+      React.createElement(SessionStartCard, { onStart: () => undefined }),
+    );
+    expect(html).toContain('data-testid="session-start"');
+    expect(html).toContain('Démarrer ma session');
+    // Le formulaire d'objectifs est derrière un dialogue : il n'occupe plus
+    // l'écran avant l'appel et ne bloque plus le CTA.
+    expect(html).not.toContain('id="session-goal-calls"');
+  });
+
+  it('le poste mobile expose trois onglets et une barre d’appel collante', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/pages/phoning/AgentWorkspacePage.tsx'),
+      'utf8',
+    );
+    // Un seul panneau visible à la fois sous `md`.
+    expect(source).toContain('data-panel="prospect"');
+    expect(source).toContain('data-panel="script"');
+    expect(source).toContain('data-panel="result"');
+    expect(source).toContain("activePanel !== 'prospect' && 'hidden md:block'");
+    expect(source).toContain("activePanel !== 'script' && 'hidden md:block'");
+    expect(source).toContain("activePanel !== 'result' && 'hidden md:block'");
+    // Le bouton principal est collé en bas, au-dessus des onglets, ≥ 56 px.
+    expect(source).toContain('data-testid="mobile-call-dock"');
+    expect(source).toContain('data-testid="workspace-tabs"');
+    expect(source).toContain('min-h-14');
+    expect(source).toContain('role="tablist"');
+    // L'appel n'exige plus une session ouverte : il la démarre au premier clic.
+    expect(source).toContain('ensureProspectingSession');
+    expect(source).not.toContain('Démarrez votre session de prospection avant d’appeler.');
+  });
+
+  it('ne confirme que l’abandon d’un appel et la libération d’une fiche', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'src/pages/phoning/AgentWorkspacePage.tsx'),
+      'utf8',
+    );
+    expect((source.match(/<ConfirmDialog/g) ?? []).length).toBe(2);
+    expect(source).not.toContain('skipConfirmOpen');
+    expect(source).not.toContain('endSessionConfirmOpen');
+    expect(source).toContain('releaseConfirmOpen');
   });
 
   it('la fiche est rendue avant les KPI dans l’écran', () => {
