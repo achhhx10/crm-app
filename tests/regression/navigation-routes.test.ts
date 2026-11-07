@@ -149,7 +149,7 @@ describe('E0.3 — cohérence matrice / routes', () => {
     expect(entries[0]).toMatchObject({
       key: 'admin-attribution',
       role: 'admin',
-      section: 'Opérations',
+      section: 'Piloter',
       to: ADMIN_ATTRIBUTION_PATH,
       label: 'Attribution',
       title: 'Attribution des prospects',

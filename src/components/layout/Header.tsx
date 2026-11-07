@@ -39,6 +39,9 @@ const OWN_HEADER_ROUTES = new Set([
   // la barre collante ne doit pas produire un second h1.
   '/affaires',
   '/today',
+  // Le poste d'appel porte désormais son PageHeader (« Poste d’appel ») :
+  // la barre collante ne doit pas produire un second h1 « Prospection ».
+  '/phoning',
   '/followups',
   '/settings',
   '/training',

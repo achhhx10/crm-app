@@ -21,6 +21,7 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
+import { PageHeader } from '../../components/ui/page-header';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useToast } from '../../components/ui/toast';
@@ -40,6 +41,7 @@ import {
   type QueueReason,
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
+import { POSTE_APPEL } from '../../lib/vocabulary';
 import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
@@ -1389,6 +1391,12 @@ export function AgentWorkspacePage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-4">
+      {/* En-tête unique de l'écran : le poste d'appel n'a plus un titre
+          « Prospection » hérité du menu, mais son vrai nom métier. */}
+      <PageHeader
+        title={POSTE_APPEL}
+        subtitle="Appelez, notez le résultat et enchaînez — sans quitter l’écran."
+      />
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <span

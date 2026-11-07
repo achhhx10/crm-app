@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { counterBadgeFor } from '../../src/components/layout/Sidebar';
+import { counterBadgeFor, filterNavigationSections } from '../../src/components/layout/Sidebar';
 import {
   NAV_MATRIX,
   navigationForRole,
@@ -29,7 +29,10 @@ const headerSource = read('src/components/layout/Header.tsx');
 describe('VAGUE 3 — sections repliables de la Sidebar', () => {
   it('la Sidebar consomme le regroupement par section, pas une liste à plat', () => {
     expect(sidebarSource).toContain('navigationSectionsForRole');
-    expect(sidebarSource).toContain('{navSections.map(({ section, entries }, index) => (');
+    expect(sidebarSource).toContain(
+      'filterNavigationSections(navSections, navQuery)',
+    );
+    expect(sidebarSource).toContain('{visibleSections.map(({ section, entries }, index) => (');
     expect(sidebarSource).toContain('{entries.map(renderLink)}');
     // Plus de libellé fourre-tout : chaque titre vient de la section.
     expect(sidebarSource).not.toContain("'Administration'");
@@ -82,6 +85,40 @@ describe('VAGUE 3 — sections repliables de la Sidebar', () => {
     // L'éditeur de revues n'est plus au menu mais garde son titre d'écran
     // pour le deep link : il vit désormais dans NON_NAV_TITLES.
     expect(pageTitleForPath('/coaching')).toBe('Revues d’appels');
+  });
+});
+
+describe('F2 — filtre local du menu', () => {
+  const adminSections = navigationSectionsForRole({ role: 'admin' });
+
+  it('filtre les libellés sans tenir compte des accents ni de la casse', () => {
+    const labels = (query: string) =>
+      filterNavigationSections(adminSections, query)
+        .flatMap((group) => group.entries.map((entry) => entry.label));
+
+    expect(labels('equipe')).toEqual(['Équipe']);
+    expect(labels('ARGUM')).toEqual(['Argumentaires']);
+    expect(labels('campagnes')).toEqual(['Campagnes & scripts']);
+  });
+
+  it('ne modifie jamais la matrice : la sidebar complète reste intacte', () => {
+    const before = adminSections.flatMap((group) => group.entries.map((entry) => entry.key));
+    filterNavigationSections(adminSections, 'formation');
+    const after = adminSections.flatMap((group) => group.entries.map((entry) => entry.key));
+    expect(after).toEqual(before);
+    expect(after).toHaveLength(16);
+  });
+
+  it('une recherche sans résultat rend une liste vide (et un message dédié)', () => {
+    expect(filterNavigationSections(adminSections, 'introuvable-xyz')).toEqual([]);
+    expect(sidebarSource).toContain('Aucune entrée ne correspond');
+  });
+
+  it('expose un vrai champ de recherche, accessible et tactile', () => {
+    expect(sidebarSource).toContain('htmlFor="sidebar-nav-filter"');
+    expect(sidebarSource).toContain('id="sidebar-nav-filter"');
+    expect(sidebarSource).toContain('placeholder="Filtrer le menu…"');
+    expect(sidebarSource).toContain('min-h-11');
   });
 });
 

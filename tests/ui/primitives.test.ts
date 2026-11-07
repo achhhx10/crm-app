@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Button } from '../../src/components/ui/button';
 import { EmptyState } from '../../src/components/ui/empty-state';
+import { ErrorState } from '../../src/components/ui/error-state';
 import { PageHeader } from '../../src/components/ui/page-header';
 import { Textarea } from '../../src/components/ui/textarea';
 import { ToastProvider } from '../../src/components/ui/toast';
@@ -118,6 +119,30 @@ describe('EmptyState', () => {
     expect(markup).toContain('Aucune campagne');
     expect(markup).toContain('Créez-en une pour commencer.');
     expect(markup).toContain('Nouvelle campagne');
+  });
+});
+
+describe('ErrorState', () => {
+  it('affiche un message clair et un bouton « Réessayer » quand onRetry est fourni', () => {
+    const markup = plain(
+      render(
+        React.createElement(ErrorState, {
+          title: 'Impossible de charger votre journée',
+          description: 'Vérifiez votre connexion puis réessayez.',
+          onRetry: () => undefined,
+        }),
+      ),
+    );
+    expect(markup).toContain('data-slot="error-state"');
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('Impossible de charger votre journée');
+    expect(markup).toContain('Vérifiez votre connexion puis réessayez.');
+    expect(markup).toContain('Réessayer');
+  });
+
+  it('ne propose aucun bouton quand il n’y a rien à relancer', () => {
+    const markup = render(React.createElement(ErrorState, { title: 'Panne' }));
+    expect(markup).not.toContain('Réessayer');
   });
 });
 

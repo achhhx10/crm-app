@@ -137,17 +137,23 @@ export function canAccessAffaires(user: RoleBearer | null | undefined): boolean 
 }
 
 /**
- * Sections repliables de la barre latérale.
+ * Groupes repliables de la barre latérale.
  *
  * Le libellé EST la section : la Sidebar n'a pas de seconde table de titres à
  * maintenir. L'ordre des valeurs n'est pas l'ordre d'affichage — celui-ci est
  * donné par l'ordre des entrées dans `NAV_MATRIX` (voir
  * `navigationSectionsForRole`).
+ *
+ * Admin : trois groupes lisibles, jamais 16 entrées à plat.
+ * Agent : la journée, la vente, la formation, l'équipe.
+ * Les commentaires restent HORS de l'union : le contrat de test lit les
+ * littéraux entre guillemets et ne doit pas confondre une apostrophe de
+ * commentaire avec une section.
  */
 export type NavSection =
-  | 'Pilotage'
-  | 'Opérations'
-  | 'Organisation'
+  | 'Piloter'
+  | 'Équipe & formation'
+  | 'Système'
   | 'Agir'
   | 'Vendre'
   | 'Apprendre'
@@ -321,49 +327,54 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // n'est plus une entrée de menu : il ne reste qu'une redirection pour les
   // signets. « Ma journée » est la liste personnelle de l'admin.
   //
-  // Trois sections : ce que l'admin pilote, ce qu'il opère au quotidien, puis
-  // l'organisation (comptes, formation, messagerie). `/coaching` est un outil
-  // d'encadrement hors menu, conservé par deep link.
-  { key: 'admin-today', role: 'admin', section: 'Pilotage', to: '/today', label: 'Ma journée', end: true },
-  { key: 'admin-pilotage', role: 'admin', section: 'Pilotage', to: ADMIN_HOME_PATH, label: 'Pilotage' },
-  { key: 'admin-supervision', role: 'admin', section: 'Pilotage', to: '/admin/live', label: 'Supervision' },
-  { key: 'admin-compliance', role: 'admin', section: 'Pilotage', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
+  // L'audit F2 a ramené les 16 entrées à TROIS groupes lisibles :
+  //   1. « Piloter » — ce que l'admin fait au quotidien ;
+  //   2. « Équipe & formation » — les personnes et leurs contenus ;
+  //   3. « Système » — les réglages et données de référence.
+  // Les routes et les clés sont inchangées : seul le rangement bouge.
+  // `/coaching` reste un outil d'encadrement hors menu, conservé par deep link.
+  { key: 'admin-today', role: 'admin', section: 'Piloter', to: '/today', label: 'Ma journée', end: true },
+  { key: 'admin-pilotage', role: 'admin', section: 'Piloter', to: ADMIN_HOME_PATH, label: 'Pilotage' },
+  { key: 'admin-supervision', role: 'admin', section: 'Piloter', to: '/admin/live', label: 'Supervision' },
+  { key: 'admin-compliance', role: 'admin', section: 'Piloter', to: ADMIN_COMPLIANCE_PATH, label: 'Conformité' },
   // File de signalements de messages : même section que la conformité, car
   // c'est un acte de pilotage (et non une action de l'espace agent).
-  { key: 'admin-moderation', role: 'admin', section: 'Pilotage', to: ADMIN_MODERATION_PATH, label: 'Modération' },
+  { key: 'admin-moderation', role: 'admin', section: 'Piloter', to: ADMIN_MODERATION_PATH, label: 'Modération' },
 
-  { key: 'admin-prospects', role: 'admin', section: 'Opérations', to: '/contacts', label: 'Prospects' },
+  { key: 'admin-prospects', role: 'admin', section: 'Piloter', to: '/contacts', label: 'Prospects' },
   // Après « Prospects » : l'attribution est l'action de masse sur le même
   // objet, pas un réglage d'organisation.
   {
     key: 'admin-attribution',
     role: 'admin',
-    section: 'Opérations',
+    section: 'Piloter',
     to: ADMIN_ATTRIBUTION_PATH,
     label: 'Attribution',
     title: 'Attribution des prospects',
   },
-  { key: 'admin-import', role: 'admin', section: 'Opérations', to: '/import', label: 'Import' },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
   // l'écran unique des affaires.
-  { key: 'admin-prospection', role: 'admin', section: 'Opérations', to: AFFAIRES_PATH, label: 'Affaires' },
-  { key: 'admin-campaigns', role: 'admin', section: 'Opérations', to: '/admin/campaigns', label: 'Campagnes & scripts' },
-  // P3.2 : la bibliothèque d'argumentaires est un écran admin à part entière,
-  // relié à la matrice plutôt qu'atteint par une URL devinée.
-  { key: 'admin-scripts', role: 'admin', section: 'Opérations', to: '/admin/scripts', label: 'Argumentaires' },
-  { key: 'admin-catalogue', role: 'admin', section: 'Opérations', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
-  // D20/D21 : le socle production/commissions est visible, mais inactif tant
-  // que les décisions PENDING ne sont pas tranchées.
-  { key: 'admin-production', role: 'admin', section: 'Opérations', to: ADMIN_PRODUCTION_PATH, label: 'Production & commissions' },
+  { key: 'admin-prospection', role: 'admin', section: 'Piloter', to: AFFAIRES_PATH, label: 'Affaires' },
+  { key: 'admin-campaigns', role: 'admin', section: 'Piloter', to: '/admin/campaigns', label: 'Campagnes & scripts' },
 
   // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont
   // DEUX entrées distinctes. « Équipe & Formation » promettait une seule
   // page pour deux sujets sans rapport : l'admin ne trouvait ni la gestion
   // des comptes ni la console de certification.
-  { key: 'admin-team', role: 'admin', section: 'Organisation', to: '/users', label: 'Équipe' },
-  { key: 'admin-training', role: 'admin', section: 'Organisation', to: ADMIN_TRAINING_PATH, label: 'Formation' },
-  { key: 'admin-messages', role: 'admin', section: 'Organisation', to: '/chat', label: 'Messagerie' },
+  { key: 'admin-team', role: 'admin', section: 'Équipe & formation', to: '/users', label: 'Équipe' },
+  { key: 'admin-training', role: 'admin', section: 'Équipe & formation', to: ADMIN_TRAINING_PATH, label: 'Formation' },
+  // P3.2 : la bibliothèque d'argumentaires est le contenu de formation de
+  // l'équipe — elle appartient au même groupe que la console N1.
+  { key: 'admin-scripts', role: 'admin', section: 'Équipe & formation', to: '/admin/scripts', label: 'Argumentaires' },
+  { key: 'admin-messages', role: 'admin', section: 'Équipe & formation', to: '/chat', label: 'Messagerie' },
+
+  // Réglages et données de référence : rarement consultés, donc en bas.
+  { key: 'admin-import', role: 'admin', section: 'Système', to: '/import', label: 'Import' },
+  { key: 'admin-catalogue', role: 'admin', section: 'Système', to: ADMIN_CATALOGUE_PATH, label: 'Catalogue' },
+  // D20/D21 : le socle production/commissions est visible, mais inactif tant
+  // que les décisions PENDING ne sont pas tranchées.
+  { key: 'admin-production', role: 'admin', section: 'Système', to: ADMIN_PRODUCTION_PATH, label: 'Production & commissions' },
 ] as const;
 
 /** Entrées de navigation du rôle canonique de l'utilisateur (jamais null). */

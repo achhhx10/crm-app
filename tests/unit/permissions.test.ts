@@ -23,14 +23,7 @@ import {
   roleLabel,
   roleOf,
 } from '../../src/lib/permissions';
-
-/**
- * Nombre d'entrées de la barre latérale admin.
- *
- * Centralisé : ajouter ou retirer un écran admin se répercute sur cette seule
- * constante, pas sur chaque assertion de longueur du fichier.
- */
-const ADMIN_NAV_ENTRY_COUNT = 16;
+import { ADMIN_NAV_ENTRY_COUNT } from '../helpers/navigation';
 
 /**
  * F0.4 — décisions de rôle canoniques.
@@ -175,15 +168,15 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Modération',
       'Prospects',
       'Attribution',
-      'Import',
       'Affaires',
       'Campagnes & scripts',
-      'Argumentaires',
-      'Catalogue',
-      'Production & commissions',
       'Équipe',
       'Formation',
+      'Argumentaires',
       'Messagerie',
+      'Import',
+      'Catalogue',
+      'Production & commissions',
     ]);
     expect(labelsOf('admin')).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
   });
@@ -233,14 +226,14 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(supervision?.to).toBe('/admin/live');
   });
 
-  it('la modération est une entrée admin de Pilotage, jamais visible d’un agent', () => {
+  it('la modération est une entrée admin de « Piloter », jamais visible d’un agent', () => {
     const entry = navigationForRole({ role: 'admin' }).find(
       (candidate) => candidate.key === 'admin-moderation',
     );
     expect(ADMIN_MODERATION_PATH).toBe('/admin/moderation');
     expect(entry).toMatchObject({
       role: 'admin',
-      section: 'Pilotage',
+      section: 'Piloter',
       to: ADMIN_MODERATION_PATH,
       label: 'Modération',
     });
@@ -256,7 +249,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     expect(ADMIN_ATTRIBUTION_PATH).toBe('/admin/attribution');
     expect(entries[0]).toMatchObject({
       role: 'admin',
-      section: 'Opérations',
+      section: 'Piloter',
       to: ADMIN_ATTRIBUTION_PATH,
       label: 'Attribution',
       title: 'Attribution des prospects',
@@ -296,28 +289,29 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
       labels: entries.map((entry) => entry.label),
     }));
 
-  it(`admin — trois sections, ordre du brief, ${ADMIN_NAV_ENTRY_COUNT} entrées`, () => {
+  it(`admin — trois sections lisibles, ${ADMIN_NAV_ENTRY_COUNT} entrées`, () => {
     expect(shapeOf('admin')).toEqual([
       {
-        section: 'Pilotage',
-        labels: ['Ma journée', 'Pilotage', 'Supervision', 'Conformité', 'Modération'],
-      },
-      {
-        section: 'Opérations',
+        section: 'Piloter',
         labels: [
+          'Ma journée',
+          'Pilotage',
+          'Supervision',
+          'Conformité',
+          'Modération',
           'Prospects',
           'Attribution',
-          'Import',
           'Affaires',
           'Campagnes & scripts',
-          'Argumentaires',
-          'Catalogue',
-          'Production & commissions',
         ],
       },
       {
-        section: 'Organisation',
-        labels: ['Équipe', 'Formation', 'Messagerie'],
+        section: 'Équipe & formation',
+        labels: ['Équipe', 'Formation', 'Argumentaires', 'Messagerie'],
+      },
+      {
+        section: 'Système',
+        labels: ['Import', 'Catalogue', 'Production & commissions'],
       },
     ]);
     expect(shapeOf('admin').flatMap((group) => group.labels)).toHaveLength(ADMIN_NAV_ENTRY_COUNT);

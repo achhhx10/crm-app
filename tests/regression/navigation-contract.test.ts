@@ -21,6 +21,7 @@ import { agentRoutes } from '../../src/routes/agent';
 import { adminRoutes } from '../../src/routes/admin';
 import { managerRoutes } from '../../src/routes/manager';
 import type { AppRoute } from '../../src/routes/types';
+import { ADMIN_NAV_ENTRY_COUNT, ADMIN_NAV_SECTIONS } from '../helpers/navigation';
 
 /**
  * VAGUE 4 — contrat de navigation (complément).
@@ -184,22 +185,35 @@ describe('contrat — une route privée est joignable', () => {
     }
   });
 
-  it('la navigation admin compte 16 entrées et expose Modération dans Pilotage', () => {
+  it('la navigation admin compte 16 entrées réparties en 3 groupes', () => {
     const adminEntries = navigationForRole({ role: 'admin' });
-    expect(adminEntries).toHaveLength(16);
+    expect(adminEntries).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
     expect(
       adminEntries.find((entry) => entry.key === 'admin-moderation'),
     ).toMatchObject({
       role: 'admin',
-      section: 'Pilotage',
+      section: 'Piloter',
       to: ADMIN_MODERATION_PATH,
       label: 'Modération',
     });
     expect(
       adminEntries
-        .filter((entry) => entry.section === 'Pilotage')
+        .filter((entry) => entry.section === 'Piloter')
         .map((entry) => entry.label),
-    ).toEqual(['Ma journée', 'Pilotage', 'Supervision', 'Conformité', 'Modération']);
+    ).toEqual([
+      'Ma journée',
+      'Pilotage',
+      'Supervision',
+      'Conformité',
+      'Modération',
+      'Prospects',
+      'Attribution',
+      'Affaires',
+      'Campagnes & scripts',
+    ]);
+    expect(
+      navigationSectionsForRole({ role: 'admin' }).map((group) => group.section),
+    ).toEqual([...ADMIN_NAV_SECTIONS]);
   });
 
   it('chaque entrée de la matrice est admise par la garde de sa propre route', () => {

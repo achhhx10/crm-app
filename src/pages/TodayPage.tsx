@@ -7,6 +7,8 @@ import {
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { ErrorState } from '../components/ui/error-state';
+import { PageHeader } from '../components/ui/page-header';
 import { Select } from '../components/ui/select';
 import { BriefCardView } from '../components/collab/BriefCard';
 import {
@@ -173,6 +175,16 @@ function AgentTodayPage() {
     }
   };
 
+  /**
+   * Relance le MÊME chargement (aucune logique de données nouvelle) après un
+   * échec. On efface l'erreur d'abord pour que l'écran repasse en chargement
+   * au lieu de garder l'alerte pendant la requête.
+   */
+  const retry = useCallback(() => {
+    setError(null);
+    void load();
+  }, [load]);
+
   const deepLinkId = searchParams.get(BRIEF_LINK_PARAM);
 
   // Lien profond : une notification de brief mène à `/today?brief=<id>`. Le
@@ -195,6 +207,7 @@ function AgentTodayPage() {
       presence={presence}
       error={error}
       deepLinkId={deepLinkId}
+      onRetry={retry}
       onChangePresence={(value) => void changePresence(value)}
       onAckBrief={ackBrief}
     />
@@ -217,6 +230,9 @@ export interface AgentTodayViewProps {
   presence: 'online' | 'pause' | 'off';
   error: string | null;
   deepLinkId: string | null;
+  /** Relance le chargement après une erreur. Optionnel : les tests de rendu
+   *  peuvent figer l'état d'échec sans brancher de réseau. */
+  onRetry?: () => void;
   onChangePresence: (value: string) => void;
   onAckBrief: (id: number) => void | Promise<void>;
 }
@@ -244,6 +260,7 @@ export function AgentTodayView({
   presence,
   error,
   deepLinkId,
+  onRetry,
   onChangePresence,
   onAckBrief,
 }: AgentTodayViewProps) {
@@ -255,29 +272,39 @@ export function AgentTodayView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-        <div>
-          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Ma journée</h1>
-          <p className="text-sm text-muted-foreground">
+      <PageHeader
+        title="Ma journée"
+        icon={ListChecks}
+        subtitle={
+          <>
             {summary?.user?.name ? `Bonjour ${summary.user.name} · ` : ''}
             {new Date().toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' })}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <Select
-            className="w-auto"
-            value={presence}
-            onChange={(e) => onChangePresence(e.target.value)}
-            aria-label="Statut de présence"
-          >
-            {PRESENCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </Select>
-        </div>
-      </div>
+          </>
+        }
+        actions={
+          <div className="flex items-center gap-2">
+            <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            <Select
+              className="w-auto"
+              value={presence}
+              onChange={(e) => onChangePresence(e.target.value)}
+              aria-label="Statut de présence"
+            >
+              {PRESENCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </Select>
+          </div>
+        }
+      />
 
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-
+      {error ? (
+        <ErrorState
+          title="Impossible de charger votre journée"
+          description="Votre file, vos chiffres et vos briefs n’ont pas pu être récupérés. Vérifiez votre connexion puis réessayez."
+          onRetry={onRetry}
+          retryLabel="Réessayer"
+        />
+      ) : (
+        <>
       {prospectingSession?.session && (
         <ActiveProspectingSessionBanner data={prospectingSession} />
       )}
@@ -355,6 +382,8 @@ export function AgentTodayView({
 
       <MyMeetings />
       <MyRequests />
+        </>
+      )}
     </div>
   );
 }

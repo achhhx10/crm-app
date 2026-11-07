@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
-import { FileText, Flag, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown, UserRoundPlus } from 'lucide-react';
+import { FileText, Flag, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown, UserRoundPlus, Search } from 'lucide-react';
 import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
 import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
-import { navigationSectionsForRole, roleLabel, type NavEntry } from '../../lib/permissions';
+import { navigationSectionsForRole, roleLabel, type NavEntry, type NavSectionGroup } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
 import { BrandLogo } from '../brand/BrandLogo';
 import { FOCUS_RING } from '../ui/focus';
@@ -187,6 +187,39 @@ function NavSection({ title, id, collapsed, children }: NavSectionProps) {
   );
 }
 
+/** Normalise une recherche : casse et accents ignorés (« equipe » → « Équipe »). */
+export function normalizeNavQuery(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Filtre LOCAL du menu — la matrice de permissions n'est jamais modifiée.
+ *
+ * La recherche porte sur le libellé et la destination, pas sur la section :
+ * chercher « equipe » doit trouver « Équipe » même si l'accent est absent.
+ * Une section sans résultat disparaît ; l'ordre des entrées survivantes est
+ * celui de la matrice.
+ */
+export function filterNavigationSections(
+  sections: readonly NavSectionGroup[],
+  query: string,
+): NavSectionGroup[] {
+  const needle = normalizeNavQuery(query);
+  if (!needle) return [...sections];
+  return sections
+    .map(({ section, entries }) => ({
+      section,
+      entries: entries.filter((entry) =>
+        normalizeNavQuery(`${entry.label} ${entry.to}`).includes(needle),
+      ),
+    }))
+    .filter((group) => group.entries.length > 0);
+}
+
 interface SidebarProps {
   isOpen?: boolean;
   onClose?: () => void;
@@ -207,6 +240,9 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   // jamais les entrées agent (phoning, suivi) et inversement. Les entrées sont
   // déjà groupées par section, dans l'ordre de la matrice.
   const navSections = navigationSectionsForRole(user);
+  /** Filtre local : il ne change que l'affichage, jamais la matrice de droits. */
+  const [navQuery, setNavQuery] = useState('');
+  const visibleSections = filterNavigationSections(navSections, navQuery);
 
   const [dueCount, setDueCount] = useState(0);
   const [chatUnread, setChatUnread] = useState(0);
@@ -458,10 +494,40 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
             </Link>
           </div>
 
+          {/* Filtre local : retrouver une entrée sans parcourir 16 lignes.
+              Masqué dans le rail d'icônes (desktop replié), où il n'aurait
+              aucune place ; le tiroir mobile le garde toujours. */}
+          <div className={cn('border-b border-border px-2.5 py-2', collapsed && 'lg:hidden')}>
+            <label htmlFor="sidebar-nav-filter" className="sr-only">
+              Filtrer le menu
+            </label>
+            <div className="relative">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <input
+                id="sidebar-nav-filter"
+                type="search"
+                value={navQuery}
+                onChange={(event) => setNavQuery(event.target.value)}
+                placeholder="Filtrer le menu…"
+                autoComplete="off"
+                spellCheck={false}
+                className={cn(
+                  'min-h-11 w-full rounded-md border border-border bg-background py-2 pl-8 pr-2 text-sm text-foreground placeholder:text-muted-foreground',
+                  FOCUS_RING,
+                )}
+              />
+            </div>
+          </div>
+
           <nav className="flex-1 space-y-3 overflow-y-auto p-2.5">
-            {navSections.map(({ section, entries }, index) => (
+            {visibleSections.map(({ section, entries }, index) => (
               <NavSection
-                key={section}
+                // Remonter les sections pendant une recherche : une section
+                // repliée ne doit pas cacher le résultat trouvé.
+                key={`${section}:${navQuery ? 'filtered' : 'all'}`}
                 id={`nav-section-${index}`}
                 title={section}
                 collapsed={collapsed}
@@ -469,6 +535,11 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
                 {entries.map(renderLink)}
               </NavSection>
             ))}
+            {visibleSections.length === 0 && (
+              <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
+                Aucune entrée ne correspond à « {navQuery.trim()} ».
+              </p>
+            )}
           </nav>
 
           <div className="border-t border-border p-2.5">

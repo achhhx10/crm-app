@@ -58,7 +58,7 @@ export function ErrorState({
   const hasActions = Boolean(onRetry) || Boolean(children);
 
   const retryButton = onRetry ? (
-    <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+    <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={onRetry}>
       <RefreshCw aria-hidden="true" className="mr-1.5 h-3.5 w-3.5" />
       {retryLabel}
     </Button>
@@ -68,6 +68,7 @@ export function ErrorState({
     return (
       <div
         role="alert"
+        data-slot="error-state"
         className={cn(
           'flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-lg border border-border bg-card px-6 py-12 text-center',
           className
@@ -93,6 +94,7 @@ export function ErrorState({
   return (
     <div
       role="alert"
+      data-slot="error-state"
       className={cn(
         'flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-left sm:flex-row sm:items-center sm:justify-between',
         className

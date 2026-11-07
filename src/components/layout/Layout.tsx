@@ -3,6 +3,9 @@ import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
+import { MobileTabBar } from './MobileTabBar';
+import { useAuth } from '../../lib/auth';
+import { cn } from '../../lib/utils';
 import { SessionWarning } from '../SessionWarning';
 import { BriefBanner } from '../collab/BriefBanner';
 import { CommandPalette, useCommandPaletteShortcut } from '../search/CommandPalette';
@@ -66,6 +69,8 @@ export function RateLimitBanner() {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
+  // La barre mobile est un outil AGENT : admin et manager gardent le tiroir.
+  const { canAccessAgent } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop-only preference (icon rail vs full sidebar), shared by the Header
   // toggle, the Sidebar width and this content offset.
@@ -106,7 +111,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <RateLimitBanner />
         {/* Briefs 2.0 — bannière globale, alimentée par le flux partagé. */}
         <BriefBanner />
-        <main className="p-4 md:p-6 xl:p-8">
+        <main
+          className={cn(
+            'p-4 md:p-6 xl:p-8',
+            // La barre fixe ne doit jamais recouvrir la fin du contenu sur
+            // téléphone ; la marge haute reprend la main dès `md`.
+            canAccessAgent && 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 xl:pb-8',
+          )}
+        >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location.pathname}
@@ -122,6 +134,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </div>
       <CommandPalette open={searchOpen} onClose={closeSearch} />
       <SessionWarning />
+      {/* Un seul rendu, gardé par le rôle canonique : admin et manager ne
+          voient jamais la barre de l'espace agent. */}
+      {canAccessAgent && <MobileTabBar />}
     </div>
   );
 }

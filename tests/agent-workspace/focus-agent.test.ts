@@ -371,6 +371,44 @@ describe('V3 — Ma session avant les KPI', () => {
   });
 });
 
+describe('F2 — Today : erreur explicite avec relance', () => {
+  it('remplace l’écran vide par ErrorState et propose « Réessayer »', () => {
+    const html = render(
+      React.createElement(AgentTodayView, {
+        ...viewProps,
+        data: null,
+        summary: null,
+        briefs: [],
+        error: 'Chargement impossible',
+        onRetry: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('data-slot="error-state"');
+    expect(html).toContain('Impossible de charger votre journée');
+    expect(html).toContain('Réessayer');
+    // Le contenu métier n’est pas rendu derrière une alerte : pas de faux
+    // « chargement » ni de session vide qui laisserait croire à une panne.
+    expect(html).not.toContain('data-testid="today-session"');
+  });
+
+  it('garde un seul h1, porté par le PageHeader partagé', () => {
+    const html = render(
+      React.createElement(AgentTodayView, {
+        ...viewProps,
+        data: null,
+        summary: null,
+        briefs: [],
+        error: 'Chargement impossible',
+      }),
+    );
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toContain('data-slot="page-header"');
+    expect(html).toContain('>Ma journée</h1>');
+  });
+});
+
 describe('V3 — prochaine étape de formation', () => {
   it('pointe la première leçon non terminée du premier module ouvert', () => {
     const step = nextTrainingStep(catalog);
