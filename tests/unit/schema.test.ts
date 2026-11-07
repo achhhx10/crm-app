@@ -52,7 +52,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 88 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation) via schema.ts', () => {
+  it('conserve les 89 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -88,6 +88,7 @@ describe('schéma modulaire', () => {
         'chat_reads',
         'chat_thread_reads',
         'city_aliases',
+        'contact_assignment_batches',
         'contact_assignments',
         'contact_channels',
         'contact_cooldowns',
@@ -246,6 +247,63 @@ describe('schéma modulaire', () => {
     expect(Object.keys(columns)).not.toContain('assignedTo');
   });
 
+  it('expose le journal des lots d’attribution et le lien batch_id (0047)', () => {
+    // Une ligne par opération d'attribution par filtres, UUID applicatif.
+    const batchColumns = getTableColumns(contactsModule.contactAssignmentBatches);
+    expect(Object.keys(batchColumns).sort()).toEqual([
+      'changed',
+      'createdAt',
+      'createdBy',
+      'filters',
+      'id',
+      'matched',
+      'targetUserId',
+      'undoneAt',
+      'undoneBy',
+    ]);
+    expect(batchColumns.id.columnType).toBe('PgUUID');
+    expect(batchColumns.id.primary).toBe(true);
+    expect(batchColumns.filters.columnType).toBe('PgJsonb');
+    expect(batchColumns.filters.notNull).toBe(true);
+    expect(batchColumns.matched.columnType).toBe('PgInteger');
+    expect(batchColumns.matched.notNull).toBe(true);
+    expect(batchColumns.changed.columnType).toBe('PgInteger');
+    expect(batchColumns.changed.notNull).toBe(true);
+    expect(batchColumns.createdAt.notNull).toBe(true);
+    // Annulation : renseignée seulement quand le lot est annulé.
+    expect(batchColumns.undoneAt.notNull).toBe(false);
+    expect(batchColumns.undoneBy.notNull).toBe(false);
+
+    // Les trois références utilisateur survivent à la suppression d'un compte.
+    const batchConfig = getTableConfig(contactsModule.contactAssignmentBatches);
+    expect(batchConfig.foreignKeys).toHaveLength(3);
+    for (const foreignKey of batchConfig.foreignKeys) {
+      expect(foreignKey.reference().foreignTable).toBe(usersModule.users);
+      expect(foreignKey.onDelete).toBe('set null');
+    }
+    expect(batchConfig.indexes.map((entry) => entry.config.name).sort()).toEqual([
+      'idx_contact_assignment_batches_created',
+      'idx_contact_assignment_batches_target',
+    ]);
+
+    // `batch_id` rattache chaque mouvement d'ownership à son lot, nullable et
+    // indexé pour que l'annulation ne scanne pas tout l'historique.
+    const assignmentColumns = getTableColumns(contactsModule.contactAssignments);
+    expect(assignmentColumns.batchId.columnType).toBe('PgUUID');
+    expect(assignmentColumns.batchId.notNull).toBe(false);
+    const assignmentConfig = getTableConfig(contactsModule.contactAssignments);
+    const batchForeignKey = assignmentConfig.foreignKeys.find((foreignKey) => {
+      const reference = foreignKey.reference();
+      return reference.foreignTable === contactsModule.contactAssignmentBatches;
+    });
+    expect(batchForeignKey).toBeDefined();
+    expect(batchForeignKey?.onDelete).toBe('set null');
+    expect(batchForeignKey?.reference().columns.map((column) => column.name)).toEqual(['batch_id']);
+    expect(assignmentConfig.indexes.map((entry) => entry.config.name)).toContain(
+      'idx_contact_assignments_batch',
+    );
+  });
+
   it('expose les tests candidats et les cooldowns (D16/D17)', () => {
     const testColumns = getTableColumns(candidatesModule.candidateTests);
     expect(Object.keys(testColumns).sort()).toEqual([
@@ -311,7 +369,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(88);
+    expect(seen.size).toBe(89);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -319,6 +377,9 @@ describe('schéma modulaire', () => {
     expect(seen.get('contact_preferences')).toBe('contacts');
     expect(seen.get('contact_saved_views')).toBe('contacts');
     expect(seen.get('city_aliases')).toBe('contacts');
+    // A1 : le journal des lots d'attribution appartient au domaine contacts,
+    // comme l'historique d'assignation qu'il relie via `batch_id`.
+    expect(seen.get('contact_assignment_batches')).toBe('contacts');
     expect(seen.get('candidate_tests')).toBe('candidates');
     expect(seen.get('contact_cooldowns')).toBe('candidates');
     expect(seen.get('module_configurations')).toBe('modules');
@@ -616,11 +677,12 @@ describe('schéma modulaire', () => {
     expect(retentionIndex).toBeDefined();
     expect(retentionIndex?.config.where).toBeDefined();
 
-    // Aucune table ajoutée par le Lot 4c : le total courant reste 88.
+    // Le Lot 4c ne crée AUCUNE table : le total courant reste celui des
+    // migrations antérieures (89 depuis 0047).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(88);
+    expect(names).toHaveLength(89);
   });
 
   it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
@@ -659,11 +721,12 @@ describe('schéma modulaire', () => {
     expect(storageKeyIndex?.config.unique).toBe(true);
     expect(storageKeyIndex?.config.where).toBeDefined();
 
-    // Le Lot 4d ne crée AUCUNE table : le total courant reste 88.
+    // Le Lot 4d ne crée AUCUNE table : le total courant reste celui des
+    // migrations antérieures (89 depuis 0047).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(88);
+    expect(names).toHaveLength(89);
   });
 
   it('expose l’authentification forte et le journal des sauvegardes (0044–0046)', () => {

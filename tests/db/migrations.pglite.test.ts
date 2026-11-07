@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 47 migrations : un run complet prend ~50-55 s sur une base neuve.
+// PGlite + 48 migrations : un run complet prend ~50-55 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -69,6 +69,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       'contact_notes', 'admin_requests', 'briefs', 'brief_acks', 'notifications',
       'email_outbox', 'audit_log', 'stage_probabilities', 'scripts', 'quote_links',
       'quote_views', 'rep_targets', 'teams', 'team_members', 'contact_assignments',
+      'contact_assignment_batches',
       'campaigns', 'queue_items', 'queue_claims', 'agent_quotas', 'assignment_rules',
       'chat_channels', 'chat_messages', 'chat_reads', 'chat_channel_members', 'call_reviews', 'import_jobs',
       'chat_message_reactions', 'chat_attachments',
@@ -91,6 +92,45 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     expect(contactColumns).toEqual(
       expect.arrayContaining(['language', 'language_source', 'dnc', 'dnc_reason', 'archived_at', 'merged_into', 'anonymized_at']),
     );
+
+    // A1 — journal des lots d'attribution et lien vers l'historique.
+    const assignmentColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'contact_assignments'",
+    );
+    expect(assignmentColumns.rows.map((row) => row.column_name)).toContain('batch_id');
+
+    const batchColumns = await db.query<{ column_name: string }>(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'contact_assignment_batches'",
+    );
+    expect(batchColumns.rows.map((row) => row.column_name)).toEqual(
+      expect.arrayContaining([
+        'id',
+        'created_by',
+        'target_user_id',
+        'filters',
+        'matched',
+        'changed',
+        'created_at',
+        'undone_at',
+        'undone_by',
+      ]),
+    );
+
+    const batchIndexes = await db.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname IN (
+            'idx_contact_assignment_batches_created',
+            'idx_contact_assignment_batches_target',
+            'idx_contact_assignments_batch'
+          )
+        ORDER BY indexname`,
+    );
+    expect(batchIndexes.rows.map((row) => row.indexname)).toEqual([
+      'idx_contact_assignment_batches_created',
+      'idx_contact_assignment_batches_target',
+      'idx_contact_assignments_batch',
+    ]);
 
     const userColumns = await db.query<{ column_name: string }>(
       "SELECT column_name FROM information_schema.columns WHERE table_name = 'users'",
@@ -491,7 +531,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     await runMigrations(db, { lock: false });
 
     const tables = Object.values(schema).filter((value) => isTable(value));
-    expect(tables.length).toBe(88);
+    expect(tables.length).toBe(89);
 
     for (const table of tables) {
       const tableName = getTableName(table as never);
@@ -540,13 +580,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0044_mfa',
       '0045_password_reset',
       '0046_ops_backup_runs',
+      '0047_assignment_batches',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(47);
+    expect(count.rows[0].count).toBe(48);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(47).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(48).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -575,6 +616,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0044_mfa',
       '0045_password_reset',
       '0046_ops_backup_runs',
+      '0047_assignment_batches',
     ]);
   });
 
@@ -607,7 +649,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -643,7 +685,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -2530,7 +2572,7 @@ describe('V2.3 — production, catalogue, paiements, manager (0023-0026)', { tim
   });
 });
 
-describe('Auth forte et exploitation — fondations (0044 à 0046)', { timeout: MIGRATION_TIMEOUT }, () => {
+describe('Auth forte, exploitation et attribution — fondations (0044 à 0047)', { timeout: MIGRATION_TIMEOUT }, () => {
   it('crée les tables, contraintes et index puis respecte les invariants', async () => {
     const db = await newDb();
     await runMigrations(db, { lock: false });
@@ -2793,5 +2835,95 @@ describe('Auth forte et exploitation — fondations (0044 à 0046)', { timeout: 
          (SELECT COUNT(*)::int FROM password_reset_tokens) AS tokens`,
     );
     expect(leftovers.rows[0]).toEqual({ totp: 0, codes: 0, tokens: 0 });
+  });
+
+  it('crée le journal des lots d’attribution et relie batch_id (0047)', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const [user] = (
+      await db.query<{ id: number }>(
+        "INSERT INTO users (name, email, password) VALUES ('Badge 0047', 'badge-0047@test.ch', 'x') RETURNING id",
+      )
+    ).rows;
+    const [contact] = (
+      await db.query<{ id: number }>(
+        "INSERT INTO contacts (business_name) VALUES ('Contact 0047') RETURNING id",
+      )
+    ).rows;
+
+    // L'UUID est fourni par l'application : la base ne requiert aucune extension.
+    const [batch] = (
+      await db.query<{ id: string }>(
+        `INSERT INTO contact_assignment_batches
+           (id, created_by, target_user_id, filters, matched, changed)
+         VALUES ('00000000-0000-4000-8000-000000000047', $1, $1, '{"stage":"identifie"}'::jsonb, 3, 2)
+         RETURNING id`,
+        [user.id],
+      )
+    ).rows;
+    expect(batch.id).toBe('00000000-0000-4000-8000-000000000047');
+
+    const [assignment] = (
+      await db.query<{ id: number; batch_id: string }>(
+        `INSERT INTO contact_assignments (contact_id, to_user_id, assigned_by, reason, batch_id)
+         VALUES ($1, $2, $2, 'filter_assign', $3)
+         RETURNING id, batch_id`,
+        [contact.id, user.id, batch.id],
+      )
+    ).rows;
+    expect(assignment.batch_id).toBe(batch.id);
+
+    // Les index de lecture existent réellement.
+    const indexes = await db.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname IN (
+            'idx_contact_assignment_batches_created',
+            'idx_contact_assignment_batches_target',
+            'idx_contact_assignments_batch'
+          )
+        ORDER BY indexname`,
+    );
+    expect(indexes.rows.map((row) => row.indexname)).toEqual([
+      'idx_contact_assignment_batches_created',
+      'idx_contact_assignment_batches_target',
+      'idx_contact_assignments_batch',
+    ]);
+
+    // FK vers users et vers le lot : toutes en SET NULL, jamais CASCADE.
+    const foreignKeys = await db.query<{ conname: string; confdeltype: string }>(
+      `SELECT conname, confdeltype
+         FROM pg_constraint
+        WHERE contype = 'f'
+          AND conrelid IN ('contact_assignment_batches'::regclass, 'contact_assignments'::regclass)
+          AND confrelid IN ('users'::regclass, 'contact_assignment_batches'::regclass)`,
+    );
+    expect(foreignKeys.rows).toHaveLength(7);
+    expect(foreignKeys.rows.every((row) => row.confdeltype === 'n')).toBe(true);
+
+    // Compte purgé : le lot et le mouvement survivent, leurs références sont nulles.
+    await db.query('DELETE FROM users WHERE id = $1', [user.id]);
+    const clearedBatch = await db.query<{
+      created_by: number | null;
+      target_user_id: number | null;
+    }>(
+      'SELECT created_by, target_user_id FROM contact_assignment_batches WHERE id = $1',
+      [batch.id],
+    );
+    expect(clearedBatch.rows[0]).toEqual({ created_by: null, target_user_id: null });
+    const keptAssignment = await db.query<{
+      batch_id: string | null;
+      to_user_id: number | null;
+    }>('SELECT batch_id, to_user_id FROM contact_assignments WHERE id = $1', [assignment.id]);
+    expect(keptAssignment.rows[0]).toEqual({ batch_id: batch.id, to_user_id: null });
+
+    // Lot supprimé : l'historique d'ownership reste, sans lien mort.
+    await db.query('DELETE FROM contact_assignment_batches WHERE id = $1', [batch.id]);
+    const orphaned = await db.query<{ batch_id: string | null }>(
+      'SELECT batch_id FROM contact_assignments WHERE id = $1',
+      [assignment.id],
+    );
+    expect(orphaned.rows[0].batch_id).toBeNull();
   });
 });
