@@ -405,7 +405,9 @@ describe('F2 — Today : erreur explicite avec relance', () => {
 
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toContain('data-slot="page-header"');
-    expect(html).toContain('>Ma journée</h1>');
+    // L'en-tête dit « Bonjour » (le prénom vient du résumé ; ici il est null)
+    // et le titre de navigation reste « Ma journée » dans le shell.
+    expect(html).toContain('>Bonjour</h1>');
   });
 });
 

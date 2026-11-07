@@ -9,15 +9,25 @@ import {
 import {
   ADMIN_HOME_PATH,
   BRIEF_LINK_PARAM,
+  AgentTodayView,
   BriefCardView,
   BriefsSection,
   NextActionsPanel,
   PersonalKpiTiles,
   ShortcutsRow,
+  TodayPriorityCard,
+  TrainingNudge,
+  type AgentTodayViewProps,
 } from '../../src/pages/TodayPage';
 import { AGENT_HOME_PATH, DashboardPage, homeRedirectForRole } from '../../src/pages/DashboardPage';
 import { agentRoutes } from '../../src/routes/agent';
-import type { AgentBriefCard, PersonalKpis } from '../../src/lib/api';
+import { ToastProvider } from '../../src/components/ui/toast';
+import type {
+  AgentBriefCard,
+  PersonalKpis,
+  PersonalKpiSummary,
+  TrainingCatalog,
+} from '../../src/lib/api';
 
 /**
  * E1.1 — ACCUEIL AGENT « AUJOURD'HUI ».
@@ -553,5 +563,150 @@ describe('E1.1 — espaces distincts par rôle', () => {
     // entrée agent, un agent aucune entrée admin.
     const paths = agentRoutes.map((route) => route.path);
     expect(paths.some((path) => path.startsWith('/admin'))).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * 7. Hiérarchie « une priorité, un bouton »
+ * ------------------------------------------------------------------ */
+
+const TODAY_DATA: AgentTodayViewProps['data'] = {
+  items: [
+    { kind: 'rdv', contactId: 11, businessName: 'RDV SA', city: 'Lausanne', phone: '+41', priority: 95, label: 'RDV visio · 14:00', ageDays: null, link: '/contacts/11' },
+    { kind: 'relance', contactId: 12, businessName: 'Rappel SA', city: 'Genève', phone: '+41', priority: 90, label: 'Rappeler', ageDays: 2, link: '/contacts/12' },
+    { kind: 'lead', contactId: 13, businessName: 'Fiche SA', city: 'Berne', phone: '+41', priority: 50, label: 'Sans site · joignable', ageDays: null, link: '/contacts/13' },
+    { kind: 'devis', contactId: 14, businessName: 'Devis SA', city: 'Fribourg', phone: '+41', priority: 60, label: 'Devis sans réponse', ageDays: 6, link: '/contacts/14' },
+  ],
+  done: { calls: 3, rdv: 1 },
+  followUps: { definition: 'test', total: 4, overdue: 2, today: 2 },
+  remaining: 4,
+  generatedAt: '2026-11-07T08:00:00.000Z',
+};
+
+const TODAY_SUMMARY: PersonalKpiSummary = {
+  user: { id: 1, name: 'Alice Martin', email: 'alice@test.ch', role: 'agent', teamId: null },
+  presence: { status: 'online', note: null, since: null, updatedAt: null },
+  kpis: {
+    today: { ...KPI, dueFollowUps: 4 },
+    week: { ...KPI, period: 'week' },
+    month: { ...KPI, period: 'month' },
+  },
+} as PersonalKpiSummary;
+
+const INCOMPLETE_TRAINING = {
+  status: { canCall: false, modules: { total: 2, completed: 0 } },
+  modules: [],
+} as unknown as TrainingCatalog;
+
+const view = (props: Partial<AgentTodayViewProps> = {}) =>
+  renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(AgentTodayView, {
+          data: TODAY_DATA,
+          summary: TODAY_SUMMARY,
+          briefs: [],
+          pendingBriefs: 1,
+          training: INCOMPLETE_TRAINING,
+          v2Certified: false,
+          presence: 'online',
+          error: null,
+          deepLinkId: null,
+          onChangePresence: () => undefined,
+          onAckBrief: () => undefined,
+          ...props,
+        } as AgentTodayViewProps),
+      ),
+    ),
+  );
+
+describe('Aujourd’hui — une priorité, un bouton, le reste derrière', () => {
+  it('met la carte priorité avant la liste et les chiffres', () => {
+    const html = view();
+    const priority = html.indexOf('data-testid="today-session"');
+    const actions = html.indexOf('data-testid="today-priorities"');
+    const kpis = html.indexOf('data-testid="today-kpis-details"');
+
+    expect(priority).toBeGreaterThanOrEqual(0);
+    expect(actions).toBeGreaterThan(priority);
+    expect(kpis).toBeGreaterThan(actions);
+    expect(html).toContain('Ta priorité aujourd’hui');
+    expect(html).toContain('4 rappels dus aujourd’hui');
+    expect(html).toContain('Dont 2 en retard');
+  });
+
+  it('n’expose qu’un CTA « Appeler maintenant » dans la carte priorité', () => {
+    const html = view();
+
+    expect(html.match(/data-testid="today-priority-call"/g)).toHaveLength(1);
+    expect(html).toContain('Appeler maintenant');
+    expect(html).toContain('href="/phoning"');
+    // Le secondaire ouvre la liste filtrée sur les fiches du jour.
+    expect(html).toContain('Voir ma liste');
+    expect(html).toContain('href="/contacts?assignedTo=me&amp;dueToday=today"');
+  });
+
+  it('ne montre la formation que tant qu’elle bloque les appels', () => {
+    const incomplete = view();
+    expect(incomplete).toContain('data-testid="today-training"');
+    expect(incomplete).toContain('Termine ta formation initiale');
+    expect(incomplete).toContain('data-testid="session-training-cta"');
+    expect(incomplete).toContain('href="/training"');
+    expect(incomplete).toContain('Continuer');
+
+    const certified = view({ v2Certified: true });
+    expect(certified).not.toContain('data-testid="today-training"');
+    expect(certified).not.toContain('data-testid="n1-progress"');
+  });
+
+  it('replie les chiffres par défaut', () => {
+    const html = view();
+    expect(html).toMatch(/data-testid="today-kpis-details"/);
+    // Un <details> ouvert porterait l’attribut `open` : les chiffres ne doivent
+    // pas concurrencer la priorité au premier regard.
+    expect(html).not.toMatch(/data-testid="today-kpis-details"[^>]*\bopen\b/);
+  });
+
+  it('limite la liste visible à trois fiches et cache le reste derrière « Voir les N »', () => {
+    const html = view();
+
+    expect(html.match(/data-testid="priority-call-/g)).toHaveLength(3);
+    expect(html).toContain('À rappeler aujourd’hui');
+    expect(html).toContain('Voir les 4');
+    expect(html).toContain('data-testid="today-queue-details"');
+    // La quatrième fiche n’est pas une priorité visible.
+    expect(html).not.toContain('data-testid="priority-devis-14"');
+  });
+
+  it('dit clairement qu’aucun rappel n’est en retard, avec une action', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(TodayPriorityCard, { dueTotal: 0, dueOverdue: 0 }),
+      ),
+    );
+
+    expect(html).toContain('Aucun rappel en retard');
+    expect(html).toContain('data-testid="today-priority-call"');
+  });
+
+  it('affiche la carte formation autonome avec sa progression', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(TrainingNudge, { training: INCOMPLETE_TRAINING }),
+      ),
+    );
+
+    expect(html).toContain('Termine ta formation initiale');
+    expect(html).toContain('0/2 modules terminés');
+    expect(html).toContain('data-testid="n1-progress"');
+    expect(html).toContain('Prochaine étape :');
   });
 });

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight, CalendarClock, CheckCircle2, CircleSlash, Coffee, Phone, Target, UserCheck, XCircle,
-  Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users, MapPin,
+  Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users, MapPin, Sun,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -46,11 +46,12 @@ import { AgentInvitationsCard } from '../components/recruitment/AgentInvitations
  * briefs, `GET /api/metrics/contacts` pour le portefeuille). Le navigateur ne
  * recalcule aucun total : il affiche ce que le serveur a compté.
  *
- * Ordre de lecture (V3) : MA SESSION (prochaine action — formation ou
- * prospection selon la certification) → mes 3 actions prioritaires → mes
- * chiffres (repliés) → briefs, file complète et raccourcis. Les KPI ne
- * précèdent plus l'action : le premier CTA est visible sans scroll sur un
- * écran 1280 × 900.
+ * Ordre de lecture : UNE priorité (« Appeler maintenant ») → la formation si
+ * elle bloque encore les appels → les 3 fiches à rappeler (le reste derrière
+ * « Voir les N ») → les rendez-vous du jour et du lendemain → les chiffres
+ * (repliés) → briefs, demandes et raccourcis (repliés). Les KPI ne précèdent
+ * plus l'action : le premier CTA est visible sans scroll sur un écran
+ * 1280 × 900, et le CTA mobile reste collé au-dessus de la barre d'onglets.
  */
 
 type Item = Awaited<ReturnType<typeof api.today>>['items'][number];
@@ -239,12 +240,17 @@ export interface AgentTodayViewProps {
 
 /**
  * L'accueil agent, dans l'ordre de la journée :
- *   1. MA SESSION (2 CTA, contexte, progression N1) ;
- *   2. AU PLUS 3 actions prioritaires ;
- *   3. les chiffres, repliés — ils ne poussent plus le premier CTA sous la ligne
+ *   1. UNE priorité : le nombre de rappels dus, un seul bouton « Appeler
+ *      maintenant » (et son alternative « Voir ma liste ») ;
+ *   2. la formation, uniquement tant qu'elle bloque les appels ;
+ *   3. au plus 3 fiches à rappeler, puis « Voir les N » pour la file complète ;
+ *   4. les rendez-vous du jour et du lendemain, compacts ;
+ *   5. les chiffres, repliés — ils ne poussent plus le premier CTA sous la ligne
  *      de flottaison ;
- *   4. briefs, file complète et raccourcis, également repliés quand ils ne
- *      sont pas l'action du moment.
+ *   6. briefs, demandes, invitations et raccourcis dans un second rideau.
+ *
+ * Sur téléphone, le CTA de la priorité reste collé au-dessus de la barre
+ * d'onglets : l'action principale ne dépend jamais du défilement.
  *
  * Les KPI restent rendus par `PersonalKpiTiles` (même contrat serveur), mais
  * ils ne sont plus le premier contenu de l'écran.
@@ -269,18 +275,23 @@ export function AgentTodayView({
   // reste la règle (même décision que le gate serveur).
   const canInvite = v2Certified === true
     || (v2Certified === null && training?.status.canCall === true);
+  const certified = v2Certified ?? training?.status.canCall ?? null;
+  // La carte formation ne s'affiche que si elle bloque encore les appels : une
+  // fois validée, elle disparaît au lieu de voler la place à la priorité.
+  const trainingIncomplete = training !== null && certified === false;
+  const firstName = summary?.user?.name?.trim().split(/\s+/)[0] ?? null;
+  const dateLabel = new Date().toLocaleDateString('fr-CH', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  });
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 pb-24 md:pb-0">
       <PageHeader
-        title="Ma journée"
-        icon={ListChecks}
-        subtitle={
-          <>
-            {summary?.user?.name ? `Bonjour ${summary.user.name} · ` : ''}
-            {new Date().toLocaleDateString('fr-CH', { weekday: 'long', day: 'numeric', month: 'long' })}
-          </>
-        }
+        title={firstName ? `Bonjour ${firstName}` : 'Bonjour'}
+        icon={Sun}
+        subtitle={dateLabel}
         actions={
           <div className="flex items-center gap-2">
             <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -305,86 +316,235 @@ export function AgentTodayView({
         />
       ) : (
         <>
-      {prospectingSession?.session && (
-        <ActiveProspectingSessionBanner data={prospectingSession} />
-      )}
+          {prospectingSession?.session && (
+            <ActiveProspectingSessionBanner data={prospectingSession} />
+          )}
 
-      {/* 1. Le point de départ : formation puis prospection. */}
-      <SessionBlock
-        summary={summary}
-        data={data}
-        training={training}
-        v2Certified={v2Certified}
-        hasActiveSession={Boolean(prospectingSession?.session)}
-      />
+          {/* 1. LA priorité : un chiffre, un bouton. */}
+          <TodayPriorityCard
+            dueTotal={data?.followUps.total ?? today?.dueFollowUps ?? null}
+            dueOverdue={data?.followUps.overdue ?? null}
+          />
 
-      {/* 2. Recrutement : réservé aux agents N1, sans voler la place à l'action. */}
-      <AgentInvitationsCard canInvite={canInvite} />
+          {/* 2. La formation revient tant qu'elle bloque les appels. */}
+          {trainingIncomplete && <TrainingNudge training={training} />}
 
-      {/* 3. Trois actions maximum, déjà triées par le serveur. */}
-      <PriorityActions items={data?.items ?? []} loading={!data && !error} />
+          {/* 3. Trois fiches maximum, puis « Voir les N ». */}
+          <PriorityActions items={data?.items ?? []} loading={!data} data={data} />
 
-      {/* 4. Les chiffres ne précèdent plus l'action : ils sont repliés. */}
-      <details
-        data-testid="today-kpis-details"
-        className="group rounded-lg border bg-card"
-      >
-        <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
-          <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
-          Mes chiffres du jour
-          <span className="ml-auto text-xs font-normal text-muted-foreground">
-            {today ? `${today.calls} appels · ${today.rdv} RDV` : 'détail'}
-          </span>
-          <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
-        </summary>
-        <div className="border-t p-3">
-          <PersonalKpiTiles kpis={today} />
-        </div>
-      </details>
+          {/* 4. Les rendez-vous du jour et du lendemain, compacts. */}
+          <MyMeetings />
 
-      <ProspectingHistoryCard />
+          {/* 5. Les chiffres ne précèdent plus l'action : ils sont repliés. */}
+          <details
+            data-testid="today-kpis-details"
+            className="group rounded-lg border bg-card"
+          >
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+              <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
+              Mes chiffres du jour
+              <span className="ml-auto text-xs font-normal text-muted-foreground">
+                {today ? `${today.calls} appels · ${today.rdv} RDV` : 'détail'}
+              </span>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+            </summary>
+            <div className="border-t p-3">
+              <PersonalKpiTiles kpis={today} />
+            </div>
+          </details>
 
-      {/* Les briefs restent lisibles, sans prendre la place de l'action. */}
-      <BriefsSection
-        briefs={briefs}
-        highlightedId={deepLinkId ? Number(deepLinkId) : null}
-        onAck={onAckBrief}
-      />
+          {/* 6. Briefs, demandes, invitations et raccourcis : second rideau. */}
+          <details
+            data-testid="today-divers-details"
+            open={deepLinkId ? true : undefined}
+            className="group rounded-lg border bg-card"
+          >
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+              <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
+              Briefs, demandes et raccourcis
+              <Badge variant="outline" className="ml-auto">
+                {pendingBriefs ?? 0} brief{(pendingBriefs ?? 0) > 1 ? 's' : ''} à lire
+              </Badge>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+            </summary>
+            <div className="space-y-4 border-t p-3">
+              <BriefsSection
+                briefs={briefs}
+                highlightedId={deepLinkId ? Number(deepLinkId) : null}
+                onAck={onAckBrief}
+              />
+              <AgentInvitationsCard canInvite={canInvite} />
+              <ProspectingHistoryCard />
+              <MyRequests />
+              <details data-testid="today-shortcuts-details" className="group rounded-md border border-border">
+                <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+                  Raccourcis
+                  <ArrowRight className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+                </summary>
+                <div className="border-t p-2">
+                  <ShortcutsRow />
+                </div>
+              </details>
+            </div>
+          </details>
 
-      {/* File complète : repliée, pour ne pas répéter les 3 priorités. */}
-      <details data-testid="today-queue-details" className="group rounded-lg border bg-card">
-        <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
-          <ListChecks className="h-4 w-4 text-primary" aria-hidden="true" />
-          File de priorité complète
-          <span className="ml-auto text-xs font-normal text-muted-foreground">
-            {data ? `${data.items.length} fiche${data.items.length > 1 ? 's' : ''}` : 'chargement'}
-          </span>
-          <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
-        </summary>
-        <div className="border-t p-3">
-          <QueueCard data={data} error={error} />
-        </div>
-      </details>
-
-      {/* Raccourcis secondaires, repliés eux aussi. */}
-      <details data-testid="today-shortcuts-details" className="group rounded-lg border bg-card">
-        <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
-          <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
-          Raccourcis
-          <Badge variant="outline" className="ml-auto">
-            {pendingBriefs ?? 0} brief{(pendingBriefs ?? 0) > 1 ? 's' : ''} à lire
-          </Badge>
-        </summary>
-        <div className="border-t p-3">
-          <ShortcutsRow />
-        </div>
-      </details>
-
-      <MyMeetings />
-      <MyRequests />
+          {/* 7. Mobile : le CTA de la priorité reste à portée de pouce. */}
+          <div
+            data-testid="today-priority-sticky"
+            className="fixed inset-x-0 z-30 md:hidden"
+            style={{ bottom: 'calc(52px + env(safe-area-inset-bottom))' }}
+          >
+            <div className="mx-auto max-w-lg px-3 pb-2">
+              <Button asChild size="lg" className="min-h-[44px] w-full gap-2 shadow-lg">
+                <Link to={AGENT_PHONING_PATH}>
+                  <PhoneCall className="h-5 w-5" aria-hidden="true" />
+                  Appeler maintenant
+                </Link>
+              </Button>
+            </div>
+          </div>
         </>
       )}
     </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * LA priorité du jour — une carte, un bouton
+ * ------------------------------------------------------------------ */
+
+export interface TodayPriorityCardProps {
+  /** Rappels dus (même définition que le KPI `dueFollowUps`). */
+  dueTotal: number | null;
+  /** Part en retard du total. */
+  dueOverdue: number | null;
+}
+
+/**
+ * La carte dominante de l'écran.
+ *
+ * Elle ne montre qu'UNE chose : combien de rappels attendent l'agent, et le
+ * bouton qui l'emmène les traiter. Pas de tuiles, pas de raccourcis, pas de
+ * second CTA primaire. « Voir ma liste » reste secondaire : il ouvre les fiches
+ * filtrées sur « à appeler aujourd'hui », sans rivaliser avec l'appel.
+ */
+export function TodayPriorityCard({ dueTotal, dueOverdue }: TodayPriorityCardProps) {
+  const loading = dueTotal === null;
+  const total = dueTotal ?? 0;
+  const overdue = dueOverdue ?? 0;
+
+  const headline = loading
+    ? 'On prépare ta priorité…'
+    : total === 0
+      ? 'Aucun rappel en retard'
+      : `${total} rappel${total > 1 ? 's' : ''} ${total > 1 ? 'dus' : 'dû'} aujourd’hui`;
+
+  const detail = loading
+    ? 'Ta file arrive dans un instant.'
+    : total === 0
+      ? 'Ta file est à jour. Le bon moment pour lancer une session.'
+      : overdue > 0
+        ? `Dont ${overdue} en retard. Un appel suffit pour repartir.`
+        : 'Aucun rappel en retard. Garde le rythme.';
+
+  return (
+    <section aria-labelledby="today-priority-title" data-testid="today-session">
+      <Card className="overflow-hidden border-primary/30 bg-primary/5">
+        <CardContent className="p-5 sm:p-6">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
+            Ta priorité aujourd’hui
+          </p>
+          <h2
+            id="today-priority-title"
+            className="mt-1 text-balance font-display text-2xl font-semibold leading-tight tracking-[-0.02em] sm:text-3xl"
+          >
+            {headline}
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground" data-testid="today-session-context">
+            {detail}
+          </p>
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[16rem]">
+              <Link to={AGENT_PHONING_PATH} data-testid="today-priority-call">
+                <PhoneCall className="h-5 w-5" aria-hidden="true" />
+                Appeler maintenant
+              </Link>
+            </Button>
+            <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2">
+              <Link to="/contacts?assignedTo=me&dueToday=today" data-testid="today-priority-list">
+                Voir ma liste
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * La formation — seulement tant qu'elle bloque les appels
+ * ------------------------------------------------------------------ */
+
+export interface TrainingNudgeProps {
+  training: TrainingCatalog;
+}
+
+/**
+ * Carte de formation initiale.
+ *
+ * Elle n'existe que si le parcours n'est pas validé (`canCall` faux) : montrer
+ * une barre de progression à un agent certifié serait un rappel inutile.
+ * Le bouton pointe la prochaine étape calculée à partir du catalogue serveur.
+ */
+export function TrainingNudge({ training }: TrainingNudgeProps) {
+  const step = nextTrainingStep(training);
+  const percent = trainingPercent(training);
+  const done = training.status.modules.completed;
+  const total = training.status.modules.total;
+
+  return (
+    <section aria-labelledby="today-training-title" data-testid="today-training">
+      <Card className="border-warning/40 bg-warning/5">
+        <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-5">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-warning/10 text-warning">
+            <GraduationCap className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 id="today-training-title" className="text-base font-semibold">
+              Termine ta formation initiale
+            </h2>
+            <p className="mt-0.5 text-sm text-muted-foreground">
+              {done}/{total} module{total > 1 ? 's' : ''} terminé{total > 1 ? 's' : ''} — elle débloque les appels.
+            </p>
+            <div className="mt-2 flex items-center gap-2">
+              <div
+                role="progressbar"
+                aria-label={`Progression de la ${FORMATION_INITIALE.toLowerCase()}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+                data-testid="n1-progress"
+                className="h-2 flex-1 overflow-hidden rounded-full bg-muted"
+              >
+                <div className="h-full rounded-full bg-warning transition-all" style={{ width: `${percent}%` }} />
+              </div>
+              <span className="text-xs tabular-nums font-medium">{percent} %</span>
+            </div>
+            <p className="mt-1.5 text-xs text-muted-foreground" data-testid="today-next-training">
+              Prochaine {ÉTAPE.toLowerCase()} : {step.detail}
+            </p>
+          </div>
+          <Button asChild size="lg" className="min-h-[44px] gap-2 sm:shrink-0">
+            <Link to={AGENT_ACADEMY_PATH} data-testid="session-training-cta">
+              Continuer
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </Button>
+        </CardContent>
+      </Card>
+    </section>
   );
 }
 
@@ -668,15 +828,34 @@ export function SessionBlock({
  * Les trois actions prioritaires — pas une de plus
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * « À rappeler aujourd'hui » — trois fiches, puis la file complète
+ * ------------------------------------------------------------------ */
+
 const PRIORITY_LABELS: Record<Item['kind'], string> = {
   rdv: 'RDV à préparer',
-  relance: 'Relance en retard',
+  relance: 'Rappel dû',
   devis: 'Devis à relancer',
   lead: 'Fiche chaude',
 };
 
-export function PriorityActions({ items, loading }: { items: Item[]; loading: boolean }) {
+export interface PriorityActionsProps {
+  items: Item[];
+  loading: boolean;
+  /** Réponse complète de `/me/today`, pour « Voir les N ». */
+  data?: Awaited<ReturnType<typeof api.today>> | null;
+}
+
+/**
+ * Les trois prochaines fiches de l'agent, dans l'ordre décidé par le serveur.
+ *
+ * La liste visible s'arrête à trois lignes : au-delà, c'est du volume, pas une
+ * priorité. « Voir les N » ouvre la file complète dans un `<details>` natif —
+ * aucun état JavaScript, donc le même comportement au clavier et au doigt.
+ */
+export function PriorityActions({ items, loading, data = null }: PriorityActionsProps) {
   const top = items.slice(0, 3);
+  const hasMore = items.length > top.length;
 
   return (
     <section aria-labelledby="today-priorities-title" data-testid="today-priorities">
@@ -684,16 +863,30 @@ export function PriorityActions({ items, loading }: { items: Item[]; loading: bo
         <CardHeader className="pb-3">
           <CardTitle id="today-priorities-title" className="flex items-center gap-2">
             <ListChecks className="h-4 w-4 text-primary" aria-hidden="true" />
-            Mes 3 priorités
+            À rappeler aujourd’hui
+            {items.length > 0 && (
+              <Badge variant="outline" className="ml-auto">{items.length}</Badge>
+            )}
           </CardTitle>
-          <CardDescription>Dans l’ordre décidé par le serveur : RDV, relance, fiche chaude.</CardDescription>
+          <CardDescription>Tes trois prochaines fiches, dans l’ordre prioritaire.</CardDescription>
         </CardHeader>
         <CardContent>
-          {loading && <p className="text-sm text-muted-foreground">Chargement de vos actions…</p>}
+          {loading && <p className="text-sm text-muted-foreground">Chargement de tes fiches…</p>}
           {!loading && top.length === 0 && (
-            <p className="text-sm text-muted-foreground" data-testid="today-priorities-empty">
-              Aucune action prioritaire : votre file est vide. Le moment idéal pour prospecter.
-            </p>
+            <div
+              data-testid="today-priorities-empty"
+              className="flex flex-col items-start gap-3 rounded-md border border-dashed border-border p-4"
+            >
+              <p className="text-sm text-muted-foreground">
+                Rien à rappeler pour l’instant : ta file est vide.
+              </p>
+              <Button asChild variant="outline" size="sm" className="min-h-[44px] gap-2">
+                <Link to={AGENT_PHONING_PATH}>
+                  <PhoneCall className="h-4 w-4" aria-hidden="true" />
+                  Lancer une session
+                </Link>
+              </Button>
+            </div>
           )}
           <ul className="divide-y">
             {top.map((item) => {
@@ -718,23 +911,34 @@ export function PriorityActions({ items, loading }: { items: Item[]; loading: bo
                       {item.ageDays != null && item.ageDays > 0 ? ` · ${item.ageDays} j` : ''}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Button asChild size="default" className="min-h-[44px]">
-                      <Link
-                        to={`${AGENT_PHONING_PATH}?contact=${item.contactId}`}
-                        data-testid={`priority-call-${item.contactId}`}
-                      >
-                        <Phone className="mr-1 h-4 w-4" aria-hidden="true" /> Appeler
-                      </Link>
-                    </Button>
-                    <Button asChild size="default" variant="ghost" className="min-h-[44px]">
-                      <Link to={item.link}>Ouvrir</Link>
-                    </Button>
-                  </div>
+                  <Button asChild size="default" className="min-h-[44px]">
+                    <Link
+                      to={`${AGENT_PHONING_PATH}?contact=${item.contactId}`}
+                      data-testid={`priority-call-${item.contactId}`}
+                    >
+                      <Phone className="mr-1 h-4 w-4" aria-hidden="true" /> Appeler
+                    </Link>
+                  </Button>
                 </li>
               );
             })}
           </ul>
+
+          {!loading && hasMore && data && (
+            <details
+              data-testid="today-queue-details"
+              className="group mt-3 border-t pt-2"
+            >
+              <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+                Voir les {items.length}
+                <span className="ml-auto text-xs font-normal text-muted-foreground">file complète</span>
+                <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+              </summary>
+              <div className="pt-2">
+                <QueueCard data={data} error={null} />
+              </div>
+            </details>
+          )}
         </CardContent>
       </Card>
     </section>
@@ -1131,7 +1335,17 @@ function MyRequests() {
   );
 }
 
-function MyMeetings() {
+type Meeting = Awaited<ReturnType<typeof api.myMeetings>>['meetings'][number];
+
+/**
+ * RENDEZ-VOUS — aujourd'hui et demain d'abord, le reste sur demande.
+ *
+ * La carte ne montre que la fenêtre utile (aujourd'hui + demain) : un
+ * rendez-vous de la semaine prochaine n'aide pas à décider de l'appel du jour.
+ * Le reste (plus tard, mais aussi les rendez-vous passés à corriger) vit dans
+ * un `<details>` : aucune ligne n'est supprimée, seule la lecture change.
+ */
+export function MyMeetings() {
   const [meetings, setMeetings] = useState<Awaited<ReturnType<typeof api.myMeetings>>['meetings']>([]);
   const [reload, setReload] = useState(0);
 
@@ -1148,53 +1362,100 @@ function MyMeetings() {
     }
   };
 
+  const startToday = new Date();
+  startToday.setHours(0, 0, 0, 0);
+  const endTomorrow = new Date(startToday);
+  endTomorrow.setDate(endTomorrow.getDate() + 2);
+  const isSoon = (meeting: Meeting) => {
+    const at = new Date(meeting.at).getTime();
+    return at >= startToday.getTime() && at < endTomorrow.getTime();
+  };
+
+  const ordered = [...meetings].sort(
+    (a, b) => new Date(a.at).getTime() - new Date(b.at).getTime(),
+  );
+  const soon = ordered.filter(isSoon);
+  const others = ordered.filter((meeting) => !isSoon(meeting));
+
   return (
-    <Card>
-      <CardHeader>
+    <Card data-testid="today-meetings">
+      <CardHeader className="pb-3">
         <CardTitle className="flex items-center gap-2">
           <CalendarClock className="h-4 w-4 text-primary" aria-hidden="true" />
-          Mes rendez-vous
+          Rendez-vous
         </CardTitle>
-        <CardDescription>Planifiés depuis une fiche prospect.</CardDescription>
+        <CardDescription>Aujourd’hui et demain.</CardDescription>
       </CardHeader>
       <CardContent>
-        {meetings.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Aucun rendez-vous à venir.</p>
+        {soon.length === 0 ? (
+          <p data-testid="today-meetings-empty" className="text-sm text-muted-foreground">
+            Aucun rendez-vous aujourd’hui ni demain.
+          </p>
         ) : (
           <ul className="divide-y">
-            {meetings.map((m) => (
-              <li key={m.id} className="flex flex-wrap items-center gap-3 py-2.5 text-sm">
-                <span className="tabular-nums text-muted-foreground">
-                  {new Date(m.at).toLocaleString('fr-CH', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                </span>
-                <span className="min-w-0 flex-1">
-                  {m.businessName && (
-                    <Link to={`/contacts/${m.contactId}`} className="font-medium underline-offset-2 hover:underline">
-                      {m.businessName}
-                    </Link>
-                  )}{' '}
-                  <span className="text-muted-foreground">· {meetingModeLabel(m.mode)}{m.address ? ` · ${m.address}` : ''}</span>
-                </span>
-                {m.status === 'planifie' ? (
-                  <span className="flex gap-2">
-                    <Button size="sm" variant="outline" onClick={() => void setStatus(m.id, 'honore')}>
-                      <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Honoré
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => void setStatus(m.id, 'annule')}>
-                      <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Annulé
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => void setStatus(m.id, 'manque')}>
-                      <CircleSlash className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Raté
-                    </Button>
-                  </span>
-                ) : (
-                  <Badge variant="secondary">{meetingStatusLabel(m.status)}</Badge>
-                )}
-              </li>
+            {soon.map((meeting) => (
+              <MeetingRow key={meeting.id} meeting={meeting} onStatus={setStatus} />
             ))}
           </ul>
         )}
+        {others.length > 0 && (
+          <details data-testid="today-meetings-others" className="group mt-3 border-t pt-2">
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+              Tous mes rendez-vous
+              <span className="ml-auto text-xs font-normal text-muted-foreground">{ordered.length}</span>
+              <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+            </summary>
+            <ul className="divide-y">
+              {others.map((meeting) => (
+                <MeetingRow key={meeting.id} meeting={meeting} onStatus={setStatus} />
+              ))}
+            </ul>
+          </details>
+        )}
       </CardContent>
     </Card>
+  );
+}
+
+function MeetingRow({ meeting: m, onStatus }: { meeting: Meeting; onStatus: (id: number, status: string) => void }) {
+  const at = new Date(m.at);
+  const today = new Date();
+  const isToday = at.toDateString() === today.toDateString();
+  const dayLabel = isToday ? 'Aujourd’hui' : 'Demain';
+  const timeLabel = at.toLocaleTimeString('fr-CH', { hour: '2-digit', minute: '2-digit' });
+
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 text-sm">
+      <span className="min-w-[6.5rem] tabular-nums text-muted-foreground">
+        {dayLabel} · {timeLabel}
+      </span>
+      <span className="min-w-0 flex-1">
+        {m.businessName && m.contactId != null ? (
+          <Link to={`/contacts/${m.contactId}`} className="font-medium underline-offset-2 hover:underline">
+            {m.businessName}
+          </Link>
+        ) : (
+          <span className="font-medium">{m.businessName ?? 'Rendez-vous'}</span>
+        )}{' '}
+        <span className="text-muted-foreground">
+          · {meetingModeLabel(m.mode)}{m.city ? ` · ${m.city}` : m.address ? ` · ${m.address}` : ''}
+        </span>
+      </span>
+      {m.status === 'planifie' ? (
+        <span className="flex flex-wrap gap-1">
+          <Button size="sm" variant="outline" className="min-h-[44px]" onClick={() => onStatus(m.id, 'honore')}>
+            <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Honoré
+          </Button>
+          <Button size="sm" variant="ghost" className="min-h-[44px]" onClick={() => onStatus(m.id, 'annule')}>
+            <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Annulé
+          </Button>
+          <Button size="sm" variant="ghost" className="min-h-[44px]" onClick={() => onStatus(m.id, 'manque')}>
+            <CircleSlash className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Raté
+          </Button>
+        </span>
+      ) : (
+        <Badge variant="secondary">{meetingStatusLabel(m.status)}</Badge>
+      )}
+    </li>
   );
 }
