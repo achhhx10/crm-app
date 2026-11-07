@@ -210,7 +210,7 @@ describe('les six écrans déclarent le motif complet', () => {
     {
       file: 'src/pages/admin/CampaignsPage.tsx',
       prefix: 'campaign',
-      tabs: ['monitor', 'items', 'enqueue', 'quotas'],
+      tabs: ['overview', 'queue', 'settings'],
     },
     {
       file: 'src/pages/ManagerPage.tsx',

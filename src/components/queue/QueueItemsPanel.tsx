@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ArrowDownUp, ChevronLeft, ChevronRight, ListOrdered, Loader2, RefreshCw, Shuffle, Users,
+  ArrowDownUp, ChevronLeft, ChevronRight, ListOrdered, RefreshCw, Shuffle, Users,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Button } from '../ui/button';
 import { Select } from '../ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 import { ConfirmDialog } from '../ui/confirm-dialog';
+import { EmptyState } from '../ui/empty-state';
+import { ErrorState } from '../ui/error-state';
+import { Skeleton } from '../ui/skeleton';
 import { useToast } from '../ui/toast';
 import { formatDateTime } from '../../lib/utils';
 import {
@@ -43,7 +46,7 @@ interface QueueItemsPanelProps {
 
 /**
  * Liste opérationnelle d'une campagne : filtre par statut, réaffectation,
- * libération, distribution et réordonnancement.
+ * libération, répartition et réordonnancement.
  *
  * La réaffectation passe par `PATCH /api/queue/items/:id` : le serveur libère
  * lui-même le claim actif (`release_reason = reassigned`) avant de réserver la
@@ -137,17 +140,17 @@ export function QueueItemsPanel({
     try {
       const result = await api.queue.distribute(campaignId);
       if (result.reason === 'manual') {
-        toast('Distribution manuelle : affectez les fiches une par une.', 'info');
+        toast('Répartition manuelle : affectez les fiches une par une.', 'info');
       } else if (result.reason === 'no_agents') {
         toast('Aucun agent actif dans le périmètre de la campagne.', 'error');
       } else if (result.reason === 'no_items') {
-        toast('Aucune fiche en attente non réservée à distribuer.', 'info');
+        toast('Aucune fiche en attente non réservée à répartir.', 'info');
       } else {
-        toast(`${result.assigned} fiche(s) distribuée(s) entre ${result.agents.length} agent(s).`, 'success');
+        toast(`${result.assigned} fiche(s) répartie(s) entre ${result.agents.length} agent(s).`, 'success');
       }
       await refresh();
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Distribution impossible', 'error');
+      toast(err instanceof Error ? err.message : 'Répartition impossible', 'error');
     } finally {
       setDistributing(false);
     }
@@ -189,10 +192,10 @@ export function QueueItemsPanel({
               variant="outline"
               onClick={() => void distribute()}
               disabled={distributing || campaignStatus !== 'active'}
-              title={campaignStatus !== 'active' ? 'Activez la campagne pour distribuer' : undefined}
+              title={campaignStatus !== 'active' ? 'Activez la campagne pour répartir' : undefined}
             >
               <Shuffle className="mr-1.5 h-4 w-4" aria-hidden="true" />
-              {distributing ? 'Distribution…' : 'Distribuer'}
+              {distributing ? 'Répartition…' : 'Répartir'}
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => void refresh()} disabled={loading}>
               <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
@@ -231,25 +234,37 @@ export function QueueItemsPanel({
         {agents.length === 0 && (
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
             <Users className="h-3.5 w-3.5" aria-hidden="true" />
-            Aucun agent actif : la réaffectation et la distribution resteront sans effet.
+            Aucun agent actif : la réaffectation et la répartition resteront sans effet.
           </p>
         )}
 
         {error && (
-          <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            {error}
-          </p>
+          <ErrorState
+            variant="inline"
+            title="Impossible de charger la file"
+            description={error}
+            onRetry={() => void load()}
+          />
         )}
 
         {loading && data.items.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            Chargement de la file…
+          <div className="space-y-2">
+            {Array.from({ length: 5 }).map((_, index) => (
+              <Skeleton key={index} variant="row" />
+            ))}
           </div>
         ) : data.items.length === 0 ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">
-            Aucune fiche pour ce filtre. Ajoutez des prospects depuis l’onglet « Ajout en masse ».
-          </p>
+          <EmptyState
+            variant="inline"
+            icon={ListOrdered}
+            title="Aucune fiche pour ce filtre"
+            description="Ajoutez des prospects à la campagne ou élargissez le filtre."
+            action={
+              <Button asChild variant="outline" size="sm">
+                <a href="#campaign-enqueue">Ajouter des prospects</a>
+              </Button>
+            }
+          />
         ) : (
           <Table>
             <TableHeader>

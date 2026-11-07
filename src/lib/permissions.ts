@@ -356,7 +356,7 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
   // l'écran unique des affaires.
   { key: 'admin-prospection', role: 'admin', section: 'Piloter', to: AFFAIRES_PATH, label: 'Ventes' },
-  { key: 'admin-campaigns', role: 'admin', section: 'Piloter', to: '/admin/campaigns', label: 'Campagnes & scripts' },
+  { key: 'admin-campaigns', role: 'admin', section: 'Piloter', to: '/admin/campaigns', label: 'Campagnes' },
 
   // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont
   // DEUX entrées distinctes. « Équipe & Formation » promettait une seule

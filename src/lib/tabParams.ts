@@ -14,7 +14,7 @@ export const TAB_PARAM = 'tab';
 
 /** Onglets de chaque écran, dans l'ordre d'affichage (premier = défaut). */
 export const PAGE_TABS = {
-  campaigns: ['monitor', 'items', 'enqueue', 'quotas'],
+  campaigns: ['overview', 'queue', 'settings'],
   production: ['production', 'payments', 'commissions'],
   manager: ['equipe', 'prospects', 'coaching'],
   coaching: ['calls', 'reviews'],

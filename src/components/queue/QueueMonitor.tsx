@@ -15,6 +15,7 @@ import {
   type QueueStats,
   type TeamUser,
 } from '../../lib/api';
+import { FICHE_EN_COURS, FICHES_EN_COURS } from '../../lib/vocabulary';
 import { ProgressBar, QueueItemStatusBadge, StatTile } from './queue-ui';
 
 const REFRESH_MS = 15_000;
@@ -53,10 +54,10 @@ interface QueueMonitorProps {
 }
 
 /**
- * Moniteur de file — lecture + actions de régulation.
+ * Suivi en direct de la file — lecture + actions de régulation.
  *
- * Les compteurs viennent de `GET /api/queue/stats`. Les claims actifs sont
- * reconstruits depuis les items `claimed` / `in_progress` de la campagne : il
+ * Les compteurs viennent de `GET /api/queue/stats`. Les fiches en cours sont
+ * reconstruites depuis les items `claimed` / `in_progress` de la campagne : il
  * n'existe pas encore de route admin « tous les claims », et cet écran ne doit
  * pas en inventer une côté client. L'expiration affichée est
  * `queue_items.claim_expires_at`, la même colonne que le worker d'expiration.
@@ -134,7 +135,7 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
       toast(
         assignedTo === null
           ? `Fiche « ${contact.businessName} » remise en file.`
-          : `Fiche « ${contact.businessName} » réaffectée à ${agentLabel(agents, assignedTo)}. Le claim actif est libéré.`,
+          : `Fiche « ${contact.businessName} » réaffectée à ${agentLabel(agents, assignedTo)}. La fiche en cours est libérée.`,
         'success',
       );
       await Promise.all([loadClaims(), onRefresh(), onChanged()]);
@@ -159,7 +160,7 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold">Moniteur de file</h3>
+          <h3 className="text-base font-semibold">Suivi en direct</h3>
           <p className="text-xs text-muted-foreground">
             {lastUpdated ? `Actualisé à ${lastUpdated.toLocaleTimeString('fr-CH')}` : 'Chargement…'}
             {' · '}rafraîchissement automatique toutes les 15 s
@@ -177,7 +178,7 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         <StatTile label="En attente" value={stats.pending} icon={Clock} tone="warning" />
-        <StatTile label="Réclamées" value={stats.claimed} icon={UserCheck} tone="primary" />
+        <StatTile label="Réservées" value={stats.claimed} icon={UserCheck} tone="primary" />
         <StatTile label="En cours" value={stats.inProgress} icon={Activity} />
         <StatTile label="Terminées" value={stats.done} icon={CheckCircle2} tone="success" />
         <StatTile label="Ignorées" value={stats.skipped} icon={SkipForward} tone="destructive" />
@@ -192,10 +193,10 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <ProgressBar value={stats.claimRate} label="Taux de prise en charge (réclamées + terminées + ignorées)" />
+            <ProgressBar value={stats.claimRate} label="Taux de prise en charge (réservées + terminées + ignorées)" />
             <ProgressBar value={stats.completionRate} label="Taux de complétion (terminées)" />
             <p className="text-xs text-muted-foreground">
-              {stats.completedToday} terminée(s) aujourd’hui · {stats.expiredToday} claim(s) expiré(s) aujourd’hui
+              {stats.completedToday} terminée(s) aujourd’hui · {stats.expiredToday} fiche(s) expirée(s) aujourd’hui
             </p>
           </CardContent>
         </Card>
@@ -213,7 +214,7 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
               <span className="text-xl font-semibold tabular-nums">{stats.activeAgents}</span>
             </p>
             <p className="flex items-baseline justify-between gap-2">
-              <span className="text-muted-foreground">Claims actifs</span>
+              <span className="text-muted-foreground">{FICHES_EN_COURS}</span>
               <span className="text-xl font-semibold tabular-nums">{stats.activeClaims}</span>
             </p>
             <p className="pt-1 text-xs text-muted-foreground">
@@ -227,20 +228,20 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-sm">
             <Timer className="h-4 w-4 text-primary" aria-hidden="true" />
-            Claims actifs
+            {FICHES_EN_COURS}
             <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">{sortedClaims.length}</span>
           </CardTitle>
           <CardDescription>
             Fiches actuellement tenues par un agent, avec leur échéance. Libérer remet la fiche en file ;
-            réaffecter clôt le claim en cours et réserve la fiche pour un autre agent.
+            réaffecter clôt la fiche en cours et réserve la fiche pour un autre agent.
           </CardDescription>
         </CardHeader>
         <CardContent>
           {loading && claims.length === 0 ? (
-            <p className="py-4 text-sm text-muted-foreground">Chargement des claims…</p>
+            <p className="py-4 text-sm text-muted-foreground">Chargement des fiches en cours…</p>
           ) : sortedClaims.length === 0 ? (
             <p className="py-4 text-sm text-muted-foreground">
-              Aucun claim actif. Les agents n’ont rien en cours sur cette campagne.
+              Aucune {FICHE_EN_COURS.toLowerCase()}. Les agents n’ont rien en cours sur cette campagne.
             </p>
           ) : (
             <Table>
@@ -306,7 +307,7 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
 
       <ConfirmDialog
         open={releaseTarget !== null}
-        title="Libérer ce claim ?"
+        title="Libérer cette fiche ?"
         description={
           releaseTarget
             ? `La fiche « ${releaseTarget.contact.businessName} », tenue par ${agentLabel(agents, releaseTarget.item.assignedTo)}, repartira en file et pourra être tirée par un autre agent.`

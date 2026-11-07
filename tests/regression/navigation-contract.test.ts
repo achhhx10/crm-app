@@ -209,7 +209,7 @@ describe('contrat — une route privée est joignable', () => {
       'Prospects',
       'Attribution',
       'Ventes',
-      'Campagnes & scripts',
+      'Campagnes',
     ]);
     expect(
       navigationSectionsForRole({ role: 'admin' }).map((group) => group.section),

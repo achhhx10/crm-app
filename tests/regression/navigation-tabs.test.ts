@@ -42,7 +42,7 @@ const tabbedPages = [
 
 describe('deep-link des onglets', () => {
   it('les quatre écrans déclarent exactement leurs onglets', () => {
-    expect(CAMPAIGN_TABS).toEqual(['monitor', 'items', 'enqueue', 'quotas']);
+    expect(CAMPAIGN_TABS).toEqual(['overview', 'queue', 'settings']);
     expect(PRODUCTION_TABS).toEqual(['production', 'payments', 'commissions']);
     expect(MANAGER_TABS).toEqual(['equipe', 'prospects', 'coaching']);
     expect(COACHING_TABS).toEqual(['calls', 'reviews']);
@@ -66,7 +66,7 @@ describe('deep-link des onglets', () => {
     }
     // Un onglet d'un AUTRE écran n'est pas un onglet de celui-ci.
     expect(readTab('coaching', new URLSearchParams(`${TAB_PARAM}=payments`))).toBe('calls');
-    expect(readTab('campaigns', new URLSearchParams(`${TAB_PARAM}=reviews`))).toBe('monitor');
+    expect(readTab('campaigns', new URLSearchParams(`${TAB_PARAM}=reviews`))).toBe('overview');
   });
 
   it('changer d’onglet conserve les autres paramètres de l’URL', () => {

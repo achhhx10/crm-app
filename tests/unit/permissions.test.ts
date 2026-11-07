@@ -169,7 +169,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Prospects',
       'Attribution',
       'Ventes',
-      'Campagnes & scripts',
+      'Campagnes',
       'Équipe',
       'Formation',
       'Argumentaires',
@@ -302,7 +302,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
           'Prospects',
           'Attribution',
           'Ventes',
-          'Campagnes & scripts',
+          'Campagnes',
         ],
       },
       {
@@ -379,7 +379,7 @@ describe('libellés d’écran — la matrice fait foi', () => {
     expect(pageTitleForPath('/today')).toBe('Ma journée');
     expect(pageTitleForPath('/followups')).toBe('Relances & suivi');
     expect(pageTitleForPath('/coaching')).toBe('Revues d’appels');
-    expect(pageTitleForPath('/admin/campaigns')).toBe('Campagnes & scripts');
+    expect(pageTitleForPath('/admin/campaigns')).toBe('Campagnes');
     expect(pageTitleForPath('/training')).toBe('Formation');
     // Les affaires remplacent le pipeline : un seul libellé, une seule cible.
     expect(pageTitleForPath('/affaires')).toBe('Ventes');

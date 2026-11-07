@@ -98,7 +98,7 @@ describe('F2 — filtre local du menu', () => {
 
     expect(labels('equipe')).toEqual(['Équipe']);
     expect(labels('ARGUM')).toEqual(['Argumentaires']);
-    expect(labels('campagnes')).toEqual(['Campagnes & scripts']);
+    expect(labels('campagnes')).toEqual(['Campagnes']);
   });
 
   it('ne modifie jamais la matrice : la sidebar complète reste intacte', () => {

@@ -222,7 +222,8 @@ describe('Écrans migrés', () => {
     );
     expect(markup).toContain('data-slot="page-header"');
     expect(markup.match(/<h1/g)).toHaveLength(1);
-    expect(markup).toContain('Campagnes & scripts');
+    expect(markup).not.toContain('Campagnes & scripts');
+    expect(markup).toContain('Campagnes</h1>');
     expect(markup).toContain('Nouvelle campagne');
   });
 

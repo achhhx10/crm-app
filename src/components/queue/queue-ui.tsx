@@ -21,14 +21,14 @@ export const CAMPAIGN_STATUS_LABELS: Record<CampaignStatus, string> = {
 
 export const ITEM_STATUS_LABELS: Record<QueueItemStatus, string> = {
   pending: 'En attente',
-  claimed: 'Réclamée',
+  claimed: 'Réservée',
   in_progress: 'En cours',
   done: 'Terminée',
   skipped: 'Ignorée',
 };
 
 export const STRATEGY_LABELS: Record<AssignmentStrategy, string> = {
-  round_robin: 'Round robin',
+  round_robin: 'Automatique',
   scoring: 'Meilleur score',
   manual: 'Manuelle',
 };

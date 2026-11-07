@@ -204,7 +204,7 @@ export function CampaignFormDialog({ open, initial, teams, onClose, onSaved }: C
           </Field>
 
           <Field
-            label="Distribution"
+            label="Répartition des fiches"
             hint={
               strategy === 'manual'
                 ? 'Aucun agent ne peut tirer un prospect non réservé : l’admin affecte à la main.'

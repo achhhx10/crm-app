@@ -19,6 +19,7 @@ export const VENTE = 'Vente' as const;
 export const ÉTAPE = 'Étape' as const;
 export const NE_PAS_APPELER = 'Ne pas appeler' as const;
 export const FICHE_EN_COURS = 'Fiche en cours' as const;
+export const FICHES_EN_COURS = 'Fiches en cours' as const;
 export const A_ATTRIBUER = 'À attribuer' as const;
 export const MES_PROSPECTS = 'Mes prospects' as const;
 export const MES_VENTES = 'Mes ventes' as const;
