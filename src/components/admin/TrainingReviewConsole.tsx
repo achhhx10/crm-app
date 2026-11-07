@@ -24,6 +24,7 @@ import {
   ApiError,
   api,
   type TrainingAdminOverview,
+  type TrainingMissingItem,
   type TrainingV2AdminConsole,
   type TrainingV2AdminMarketApproval,
   type TrainingV2AdminProgram,
@@ -40,8 +41,10 @@ import { useToast } from '../ui/toast';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
+import { Skeleton } from '../ui/skeleton';
 import {
   MARKET_STATUSES,
   REVIEW_STATUSES,
@@ -69,7 +72,6 @@ import {
   publicationBlockers,
   reviewContext,
   reviewItemKind,
-  reviewItemKindLabel,
   reviewItemTitle,
   reviewKindLabel,
   reviewStatusLabel,
@@ -127,6 +129,74 @@ function publicationErrorMessage(error: unknown): string {
     })
     .join(' · ');
   return `${base} — ${blockers}`;
+}
+
+/* ========================================================================== *
+ * VOCABULAIRE AFFICHÉ — LES CODES RESTENT INTERNES
+ * ========================================================================== */
+
+/**
+ * Traduit un libellé technique en mot d'écran.
+ *
+ * Les codes de l'API (`quiz`, `simulation`, `roleplay`) sont inchangés : seule
+ * leur mise en mots change. « N1 », « QCM », « quiz », « jeu de rôle » et
+ * « simulation » ne doivent jamais rester un libellé primaire.
+ */
+export function trainingTermLabel(value: string | null | undefined): string {
+  if (!value) return '';
+  return value
+    .replace(/\bQCM\b/g, 'Exercice')
+    .replace(/\bQuiz\b/g, 'Exercice')
+    .replace(/\bquiz\b/g, 'exercice')
+    .replace(/\bjeux de rôle\b/gi, 'mises en situation')
+    .replace(/\bjeu de rôle\b/gi, 'mise en situation')
+    .replace(/\bSimulations\b/g, 'Mises en situation')
+    .replace(/\bSimulation\b/g, 'Mise en situation')
+    .replace(/\bsimulations\b/g, 'mises en situation')
+    .replace(/\bsimulation\b/g, 'mise en situation')
+    .replace(/\bModules\b/g, 'Leçons')
+    .replace(/\bmodules\b/g, 'leçons')
+    .replace(/\bModule\b/g, 'Leçon')
+    .replace(/\bmodule\b/g, 'leçon')
+    .replace(/\bN1\b/g, 'Formation initiale');
+}
+
+/**
+ * Ce qui manque, dit avec les mots de l'écran.
+ *
+ * Le serveur envoie des libellés construits sur les codes internes
+ * (`module_not_completed`, `quiz_not_passed`, `roleplays_missing`). On garde
+ * ces codes pour la logique et on ne traduit que le texte affiché.
+ */
+export function trainingMissingLabel(
+  item: Pick<TrainingMissingItem, 'code' | 'label'>,
+): string {
+  switch (item.code) {
+    case 'module_not_completed':
+      return item.label.replace(/^Module/, 'Leçon').replace(/non terminé$/, 'non terminée');
+    case 'quiz_not_passed':
+      return item.label.replace(/^Quiz/, 'Exercice').replace(/non réussi$/, 'non validé');
+    case 'roleplays_missing':
+      return item.label
+        .replace(/^(\d+) jeux de rôle à publier$/, '$1 mises en situation à valider')
+        .replace(/^1 jeu de rôle à publier$/, '1 mise en situation à valider')
+        .replace(/^jeux de rôle/, 'mises en situation')
+        .replace(/^jeu de rôle/, 'mise en situation');
+    case 'certification_revoked':
+      return 'Formation initiale révoquée — parcours à refaire';
+    default:
+      return trainingTermLabel(item.label);
+  }
+}
+
+/** Type d'évaluation lisible (les codes `quiz`/`simulation` restent internes). */
+export function trainingAssessmentTypeLabel(type: string | null | undefined): string {
+  return trainingTermLabel(assessmentTypeLabel(type));
+}
+
+/** Type d'entrée de revue lisible. */
+export function trainingReviewKindDisplayLabel(kind: string | null | undefined): string {
+  return trainingTermLabel(reviewKindLabel(kind));
 }
 
 /* ========================================================================== *
@@ -387,13 +457,13 @@ export function TrainingReadinessSummary({
         testId="metric-attempts-pending"
         label="Productions à noter"
         value={displayCount(manual)}
-        hint="Ouvertes et simulations"
+        hint="Réponses ouvertes et mises en situation"
         icon={FileWarning}
         tone={manual && manual > 0 ? 'warning' : 'default'}
       />
       <Metric
         testId="metric-n1-active"
-        label="Certifications N1 actives"
+        label="Formations initiales validées"
         value={displayCount(activeN1)}
         hint="Révoquées à la prochaine publication"
         icon={LockKeyhole}
@@ -474,9 +544,9 @@ export function ProgramCard({
       </CardHeader>
       <CardContent className="space-y-3 p-4 pt-0">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Volume label="Modules" value={program.modules} />
-          <Volume label="Leçons" value={program.lessons} />
-          <Volume label="QCM" value={program.quizzes} />
+          <Volume label="Leçons" value={program.modules} />
+          <Volume label="Sections" value={program.lessons} />
+          <Volume label="Exercices" value={program.quizzes} />
           <Volume label="Questions" value={program.questions} />
         </div>
 
@@ -527,8 +597,8 @@ export function ProgramCard({
             )}
             {publishable && (
               <p className="mt-1 text-muted-foreground">
-                Le serveur vérifie aussi, module par module, les leçons, les QCM et les clés de
-                correction au moment de publier.
+                Le serveur vérifie aussi, leçon par leçon, les sections, les exercices et les clés
+                de correction au moment de publier.
               </p>
             )}
           </div>
@@ -586,6 +656,7 @@ export function ProgramsSection({
   onUnpublish,
   publicationIds,
   busyProgramId,
+  onRetry,
 }: {
   programs: TrainingV2AdminProgram[] | null;
   loading: boolean;
@@ -594,6 +665,7 @@ export function ProgramsSection({
   onUnpublish: (program: TrainingV2AdminProgram) => void;
   publicationIds: Record<number, number>;
   busyProgramId: number | null;
+  onRetry?: () => void;
 }) {
   const [localeFilter, setLocaleFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -672,15 +744,49 @@ export function ProgramsSection({
         </div>
 
         {loading && !programs && (
-          <p className="text-sm text-muted-foreground">Chargement des programmes…</p>
+          <div className="space-y-2" role="status" data-testid="programs-loading">
+            <span className="sr-only">Chargement des programmes…</span>
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+          </div>
         )}
         {!loading && !programs && (
-          <p className="text-sm text-muted-foreground">
-            Programmes indisponibles. Utilisez « Réessayer » pour relancer le chargement.
-          </p>
+          <EmptyState
+            variant="inline"
+            icon={GraduationCap}
+            title="Programmes indisponibles"
+            description="La liste n’a pas pu être chargée. Relancez le chargement : aucune publication ne doit se décider à l’aveugle."
+            action={
+              onRetry ? (
+                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                  <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  Réessayer
+                </Button>
+              ) : undefined
+            }
+          />
         )}
         {programs && filtered.length === 0 && (
-          <p className="text-sm text-muted-foreground">Aucun programme ne correspond à ces filtres.</p>
+          <EmptyState
+            variant="inline"
+            icon={GraduationCap}
+            title="Aucun programme pour ces filtres"
+            description="Élargissez la locale ou le statut pour retrouver un programme."
+            action={
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setLocaleFilter('all');
+                  setStatusFilter('all');
+                }}
+              >
+                Effacer les filtres
+              </Button>
+            }
+          />
         )}
 
         {Array.from(grouped.entries()).map(([locale, list]) => (
@@ -721,10 +827,12 @@ export function PublicationsSection({
   publications,
   loading = false,
   error = null,
+  onRetry,
 }: {
   publications: TrainingV2AdminPublication[] | null;
   loading?: boolean;
   error?: string | null;
+  onRetry?: () => void;
 }) {
   return (
     <Card id="publications">
@@ -741,12 +849,27 @@ export function PublicationsSection({
       <CardContent className="space-y-3">
         {error && <DialogError message={`Publications : ${error}`} />}
         {loading && !publications && (
-          <p className="text-sm text-muted-foreground">Chargement des publications…</p>
+          <div className="space-y-2" role="status" data-testid="publications-loading">
+            <span className="sr-only">Chargement des publications…</span>
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+          </div>
         )}
         {!loading && publications && publications.length === 0 && (
-          <p className="text-sm text-muted-foreground" data-testid="publications-empty">
-            Aucune publication enregistrée.
-          </p>
+          <EmptyState
+            variant="inline"
+            icon={Archive}
+            title="Aucune publication enregistrée"
+            description="Publiez un programme pour créer la première référence de publication."
+            action={
+              onRetry ? (
+                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                  <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  Actualiser
+                </Button>
+              ) : undefined
+            }
+          />
         )}
         {publications && publications.length > 0 && (
           <div className="overflow-x-auto">
@@ -878,16 +1001,16 @@ export function ProgramPreviewDialog({
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Volume label="Modules" value={detail?.volumes.modules ?? program.modules} />
-        <Volume label="Leçons" value={detail?.volumes.lessons ?? program.lessons} />
-        <Volume label="QCM" value={detail?.volumes.quizzes ?? program.quizzes} />
+        <Volume label="Leçons" value={detail?.volumes.modules ?? program.modules} />
+        <Volume label="Sections" value={detail?.volumes.lessons ?? program.lessons} />
+        <Volume label="Exercices" value={detail?.volumes.quizzes ?? program.quizzes} />
         <Volume label="Questions" value={detail?.volumes.questions ?? program.questions} />
         {detail && (
           <>
-            <Volume label="Leçons publiées" value={detail.volumes.lessonsPublished} />
-            <Volume label="Ouvertes" value={detail.volumes.openAnswers} />
-            <Volume label="Décisions" value={detail.volumes.decisionCases} />
-            <Volume label="Simulations" value={detail.volumes.simulations} />
+            <Volume label="Sections publiées" value={detail.volumes.lessonsPublished} />
+            <Volume label="Réponses ouvertes" value={detail.volumes.openAnswers} />
+            <Volume label="Cas décisionnels" value={detail.volumes.decisionCases} />
+            <Volume label="Mises en situation" value={detail.volumes.simulations} />
           </>
         )}
       </div>
@@ -905,11 +1028,11 @@ export function ProgramPreviewDialog({
 
       <section className="mt-5" aria-labelledby="preview-modules-title">
         <h3 id="preview-modules-title" className="text-sm font-semibold">
-          Modules
+          Leçons du programme
         </h3>
         {modules.length === 0 ? (
           <p className="mt-1 text-xs text-muted-foreground">
-            Aucune structure de module n’est transmise pour ce programme.
+            Aucune structure de leçon n’est transmise pour ce programme.
           </p>
         ) : (
           <ul className="mt-2 space-y-2">
@@ -946,12 +1069,12 @@ export function ProgramPreviewDialog({
                   <>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Ordre {module.orderIndex} · {module.durationMinutes} min ·{' '}
-                      {module.lessonsPublished}/{module.lessonsTotal} leçons publiées ·{' '}
+                      {module.lessonsPublished}/{module.lessonsTotal} sections publiées ·{' '}
                       {module.quiz
-                        ? `QCM #${module.quiz.questions} questions`
-                        : 'aucun QCM'}{' '}
-                      · {module.openAnswers} ouverte(s) · {module.decisionCases} décision(s) ·{' '}
-                      {module.simulations} simulation(s)
+                        ? `Exercice · ${module.quiz.questions} questions`
+                        : 'aucun exercice'}{' '}
+                      · {module.openAnswers} réponse(s) ouverte(s) · {module.decisionCases}{' '}
+                      cas décisionnel(s) · {module.simulations} mise(s) en situation
                     </p>
                     {module.lessons.length > 0 && (
                       <ol className="mt-1.5 space-y-1 border-t border-border pt-1.5">
@@ -963,7 +1086,9 @@ export function ProgramPreviewDialog({
                           >
                             <span>
                               {lesson.orderIndex}. {lesson.title}{' '}
-                              <span className="text-muted-foreground">({lesson.kind})</span>
+                              <span className="text-muted-foreground">
+                                ({lesson.kind === 'lesson' ? 'Leçon' : lesson.kind === 'exercise' ? 'Exercice' : trainingTermLabel(lesson.kind)})
+                              </span>
                             </span>
                             <span className="text-muted-foreground">
                               {lesson.durationMinutes} min ·{' '}
@@ -980,8 +1105,8 @@ export function ProgramPreviewDialog({
           </ul>
         )}
         <p className="mt-2 text-xs text-muted-foreground">
-          {displayCount(detail?.volumes.lessons ?? program.lessons)} leçon(s) au total. Les énoncés
-          et corrections ne sont pas exposés à cette console : aucun texte n’est inventé.
+          {displayCount(detail?.volumes.lessons ?? program.lessons)} section(s) au total. Les
+          énoncés et corrections ne sont pas exposés à cette console : aucun texte n’est inventé.
         </p>
       </section>
 
@@ -996,7 +1121,7 @@ export function ProgramPreviewDialog({
             {Array.from(byType.entries()).map(([type, items]) => (
               <div key={type}>
                 <p className="text-xs font-medium text-muted-foreground">
-                  {reviewKindLabel(type)} ({items.length})
+                  {trainingReviewKindDisplayLabel(type)} ({items.length})
                 </p>
                 <ul className="mt-1 space-y-1">
                   {items.slice(0, 12).map((item) => {
@@ -1034,8 +1159,8 @@ export function ProgramPreviewDialog({
           </div>
         )}
         <p className="mt-2 text-xs text-muted-foreground">
-          Les énoncés de QCM et leurs corrections ne sont pas transmis à la console. La revue porte
-          sur les références importées, jamais sur une réponse reconstituée.
+          Les énoncés d’exercices et leurs corrections ne sont pas transmis à la console. La revue
+          porte sur les références importées, jamais sur une réponse reconstituée.
         </p>
       </section>
 
@@ -1079,11 +1204,11 @@ export function ReviewDecisionDialog({
 
   const approve = decision === 'approve';
   const moduleKey = moduleKeyFromReviewItem(item);
-  const kindLabel = reviewItemKindLabel(item);
+  const kindLabel = trainingReviewKindDisplayLabel(reviewItemKind(item));
   const noteRequiredId = 'review-decision-note-help';
   const disabled = busy || notes.trim().length < 3;
   const dialogTitle = moduleKey
-    ? `${approve ? 'Approuver' : 'Rejeter'} le module ${moduleKey}`
+    ? `${approve ? 'Approuver' : 'Rejeter'} la leçon ${moduleKey}`
     : `${approve ? 'Approuver' : 'Rejeter'} l’élément de revue`;
 
   return (
@@ -1092,7 +1217,7 @@ export function ReviewDecisionDialog({
         {dialogTitle}
       </h2>
       <p id="review-decision-description" className="mt-1 text-sm text-muted-foreground">
-        {moduleKey ? `Module ${moduleKey}` : kindLabel} · {reviewItemTitle(item)}
+        {moduleKey ? `Leçon ${moduleKey}` : kindLabel} · {reviewItemTitle(item)}
       </p>
       <p className="mt-1 break-all text-xs text-muted-foreground">
         {item.itemRef} · {localeLabel(item.programLocale)}
@@ -1148,6 +1273,7 @@ export function ReviewQueueSection({
   busyId,
   onStatusChange,
   onDecide,
+  onRetry,
 }: {
   items: TrainingV2ReviewItem[] | null;
   status: ReviewStatus;
@@ -1157,6 +1283,7 @@ export function ReviewQueueSection({
   busyId: number | null;
   onStatusChange: (status: ReviewStatus) => void;
   onDecide: (item: TrainingV2ReviewItem, decision: 'approve' | 'reject') => void;
+  onRetry?: () => void;
 }) {
   const [programFilter, setProgramFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
@@ -1237,22 +1364,80 @@ export function ReviewQueueSection({
               <option value="all">Tous les types</option>
               {types.map((type) => (
                 <option key={type} value={type}>
-                  {reviewKindLabel(type)}
+                  {trainingReviewKindDisplayLabel(type)}
                 </option>
               ))}
             </Select>
           </label>
         </div>
 
-        {loading && !items && <p className="text-sm text-muted-foreground">Chargement de la file…</p>}
+        {loading && !items && (
+          <div className="space-y-2" role="status" data-testid="review-loading">
+            <span className="sr-only">Chargement de la file…</span>
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+          </div>
+        )}
         {!loading && !items && (
-          <p className="text-sm text-muted-foreground">
-            File indisponible. Utilisez « Réessayer » : aucune décision ne doit être prise à
-            l’aveugle.
-          </p>
+          <EmptyState
+            variant="inline"
+            icon={ClipboardCheck}
+            title="File indisponible"
+            description="Aucune décision ne doit être prise à l’aveugle. Relancez le chargement."
+            action={
+              onRetry ? (
+                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                  <RefreshCw className="mr-1.5 h-4 w-4" aria-hidden="true" />
+                  Réessayer
+                </Button>
+              ) : undefined
+            }
+          />
         )}
         {items && filtered.length === 0 && (
-          <p className="text-sm text-muted-foreground">Aucune entrée pour ces filtres.</p>
+          <EmptyState
+            variant="inline"
+            icon={CheckCircle2}
+            title={
+              programFilter !== 'all' || typeFilter !== 'all'
+                ? 'Aucune entrée pour ces filtres'
+                : status === 'pending'
+                  ? 'Aucune mise en situation à relire'
+                  : 'Aucune entrée pour ce statut'
+            }
+            description={
+              programFilter !== 'all' || typeFilter !== 'all'
+                ? 'Élargissez le programme ou le type de contenu.'
+                : 'La file de revue est à jour.'
+            }
+            action={
+              programFilter !== 'all' || typeFilter !== 'all' ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setProgramFilter('all');
+                    setTypeFilter('all');
+                  }}
+                >
+                  Effacer les filtres
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onStatusChange(status === 'pending' ? 'approved' : 'pending')}
+                >
+                  {status === 'pending'
+                    ? 'Voir les éléments approuvés'
+                    : 'Revenir aux éléments en attente'}
+                </Button>
+              )
+            }
+          />
         )}
 
         <ul className="space-y-2">
@@ -1272,7 +1457,7 @@ export function ReviewQueueSection({
                         variant={isModuleReviewItem(item) ? 'outline' : 'secondary'}
                         data-testid={`review-kind-${item.id}`}
                       >
-                        {reviewItemKindLabel(item)}
+                        {trainingReviewKindDisplayLabel(reviewItemKind(item))}
                       </Badge>
                       <Badge variant={reviewStatusVariant(item.status)}>
                         {reviewStatusLabel(item.status)}
@@ -1376,11 +1561,20 @@ export function MarketMatrix({
         </div>
 
         {!available ? (
-          <p className="text-sm text-muted-foreground">
-            {loading
-              ? 'Chargement des marchés…'
-              : 'État des marchés indisponible. Aucune décision ne peut être enregistrée sans la liste des programmes importés.'}
-          </p>
+          loading ? (
+            <div className="space-y-2" role="status" data-testid="markets-loading">
+              <span className="sr-only">Chargement des marchés…</span>
+              <Skeleton variant="row" />
+              <Skeleton variant="row" />
+            </div>
+          ) : (
+            <EmptyState
+              variant="inline"
+              icon={Store}
+              title="État des marchés indisponible"
+              description="Aucune décision ne peut être enregistrée sans la liste des programmes importés."
+            />
+          )
         ) : (
           <>
         <div className="overflow-x-auto">
@@ -1681,11 +1875,12 @@ export function PublicationDialog({
             L’ancien programme publié de cette locale, s’il existe, est <strong>archivé</strong>.
           </li>
           <li className="font-semibold text-destructive">
-            Les certifications N1 actives de la locale {localeLabel(program.locale)} sont révoquées.
+            Les formations initiales validées de la locale {localeLabel(program.locale)} sont
+            révoquées.
           </li>
           <li>
             Les agents de cette locale devront <strong>repasser le parcours</strong> pour retrouver
-            la certification N1.
+            leur formation initiale.
           </li>
         </ul>
         {impact && (
@@ -1694,7 +1889,7 @@ export function PublicationDialog({
             className="mt-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive"
           >
             {impact.agentsAffected} agent{impact.agentsAffected > 1 ? 's' : ''} de la locale{' '}
-            {localeLabel(impact.locale)} perdront leur N1 active.
+            {localeLabel(impact.locale)} perdront leur formation initiale validée.
           </p>
         )}
         {impactError && (
@@ -1727,8 +1922,8 @@ export function PublicationDialog({
             ))}
           </ul>
           <p className="mt-2 text-[11px] text-muted-foreground">
-            Le serveur peut aussi refuser sur le contenu détaillé (leçon par module, QCM par
-            module, clés de correction). Ces contrôles restent côté serveur.
+            Le serveur peut aussi refuser sur le contenu détaillé (section par leçon, exercice par
+            leçon, clés de correction). Ces contrôles restent côté serveur.
           </p>
         </div>
       )}
@@ -1766,8 +1961,9 @@ export function PublicationDialog({
             required
           />
           <span>
-            Je comprends que cette publication <strong>révoque les N1 actives de cette locale</strong>{' '}
-            et que ses agents devront repasser le parcours.
+            Je comprends que cette publication{' '}
+            <strong>révoque les formations initiales validées de cette locale</strong> et que ses
+            agents devront repasser le parcours.
           </span>
         </label>
 
@@ -1777,7 +1973,7 @@ export function PublicationDialog({
             Annuler
           </Button>
           <Button type="submit" variant="destructive" disabled={disabled}>
-            {busy ? 'Publication…' : 'Publier et révoquer les N1 de cette locale'}
+            {busy ? 'Publication…' : 'Publier et révoquer les formations de cette locale'}
           </Button>
         </DialogFooter>
       </form>
@@ -1804,13 +2000,13 @@ export function PublicationResultPanel({ result }: { result: TrainingV2Publicati
           {result.archivedProgramId ? `#${result.archivedProgramId}` : 'aucun'}.
         </p>
         <p className={result.revokedCertifications > 0 ? 'font-medium text-destructive' : ''}>
-          Certifications N1 révoquées : {displayCount(result.revokedCertifications)}.
+          Formations initiales révoquées : {displayCount(result.revokedCertifications)}.
         </p>
         <p className="text-xs text-muted-foreground">
-          Contenu publié : {displayCount(result.publishedContent.quizzes)} QCM,{' '}
-          {displayCount(result.publishedContent.openAnswers)} question(s) ouverte(s),{' '}
+          Contenu publié : {displayCount(result.publishedContent.quizzes)} exercice(s),{' '}
+          {displayCount(result.publishedContent.openAnswers)} réponse(s) ouverte(s),{' '}
           {displayCount(result.publishedContent.decisionCases)} cas décisionnel(s),{' '}
-          {displayCount(result.publishedContent.simulations)} simulation(s),{' '}
+          {displayCount(result.publishedContent.simulations)} mise(s) en situation,{' '}
           {displayCount(result.publishedContent.examVariants)} examen(s).
         </p>
       </CardContent>
@@ -1946,8 +2142,8 @@ export function GradingSection({
           Notation manuelle des productions
         </CardTitle>
         <CardDescription>
-          Les réponses ouvertes et les simulations ne reçoivent jamais de note automatique. La file
-          ci-dessous vient du serveur : chaque note est saisie par un humain, puis auditée.
+          Les réponses ouvertes et les mises en situation ne reçoivent jamais de note automatique.
+          La file ci-dessous vient du serveur : chaque note est saisie par un humain, puis auditée.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -1962,7 +2158,7 @@ export function GradingSection({
           />
           <Metric
             testId="grading-simulation-pending"
-            label="Simulations"
+            label="Mises en situation"
             value={displayCount(simulationPending)}
             hint="En attente"
             icon={ClipboardCheck}
@@ -2042,8 +2238,8 @@ function PendingGradingRow({
             <span className="text-xs font-normal text-muted-foreground">{item.agent.email}</span>
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {assessmentTypeLabel(item.assessmentType)} · {item.item.title || item.item.key} ·{' '}
-            {item.module ? `${item.module.key} — ${item.module.title}` : 'Module inconnu'} ·{' '}
+            {trainingAssessmentTypeLabel(item.assessmentType)} · {item.item.title || item.item.key} ·{' '}
+            {item.module ? `${item.module.key} — ${item.module.title}` : 'Leçon inconnue'} ·{' '}
             {item.program ? item.program.title : 'Programme inconnu'}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -2112,7 +2308,7 @@ export function StatsSection({
           Statistiques et agents bloqués
         </CardTitle>
         <CardDescription>
-          Volumes importés, complétion par module et agents qui ne peuvent pas encore travailler.
+          Volumes importés, progression par leçon et agents qui ne peuvent pas encore travailler.
           Les chiffres viennent du serveur.
         </CardDescription>
       </CardHeader>
@@ -2125,13 +2321,13 @@ export function StatsSection({
             <p className="mt-1 text-sm text-muted-foreground">Volumes indisponibles.</p>
           ) : (
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <Volume label="Modules" value={stats.volumes.modules} />
-              <Volume label="Leçons" value={stats.volumes.lessons} />
-              <Volume label="QCM" value={stats.volumes.quizzes} />
+              <Volume label="Leçons" value={stats.volumes.modules} />
+              <Volume label="Sections" value={stats.volumes.lessons} />
+              <Volume label="Exercices" value={stats.volumes.quizzes} />
               <Volume label="Questions" value={stats.volumes.questions} />
-              <Volume label="Questions ouvertes" value={stats.volumes.openAnswers} />
+              <Volume label="Réponses ouvertes" value={stats.volumes.openAnswers} />
               <Volume label="Cas décisionnels" value={stats.volumes.decisionCases} />
-              <Volume label="Simulations" value={stats.volumes.simulations} />
+              <Volume label="Mises en situation" value={stats.volumes.simulations} />
               <Volume label="Examens" value={stats.volumes.examVariants} />
             </div>
           )}
@@ -2160,7 +2356,7 @@ export function StatsSection({
                   {stats.attempts.map((row) => (
                     <tr key={row.assessmentType} className="border-b border-border last:border-0">
                       <th scope="row" className="px-2 py-1.5 text-left font-medium">
-                        {assessmentTypeLabel(row.assessmentType)}
+                        {trainingAssessmentTypeLabel(row.assessmentType)}
                       </th>
                       <td className="px-2 py-1.5 tabular-nums">{displayCount(row.total)}</td>
                       <td className="px-2 py-1.5 tabular-nums">{displayCount(row.passed)}</td>
@@ -2175,7 +2371,7 @@ export function StatsSection({
 
         <section aria-labelledby="stats-completion-title">
           <h3 id="stats-completion-title" className="text-sm font-semibold">
-            Taux de complétion par module
+            Progression par leçon
           </h3>
           {!stats ? (
             <p className="mt-1 text-sm text-muted-foreground">Complétion indisponible.</p>
@@ -2189,7 +2385,7 @@ export function StatsSection({
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th scope="col" className="px-2 py-1.5 font-medium">Locale</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Module</th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">Leçon</th>
                     <th scope="col" className="px-2 py-1.5 font-medium">Apprenants</th>
                     <th scope="col" className="px-2 py-1.5 font-medium">Terminés</th>
                     <th scope="col" className="px-2 py-1.5 font-medium">Taux</th>
@@ -2234,7 +2430,7 @@ export function StatsSection({
                     <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
                       {agent.missing.map((missing) => (
                         <li key={`${agent.userId}-${missing.code}-${missing.label}`}>
-                          {missing.label}
+                          {trainingMissingLabel(missing)}
                           {typeof missing.count === 'number' ? ` (${missing.count})` : ''}
                         </li>
                       ))}
@@ -2248,8 +2444,8 @@ export function StatsSection({
 
         {stats && (
           <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-            <span>N1 actives : {displayCount(stats.certifications.active)}</span>
-            <span>N1 révoquées : {displayCount(stats.certifications.revoked)}</span>
+            <span>Formations initiales validées : {displayCount(stats.certifications.active)}</span>
+            <span>Formations initiales révoquées : {displayCount(stats.certifications.revoked)}</span>
             <span>Publications : {displayCount(stats.publications)}</span>
             <span>
               Revues : {displayCount(stats.reviews.pending ?? 0)} en attente ·{' '}
@@ -2290,7 +2486,10 @@ const EMPTY_ERRORS: SourceErrors = {
   pending: null,
 };
 
-export function TrainingReviewConsole() {
+/** Section affichée par la console. Sans valeur, toutes les sections restent visibles. */
+export type TrainingConsoleFocus = 'revue' | 'programmes';
+
+export function TrainingReviewConsole({ focus }: { focus?: TrainingConsoleFocus } = {}) {
   const { toast } = useToast();
 
   const [programs, setPrograms] = useState<TrainingV2AdminProgram[] | null>(null);
@@ -2479,7 +2678,10 @@ export function TrainingReviewConsole() {
         }));
         setPublicationResult(result);
         setPublishTarget(null);
-        toast('Programme publié. Les N1 actives de cette locale ont été révoquées.', 'success');
+        toast(
+          'Programme publié. Les formations initiales validées de cette locale ont été révoquées.',
+          'success',
+        );
         await reloadAfterDecision();
       } catch (error) {
         setPublishError(publicationErrorMessage(error));
@@ -2678,14 +2880,22 @@ export function TrainingReviewConsole() {
     [publishTarget],
   );
 
+  // La console est aussi montée directement dans les tests : sans `focus`,
+  // elle conserve toutes ses sections. Les onglets de `/admin/formation`
+  // passent une section explicite pour éviter le mur de cartes.
+  const showPrograms = focus === undefined || focus === 'programmes';
+  const showReview = focus === undefined || focus === 'revue';
+
   return (
     <div className="space-y-5" data-testid="training-review-console">
       <div className="flex flex-col gap-3 px-1 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Formation — revue et publication</h1>
+          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">
+            Formation initiale — revue et publication
+          </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Relire le pack importé, approuver les marchés, publier une locale. Aucun contenu n’est
-            modifié ici : le pack reste la source.
+            Relire le contenu importé, approuver les marchés, publier une locale. Aucun contenu
+            n’est modifié ici : le pack reste la source.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={retryAll} disabled={loading}>
@@ -2705,53 +2915,64 @@ export function TrainingReviewConsole() {
 
       {publicationResult && <PublicationResultPanel result={publicationResult} />}
 
-      <ProgramsSection
-        programs={programs}
-        loading={loading}
-        publicationIds={publicationIdByProgram}
-        busyProgramId={busyProgramId}
-        onPreview={(program) => void openPreview(program)}
-        onPublish={openPublish}
-        onUnpublish={openUnpublish}
-      />
+      {showPrograms && (
+        <>
+          <ProgramsSection
+            programs={programs}
+            loading={loading}
+            publicationIds={publicationIdByProgram}
+            busyProgramId={busyProgramId}
+            onPreview={(program) => void openPreview(program)}
+            onPublish={openPublish}
+            onUnpublish={openUnpublish}
+            onRetry={retryAll}
+          />
 
-      <PublicationsSection
-        publications={publications}
-        loading={loading}
-        error={errors.publications}
-      />
+          <PublicationsSection
+            publications={publications}
+            loading={loading}
+            error={errors.publications}
+            onRetry={retryAll}
+          />
 
-      <ReviewQueueSection
-        items={reviewItems}
-        status={reviewFilter}
-        counts={reviewCounts}
-        programs={programs}
-        loading={reviewLoading}
-        busyId={reviewTarget?.item.id ?? null}
-        onStatusChange={changeReviewStatus}
-        onDecide={openReview}
-      />
+          <MarketMatrix
+            cells={marketCells}
+            busyKey={null}
+            available={programs !== null || marketApprovals !== null}
+            loading={loading}
+            onDecide={openMarket}
+          />
+        </>
+      )}
 
-      <MarketMatrix
-        cells={marketCells}
-        busyKey={null}
-        available={programs !== null || marketApprovals !== null}
-        loading={loading}
-        onDecide={openMarket}
-      />
+      {showReview && (
+        <>
+          <ReviewQueueSection
+            items={reviewItems}
+            status={reviewFilter}
+            counts={reviewCounts}
+            programs={programs}
+            loading={reviewLoading}
+            busyId={reviewTarget?.item.id ?? null}
+            onStatusChange={changeReviewStatus}
+            onDecide={openReview}
+            onRetry={retryAll}
+          />
 
-      <GradingSection
-        stats={stats}
-        pending={pendingAttempts}
-        pendingLoading={pendingLoading}
-        pendingError={errors.pending}
-        busy={gradeBusy}
-        error={gradeError}
-        lastGrade={lastGrade}
-        onGrade={(input) => void grade(input)}
-      />
+          <GradingSection
+            stats={stats}
+            pending={pendingAttempts}
+            pendingLoading={pendingLoading}
+            pendingError={errors.pending}
+            busy={gradeBusy}
+            error={gradeError}
+            lastGrade={lastGrade}
+            onGrade={(input) => void grade(input)}
+          />
 
-      <StatsSection stats={stats} overview={overview} />
+          <StatsSection stats={stats} overview={overview} />
+        </>
+      )}
 
       <ProgramPreviewDialog
         open={previewTarget !== null}

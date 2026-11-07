@@ -16,13 +16,17 @@ import {
 import { certifyLegacyAgent } from '../helpers/training.js';
 import { TrainingBlock } from '../../src/pages/AdminPilotagePage';
 import {
+  EMPTY_TRAINING_AGENT_FILTERS,
   RevokeCertificationForm,
   RoleplayPublishConfirmation,
   RoleplayReviewQueue,
   TrainingAgentsTable,
   TrainingGlobalHeader,
+  filterTrainingAgents,
+  readTrainingSection,
   refusalFrom,
 } from '../../src/pages/AdminTrainingPage';
+import type { TrainingAdminAgentRow } from '../../src/lib/api';
 import {
   ApiError,
   type TrainingV2AdminMarketApproval,
@@ -648,12 +652,13 @@ describe('Console de formation — écrans', () => {
     // Le lien vers la supervision en lecture seule.
     expect(html).toContain(`href="/admin/agents/${blockedAgentId}"`);
     // Les trois situations de certification ne se confondent pas.
-    expect(html).toContain('Certifié historique');
-    expect(html).toContain('Révoqué');
-    expect(html).toContain('Non certifié');
-    // Le détail du blocage : ce qui manque, nommément (module non terminé).
+    expect(html).toContain('Validée');
+    expect(html).toContain('Révoquée');
+    expect(html).toContain('À valider');
+    expect(html).toContain('Reprise d’activité');
+    // Le détail du blocage : ce qui manque, nommément (leçon non terminée).
     expect(html).toContain('Ce qui manque');
-    expect(html).toContain('non terminé');
+    expect(html).toContain('non terminée');
   });
 
   it('un refus du serveur est traduit en liste de ce qui manque', () => {
@@ -718,7 +723,7 @@ describe('Console de formation — écrans', () => {
     expect(html).toContain('Le client veut stopper avant la fin du rendez-vous');
     expect(html).toContain('Mise en situation');
     expect(html).toContain('Déroulé');
-    expect(html).toContain('Publier');
+    expect(html).toContain('Valider');
     expect(html).toContain('Renvoyer');
   });
 
@@ -750,15 +755,15 @@ describe('Console de formation — écrans', () => {
       }),
     );
 
-    // La confirmation est explicite et NOMINATIVE : un clic « Publier » peut
-    // délivrer la certification N1, ce n'est pas une simple relecture.
-    expect(html).toContain('Confirmer la publication');
+    // La confirmation est explicite et NOMINATIVE : un clic « Valider » peut
+    // délivrer la formation initiale, ce n'est pas une simple relecture.
+    expect(html).toContain('Confirmer la validation');
     expect(html).toContain('Agent Bloqué');
-    expect(html).toContain('certification N1');
+    expect(html).toContain('formation initiale');
     expect(html).toContain('Confirmer et publier');
   });
 
-  it('« Certifier » est désactivé quand des étapes manquent encore', async () => {
+  it('un agent incomplet reçoit « Voir » et non « Certifier »', async () => {
     const res = await auth(request(app).get('/api/admin/training/overview'), adminToken);
     const blocked = res.body.agents.find((a: any) => a.userId === blockedAgentId);
     expect(blocked.missing.length).toBeGreaterThan(0);
@@ -778,10 +783,12 @@ describe('Console de formation — écrans', () => {
       ),
     );
 
-    // Le bouton existe mais reste inerte : on ne certifie pas un parcours
-    // incomplet, et le motif du blocage est visible dans la ligne.
-    expect(html).toMatch(new RegExp(`data-testid="certify-${blockedAgentId}"[^>]*disabled`));
-    expect(html).toContain('La certification constate un parcours validé');
+    // L'action primaire est « Voir » : on ne certifie pas un parcours
+    // incomplet, et le détail dit ce qui manque encore.
+    expect(html).toContain(`data-testid="view-${blockedAgentId}"`);
+    expect(html).not.toContain(`data-testid="certify-${blockedAgentId}"`);
+    expect(html).toContain('À valider');
+    expect(html).toContain('non terminée');
   });
 
   it('les formulaires d’octroi et de révocation sont rendus DANS la ligne dépliée', async () => {
@@ -895,7 +902,7 @@ describe('Console de revue et publication — écrans', () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-labelledby="publication-dialog-title"');
     // L'avertissement de révocation est visible AVANT toute confirmation.
-    expect(html).toContain('Les certifications N1 actives de la locale');
+    expect(html).toContain('Les formations initiales validées de la locale');
     expect(html).toContain('sont révoquées');
     expect(html).toContain('repasser le parcours');
     expect(html).toContain('Publication refusée');
@@ -922,7 +929,7 @@ describe('Console de revue et publication — écrans', () => {
 
     expect(html).toContain('visible des agents');
     expect(html).toContain('archivé');
-    expect(html).toContain('Les certifications N1 actives de la locale');
+    expect(html).toContain('Les formations initiales validées de la locale');
     expect(html).toContain('sont révoquées');
     expect(html).toContain('repasser le parcours');
     expect(html).toContain('Motif de la publication');
@@ -948,7 +955,7 @@ describe('Console de revue et publication — écrans', () => {
     expect(html).toMatch(/type="submit"[^>]*disabled/);
   });
 
-  it('une entrée de module est libellée « Module » et filtrée séparément d’un QCM', () => {
+  it('une entrée de leçon est libellée « Leçon » et filtrée séparément d’un exercice', () => {
     const moduleItem = reviewItemFixture({
       id: 901,
       // Le contrat DB n'autorise pas item_type='module' : l'import écrit 'quiz'.
@@ -988,11 +995,11 @@ describe('Console de revue et publication — écrans', () => {
       }),
     );
 
-    // Badge distinct pour le module, et option de filtre dédiée.
-    expect(html).toMatch(/data-testid="review-kind-901"[^>]*>Module</);
-    expect(html).toMatch(/<option value="module">Module<\/option>/);
-    // Un QCM reste un QCM : il n'est pas étiqueté « Module ».
-    expect(html).toMatch(/data-testid="review-kind-902"[^>]*>QCM</);
+    // Badge distinct pour la leçon, et option de filtre dédiée.
+    expect(html).toMatch(/data-testid="review-kind-901"[^>]*>Leçon</);
+    expect(html).toMatch(/<option value="module">Leçon<\/option>/);
+    // Un exercice reste un exercice : il n'est pas étiqueté « Module ».
+    expect(html).toMatch(/data-testid="review-kind-902"[^>]*>Exercice</);
     // Le titre du module (lu dans la note d'import) reste visible.
     expect(html).toContain('Préparer son appel');
   });
@@ -1019,8 +1026,8 @@ describe('Console de revue et publication — écrans', () => {
       }),
     );
 
-    expect(html).toContain('Approuver le module M03');
-    expect(html).toContain('Module M03 · Qualifier le besoin');
+    expect(html).toContain('Approuver la leçon M03');
+    expect(html).toContain('Leçon M03 · Qualifier le besoin');
   });
 
   it('la matrice des marchés montre les 9 couples et aucun approbation par défaut', () => {
@@ -1182,8 +1189,8 @@ describe('Console de revue et publication — écrans', () => {
     expect(html).toContain('2. Préparer ses arguments');
     expect(html).toContain('Publié');
     expect(html).toContain('brouillon');
-    expect(html).toContain('QCM #10 questions');
-    expect(html).toContain('Leçons publiées');
+    expect(html).toContain('Exercice · 10 questions');
+    expect(html).toContain('Sections publiées');
     expect(html).toContain('data-testid="preview-lesson-M00-L01"');
     for (const forbidden of ['correct_index', 'answer_key', 'expected_points', 'rubric']) {
       expect(html, `champ interdit rendu : ${forbidden}`).not.toContain(forbidden);
@@ -1303,13 +1310,79 @@ describe('Console de revue et publication — écrans', () => {
   });
 });
 
+describe('Console de formation — sections et recherche', () => {
+  it('lit la section dans l’URL, avec « Revue » par défaut', () => {
+    expect(readTrainingSection(new URLSearchParams())).toBe('revue');
+    expect(readTrainingSection(new URLSearchParams('section=revue'))).toBe('revue');
+    expect(readTrainingSection(new URLSearchParams('section=programmes'))).toBe('programmes');
+    expect(readTrainingSection(new URLSearchParams('section=certification'))).toBe(
+      'certification',
+    );
+    // Les anciens noms restent acceptés ; une valeur inconnue retombe sur le défaut.
+    expect(readTrainingSection(new URLSearchParams('section=n1'))).toBe('certification');
+    expect(readTrainingSection(new URLSearchParams('section=inconnue'))).toBe('revue');
+  });
+
+  it('recherche par nom ou email, sans dépendre des accents', async () => {
+    const res = await auth(request(app).get('/api/admin/training/overview'), adminToken);
+    const rows = res.body.agents as TrainingAdminAgentRow[];
+
+    const byName = filterTrainingAgents(rows, {
+      ...EMPTY_TRAINING_AGENT_FILTERS,
+      query: 'bloque',
+    });
+    expect(byName.map((row) => row.name)).toContain('Agent Bloqué');
+
+    const byEmail = filterTrainingAgents(rows, {
+      ...EMPTY_TRAINING_AGENT_FILTERS,
+      query: 'legacy-console@',
+    });
+    expect(byEmail.every((row) => row.email === 'legacy-console@test.ch')).toBe(true);
+    expect(byEmail).toHaveLength(1);
+  });
+
+  it('filtre par statut et par certification, puis trie par progression', async () => {
+    const res = await auth(request(app).get('/api/admin/training/overview'), adminToken);
+    const rows = res.body.agents as TrainingAdminAgentRow[];
+
+    const upToDate = filterTrainingAgents(rows, {
+      ...EMPTY_TRAINING_AGENT_FILTERS,
+      status: 'a_jour',
+    });
+    expect(upToDate.length).toBeGreaterThan(0);
+    expect(upToDate.every((row) => row.certified)).toBe(true);
+
+    const revoked = filterTrainingAgents(rows, {
+      ...EMPTY_TRAINING_AGENT_FILTERS,
+      certification: 'revoquee',
+    });
+    expect(revoked.every((row) => row.certification?.status === 'revoked')).toBe(true);
+
+    const sorted = filterTrainingAgents(rows, {
+      ...EMPTY_TRAINING_AGENT_FILTERS,
+      sort: 'progress_desc',
+    });
+    for (let index = 1; index < sorted.length; index += 1) {
+      const previous =
+        sorted[index - 1].modulesRequired > 0
+          ? sorted[index - 1].modulesCompleted / sorted[index - 1].modulesRequired
+          : 0;
+      const current =
+        sorted[index].modulesRequired > 0
+          ? sorted[index].modulesCompleted / sorted[index].modulesRequired
+          : 0;
+      expect(previous).toBeGreaterThanOrEqual(current);
+    }
+  });
+});
+
 describe('Console de revue et publication — état initial', () => {
   it('affiche un chargement explicite et n’invente aucun zéro', () => {
     const html = renderToStaticMarkup(
       createElement(ToastProvider, null, createElement(TrainingReviewConsole)),
     );
 
-    expect(html).toContain('Formation — revue et publication');
+    expect(html).toContain('Formation initiale — revue et publication');
     expect(html).toContain('Chargement des programmes');
     expect(html).toContain('Chargement de la file');
     expect(html).toContain('Aucun marché n’est approuvé par défaut');
