@@ -177,7 +177,7 @@ export function TrackingKpiTiles({ tracking, loading = false }: TrackingKpiTiles
     { key: 'calls', label: 'Appels', value: totals ? String(totals.calls) : '—', hint: `sur ${days} jours` },
     { key: 'reached', label: 'Décrochés', value: totals ? String(totals.reached) : '—', hint: 'contact établi' },
     { key: 'rdv', label: 'RDV', value: totals ? String(totals.rdv) : '—', hint: 'obtenus' },
-    { key: 'deals', label: 'Affaires', value: totals ? String(totals.deals) : '—', hint: 'signées' },
+    { key: 'deals', label: 'Ventes', value: totals ? String(totals.deals) : '—', hint: 'signées' },
     {
       key: 'conversion',
       label: 'Conversion',

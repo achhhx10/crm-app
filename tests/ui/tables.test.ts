@@ -219,7 +219,7 @@ describe('Tables migrées', () => {
     expect(html).toContain('Boulangerie du Lac');
   });
 
-  it('affaires : caption, scope et aria-sort sur la colonne triée', () => {
+  it('ventes : caption, scope et aria-sort sur la colonne triée', () => {
     const html = render(
       createElement(
         MemoryRouter,
@@ -231,7 +231,7 @@ describe('Tables migrées', () => {
           sort: 'amount',
           direction: 'asc',
           onSort: () => undefined,
-          onStatusChange: () => undefined,
+          onMove: () => undefined,
           onEdit: () => undefined,
           onDelete: () => undefined,
           onLines: () => undefined,
@@ -239,7 +239,8 @@ describe('Tables migrées', () => {
       ),
     );
 
-    expect(html).toContain('Affaires, avec montant, type de site');
+    expect(html).toContain('Ventes, avec montant, type de site');
+    expect(html).toContain('Étape');
     expect(count(html, /<th[ >]/g)).toBe(8);
     expect(count(html, /scope="col"/g)).toBe(8);
     expect(html).toContain('aria-sort="ascending"');

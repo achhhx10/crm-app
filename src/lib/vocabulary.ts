@@ -43,12 +43,76 @@ export const RESUME_DU_JOUR = 'Résumé du jour' as const;
  */
 export { CALL_RESULTS, SITE_STATUSES, STAGES } from './utils';
 
-/** Statuts d'une vente (table `deals.status`). */
+/**
+ * Statuts d'une vente (table `deals.status`).
+ *
+ * « Vente signée » / « Vente perdue » sont des états de la VENTE (accord au
+ * féminin) ; l'ÉTAPE reste `contacts.stage` (Identifié → Proposition envoyée).
+ * Les deux vocabulaires ne doivent plus être confondus à l'écran.
+ */
 export const SALE_STATUSES: Record<string, string> = {
   en_cours: 'En cours',
-  signe: 'Signé',
-  perdu: 'Perdu',
+  signe: 'Vente signée',
+  perdu: 'Vente perdue',
 };
+
+/**
+ * Libellés d'étape côté VENTES.
+ *
+ * Une étape ouverte garde le libellé du prospect (« Identifié », « RDV
+ * programmé »…). Les deux étapes terminales parlent de la vente : une colonne
+ * « Signé » laisserait croire qu'il s'agit encore du prospect.
+ */
+export const VENTE_STAGE_LABELS: Record<string, string> = {
+  identifie: 'Identifié',
+  contacte: 'Contacté',
+  interesse: 'Intéressé',
+  rdv_programme: 'RDV programmé',
+  proposition_envoyee: 'Proposition envoyée',
+  signe: 'Vente signée',
+  perdu: 'Vente perdue',
+};
+
+/** Ordre d'affichage des étapes d'une vente, de la plus jeune à la clôture. */
+export const VENTE_STAGE_ORDER = [
+  'identifie',
+  'contacte',
+  'interesse',
+  'rdv_programme',
+  'proposition_envoyee',
+  'signe',
+  'perdu',
+] as const;
+
+export type VenteStage = (typeof VENTE_STAGE_ORDER)[number];
+
+/** Étapes encore ouvertes : une vente peut y être déplacée sans conclure. */
+export const OPEN_VENTE_STAGES = [
+  'identifie',
+  'contacte',
+  'interesse',
+  'rdv_programme',
+  'proposition_envoyee',
+] as const;
+
+export function isVenteStage(value: string | null | undefined): value is VenteStage {
+  return typeof value === 'string' && (VENTE_STAGE_ORDER as readonly string[]).includes(value);
+}
+
+export function isTerminalVenteStage(stage: string | null | undefined): stage is 'signe' | 'perdu' {
+  return stage === 'signe' || stage === 'perdu';
+}
+
+/** Libellé d'une étape de vente (les étapes terminales disent « Vente … »). */
+export function venteStageLabel(stage: string | null | undefined): string {
+  const key = stage || 'identifie';
+  return VENTE_STAGE_LABELS[key] ?? stageLabel(key);
+}
+
+/** Couleur d'une étape de vente — même source que la fiche Prospect. */
+export function venteStageColor(stage: string | null | undefined): string {
+  return stageColor(stage);
+}
 
 /** Motifs d'une demande envoyée à l'admin (`reasonCode`). */
 export const REQUEST_REASON_LABELS: Record<string, string> = {

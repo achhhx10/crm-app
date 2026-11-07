@@ -252,7 +252,7 @@ export function DealLinesDialog({
             </div>
           ) : lines.length === 0 ? (
             <p className="rounded-md border border-dashed px-3 py-4 text-sm text-muted-foreground">
-              Aucune ligne. Le montant saisi manuellement sur l&apos;affaire reste la référence.
+              Aucune ligne. Le montant saisi manuellement sur la vente reste la référence.
             </p>
           ) : (
             <Table

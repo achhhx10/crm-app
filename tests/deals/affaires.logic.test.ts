@@ -5,19 +5,22 @@ import {
   AFFAIRES_PAGE_SIZE,
   affaireDayKey,
   affaireOwnerLabel,
+  affaireStage,
   affairesEmptyMessage,
   affairesMoveErrorMessage,
-  affairesStatusTotals,
   countActiveAffaireFilters,
   dealAmountLabel,
   effectiveAffaireRange,
   fetchAllAffaires,
   filterAffaires,
   formatDealAmount,
-  groupAffairesByStatus,
+  groupAffairesByStage,
+  nextVenteStage,
   paginateAffaires,
+  reopenVenteStage,
   sortAffaires,
   statsParamsForPeriod,
+  ventesStageTotals,
   type Affaire,
 } from '../../src/pages/AffairesPage';
 import { ApiError } from '../../src/lib/api';
@@ -40,6 +43,9 @@ const deals: Affaire[] = [
     amount: 1200.5,
     siteType: 'vitrine_simple',
     status: 'signe',
+    // Le prospect est encore en proposition : le statut terminal de la vente
+    // doit gagner sur l'étape ouverte.
+    contactStage: 'proposition_envoyee',
     assignedTo: 7,
     createdAt: localIso(2026, 9, 2),
     signedAt: localIso(2026, 9, 8),
@@ -52,6 +58,7 @@ const deals: Affaire[] = [
     amount: 300,
     siteType: 'ecommerce',
     status: 'en_cours',
+    contactStage: 'contacte',
     assignedTo: null,
     createdAt: localIso(2026, 8, 20),
     signedAt: null,
@@ -64,6 +71,7 @@ const deals: Affaire[] = [
     amount: null,
     siteType: 'sur_mesure',
     status: 'perdu',
+    contactStage: 'rdv_programme',
     assignedTo: 9,
     createdAt: localIso(2026, 9, 15),
     signedAt: null,
@@ -72,7 +80,7 @@ const deals: Affaire[] = [
   },
 ];
 
-const allFilters = { search: '', status: '', owner: '', from: '', to: '' };
+const allFilters = { search: '', stage: '', owner: '', from: '', to: '' };
 
 describe('affaires — montants', () => {
   it('formate en euros avec DEUX décimales', () => {
@@ -102,10 +110,32 @@ describe('affaires — filtres', () => {
     expect(filterAffaires(deals, { ...allFilters, search: '#3' }).map((d) => d.id)).toEqual([3]);
   });
 
-  it('filtre par statut, propriétaire et « non attribuées »', () => {
-    expect(filterAffaires(deals, { ...allFilters, status: 'signe' }).map((d) => d.id)).toEqual([1]);
+  it('filtre par étape réelle, propriétaire et « non attribuées »', () => {
+    // L'étape de la vente suit `contacts.stage` tant que la vente est ouverte ;
+    // un statut terminal (signée/perdue) la remplace.
+    expect(affaireStage(deals[0])).toBe('signe');
+    expect(affaireStage(deals[1])).toBe('contacte');
+    expect(affaireStage(deals[2])).toBe('perdu');
+    expect(filterAffaires(deals, { ...allFilters, stage: 'contacte' }).map((d) => d.id)).toEqual([2]);
+    expect(filterAffaires(deals, { ...allFilters, stage: 'signe' }).map((d) => d.id)).toEqual([1]);
     expect(filterAffaires(deals, { ...allFilters, owner: '7' }).map((d) => d.id)).toEqual([1]);
     expect(filterAffaires(deals, { ...allFilters, owner: 'none' }).map((d) => d.id)).toEqual([2]);
+  });
+
+  it('retombe sur « Identifié » si l’étape du prospect est inconnue ou terminale', () => {
+    expect(affaireStage({ ...deals[1], contactStage: null })).toBe('identifie');
+    expect(affaireStage({ ...deals[1], contactStage: 'code_inconnu' })).toBe('identifie');
+    // Une étape terminale sur une vente encore ouverte ne doit pas la faire
+    // passer pour signée/perdue : le statut de la vente fait foi.
+    expect(affaireStage({ ...deals[1], contactStage: 'signe' })).toBe('identifie');
+  });
+
+  it('avance d’une étape et rouvre sans inventer une étape plus avancée', () => {
+    expect(nextVenteStage('identifie')).toBe('contacte');
+    expect(nextVenteStage('proposition_envoyee')).toBe('signe');
+    expect(nextVenteStage('perdu')).toBeNull();
+    expect(reopenVenteStage(deals[0])).toBe('proposition_envoyee');
+    expect(reopenVenteStage({ ...deals[0], contactStage: null })).toBe('identifie');
   });
 
   it('compare la période en JOUR LOCAL, bornes incluses', () => {
@@ -127,13 +157,13 @@ describe('affaires — filtres', () => {
     // bouton « Réinitialiser » sans effet et un message « aucun résultat »
     // alors que le portefeuille était simplement vide.
     expect(
-      countActiveAffaireFilters({ search: '', status: '', owner: '', from: '2026-10-01', to: '2026-10-31' }),
+      countActiveAffaireFilters({ search: '', stage: '', owner: '', from: '2026-10-01', to: '2026-10-31' }),
     ).toBe(0);
     expect(
-      countActiveAffaireFilters({ search: 'leman', status: 'signe', owner: 'none', from: '', to: '' }),
+      countActiveAffaireFilters({ search: 'leman', stage: 'signe', owner: 'none', from: '', to: '' }),
     ).toBe(3);
 
-    expect(affairesEmptyMessage(0, false)).toContain('Aucune affaire pour le moment');
+    expect(affairesEmptyMessage(0, false)).toContain('Aucune vente pour le moment');
     expect(affairesEmptyMessage(0, true)).toContain('sur cette période');
     expect(affairesEmptyMessage(2, true)).toContain('ne correspond aux filtres');
   });
@@ -184,30 +214,32 @@ describe('affaires — tri et pagination', () => {
     expect(paginateAffaires([], 4)).toEqual({ rows: [], page: 1, totalPages: 1, total: 0 });
   });
 
-  it('regroupe en TROIS colonnes et totalise chaque colonne', () => {
-    const grouped = groupAffairesByStatus(deals);
-    expect(grouped.en_cours.map((d) => d.id)).toEqual([2]);
+  it('regroupe par étape réelle et totalise chaque étape', () => {
+    const grouped = groupAffairesByStage(deals);
+    expect(grouped.contacte.map((d) => d.id)).toEqual([2]);
     expect(grouped.signe.map((d) => d.id)).toEqual([1]);
     expect(grouped.perdu.map((d) => d.id)).toEqual([3]);
+    expect(grouped.identifie).toEqual([]);
 
-    const totals = affairesStatusTotals(deals);
+    const totals = ventesStageTotals(deals);
     expect(totals.signe).toEqual({ count: 1, amount: 1200.5 });
-    expect(totals.en_cours).toEqual({ count: 1, amount: 300 });
+    expect(totals.contacte).toEqual({ count: 1, amount: 300 });
     expect(totals.perdu).toEqual({ count: 1, amount: 0 });
+    expect(totals.proposition_envoyee).toEqual({ count: 0, amount: 0 });
   });
 });
 
-describe('affaires — échec d’un changement de statut', () => {
-  it('nomme l’affaire, le statut visé, la cause et le retour arrière', () => {
+describe('affaires — échec d’un changement d’étape', () => {
+  it('nomme la vente, l’étape visée, la cause et le retour arrière', () => {
     const message = affairesMoveErrorMessage('Boulangerie Léman', 'signe', new ApiError(500, 'boom'));
     expect(message).toContain('Boulangerie Léman');
-    expect(message).toContain('Signé');
+    expect(message).toContain('Vente signée');
     expect(message).toContain('erreur serveur');
-    expect(message).toContain('statut précédent a été restauré');
+    expect(message).toContain('étape précédente a été restaurée');
 
     const offline = affairesMoveErrorMessage('Studio Martin', 'perdu', new TypeError('Failed to fetch'));
     expect(offline).toContain('Studio Martin');
-    expect(offline).toContain('Perdu');
+    expect(offline).toContain('Vente perdue');
     expect(offline).toContain('connexion au serveur impossible');
   });
 

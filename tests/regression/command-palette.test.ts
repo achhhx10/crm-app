@@ -161,7 +161,7 @@ describe('⌘K — permissions visibles par rôle', () => {
     expect(markup).toContain('Ma journée');
     expect(markup).toContain('Prospection');
     expect(markup).toContain('Mes prospects');
-    expect(markup).toContain('Affaires');
+    expect(markup).toContain('Ventes');
     expect(markup).not.toContain('Pilotage');
     expect(markup).not.toContain('Conformité');
     expect(markup).not.toContain('Supervision');

@@ -608,7 +608,7 @@ describe('Écran « Mon suivi » — KPI et tendance', () => {
     expect(html).toContain('Appels');
     expect(html).toContain('Décrochés');
     expect(html).toContain('RDV');
-    expect(html).toContain('Affaires');
+    expect(html).toContain('Ventes');
     expect(html).toContain('Conversion');
     expect(html).toContain('42');
     expect(html).toContain('31');

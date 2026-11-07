@@ -208,7 +208,7 @@ describe('contrat — une route privée est joignable', () => {
       'Modération',
       'Prospects',
       'Attribution',
-      'Affaires',
+      'Ventes',
       'Campagnes & scripts',
     ]);
     expect(

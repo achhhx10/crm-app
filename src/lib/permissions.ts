@@ -306,7 +306,7 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // uniquement à choisir l'icône dans la Sidebar (GitBranch), et l'ajouter
   // dupliquerait la table d'icônes pour le même écran. Les deux entrées ne
   // sont jamais rendues ensemble (une par rôle).
-  { key: 'admin-prospection', role: 'agent', section: 'Vendre', to: AFFAIRES_PATH, label: 'Affaires' },
+  { key: 'admin-prospection', role: 'agent', section: 'Vendre', to: AFFAIRES_PATH, label: 'Ventes' },
   // V2 lot 2 : l'entrée « Formation » est le SEUL accès à la formation. La
   // revue d'appel est un acte de formation : les retours publiés sont
   // désormais l'onglet `?tab=retours` de `/training`, pas un écran séparé.
@@ -355,7 +355,7 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
   // l'écran unique des affaires.
-  { key: 'admin-prospection', role: 'admin', section: 'Piloter', to: AFFAIRES_PATH, label: 'Affaires' },
+  { key: 'admin-prospection', role: 'admin', section: 'Piloter', to: AFFAIRES_PATH, label: 'Ventes' },
   { key: 'admin-campaigns', role: 'admin', section: 'Piloter', to: '/admin/campaigns', label: 'Campagnes & scripts' },
 
   // V2 lot 2 : « Équipe » (les comptes) et « Formation » (la console N1) sont

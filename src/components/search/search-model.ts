@@ -25,7 +25,7 @@ export type SearchCategory = 'page' | 'contact' | 'deal' | 'offer' | 'script';
 export const SEARCH_CATEGORY_LABELS: Record<SearchCategory, string> = {
   page: 'Pages',
   contact: 'Prospects',
-  deal: 'Affaires',
+  deal: 'Ventes',
   offer: 'Offres',
   script: 'Argumentaires',
 };
@@ -240,11 +240,11 @@ export function formatPaletteAmount(
   }
 }
 
-/** Affaires : le contact en titre, le montant et l'état en second. */
+/** Ventes : le contact en titre, le montant et l'état en second. */
 export function buildDealItems(deals: readonly PaletteDeal[]): PaletteItem[] {
   return deals.map((deal) => {
     const statusLabel = deal.status ? DEAL_STATUSES[deal.status]?.label ?? deal.status : null;
-    const title = deal.contactName?.trim() || 'Affaire sans contact';
+    const title = deal.contactName?.trim() || 'Vente sans contact';
     const detail = [formatPaletteAmount(deal.amount), statusLabel, deal.contactCity]
       .filter(Boolean)
       .join(' · ');

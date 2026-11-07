@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   DollarSign,
   ListChecks,
@@ -10,11 +11,18 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   TrendingUp,
   X,
 } from 'lucide-react';
-import { api, ApiError, isTimeoutError, type TeamUser } from '../lib/api';
+import {
+  api,
+  ApiError,
+  isTimeoutError,
+  type FollowUpSummaryItem,
+  type TeamUser,
+} from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { MANAGER_HOME_PATH, canAccessAdmin, isManager } from '../lib/permissions';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -33,17 +41,33 @@ import { DateRangePicker, rangeForPreset } from '../components/ui/date-range';
 import { ContactPicker, type PickedContact } from '../components/ui/contact-picker';
 import { DealLinesDialog } from '../components/deals/DealLinesDialog';
 import { DealStatusBadge, DEAL_STATUSES } from '../components/ui/status-badges';
+import { Badge } from '../components/ui/badge';
+import { Skeleton } from '../components/ui/skeleton';
+import { FOCUS_RING } from '../components/ui/focus';
 import { useToast } from '../components/ui/toast';
 import { formatDate } from '../lib/utils';
+import {
+  VENTE_STAGE_ORDER,
+  isTerminalVenteStage,
+  isVenteStage,
+  saleStatusLabel,
+  venteStageColor,
+  venteStageLabel,
+  type VenteStage,
+} from '../lib/vocabulary';
 
 /* ------------------------------------------------------------------ *
  * Modèle
  * ------------------------------------------------------------------ */
 
 /**
- * Une AFFAIRE est un `deal` : c'est le même objet et la même table. L'écran
+ * Une VENTE est un `deal` : c'est le même objet et la même table. L'écran
  * `/affaires` est la seule porte d'entrée de ce module ; `/deals` et
  * `/pipeline` ne sont plus que des redirections pour les signets.
+ *
+ * `contactStage` est l'ÉTAPE commerciale réelle du prospect lié
+ * (`contacts.stage`). `status` ne décrit que l'état de la vente
+ * (`en_cours`, `signe`, `perdu`) : les deux ne doivent jamais être confondus.
  */
 export interface Affaire {
   id: number;
@@ -51,6 +75,7 @@ export interface Affaire {
   amount: number | null;
   siteType: string | null;
   status: string | null;
+  contactStage?: string | null;
   assignedTo: number | null;
   createdAt: string | number | Date | null;
   signedAt: string | number | Date | null;
@@ -83,17 +108,19 @@ export const AFFAIRES_SITE_TYPES: Record<string, string> = {
   sur_mesure: 'Sur Mesure',
 };
 
-/** Libellé d'une action de changement de statut (kanban). */
-const STATUS_ACTION_LABELS: Record<AffaireStatus, string> = {
-  en_cours: 'Rouvrir',
-  signe: 'Signer',
-  perdu: 'Perdre',
-};
-
-const STATUS_ACTION_ICONS: Record<AffaireStatus, React.ComponentType<{ className?: string }>> = {
-  en_cours: RotateCcw,
-  signe: Check,
-  perdu: X,
+/**
+ * Prochaine action commerciale suggérée par l'étape. Une relance réellement
+ * programmée (`calls.next_step`) prend le pas quand elle existe : ce repli
+ * évite une carte muette sur les ventes sans relance planifiée.
+ */
+export const VENTE_NEXT_ACTION: Record<VenteStage, string> = {
+  identifie: 'Qualifier le prospect',
+  contacte: 'Obtenir un rendez-vous',
+  interesse: 'Programmer le rendez-vous',
+  rdv_programme: 'Préparer le rendez-vous',
+  proposition_envoyee: 'Relancer la proposition',
+  signe: 'Lancer la production',
+  perdu: 'Archiver et passer à la suivante',
 };
 
 /* ------------------------------------------------------------------ *
@@ -110,7 +137,7 @@ export function affairesLoadErrorMessage(error: unknown): string {
       return 'Le serveur a rencontré une erreur. La liste affichée n’a pas été modifiée.';
     }
     const serverMessage = typeof error.payload?.error === 'string' ? error.payload.error : '';
-    return serverMessage || `Le chargement des affaires a échoué (HTTP ${error.status}).`;
+    return serverMessage || `Le chargement des ventes a échoué (HTTP ${error.status}).`;
   }
   if (isTimeoutError(error)) {
     return 'Le serveur n’a pas répondu à temps. Vérifiez votre connexion puis réessayez.';
@@ -120,21 +147,21 @@ export function affairesLoadErrorMessage(error: unknown): string {
   }
   return error instanceof Error && error.message
     ? error.message
-    : 'Le chargement des affaires a échoué.';
+    : 'Le chargement des ventes a échoué.';
 }
 
 /**
- * Message explicite d'un changement de statut refusé (drop ou bouton).
- * Il nomme l'affaire, le statut visé et la cause, puis dit que l'état
- * précédent a été restauré — un simple « erreur » laisserait croire que le
- * changement est passé.
+ * Message explicite d'un changement d'étape refusé (drop ou bouton).
+ * Il nomme la vente, l'étape visée et la cause, puis dit que l'état précédent
+ * a été restauré — un simple « erreur » laisserait croire que le changement
+ * est passé.
  */
 export function affairesMoveErrorMessage(
   dealLabel: string,
-  targetStatus: string,
+  targetStage: string,
   error: unknown,
 ): string {
-  const target = DEAL_STATUSES[targetStatus]?.label ?? targetStatus;
+  const target = venteStageLabel(targetStage);
   const cause =
     error instanceof ApiError && error.payload?.code === 'close_deal_required'
       ? 'le droit de conclure ne vous est pas accordé'
@@ -149,12 +176,12 @@ export function affairesMoveErrorMessage(
               : error instanceof ApiError && error.status >= 500
                 ? 'erreur serveur'
                 : 'le serveur a refusé la modification';
-  return `« ${dealLabel} » n’a pas pu passer à « ${target} » : ${cause}. Le statut précédent a été restauré.`;
+  return `« ${dealLabel} » n’a pas pu passer à « ${target} » : ${cause}. L’étape précédente a été restaurée.`;
 }
 
 export type AffairesViewState = 'loading' | 'error' | 'empty' | 'content';
 
-/** L'ERREUR prime sur le VIDE : une panne ne s'écrit jamais « Aucune affaire ». */
+/** L'ERREUR prime sur le VIDE : une panne ne s'écrit jamais « Aucune vente ». */
 export function affairesViewState(
   loading: boolean,
   hasData: boolean,
@@ -181,7 +208,7 @@ export function affairesUpdatedLabel(timestamp: number | null): string | null {
  * ------------------------------------------------------------------ */
 
 /**
- * Montant d'une affaire en euros, TOUJOURS avec deux décimales.
+ * Montant d'une vente en euros, TOUJOURS avec deux décimales.
  *
  * `formatCurrency` de `lib/utils` retombait sur « 0 € » (zéro sans décimales)
  * et ne distinguait pas un montant absent d'un montant nul. Ici :
@@ -232,13 +259,82 @@ function isoDay(date: Date): string {
 }
 
 /* ------------------------------------------------------------------ *
+ * Étapes de la vente
+ * ------------------------------------------------------------------ */
+
+export function normalizeAffaireStatus(status: string | null | undefined): AffaireStatus {
+  return status === 'signe' || status === 'perdu' ? status : 'en_cours';
+}
+
+/**
+ * ÉTAPE réelle d'une vente.
+ *
+ * Le statut terminal de la vente est prioritaire : signée/perdue ne doit pas
+ * être masquée par l'étape encore ouverte du prospect. Pour une vente en cours,
+ * l'étape du prospect (`contactStage`) est la vérité ; une étape inconnue ou
+ * terminale retombe sur « Identifié », qui est aussi la valeur par défaut de
+ * l'API.
+ */
+export function affaireStage(deal: Affaire): VenteStage {
+  const status = normalizeAffaireStatus(deal.status);
+  if (status !== 'en_cours') return status;
+  if (isVenteStage(deal.contactStage) && !isTerminalVenteStage(deal.contactStage)) {
+    return deal.contactStage;
+  }
+  return 'identifie';
+}
+
+/** Étape suivante dans le parcours, ou `null` après « Vente perdue ». */
+export function nextVenteStage(stage: VenteStage): VenteStage | null {
+  const index = VENTE_STAGE_ORDER.indexOf(stage);
+  if (index < 0 || index >= VENTE_STAGE_ORDER.length - 1) return null;
+  return VENTE_STAGE_ORDER[index + 1];
+}
+
+/**
+ * Étape de réouverture : l'étape ouverte du prospect si elle est connue, sinon
+ * « Identifié ». Rouvrir ne doit jamais inventer une étape plus avancée.
+ */
+export function reopenVenteStage(deal: Affaire): VenteStage {
+  if (isVenteStage(deal.contactStage) && !isTerminalVenteStage(deal.contactStage)) {
+    return deal.contactStage;
+  }
+  return 'identifie';
+}
+
+export function groupAffairesByStage(deals: Affaire[]): Record<VenteStage, Affaire[]> {
+  const grouped = Object.fromEntries(
+    VENTE_STAGE_ORDER.map((stage) => [stage, [] as Affaire[]]),
+  ) as Record<VenteStage, Affaire[]>;
+  for (const deal of deals) grouped[affaireStage(deal)].push(deal);
+  return grouped;
+}
+
+export interface AffaireStageTotal {
+  count: number;
+  amount: number;
+}
+
+export function ventesStageTotals(deals: Affaire[]): Record<VenteStage, AffaireStageTotal> {
+  const totals = Object.fromEntries(
+    VENTE_STAGE_ORDER.map((stage) => [stage, { count: 0, amount: 0 }]),
+  ) as Record<VenteStage, AffaireStageTotal>;
+  for (const deal of deals) {
+    const bucket = totals[affaireStage(deal)];
+    bucket.count += 1;
+    if (typeof deal.amount === 'number' && Number.isFinite(deal.amount)) bucket.amount += deal.amount;
+  }
+  return totals;
+}
+
+/* ------------------------------------------------------------------ *
  * Filtres, tri, pagination — purs et testables
  * ------------------------------------------------------------------ */
 
 export interface AffaireFilterState {
   search: string;
-  /** '' = tous, sinon `en_cours` / `signe` / `perdu`. */
-  status: string;
+  /** '' = toutes, sinon une étape (`identifie` … `perdu`). */
+  stage: string;
   /** '' = tous, 'none' = non attribuées, sinon l'id du propriétaire. */
   owner: string;
   /** Bornes `yyyy-mm-dd` incluses, vides = pas de borne. */
@@ -255,10 +351,6 @@ export function normalizeSearchText(value: string | null | undefined): string {
     .trim();
 }
 
-export function normalizeAffaireStatus(status: string | null | undefined): AffaireStatus {
-  return status === 'signe' || status === 'perdu' ? status : 'en_cours';
-}
-
 function matchesSearch(deal: Affaire, terms: string[]): boolean {
   if (terms.length === 0) return true;
   const haystack = normalizeSearchText(
@@ -268,16 +360,16 @@ function matchesSearch(deal: Affaire, terms: string[]): boolean {
 }
 
 /**
- * Applique recherche, statut, propriétaire et période de CRÉATION.
+ * Applique recherche, étape, propriétaire et période de CRÉATION.
  *
- * La période est comparée en jour local (pas en UTC) : une affaire créée le
+ * La période est comparée en jour local (pas en UTC) : une vente créée le
  * 1er à 00 h 30 à Genève ne doit pas basculer au 31 du mois précédent.
  */
 export function filterAffaires(deals: Affaire[], filters: AffaireFilterState): Affaire[] {
   const terms = normalizeSearchText(filters.search).split(/\s+/).filter(Boolean);
   return deals.filter((deal) => {
     if (!matchesSearch(deal, terms)) return false;
-    if (filters.status && normalizeAffaireStatus(deal.status) !== filters.status) return false;
+    if (filters.stage && affaireStage(deal) !== filters.stage) return false;
     if (filters.owner === 'none') {
       if (deal.assignedTo !== null && deal.assignedTo !== undefined) return false;
     } else if (filters.owner) {
@@ -345,6 +437,7 @@ export function paginateAffaires(
   return { rows: deals.slice(start, start + size), page: safePage, totalPages, total };
 }
 
+/** @deprecated Conservé pour les contrats historiques ; l'écran groupe par ÉTAPE. */
 export function groupAffairesByStatus(deals: Affaire[]): Record<AffaireStatus, Affaire[]> {
   const grouped: Record<AffaireStatus, Affaire[]> = { en_cours: [], signe: [], perdu: [] };
   for (const deal of deals) grouped[normalizeAffaireStatus(deal.status)].push(deal);
@@ -356,6 +449,7 @@ export interface AffaireStatusTotal {
   amount: number;
 }
 
+/** @deprecated Conservé pour les contrats historiques ; voir `ventesStageTotals`. */
 export function affairesStatusTotals(deals: Affaire[]): Record<AffaireStatus, AffaireStatusTotal> {
   const totals: Record<AffaireStatus, AffaireStatusTotal> = {
     en_cours: { count: 0, amount: 0 },
@@ -371,33 +465,31 @@ export function affairesStatusTotals(deals: Affaire[]): Record<AffaireStatus, Af
 }
 
 /**
- * Filtres « actionnables » : recherche, statut, propriétaire.
+ * Filtres « actionnables » : recherche, étape, propriétaire.
  *
  * La PÉRIODE n'en fait pas partie : elle est toujours active (preset « Ce
  * mois » par défaut) et « Réinitialiser les filtres » ne la change pas.
- * La compter affichait un bouton de réinitialisation sans effet et faisait
- * dire « ne correspond aux filtres » à un portefeuille simplement vide.
  */
 export function countActiveAffaireFilters(filters: AffaireFilterState): number {
   let count = 0;
   if (filters.search.trim()) count += 1;
-  if (filters.status) count += 1;
+  if (filters.stage) count += 1;
   if (filters.owner) count += 1;
   return count;
 }
 
 /**
  * Message d'un tableau vide. Trois causes, trois phrases : des filtres
- * actionnables, une période bornée, ou réellement aucune affaire. Dire
+ * actionnables, une période bornée, ou réellement aucune vente. Dire
  * « aucun résultat » dans les trois cas ferait passer une période trop étroite
  * pour un portefeuille vide.
  */
 export function affairesEmptyMessage(activeFilterCount: number, boundedPeriod: boolean): string {
-  if (activeFilterCount > 0) return 'Aucune affaire ne correspond aux filtres.';
+  if (activeFilterCount > 0) return 'Aucune vente ne correspond aux filtres.';
   if (boundedPeriod) {
-    return 'Aucune affaire sur cette période. Choisissez « Tout » pour voir tout le portefeuille.';
+    return 'Aucune vente sur cette période. Choisissez « Tout » pour voir tout le portefeuille.';
   }
-  return 'Aucune affaire pour le moment. Créez la première avec « Nouvelle affaire ».';
+  return 'Aucune vente pour le moment. Créez la première avec « Nouvelle vente ».';
 }
 
 export function affaireOwnerLabel(
@@ -415,7 +507,7 @@ export function affaireSiteTypeLabel(siteType: string | null | undefined): strin
 }
 
 export function affaireDealLabel(deal: Affaire): string {
-  return deal.contactName || `Affaire #${deal.id}`;
+  return deal.contactName || `Vente #${deal.id}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -480,8 +572,8 @@ export interface AllAffaires {
  * Charge toutes les pages utiles (100 par requête, plafond 1 000).
  *
  * Les filtres et le tri sont locaux : sans cette fenêtre complète, filtrer par
- * statut ne verrait que la page courante — c'est-à-dire un mensonge. Le
- * plafond est affiché à l'écran dès qu'il est atteint.
+ * étape ne verrait que la page courante — c'est-à-dire un mensonge. Le plafond
+ * est affiché à l'écran dès qu'il est atteint.
  */
 export async function fetchAllAffaires(
   fetchPage: (params: Record<string, string>) => Promise<{ deals: Affaire[]; total: number }>,
@@ -504,7 +596,7 @@ export async function fetchAllAffaires(
 }
 
 /* ------------------------------------------------------------------ *
- * Vues
+ * Statistiques
  * ------------------------------------------------------------------ */
 
 export interface AffaireStats {
@@ -518,11 +610,11 @@ export interface AffaireStats {
 
 export function AffairesStatsCards({ stats }: { stats: AffaireStats | null }) {
   const cards = [
-    { title: 'Total affaires', value: String(stats?.total ?? 0), icon: DollarSign },
-    { title: 'Affaires signées', value: String(stats?.signed ?? 0), icon: TrendingUp },
+    { title: 'Total ventes', value: String(stats?.total ?? 0), icon: DollarSign },
+    { title: 'Ventes signées', value: String(stats?.signed ?? 0), icon: TrendingUp },
     { title: 'Chiffre d’affaires total', value: formatDealAmount(stats?.totalRevenue ?? 0), icon: DollarSign },
     { title: 'CA signé sur la période', value: formatDealAmount(stats?.periodRevenue ?? 0), icon: DollarSign },
-    { title: 'Taux de closing', value: `${stats?.closingRate ?? 0}%`, icon: TrendingUp },
+    { title: 'Taux de signature', value: `${stats?.closingRate ?? 0}%`, icon: TrendingUp },
   ];
 
   return (
@@ -531,7 +623,7 @@ export function AffairesStatsCards({ stats }: { stats: AffaireStats | null }) {
         <Card key={title}>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
             <CardTitle className="text-sm font-medium">{title}</CardTitle>
-            <Icon className="h-4 w-4 text-muted-foreground" />
+            <Icon aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold tabular-nums">{value}</div>
@@ -541,6 +633,10 @@ export function AffairesStatsCards({ stats }: { stats: AffaireStats | null }) {
     </div>
   );
 }
+
+/* ------------------------------------------------------------------ *
+ * Vue Liste (desktop)
+ * ------------------------------------------------------------------ */
 
 function SortableHead({
   label,
@@ -566,7 +662,7 @@ function SortableHead({
       <button
         type="button"
         onClick={() => onSort(column)}
-        className="inline-flex min-h-[44px] items-center gap-1 text-left font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className={`inline-flex min-h-[44px] items-center gap-1 text-left font-medium text-muted-foreground transition-colors hover:text-foreground ${FOCUS_RING}`}
       >
         {label}
         {active ? (
@@ -588,7 +684,7 @@ export interface AffairesListViewProps {
   sort: AffaireSortKey;
   direction: SortDirection;
   onSort: (column: AffaireSortKey) => void;
-  onStatusChange: (deal: Affaire, status: string) => void;
+  onMove: (deal: Affaire, stage: VenteStage) => void;
   onEdit: (deal: Affaire) => void;
   onDelete: (deal: Affaire) => void;
   onLines: (deal: Affaire) => void;
@@ -602,11 +698,11 @@ export function AffairesListView({
   sort,
   direction,
   onSort,
-  onStatusChange,
+  onMove,
   onEdit,
   onDelete,
   onLines,
-  emptyMessage = 'Aucune affaire trouvée.',
+  emptyMessage = 'Aucune vente trouvée.',
 }: AffairesListViewProps) {
   if (deals.length === 0) {
     return (
@@ -619,13 +715,13 @@ export function AffairesListView({
   return (
     <Card>
       <CardContent className="p-0">
-        <Table caption="Affaires, avec montant, type de site, statut, propriétaire et dates de création et de signature.">
+        <Table caption="Ventes, avec montant, type de site, étape, statut, propriétaire et dates de création et de signature.">
           <TableHeader>
             <TableRow>
               <TableHead>Contact</TableHead>
               <SortableHead label="Montant" column="amount" sort={sort} direction={direction} onSort={onSort} />
               <TableHead>Type de site</TableHead>
-              <TableHead>Statut</TableHead>
+              <TableHead>Étape</TableHead>
               <TableHead>Propriétaire</TableHead>
               <SortableHead label="Création" column="createdAt" sort={sort} direction={direction} onSort={onSort} />
               <SortableHead label="Signature" column="signedAt" sort={sort} direction={direction} onSort={onSort} />
@@ -633,77 +729,83 @@ export function AffairesListView({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {deals.map((deal) => (
-              <TableRow key={deal.id}>
-                <TableCell className="font-medium">
-                  {deal.contactId ? (
-                    <Link to={`/contacts/${deal.contactId}`} className="hover:underline">
-                      {affaireDealLabel(deal)}
-                    </Link>
-                  ) : (
-                    affaireDealLabel(deal)
-                  )}
-                  {deal.contactCity && (
-                    <span className="block text-xs text-muted-foreground">{deal.contactCity}</span>
-                  )}
-                </TableCell>
-                <TableCell className="tabular-nums">{dealAmountLabel(deal.amount)}</TableCell>
-                <TableCell>{affaireSiteTypeLabel(deal.siteType)}</TableCell>
-                <TableCell>
-                  <Select
-                    aria-label={`Statut de « ${affaireDealLabel(deal)} »`}
-                    value={normalizeAffaireStatus(deal.status)}
-                    onChange={(event) => onStatusChange(deal, event.target.value)}
-                    className="h-8 w-36 text-xs"
-                  >
-                    {AFFAIRES_STATUS_ORDER.map((status) => (
-                      <option key={status} value={status}>
-                        {DEAL_STATUSES[status]?.label ?? status}
-                      </option>
-                    ))}
-                  </Select>
-                </TableCell>
-                <TableCell className="text-sm">{affaireOwnerLabel(deal.assignedTo, owners)}</TableCell>
-                <TableCell>{formatDate(deal.createdAt)}</TableCell>
-                <TableCell>{deal.signedAt ? formatDate(deal.signedAt) : '—'}</TableCell>
-                <TableCell className="text-right">
-                  <div className="flex items-center justify-end gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-11 w-11"
-                      title="Lignes du devis"
-                      aria-label={`Lignes du devis de « ${affaireDealLabel(deal)} »`}
-                      onClick={() => onLines(deal)}
+            {deals.map((deal) => {
+              const label = affaireDealLabel(deal);
+              return (
+                <TableRow key={deal.id}>
+                  <TableCell className="font-medium">
+                    {deal.contactId ? (
+                      <Link to={`/contacts/${deal.contactId}`} className={`hover:underline ${FOCUS_RING} rounded-sm`}>
+                        {label}
+                      </Link>
+                    ) : (
+                      label
+                    )}
+                    {deal.contactCity && (
+                      <span className="block text-xs text-muted-foreground">{deal.contactCity}</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="tabular-nums">{dealAmountLabel(deal.amount)}</TableCell>
+                  <TableCell>{affaireSiteTypeLabel(deal.siteType)}</TableCell>
+                  <TableCell>
+                    <Select
+                      aria-label={`Étape de « ${label} »`}
+                      value={affaireStage(deal)}
+                      onChange={(event) => onMove(deal, event.target.value as VenteStage)}
+                      className="h-11 w-48 text-xs"
                     >
-                      <ListChecks className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-11 w-11"
-                      title="Modifier"
-                      aria-label={`Modifier « ${affaireDealLabel(deal)} »`}
-                      onClick={() => onEdit(deal)}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-                    {isAdmin && (
+                      {VENTE_STAGE_ORDER.map((stage) => (
+                        <option key={stage} value={stage}>
+                          {venteStageLabel(stage)}
+                        </option>
+                      ))}
+                    </Select>
+                    <span className="mt-1 block">
+                      <DealStatusBadge status={deal.status} />
+                    </span>
+                  </TableCell>
+                  <TableCell className="text-sm">{affaireOwnerLabel(deal.assignedTo, owners)}</TableCell>
+                  <TableCell>{formatDate(deal.createdAt)}</TableCell>
+                  <TableCell>{deal.signedAt ? formatDate(deal.signedAt) : '—'}</TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex items-center justify-end gap-1">
                       <Button
                         variant="ghost"
                         size="icon"
                         className="h-11 w-11"
-                        title="Supprimer"
-                        aria-label={`Supprimer « ${affaireDealLabel(deal)} »`}
-                        onClick={() => onDelete(deal)}
+                        title="Lignes du devis"
+                        aria-label={`Lignes du devis de « ${label} »`}
+                        onClick={() => onLines(deal)}
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                        <ListChecks aria-hidden="true" className="h-3.5 w-3.5" />
                       </Button>
-                    )}
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-11 w-11"
+                        title="Modifier"
+                        aria-label={`Modifier « ${label} »`}
+                        onClick={() => onEdit(deal)}
+                      >
+                        <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+                      </Button>
+                      {isAdmin && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-11 w-11"
+                          title="Supprimer"
+                          aria-label={`Supprimer « ${label} »`}
+                          onClick={() => onDelete(deal)}
+                        >
+                          <Trash2 aria-hidden="true" className="h-3.5 w-3.5 text-destructive" />
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </CardContent>
@@ -711,153 +813,352 @@ export function AffairesListView({
   );
 }
 
+/* ------------------------------------------------------------------ *
+ * Carte de vente
+ * ------------------------------------------------------------------ */
+
+export interface VenteCardProps {
+  deal: Affaire;
+  owners: ReadonlyArray<Pick<TeamUser, 'id' | 'name'>>;
+  followUp?: FollowUpSummaryItem | null;
+  onMove: (deal: Affaire, stage: VenteStage) => void;
+  onEdit?: (deal: Affaire) => void;
+  draggable?: boolean;
+  dragging?: boolean;
+  onDragStart?: (event: React.DragEvent<HTMLElement>) => void;
+  onDragEnd?: () => void;
+}
+
+function stageBadge(stage: VenteStage) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border border-border/60 px-2 py-0.5 text-[11px] font-semibold leading-4 ${venteStageColor(stage)}`}
+    >
+      {venteStageLabel(stage)}
+    </span>
+  );
+}
+
+export function VenteCard({
+  deal,
+  owners,
+  followUp,
+  onMove,
+  onEdit,
+  draggable = false,
+  dragging = false,
+  onDragStart,
+  onDragEnd,
+}: VenteCardProps) {
+  const label = affaireDealLabel(deal);
+  const stage = affaireStage(deal);
+  const terminal = isTerminalVenteStage(stage);
+  const next = terminal ? null : nextVenteStage(stage);
+  const primaryTarget = terminal ? reopenVenteStage(deal) : next;
+  const nextAction = followUp?.nextStep
+    ? `Relance : ${followUp.nextStep}`
+    : `Prochaine action : ${VENTE_NEXT_ACTION[stage]}`;
+
+  return (
+    <article
+      data-deal-id={deal.id}
+      data-stage={stage}
+      draggable={draggable}
+      aria-label={`Vente ${label} — ${dealAmountLabel(deal.amount)}, étape ${venteStageLabel(stage)}`}
+      onDragStart={
+        draggable
+          ? (event) => {
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData('text/plain', String(deal.id));
+              onDragStart?.(event);
+            }
+          : undefined
+      }
+      onDragEnd={draggable ? onDragEnd : undefined}
+      className={`rounded-lg border bg-background p-3 transition-all duration-200 hover:shadow-card-hover ${
+        draggable ? 'cursor-grab active:cursor-grabbing' : ''
+      } ${dragging ? 'opacity-50' : ''}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          {deal.contactId ? (
+            <Link
+              to={`/contacts/${deal.contactId}`}
+              className={`block truncate rounded-sm text-sm font-medium hover:underline ${FOCUS_RING}`}
+            >
+              {label}
+            </Link>
+          ) : (
+            <p className="truncate text-sm font-medium">{label}</p>
+          )}
+          {deal.contactCity && (
+            <p className="truncate text-xs text-muted-foreground">{deal.contactCity}</p>
+          )}
+        </div>
+        <p className="shrink-0 text-sm font-semibold tabular-nums">{dealAmountLabel(deal.amount)}</p>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1">
+        {stageBadge(stage)}
+        {normalizeAffaireStatus(deal.status) === 'en_cours' && (
+          <DealStatusBadge status={deal.status} />
+        )}
+      </div>
+
+      <p className="mt-2 text-xs text-muted-foreground">
+        {affaireOwnerLabel(deal.assignedTo, owners)}
+        {' · '}
+        {affaireSiteTypeLabel(deal.siteType)}
+      </p>
+
+      <p className="mt-1 text-xs">
+        <span className="text-muted-foreground">{nextAction}</span>
+        {followUp?.nextStepAt ? (
+          <>
+            {' · '}
+            <span className={followUp.overdue ? 'font-semibold text-destructive' : ''}>
+              {followUp.overdue ? 'en retard depuis le ' : 'pour le '}
+              {formatDate(followUp.nextStepAt)}
+            </span>
+          </>
+        ) : null}
+      </p>
+
+      <div className="mt-3 flex flex-wrap items-center gap-1">
+        {primaryTarget && (
+          <Button
+            size="sm"
+            className="min-h-[44px]"
+            aria-label={`${terminal ? 'Rouvrir' : 'Faire avancer'} « ${label} » vers ${venteStageLabel(primaryTarget)}`}
+            onClick={() => onMove(deal, primaryTarget)}
+          >
+            {terminal ? (
+              <RotateCcw aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
+            )}
+            {terminal ? 'Rouvrir' : `Avancer · ${venteStageLabel(primaryTarget)}`}
+          </Button>
+        )}
+        {stage !== 'signe' && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-[44px]"
+            aria-label={`Marquer signée « ${label} »`}
+            onClick={() => onMove(deal, 'signe')}
+          >
+            <Check aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
+            Marquer signée
+          </Button>
+        )}
+        {stage !== 'perdu' && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-[44px]"
+            aria-label={`Marquer perdue « ${label} »`}
+            onClick={() => onMove(deal, 'perdu')}
+          >
+            <X aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
+            Marquer perdue
+          </Button>
+        )}
+        {onEdit && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-11 w-11"
+            title="Modifier"
+            aria-label={`Modifier « ${label} »`}
+            onClick={() => onEdit(deal)}
+          >
+            <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+          </Button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Kanban desktop — les SEPT étapes réelles, pas trois macro-statuts
+ * ------------------------------------------------------------------ */
+
 export interface AffairesKanbanViewProps {
   deals: Affaire[];
   owners: ReadonlyArray<Pick<TeamUser, 'id' | 'name'>>;
-  onMove: (deal: Affaire, status: AffaireStatus) => void;
+  followUpsByContact?: Readonly<Record<number, FollowUpSummaryItem>>;
+  onMove: (deal: Affaire, stage: VenteStage) => void;
+  onEdit?: (deal: Affaire) => void;
   onDragStart?: (deal: Affaire) => void;
   onDragEnd?: () => void;
-  onDragOver?: (status: AffaireStatus) => void;
+  onDragOver?: (stage: VenteStage) => void;
   onDragLeave?: () => void;
-  onDrop?: (status: AffaireStatus) => void;
+  onDrop?: (stage: VenteStage) => void;
   draggingId?: number | null;
-  dragOverStatus?: string | null;
+  dragOverStage?: string | null;
 }
 
 /**
- * Kanban commercial : TROIS colonnes (En cours / Signé / Perdu), pas sept.
+ * Tableau des VENTES par ÉTAPE réelle.
  *
- * Accessibilité : la carte est un `div`, le nom du contact un `Link`, et les
- * boutons d'action sont ses FRÈRES. Aucun `<button>` n'est imbriqué dans un
- * lien cliquable (contrairement à l'ancien kanban d'étapes).
+ * Accessibilité : la carte est un `article`, le nom du contact un `Link`, et
+ * les boutons d'action sont ses FRÈRES. Aucun `<button>` n'est imbriqué dans
+ * un lien cliquable. Le glisser-déposer est un confort : chaque transition est
+ * aussi un bouton de 44 px.
  */
 export function AffairesKanbanView({
   deals,
   owners,
+  followUpsByContact = {},
   onMove,
+  onEdit,
   onDragStart,
   onDragEnd,
   onDragOver,
   onDragLeave,
   onDrop,
   draggingId = null,
-  dragOverStatus = null,
+  dragOverStage = null,
 }: AffairesKanbanViewProps) {
-  const grouped = groupAffairesByStatus(deals);
-  const totals = affairesStatusTotals(deals);
+  const grouped = groupAffairesByStage(deals);
+  const totals = ventesStageTotals(deals);
 
   return (
     <div className="flex gap-4 overflow-x-auto pb-4">
-      {AFFAIRES_STATUS_ORDER.map((status) => {
-        const columnDeals = grouped[status];
-        const columnTotal = totals[status];
-        const isDragOver = dragOverStatus === status;
-        const statusLabel = DEAL_STATUSES[status]?.label ?? status;
+      {VENTE_STAGE_ORDER.map((stage) => {
+        const columnDeals = grouped[stage];
+        const columnTotal = totals[stage];
+        const isDragOver = dragOverStage === stage;
+        const label = venteStageLabel(stage);
 
         return (
           <section
-            key={status}
-            aria-label={`Colonne ${statusLabel}`}
-            className={`min-w-[280px] flex-1 rounded-xl border bg-card transition-colors ${
+            key={stage}
+            aria-label={`Étape ${label}`}
+            className={`min-w-[260px] flex-1 rounded-xl border bg-card transition-colors ${
               isDragOver ? 'border-2 border-primary bg-primary/5' : 'border-border'
             }`}
-            onDragOver={onDragOver ? (event) => { event.preventDefault(); onDragOver(status); } : undefined}
+            onDragOver={
+              onDragOver
+                ? (event) => {
+                    event.preventDefault();
+                    onDragOver(stage);
+                  }
+                : undefined
+            }
             onDragLeave={onDragLeave}
-            onDrop={onDrop ? (event) => { event.preventDefault(); onDrop(status); } : undefined}
+            onDrop={
+              onDrop
+                ? (event) => {
+                    event.preventDefault();
+                    onDrop(stage);
+                  }
+                : undefined
+            }
           >
             <header className="flex items-start justify-between gap-2 border-b px-4 py-3">
-              <div>
-                <h2 className="text-sm font-semibold">{statusLabel}</h2>
+              <div className="min-w-0">
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <span
+                    aria-hidden="true"
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${venteStageColor(stage)}`}
+                  />
+                  {label}
+                </h2>
                 <p className="text-xs text-muted-foreground">
-                  {columnTotal.count} affaire{columnTotal.count > 1 ? 's' : ''} ·{' '}
+                  {columnTotal.count} vente{columnTotal.count > 1 ? 's' : ''} ·{' '}
                   {formatDealAmount(columnTotal.amount)}
                 </p>
               </div>
-              <DealStatusBadge status={status} />
+              <Badge variant="secondary" aria-label={`${columnTotal.count} vente(s)`}>
+                {columnTotal.count}
+              </Badge>
             </header>
 
             <div className="max-h-[560px] space-y-2 overflow-y-auto p-3">
-              {columnDeals.map((deal) => {
-                const label = affaireDealLabel(deal);
-                const otherStatuses = AFFAIRES_STATUS_ORDER.filter((candidate) => candidate !== status);
-                return (
-                  <article
-                    key={deal.id}
-                    data-deal-id={deal.id}
-                    draggable
-                    aria-label={`Affaire ${label} — ${dealAmountLabel(deal.amount)}`}
-                    onDragStart={
-                      onDragStart
-                        ? (event) => {
-                            event.dataTransfer.effectAllowed = 'move';
-                            event.dataTransfer.setData('text/plain', String(deal.id));
-                            onDragStart(deal);
-                          }
-                        : undefined
-                    }
-                    onDragEnd={onDragEnd}
-                    className={`cursor-grab rounded-lg border bg-background p-3 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-card-hover active:cursor-grabbing ${
-                      draggingId === deal.id ? 'opacity-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        {deal.contactId ? (
-                          <Link
-                            to={`/contacts/${deal.contactId}`}
-                            className="block truncate text-sm font-medium hover:underline"
-                          >
-                            {label}
-                          </Link>
-                        ) : (
-                          <p className="truncate text-sm font-medium">{label}</p>
-                        )}
-                        {deal.contactCity && (
-                          <p className="truncate text-xs text-muted-foreground">{deal.contactCity}</p>
-                        )}
-                      </div>
-                      <p className="shrink-0 text-sm font-semibold tabular-nums">
-                        {dealAmountLabel(deal.amount)}
-                      </p>
-                    </div>
-
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {affaireOwnerLabel(deal.assignedTo, owners)}
-                      {' · '}
-                      {affaireSiteTypeLabel(deal.siteType)}
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Créée le {formatDate(deal.createdAt)}
-                      {deal.signedAt ? ` · signée le ${formatDate(deal.signedAt)}` : ''}
-                    </p>
-
-                    <div className="mt-2 flex flex-wrap items-center gap-1">
-                      {otherStatuses.map((target) => {
-                        const Icon = STATUS_ACTION_ICONS[target];
-                        return (
-                          <button
-                            key={target}
-                            type="button"
-                            onClick={() => onMove(deal, target)}
-                            title={`${STATUS_ACTION_LABELS[target]} — ${label}`}
-                            aria-label={`${STATUS_ACTION_LABELS[target]} « ${label} »`}
-                            className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-input px-2 py-1 text-xs transition-colors hover:bg-muted active:scale-[0.98]"
-                          >
-                            <Icon aria-hidden="true" className="h-3 w-3" />
-                            {STATUS_ACTION_LABELS[target]}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </article>
-                );
-              })}
+              {columnDeals.map((deal) => (
+                <VenteCard
+                  key={deal.id}
+                  deal={deal}
+                  owners={owners}
+                  followUp={deal.contactId ? followUpsByContact[deal.contactId] : null}
+                  onMove={onMove}
+                  onEdit={onEdit}
+                  draggable
+                  dragging={draggingId === deal.id}
+                  onDragStart={() => onDragStart?.(deal)}
+                  onDragEnd={onDragEnd}
+                />
+              ))}
 
               {columnDeals.length === 0 && (
                 <p className="py-6 text-center text-xs text-muted-foreground">
-                  Aucune affaire dans cette colonne.
+                  Aucune vente à cette étape.
                 </p>
               )}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Mobile — cartes empilées par étape, jamais de kanban horizontal
+ * ------------------------------------------------------------------ */
+
+export interface AffairesMobileViewProps {
+  deals: Affaire[];
+  owners: ReadonlyArray<Pick<TeamUser, 'id' | 'name'>>;
+  followUpsByContact?: Readonly<Record<number, FollowUpSummaryItem>>;
+  onMove: (deal: Affaire, stage: VenteStage) => void;
+  onEdit?: (deal: Affaire) => void;
+}
+
+export function AffairesMobileView({
+  deals,
+  owners,
+  followUpsByContact = {},
+  onMove,
+  onEdit,
+}: AffairesMobileViewProps) {
+  const grouped = groupAffairesByStage(deals);
+  const totals = ventesStageTotals(deals);
+
+  return (
+    <div className="space-y-6 md:hidden">
+      {VENTE_STAGE_ORDER.map((stage) => {
+        const rows = grouped[stage];
+        if (rows.length === 0) return null;
+        return (
+          <section key={stage} aria-label={`Étape ${venteStageLabel(stage)}`} className="space-y-2">
+            <header className="flex items-center justify-between gap-2 border-b pb-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <span
+                  aria-hidden="true"
+                  className={`h-2.5 w-2.5 rounded-full ${venteStageColor(stage)}`}
+                />
+                {venteStageLabel(stage)}
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                {totals[stage].count} vente{totals[stage].count > 1 ? 's' : ''} ·{' '}
+                {formatDealAmount(totals[stage].amount)}
+              </p>
+            </header>
+            <div className="space-y-2">
+              {rows.map((deal) => (
+                <VenteCard
+                  key={deal.id}
+                  deal={deal}
+                  owners={owners}
+                  followUp={deal.contactId ? followUpsByContact[deal.contactId] : null}
+                  onMove={onMove}
+                  onEdit={onEdit}
+                />
+              ))}
             </div>
           </section>
         );
@@ -877,8 +1178,73 @@ export function readAffairesView(params: { get: (key: string) => string | null }
 }
 
 /* ------------------------------------------------------------------ *
+ * Squelette de chargement
+ * ------------------------------------------------------------------ */
+
+function VentesSkeleton() {
+  return (
+    <div className="space-y-6" aria-busy="true" aria-label="Chargement des ventes">
+      <div className="space-y-2 px-1">
+        <Skeleton className="h-8 w-40" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5">
+        {Array.from({ length: 5 }, (_, index) => (
+          <Skeleton key={index} variant="card" className="h-24" />
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <Skeleton className="h-11" />
+        <Skeleton className="h-11" />
+        <Skeleton className="h-11" />
+      </div>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => (
+          <div key={index} className="space-y-2 rounded-xl border border-border bg-card p-3">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton variant="row" />
+            <Skeleton variant="row" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Détection mobile (pour ne pas rendre 1 000 cartes cachées en desktop)
+ * ------------------------------------------------------------------ */
+
+function useIsMobile(): boolean {
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(max-width: 767px)');
+    const update = () => setIsMobile(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  return isMobile;
+}
+
+/* ------------------------------------------------------------------ *
  * Page
  * ------------------------------------------------------------------ */
+
+interface MoveSnapshot {
+  dealId: number;
+  contactId: number | null;
+  label: string;
+  fromStage: VenteStage;
+  toStage: VenteStage;
+  previousStatus: string | null;
+  previousSignedAt: string | number | Date | null;
+  previousContactStage: string | null;
+  statusChanged: boolean;
+  stageChanged: boolean;
+  expiresAt: number;
+}
 
 export function AffairesPage() {
   const { user } = useAuth();
@@ -887,37 +1253,45 @@ export function AffairesPage() {
   const { toast } = useToast();
   const location = useLocation();
   const createPrefillHandled = useRef(false);
+  const isMobile = useIsMobile();
 
   const [deals, setDeals] = useState<Affaire[]>([]);
   const [stats, setStats] = useState<AffaireStats | null>(null);
   const [adminOwners, setAdminOwners] = useState<Array<Pick<TeamUser, 'id' | 'name'>>>([]);
+  const [followUps, setFollowUps] = useState<Record<number, FollowUpSummaryItem>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [moveRetry, setMoveRetry] = useState<{ deal: Affaire; status: AffaireStatus } | null>(null);
+  const [moveRetry, setMoveRetry] = useState<{ deal: Affaire; stage: VenteStage } | null>(null);
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
   const [availableTotal, setAvailableTotal] = useState(0);
   const [truncated, setTruncated] = useState(false);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [stageFilter, setStageFilter] = useState('');
   const [ownerFilter, setOwnerFilter] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<AffaireSortKey>('createdAt');
   const [direction, setDirection] = useState<SortDirection>('desc');
   const [draggedDeal, setDraggedDeal] = useState<Affaire | null>(null);
-  const [dragOverStatus, setDragOverStatus] = useState<string | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<string | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
   const [editingDeal, setEditingDeal] = useState<Affaire | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Affaire | null>(null);
-  const [lostTarget, setLostTarget] = useState<{ deal: Affaire; status: string } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{ deal: Affaire; stage: VenteStage } | null>(null);
   const [linesDeal, setLinesDeal] = useState<Affaire | null>(null);
   const [pickedContact, setPickedContact] = useState<PickedContact | null>(null);
   const [form, setForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
   const [formError, setFormError] = useState('');
-  const [editForm, setEditForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+  const [editForm, setEditForm] = useState({ amount: '', siteType: 'vitrine_simple' });
   const [editError, setEditError] = useState('');
+
+  /** Annulation de 5 s : une erreur de manipulation se corrige en un clic. */
+  const [undo, setUndo] = useState<MoveSnapshot | null>(null);
+  const [undoSeconds, setUndoSeconds] = useState(5);
+  const [undoBusy, setUndoBusy] = useState(false);
 
   const [searchParams, setSearchParams] = useSearchParams();
   const rangePreset = searchParams.get('range') || 'month';
@@ -959,19 +1333,47 @@ export function AffairesPage() {
     }, { replace: true });
   };
 
+  // Annulation : compte à rebours visible, nettoyé au démontage.
+  useEffect(() => {
+    if (!undo) return;
+    setUndoSeconds(Math.max(1, Math.ceil((undo.expiresAt - Date.now()) / 1000)));
+    const timer = window.setInterval(() => {
+      const left = Math.ceil((undo.expiresAt - Date.now()) / 1000);
+      if (left <= 0) {
+        setUndo(null);
+        setUndoSeconds(0);
+      } else {
+        setUndoSeconds(left);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [undo]);
+
   const loadData = useCallback(async () => {
     // Premier chargement ou reprise après erreur : squelette. Un
     // rafraîchissement avec des lignes déjà affichées ne les fait pas clignoter.
     if (deals.length === 0 && !stats) setLoading(true);
     try {
-      const [loaded, contract] = await Promise.all([
+      const [loaded, contract, due] = await Promise.all([
         fetchAllAffaires((params) => api.deals.list(params)),
         api.deals.stats(statsParams),
+        // Confort : la relance réellement programmée remplace l'action
+        // suggérée par l'étape. Un échec de cet appel ne doit jamais masquer
+        // les ventes : il est simplement ignoré.
+        api.calls.due().catch(() => null),
       ]);
       setDeals(loaded.deals);
       setAvailableTotal(loaded.total);
       setTruncated(loaded.truncated);
       setStats(contract);
+      if (due) {
+        setFollowUps(
+          Object.fromEntries(due.items.map((item) => [item.contactId, item])) as Record<
+            number,
+            FollowUpSummaryItem
+          >,
+        );
+      }
       setLoadError(null);
       setLastLoadedAt(Date.now());
     } catch (err) {
@@ -1014,7 +1416,7 @@ export function AffairesPage() {
     setPage(1);
   }, [
     search,
-    statusFilter,
+    stageFilter,
     ownerFilter,
     effectiveRange.from,
     effectiveRange.to,
@@ -1026,13 +1428,13 @@ export function AffairesPage() {
   const filteredDeals = useMemo(() => {
     const filters: AffaireFilterState = {
       search,
-      status: statusFilter,
+      stage: stageFilter,
       owner: ownerFilter,
       from: effectiveRange.from,
       to: effectiveRange.to,
     };
     return sortAffaires(filterAffaires(deals, filters), sort, direction);
-  }, [deals, search, statusFilter, ownerFilter, effectiveRange.from, effectiveRange.to, sort, direction]);
+  }, [deals, search, stageFilter, ownerFilter, effectiveRange.from, effectiveRange.to, sort, direction]);
 
   const paginated = useMemo(
     () => paginateAffaires(filteredDeals, page, AFFAIRES_PAGE_SIZE),
@@ -1041,18 +1443,20 @@ export function AffairesPage() {
 
   const activeFilters = countActiveAffaireFilters({
     search,
-    status: statusFilter,
+    stage: stageFilter,
     owner: ownerFilter,
     from: effectiveRange.from,
     to: effectiveRange.to,
   });
+  const drawerFilterCount =
+    (stageFilter ? 1 : 0) + (ownerFilter ? 1 : 0) + (rangePreset !== 'month' ? 1 : 0);
   const boundedPeriod = Boolean(effectiveRange.from || effectiveRange.to);
 
   /**
    * Annuaire des propriétaires.
    *
    * Admin : le roster complet (`GET /auth/users`, admin uniquement). Agent :
-   * son propre nom seulement — l'API ne lui renvoie que SES affaires, et le
+   * son propre nom seulement — l'API ne lui renvoie que SES ventes, et le
    * roster lui répondrait 403. Sans cette dérivation, chaque ligne d'un agent
    * afficherait « Commercial #12 » au lieu de son nom.
    */
@@ -1063,7 +1467,7 @@ export function AffairesPage() {
 
   const resetFilters = () => {
     setSearch('');
-    setStatusFilter('');
+    setStageFilter('');
     setOwnerFilter('');
   };
 
@@ -1087,70 +1491,159 @@ export function AffairesPage() {
   }, [statsParams]);
 
   /**
-   * Changement de statut optimiste, partagé par le kanban (bouton ET drop) et
-   * la liste. En cas d'échec, SEULE la ligne concernée revient à son état
-   * précédent, et l'écran explique précisément pourquoi.
+   * Déplace une vente vers une étape réelle.
+   *
+   * Deux contrats distincts, jamais confondus :
+   *   - étape ouverte → `contacts.stage` (la fiche Prospect reste la source) ;
+   *   - étape terminale → `deals.status` (signée/perdue, avec `signedAt`).
+   *
+   * L'écriture est optimiste. En cas d'échec, la ligne revient à son état
+   * précédent et l'écran explique précisément pourquoi.
    */
-  const applyStatus = useCallback(
-    async (deal: Affaire, nextStatus: string) => {
-      if (normalizeAffaireStatus(deal.status) === nextStatus) return;
-      const previousStatus = deal.status;
-      const previousSignedAt = deal.signedAt;
+  const applyMove = useCallback(
+    async (deal: Affaire, targetStage: VenteStage) => {
+      const fromStage = affaireStage(deal);
+      if (fromStage === targetStage) return;
+
       const label = affaireDealLabel(deal);
-      const next = normalizeAffaireStatus(nextStatus);
+      if (!isTerminalVenteStage(targetStage) && !deal.contactId) {
+        const message = `« ${label} » n’a pas de prospect lié : l’étape ne peut pas être enregistrée.`;
+        setActionError(message);
+        toast(message, 'error');
+        return;
+      }
+
+      const targetStatus = isTerminalVenteStage(targetStage) ? targetStage : 'en_cours';
+      const previousStatus = normalizeAffaireStatus(deal.status);
+      const statusChanged = previousStatus !== targetStatus;
+      const targetContactStage = !isTerminalVenteStage(targetStage) ? targetStage : null;
+      const previousContactStage = deal.contactStage ?? null;
+      const stageChanged =
+        Boolean(deal.contactId) &&
+        targetContactStage !== null &&
+        previousContactStage !== targetContactStage;
+      const previousSignedAt = deal.signedAt;
+      const optimisticSignedAt =
+        targetStatus === 'signe' && previousStatus !== 'signe'
+          ? new Date().toISOString()
+          : deal.signedAt;
 
       setDeals((prev) =>
         prev.map((candidate) =>
           candidate.id === deal.id
             ? {
                 ...candidate,
-                status: next,
-                signedAt:
-                  next === 'signe' && !candidate.signedAt
-                    ? new Date().toISOString()
-                    : candidate.signedAt,
+                status: targetStatus,
+                signedAt: optimisticSignedAt,
+                contactStage: targetContactStage ?? candidate.contactStage,
               }
             : candidate,
         ),
       );
 
       try {
-        await api.deals.update(deal.id, { status: next });
+        if (stageChanged && deal.contactId) {
+          await api.contacts.update(deal.contactId, { stage: targetContactStage });
+        }
+        if (statusChanged) {
+          await api.deals.update(deal.id, { status: targetStatus });
+        }
         setActionError(null);
         setMoveRetry(null);
-        toast(`« ${label} » → ${DEAL_STATUSES[next]?.label ?? next}`, 'success');
+        setUndo({
+          dealId: deal.id,
+          contactId: deal.contactId,
+          label,
+          fromStage,
+          toStage: targetStage,
+          previousStatus: deal.status,
+          previousSignedAt,
+          previousContactStage,
+          statusChanged,
+          stageChanged,
+          expiresAt: Date.now() + 5_000,
+        });
         refreshStats();
       } catch (err) {
         setDeals((prev) =>
           prev.map((candidate) =>
             candidate.id === deal.id
-              ? { ...candidate, status: previousStatus, signedAt: previousSignedAt }
+              ? {
+                  ...candidate,
+                  status: deal.status,
+                  signedAt: previousSignedAt,
+                  contactStage: previousContactStage,
+                }
               : candidate,
           ),
         );
-        const message = affairesMoveErrorMessage(label, next, err);
+        const message = affairesMoveErrorMessage(label, targetStage, err);
         setActionError(message);
-        setMoveRetry({ deal: { ...deal, status: previousStatus }, status: next });
+        setMoveRetry({ deal: { ...deal }, stage: targetStage });
         toast(message, 'error');
+        // Une des deux écritures a pu aboutir avant l'échec : on resynchronise.
+        void loadData();
       }
     },
-    [refreshStats, toast],
+    [loadData, refreshStats, toast],
   );
 
   /**
-   * Quick win UX : « Perdu » est une décision commerciale, pas un simple
-   * changement de colonne. On demande confirmation ; les autres statuts
-   * restent optimistes pour ne pas ralentir le kanban.
+   * Confirmation UNIQUEMENT pour les décisions métier irréversibles :
+   * « Vente signée » et « Vente perdue ». Les autres transitions sont
+   * immédiates et restent annulables 5 s.
    */
-  const requestStatusChange = (deal: Affaire, nextStatus: string) => {
-    if (
-      normalizeAffaireStatus(nextStatus) === 'perdu' &&
-      normalizeAffaireStatus(deal.status) !== 'perdu'
-    ) {
-      setLostTarget({ deal, status: nextStatus });
+  const requestMove = (deal: Affaire, targetStage: VenteStage) => {
+    if (affaireStage(deal) === targetStage) return;
+    if (isTerminalVenteStage(targetStage)) {
+      setConfirmTarget({ deal, stage: targetStage });
       return;
     }
-    void applyStatus(deal, nextStatus);
+    void applyMove(deal, targetStage);
+  };
+
+  const runUndo = async () => {
+    if (!undo || undoBusy) return;
+    const snapshot = undo;
+    setUndoBusy(true);
+    try {
+      if (snapshot.stageChanged && snapshot.contactId) {
+        await api.contacts.update(snapshot.contactId, {
+          stage: isVenteStage(snapshot.previousContactStage)
+            ? snapshot.previousContactStage
+            : 'identifie',
+        });
+      }
+      if (snapshot.statusChanged) {
+        await api.deals.update(snapshot.dealId, {
+          status: normalizeAffaireStatus(snapshot.previousStatus),
+        });
+      }
+      setDeals((prev) =>
+        prev.map((candidate) =>
+          candidate.id === snapshot.dealId
+            ? {
+                ...candidate,
+                status: snapshot.previousStatus,
+                signedAt: snapshot.previousSignedAt,
+                contactStage: snapshot.previousContactStage,
+              }
+            : candidate,
+        ),
+      );
+      setUndo(null);
+      setActionError(null);
+      setMoveRetry(null);
+      toast(`Annulation effectuée : « ${snapshot.label} » est revenue à « ${venteStageLabel(snapshot.fromStage)} »`, 'success');
+      refreshStats();
+    } catch (err) {
+      const message = affairesMoveErrorMessage(snapshot.label, snapshot.fromStage, err);
+      setActionError(message);
+      toast(message, 'error');
+      void loadData();
+    } finally {
+      setUndoBusy(false);
+    }
   };
 
   const openCreate = () => {
@@ -1160,8 +1653,8 @@ export function AffairesPage() {
     setShowCreate(true);
   };
 
-  // Depuis la fiche prospect : « Nouvelle affaire » arrive avec le contact
-  // déjà choisi, sans ressaisie ni risque de créer l'affaire sur un homonyme.
+  // Depuis la fiche prospect : « Nouvelle vente » arrive avec le contact
+  // déjà choisi, sans ressaisie ni risque de créer la vente sur un homonyme.
   useEffect(() => {
     const prefill = (location.state as { createForContact?: PickedContact } | null)?.createForContact;
     if (!prefill || createPrefillHandled.current) return;
@@ -1176,7 +1669,6 @@ export function AffairesPage() {
     setEditForm({
       amount: deal.amount != null ? String(deal.amount) : '',
       siteType: deal.siteType || 'vitrine_simple',
-      status: normalizeAffaireStatus(deal.status),
     });
     setEditError('');
     setEditingDeal(deal);
@@ -1200,9 +1692,9 @@ export function AffairesPage() {
       setPickedContact(null);
       setForm({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
       void loadData();
-      toast('Affaire créée', 'success');
+      toast('Vente créée', 'success');
     } catch (err: any) {
-      toast('Erreur lors de la création de l’affaire', 'error');
+      toast('Erreur lors de la création de la vente', 'error');
       setFormError(err?.message || 'Erreur lors de la création');
     }
   };
@@ -1219,11 +1711,10 @@ export function AffairesPage() {
       await api.deals.update(editingDeal.id, {
         amount,
         siteType: editForm.siteType,
-        status: editForm.status,
       });
       setEditingDeal(null);
       void loadData();
-      toast('Affaire modifiée', 'success');
+      toast('Vente modifiée', 'success');
     } catch (err: any) {
       setEditError(err?.message || 'Erreur lors de la modification');
     }
@@ -1234,9 +1725,9 @@ export function AffairesPage() {
     try {
       await api.deals.delete(deleteTarget.id);
       await loadData();
-      toast('Affaire supprimée', 'success');
+      toast('Vente supprimée', 'success');
     } catch (err) {
-      toast('Erreur lors de la suppression de l’affaire', 'error');
+      toast('Erreur lors de la suppression de la vente', 'error');
       throw err;
     }
   };
@@ -1255,20 +1746,19 @@ export function AffairesPage() {
   const emptyMessage = affairesEmptyMessage(activeFilters, boundedPeriod);
 
   if (viewState === 'loading') {
-    return (
-      <div className="flex h-64 items-center justify-center">
-        <p className="text-muted-foreground">Chargement...</p>
-      </div>
-    );
+    return <VentesSkeleton />;
   }
 
   if (viewState === 'error') {
     return (
       <div className="space-y-6">
-        <DateRangePicker value={range} preset={rangePreset} onChange={onRangeChange} />
+        <PageHeader
+          title="Ventes"
+          subtitle="Chaque vente, son étape réelle et la prochaine action."
+        />
         <ErrorState
-          title="Impossible de charger les affaires"
-          description={`${loadError ?? 'La liste des affaires n’a pas pu être chargée.'}${
+          title="Impossible de charger les ventes"
+          description={`${loadError ?? 'La liste des ventes n’a pas pu être chargée.'}${
             updatedAt ? ` Dernière mise à jour réussie à ${updatedAt}.` : ''
           }`}
           onRetry={() => void loadData()}
@@ -1277,41 +1767,38 @@ export function AffairesPage() {
     );
   }
 
+  const showEmpty = filteredDeals.length === 0;
+
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Affaires"
-        subtitle="Le portefeuille commercial : montants, statuts et signatures. Le suivi par étape de prospection reste sur la fiche Prospect."
+        title="Ventes"
+        subtitle="Chaque vente, son étape réelle et la prochaine action. Faites avancer une vente ; vous pouvez annuler pendant 5 secondes."
         actions={
           <>
-            <Segmented
-              value={view}
-              onChange={setView}
-              ariaLabel="Vue des affaires"
-              options={[
-                { value: 'liste', label: 'Liste' },
-                { value: 'kanban', label: 'Kanban' },
-              ]}
-            />
-            <Button onClick={openCreate}>
-              <Plus className="mr-1 h-4 w-4" /> Nouvelle affaire
+            <div className="hidden md:block">
+              <Segmented
+                value={view}
+                onChange={setView}
+                ariaLabel="Vue des ventes"
+                options={[
+                  { value: 'liste', label: 'Liste' },
+                  { value: 'kanban', label: 'Kanban' },
+                ]}
+              />
+            </div>
+            <Button onClick={openCreate} className="min-h-[44px]">
+              <Plus aria-hidden="true" className="mr-1 h-4 w-4" /> Nouvelle vente
             </Button>
           </>
         }
-      />
-
-      <DateRangePicker
-        value={range}
-        preset={rangePreset}
-        onChange={onRangeChange}
-        className="rounded-lg border border-border bg-muted/20 p-3"
       />
 
       {/* Un rafraîchissement raté conserve les lignes déjà affichées. */}
       {loadError && (
         <ErrorState
           variant="inline"
-          title="Impossible d’actualiser les affaires"
+          title="Impossible d’actualiser les ventes"
           description={`${loadError}${
             updatedAt ? ` Dernière mise à jour réussie à ${updatedAt}.` : ''
           }`}
@@ -1323,7 +1810,7 @@ export function AffairesPage() {
       {actionError && (
         <ErrorState
           variant="inline"
-          title="Changement de statut non enregistré"
+          title="Changement d’étape non enregistré"
           description={actionError}
           retryLabel="Réessayer le changement"
           onRetry={
@@ -1332,7 +1819,7 @@ export function AffairesPage() {
                   const retry = moveRetry;
                   setMoveRetry(null);
                   setActionError(null);
-                  void applyStatus(retry.deal, retry.status);
+                  void applyMove(retry.deal, retry.stage);
                 }
               : undefined
           }
@@ -1343,13 +1830,14 @@ export function AffairesPage() {
 
       {truncated && (
         <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
-          Seules les {AFFAIRES_MAX_FETCH.toLocaleString('fr-FR')} affaires les plus récentes sont
+          Seules les {AFFAIRES_MAX_FETCH.toLocaleString('fr-FR')} ventes les plus récentes sont
           chargées, sur {availableTotal.toLocaleString('fr-FR')} au total. Affinez la recherche ou
           la période : les filtres portent sur cette fenêtre.
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
+      {/* Filtres desktop : recherche + les TROIS filtres visibles. */}
+      <div className="hidden flex-wrap items-center gap-2 md:flex">
         <div className="relative min-w-[220px] flex-1">
           <Search
             aria-hidden="true"
@@ -1357,7 +1845,7 @@ export function AffairesPage() {
           />
           <Input
             type="search"
-            aria-label="Rechercher une affaire"
+            aria-label="Rechercher une vente"
             placeholder="Rechercher un contact, une ville, un numéro…"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -1365,15 +1853,15 @@ export function AffairesPage() {
           />
         </div>
         <Select
-          aria-label="Filtrer par statut"
-          value={statusFilter}
-          onChange={(event) => setStatusFilter(event.target.value)}
-          className="w-40"
+          aria-label="Filtrer par étape"
+          value={stageFilter}
+          onChange={(event) => setStageFilter(event.target.value)}
+          className="w-52"
         >
-          <option value="">Tous les statuts</option>
-          {AFFAIRES_STATUS_ORDER.map((status) => (
-            <option key={status} value={status}>
-              {DEAL_STATUSES[status]?.label ?? status}
+          <option value="">Toutes les étapes</option>
+          {VENTE_STAGE_ORDER.map((stage) => (
+            <option key={stage} value={stage}>
+              {venteStageLabel(stage)}
             </option>
           ))}
         </Select>
@@ -1393,16 +1881,50 @@ export function AffairesPage() {
             ))}
           </Select>
         )}
+        <DateRangePicker
+          value={range}
+          preset={rangePreset}
+          onChange={onRangeChange}
+          className="rounded-lg border border-border bg-muted/20 p-2"
+        />
         {activeFilters > 0 && (
-          <Button variant="ghost" onClick={resetFilters}>
-            Réinitialiser les filtres
+          <Button variant="ghost" onClick={resetFilters} className="min-h-[44px]">
+            Réinitialiser
           </Button>
         )}
       </div>
 
+      {/* Filtres mobile : recherche visible, le reste en tiroir. */}
+      <div className="flex items-center gap-2 md:hidden">
+        <div className="relative min-w-0 flex-1">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            type="search"
+            aria-label="Rechercher une vente"
+            placeholder="Rechercher…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            className="pl-9"
+          />
+        </div>
+        <Button
+          variant="outline"
+          className="min-h-[44px] shrink-0"
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen(true)}
+        >
+          <SlidersHorizontal aria-hidden="true" className="mr-1 h-4 w-4" />
+          Filtres
+          {drawerFilterCount > 0 ? ` (${drawerFilterCount})` : ''}
+        </Button>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
         <p>
-          {filteredDeals.length.toLocaleString('fr-FR')} affaire
+          {filteredDeals.length.toLocaleString('fr-FR')} vente
           {filteredDeals.length > 1 ? 's' : ''} affichée{filteredDeals.length > 1 ? 's' : ''}
           {availableTotal > 0 ? ` sur ${availableTotal.toLocaleString('fr-FR')} au total` : ''}
           {view === 'liste' && paginated.totalPages > 1
@@ -1412,54 +1934,126 @@ export function AffairesPage() {
         {truncated && <p>Fenêtre limitée aux {AFFAIRES_MAX_FETCH.toLocaleString('fr-FR')} plus récentes.</p>}
       </div>
 
-      {view === 'kanban' ? (
-        <AffairesKanbanView
+      {showEmpty ? (
+        <EmptyState
+          icon={Search}
+          title={emptyMessage}
+          description={
+            deals.length === 0
+              ? 'Créez une vente depuis un prospect pour suivre son étape et son montant.'
+              : 'Élargissez la période ou retirez un filtre pour retrouver vos ventes.'
+          }
+          action={
+            deals.length === 0 ? (
+              <Button onClick={openCreate} className="min-h-[44px]">
+                <Plus aria-hidden="true" className="mr-1 h-4 w-4" /> Nouvelle vente
+              </Button>
+            ) : activeFilters > 0 ? (
+              <Button variant="outline" onClick={resetFilters} className="min-h-[44px]">
+                Réinitialiser les filtres
+              </Button>
+            ) : boundedPeriod ? (
+              <Button
+                variant="outline"
+                onClick={() => onRangeChange({ from: '', to: '' }, 'all')}
+                className="min-h-[44px]"
+              >
+                Voir tout le portefeuille
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : isMobile ? (
+        // Mobile : cartes empilées par étape, aucun kanban horizontal.
+        <AffairesMobileView
           deals={filteredDeals}
           owners={owners}
-          onMove={requestStatusChange}
-          onDragStart={(deal) => setDraggedDeal(deal)}
-          onDragEnd={() => {
-            setDraggedDeal(null);
-            setDragOverStatus(null);
-          }}
-          onDragOver={(status) => setDragOverStatus(status)}
-          onDragLeave={() => setDragOverStatus(null)}
-          onDrop={(status) => {
-            const dragged = draggedDeal;
-            setDragOverStatus(null);
-            setDraggedDeal(null);
-            if (dragged) requestStatusChange(dragged, status);
-          }}
-          draggingId={draggedDeal?.id ?? null}
-          dragOverStatus={dragOverStatus}
+          followUpsByContact={followUps}
+          onMove={requestMove}
+          onEdit={openEdit}
         />
       ) : (
-        <>
-          <AffairesListView
-            deals={paginated.rows}
-            owners={owners}
-            isAdmin={admin}
-            sort={sort}
-            direction={direction}
-            onSort={changeSort}
-            onStatusChange={requestStatusChange}
-            onEdit={openEdit}
-            onDelete={(deal) => setDeleteTarget(deal)}
-            onLines={(deal) => setLinesDeal(deal)}
-            emptyMessage={emptyMessage}
-          />
-          <Pagination
-            page={paginated.page}
-            totalPages={paginated.totalPages}
-            onPageChange={setPage}
-          />
-        </>
+        // Desktop : la vue choisie. Le `hidden md:block` évite un flash de
+        // tableau pendant la première frame où `matchMedia` n'a pas répondu.
+        <div className="hidden md:block">
+          {view === 'kanban' ? (
+            <AffairesKanbanView
+              deals={filteredDeals}
+              owners={owners}
+              followUpsByContact={followUps}
+              onMove={requestMove}
+              onEdit={openEdit}
+              onDragStart={(deal) => setDraggedDeal(deal)}
+              onDragEnd={() => {
+                setDraggedDeal(null);
+                setDragOverStage(null);
+              }}
+              onDragOver={(stage) => setDragOverStage(stage)}
+              onDragLeave={() => setDragOverStage(null)}
+              onDrop={(stage) => {
+                const dragged = draggedDeal;
+                setDragOverStage(null);
+                setDraggedDeal(null);
+                if (dragged) requestMove(dragged, stage);
+              }}
+              draggingId={draggedDeal?.id ?? null}
+              dragOverStage={dragOverStage}
+            />
+          ) : (
+            <>
+              <AffairesListView
+                deals={paginated.rows}
+                owners={owners}
+                isAdmin={admin}
+                sort={sort}
+                direction={direction}
+                onSort={changeSort}
+                onMove={requestMove}
+                onEdit={openEdit}
+                onDelete={(deal) => setDeleteTarget(deal)}
+                onLines={(deal) => setLinesDeal(deal)}
+                emptyMessage={emptyMessage}
+              />
+              <Pagination
+                page={paginated.page}
+                totalPages={paginated.totalPages}
+                onPageChange={setPage}
+              />
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Annulation de 5 s — un clic remet l'étape précédente. */}
+      {undo && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="fixed inset-x-4 bottom-20 z-40 mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm shadow-lg md:bottom-4"
+        >
+          <p className="min-w-0 flex-1">
+            <span className="font-medium">« {undo.label} »</span> → {venteStageLabel(undo.toStage)}.
+            <span className="block text-xs text-muted-foreground">
+              Annulation possible {undoSeconds} s
+            </span>
+          </p>
+          <Button
+            variant="outline"
+            className="min-h-[44px]"
+            onClick={() => void runUndo()}
+            disabled={undoBusy}
+          >
+            <RotateCcw aria-hidden="true" className="mr-1 h-4 w-4" />
+            {undoBusy ? 'Annulation…' : 'Annuler'}
+          </Button>
+        </div>
       )}
 
       {/* Création */}
       <Dialog open={showCreate} onClose={() => setShowCreate(false)}>
         <DialogHeader>
-          <DialogTitle>Nouvelle affaire</DialogTitle>
+          <DialogTitle>Nouvelle vente</DialogTitle>
         </DialogHeader>
         {formError && (
           <div className="mt-3 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -1511,7 +2105,7 @@ export function AffairesPage() {
           </div>
           <div>
             <label htmlFor="affaire-status" className="text-sm font-medium">
-              Statut *
+              Statut de la vente *
             </label>
             <Select
               id="affaire-status"
@@ -1522,25 +2116,29 @@ export function AffairesPage() {
             >
               {AFFAIRES_STATUS_ORDER.map((status) => (
                 <option key={status} value={status}>
-                  {DEAL_STATUSES[status]?.label ?? status}
+                  {saleStatusLabel(status)}
                 </option>
               ))}
             </Select>
+            <p className="mt-1 text-xs text-muted-foreground">
+              L’étape vient du prospect lié et se change depuis la carte de la vente.
+            </p>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
               Annuler
             </Button>
-            <Button type="submit">Créer l’affaire</Button>
+            <Button type="submit">Créer la vente</Button>
           </DialogFooter>
         </form>
       </Dialog>
 
-      {/* Édition */}
+      {/* Édition — le statut ne se modifie plus ici : il passe par la
+          confirmation et l'annulation de la carte. */}
       <Dialog open={editingDeal !== null} onClose={() => setEditingDeal(null)}>
         <DialogHeader>
           <DialogTitle>
-            Modifier l’affaire — {editingDeal ? affaireDealLabel(editingDeal) : ''}
+            Modifier la vente — {editingDeal ? affaireDealLabel(editingDeal) : ''}
           </DialogTitle>
         </DialogHeader>
         <form onSubmit={handleEditSave} className="mt-4 space-y-4">
@@ -1576,23 +2174,6 @@ export function AffairesPage() {
               ))}
             </Select>
           </div>
-          <div>
-            <label htmlFor="edit-affaire-status" className="text-sm font-medium">
-              Statut
-            </label>
-            <Select
-              id="edit-affaire-status"
-              value={editForm.status}
-              onChange={(event) => setEditForm({ ...editForm, status: event.target.value })}
-              className="mt-1"
-            >
-              {AFFAIRES_STATUS_ORDER.map((status) => (
-                <option key={status} value={status}>
-                  {DEAL_STATUSES[status]?.label ?? status}
-                </option>
-              ))}
-            </Select>
-          </div>
           {editError && <p className="text-sm text-destructive">{editError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditingDeal(null)}>
@@ -1611,27 +2192,99 @@ export function AffairesPage() {
         onChanged={() => void loadData()}
       />
 
+      {/* Confirmation réservée aux deux décisions métier irréversibles. */}
       <ConfirmDialog
-        open={lostTarget !== null}
-        title="Marquer cette affaire comme perdue ?"
+        open={confirmTarget !== null}
+        title={
+          confirmTarget?.stage === 'signe'
+            ? 'Marquer cette vente comme signée ?'
+            : 'Marquer cette vente comme perdue ?'
+        }
         description={
-          lostTarget
-            ? `« ${affaireDealLabel(lostTarget.deal)} » passera en « Perdu ». L'action est enregistrée dans l'historique ; vous pourrez revenir en arrière en changeant le statut.`
+          confirmTarget
+            ? `« ${affaireDealLabel(confirmTarget.deal)} » (${dealAmountLabel(confirmTarget.deal.amount)}) va passer de « ${venteStageLabel(affaireStage(confirmTarget.deal))} » à « ${venteStageLabel(confirmTarget.stage)} ».\n\nCette décision est enregistrée dans l’historique de la vente. Vous aurez 5 secondes pour l’annuler.`
             : undefined
         }
-        confirmLabel="Marquer perdue"
-        destructive
+        confirmLabel={confirmTarget?.stage === 'signe' ? 'Marquer signée' : 'Marquer perdue'}
+        destructive={confirmTarget?.stage === 'perdu'}
         onConfirm={() => {
-          const target = lostTarget;
-          setLostTarget(null);
-          return target ? applyStatus(target.deal, target.status) : undefined;
+          const target = confirmTarget;
+          setConfirmTarget(null);
+          return target ? applyMove(target.deal, target.stage) : undefined;
         }}
-        onClose={() => setLostTarget(null)}
+        onClose={() => setConfirmTarget(null)}
       />
+
+      {/* Tiroir de filtres mobile. */}
+      <Dialog open={filtersOpen} onClose={() => setFiltersOpen(false)}>
+        <DialogHeader>
+          <DialogTitle>Filtres</DialogTitle>
+        </DialogHeader>
+        <div className="mt-4 space-y-4">
+          <div>
+            <p className="mb-1 text-sm font-medium">Période</p>
+            <DateRangePicker value={range} preset={rangePreset} onChange={onRangeChange} />
+          </div>
+          <div>
+            <label htmlFor="mobile-stage-filter" className="text-sm font-medium">
+              Étape
+            </label>
+            <Select
+              id="mobile-stage-filter"
+              value={stageFilter}
+              onChange={(event) => setStageFilter(event.target.value)}
+              className="mt-1"
+            >
+              <option value="">Toutes les étapes</option>
+              {VENTE_STAGE_ORDER.map((stage) => (
+                <option key={stage} value={stage}>
+                  {venteStageLabel(stage)}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {admin && (
+            <div>
+              <label htmlFor="mobile-owner-filter" className="text-sm font-medium">
+                Propriétaire
+              </label>
+              <Select
+                id="mobile-owner-filter"
+                value={ownerFilter}
+                onChange={(event) => setOwnerFilter(event.target.value)}
+                className="mt-1"
+              >
+                <option value="">Tous les propriétaires</option>
+                <option value="none">Non attribuées</option>
+                {owners.map((owner) => (
+                  <option key={owner.id} value={String(owner.id)}>
+                    {owner.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              resetFilters();
+              setFiltersOpen(false);
+            }}
+          >
+            Réinitialiser
+          </Button>
+          <Button type="button" onClick={() => setFiltersOpen(false)}>
+            Afficher les ventes
+          </Button>
+        </DialogFooter>
+      </Dialog>
 
       <ConfirmDialog
         open={deleteTarget !== null}
-        title="Supprimer cette affaire ?"
+        title="Supprimer cette vente ?"
         description={
           deleteTarget
             ? `« ${affaireDealLabel(deleteTarget)} » (${dealAmountLabel(deleteTarget.amount)}) sera définitivement supprimée.`

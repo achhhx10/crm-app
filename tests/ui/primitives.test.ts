@@ -197,13 +197,13 @@ describe('Écrans migrés', () => {
             onEdit: () => {},
             onDelete: () => {},
             onLines: () => {},
-            emptyMessage: 'Aucune affaire pour le moment.',
+            emptyMessage: 'Aucune vente pour le moment.',
           }),
         ),
       ),
     );
     expect(markup).toContain('data-slot="empty-state"');
-    expect(markup).toContain('Aucune affaire pour le moment.');
+    expect(markup).toContain('Aucune vente pour le moment.');
   });
 
   it('CampaignsPage uses the shared PageHeader', () => {

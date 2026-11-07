@@ -124,7 +124,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Prospection',
       'Relances & suivi',
       'Mes prospects',
-      'Affaires',
+      'Ventes',
       'Formation',
       'Messagerie',
     ]);
@@ -168,7 +168,7 @@ describe('E0.3 — matrice de navigation par rôle', () => {
       'Modération',
       'Prospects',
       'Attribution',
-      'Affaires',
+      'Ventes',
       'Campagnes & scripts',
       'Équipe',
       'Formation',
@@ -301,7 +301,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
           'Modération',
           'Prospects',
           'Attribution',
-          'Affaires',
+          'Ventes',
           'Campagnes & scripts',
         ],
       },
@@ -320,7 +320,7 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
   it('agent — quatre sections, ordre du brief', () => {
     expect(shapeOf('agent')).toEqual([
       { section: 'Agir', labels: ['Ma journée', 'Prospection', 'Relances & suivi'] },
-      { section: 'Vendre', labels: ['Mes prospects', 'Affaires'] },
+      { section: 'Vendre', labels: ['Mes prospects', 'Ventes'] },
       { section: 'Apprendre', labels: ['Formation'] },
       { section: 'Équipe', labels: ['Messagerie'] },
     ]);
@@ -382,7 +382,7 @@ describe('libellés d’écran — la matrice fait foi', () => {
     expect(pageTitleForPath('/admin/campaigns')).toBe('Campagnes & scripts');
     expect(pageTitleForPath('/training')).toBe('Formation');
     // Les affaires remplacent le pipeline : un seul libellé, une seule cible.
-    expect(pageTitleForPath('/affaires')).toBe('Affaires');
+    expect(pageTitleForPath('/affaires')).toBe('Ventes');
     expect(pageTitleForPath('/pipeline')).toBeNull();
     expect(pageTitleForPath('/import')).toBe('Import');
     expect(pageTitleForPath('/admin/scripts')).toBe('Argumentaires');

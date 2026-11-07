@@ -128,7 +128,7 @@ describe('⌘K — pages du rôle courant (NAV_MATRIX)', () => {
       expect.arrayContaining(['/today', '/phoning', '/contacts', '/affaires', '/training', '/chat']),
     );
     expect(agent.map((item) => item.title)).toEqual(
-      expect.arrayContaining(['Ma journée', 'Prospection', 'Mes prospects', 'Affaires', 'Formation', 'Messagerie']),
+      expect.arrayContaining(['Ma journée', 'Prospection', 'Mes prospects', 'Ventes', 'Formation', 'Messagerie']),
     );
     expect(targets.some((to) => to.startsWith('/admin'))).toBe(false);
     expect(targets).not.toContain('/users');
@@ -200,7 +200,7 @@ describe('⌘K — filtrage et présentation', () => {
     );
 
     expect(groups.map((group) => group.category)).toEqual(['page', 'contact', 'deal']);
-    expect(groups.map((group) => group.label)).toEqual(['Pages', 'Prospects', 'Affaires']);
+    expect(groups.map((group) => group.label)).toEqual(['Pages', 'Prospects', 'Ventes']);
   });
 
   it('prospects : nom, ville et téléphone, route de la fiche', () => {
@@ -219,21 +219,21 @@ describe('⌘K — filtrage et présentation', () => {
     );
   });
 
-  it('affaires : contact en titre, montant et état en second', () => {
+  it('ventes : contact en titre, montant et état en second', () => {
     const [deal] = buildDealItems([
       { id: 12, contactName: 'Acme Conseil', contactCity: 'Lyon', amount: 1234.5, status: 'signe' },
     ]);
 
     expect(deal.title).toBe('Acme Conseil');
     expect(deal.detail).toMatch(/1\s234,50\s€/);
-    expect(deal.detail).toContain('Signé');
+    expect(deal.detail).toContain('Vente signée');
     expect(deal.detail).toContain('Lyon');
     expect(deal.to).toBe('/affaires');
     expect(matchesQuery([deal.title, deal.keywords], 'acme')).toBe(true);
     expect(matchesQuery([deal.detail, deal.keywords], '1234')).toBe(true);
 
     const empty = buildDealItems([{ id: 13, contactName: null, amount: null }])[0];
-    expect(empty.title).toBe('Affaire sans contact');
+    expect(empty.title).toBe('Vente sans contact');
     expect(empty.detail).toContain('Montant non renseigné');
   });
 

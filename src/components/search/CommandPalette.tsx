@@ -225,7 +225,7 @@ export function PaletteBody({
         {empty && (
           <p role="status" className="px-2 py-4 text-sm text-muted-foreground">
             {groups.length > 0
-              ? `Aucun prospect, affaire, offre ou argumentaire ne correspond à « ${query.trim()} ».`
+              ? `Aucun prospect, vente, offre ou argumentaire ne correspond à « ${query.trim()} ».`
               : `Aucun résultat pour « ${query.trim()} ».`}
           </p>
         )}
@@ -519,7 +519,7 @@ export function CommandPaletteDialog({ open, onClose, role }: CommandPaletteDial
           aria-autocomplete="list"
           aria-label="Rechercher dans le CRM"
           aria-activedescendant={activeItem ? optionId(activeItem) : undefined}
-          placeholder="Rechercher une page, un prospect, une affaire…"
+          placeholder="Rechercher une page, un prospect, une vente…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={onInputKeyDown}

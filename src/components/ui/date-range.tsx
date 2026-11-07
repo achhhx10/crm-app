@@ -66,7 +66,7 @@ interface DateRangePickerProps {
 export function DateRangePicker({ value, preset, onChange, className = '' }: DateRangePickerProps) {
   const today = useMemo(() => iso(new Date()), []);
 
-  const inputClass = cn('h-10 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring');
+  const inputClass = cn('h-11 rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring');
 
   return (
     <div className={cn('flex flex-wrap items-end gap-2', className)}>
@@ -77,7 +77,7 @@ export function DateRangePicker({ value, preset, onChange, className = '' }: Dat
             type="button"
             onClick={() => onChange(rangeForPreset(p.id), p.id)}
             aria-pressed={preset === p.id}
-            className={`min-h-[40px] rounded-md px-3 py-2 text-sm transition-colors ${
+            className={`min-h-[44px] rounded-md px-3 py-2 text-sm transition-colors ${
               preset === p.id
                 ? 'bg-primary text-primary-foreground'
                 : 'bg-muted text-muted-foreground hover:bg-muted/80'

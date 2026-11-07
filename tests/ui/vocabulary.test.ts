@@ -15,6 +15,7 @@ import {
   RESUME_DU_JOUR,
   SALE_STATUSES,
   VENTE,
+  VENTE_STAGE_ORDER,
   ÉTAPE,
   callResultLabel,
   dncReasonLabel,
@@ -26,6 +27,7 @@ import {
   siteStatusLabel,
   stageColor,
   stageLabel,
+  venteStageLabel,
 } from '../../src/lib/vocabulary';
 import { STAGES } from '../../src/lib/utils';
 
@@ -121,9 +123,26 @@ describe('F1 — libellés des codes API', () => {
   it('traduit les statuts de vente', () => {
     expect(SALE_STATUSES.en_cours).toBe('En cours');
     expect(saleStatusLabel('en_cours')).toBe('En cours');
-    expect(saleStatusLabel('signe')).toBe('Signé');
-    expect(saleStatusLabel('perdu')).toBe('Perdu');
+    expect(saleStatusLabel('signe')).toBe('Vente signée');
+    expect(saleStatusLabel('perdu')).toBe('Vente perdue');
     expect(saleStatusLabel('archive')).toBe('Vente — Archive');
+  });
+
+  it('nomme les étapes de vente avec le bon accord', () => {
+    expect(venteStageLabel('identifie')).toBe('Identifié');
+    expect(venteStageLabel('rdv_programme')).toBe('RDV programmé');
+    expect(venteStageLabel('proposition_envoyee')).toBe('Proposition envoyée');
+    expect(venteStageLabel('signe')).toBe('Vente signée');
+    expect(venteStageLabel('perdu')).toBe('Vente perdue');
+    expect(VENTE_STAGE_ORDER).toEqual([
+      'identifie',
+      'contacte',
+      'interesse',
+      'rdv_programme',
+      'proposition_envoyee',
+      'signe',
+      'perdu',
+    ]);
   });
 
   it('traduit l’état du site, le résultat d’appel et le motif de refus', () => {

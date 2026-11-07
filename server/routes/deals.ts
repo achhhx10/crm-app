@@ -194,6 +194,10 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
       signedAt: deals.signedAt,
       contactName: contacts.businessName,
       contactCity: contacts.city,
+      // ÉTAPE commerciale du prospect : `deals.status` ne décrit que l'état du
+      // devis (en cours/signé/perdu). L'écran Ventes affiche cette étape réelle
+      // et la déplace via l'API contacts ; le champ est en LECTURE seule ici.
+      contactStage: contacts.stage,
     };
 
     let allDeals, totalResult;
