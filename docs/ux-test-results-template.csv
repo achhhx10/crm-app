@@ -1,0 +1,11 @@
+participant_id,session_date,device,experience,task_id,task_label,target_seconds,success,duration_seconds,assistance,hesitations,errors,verbatim,severity
+P1,,,,T1,Priorité du jour + premier appel,60,,,,,,,
+P1,,,,T2,Résultat d'appel + prospect suivant,30,,,,,,,
+P1,,,,T3,Prospect de Neuchâtel sans site,45,,,,,,,
+P1,,,,T4,Avancer une vente + annuler,30,,,,,,,
+P1,,,,T5,Prospect appelé hier + prochaine action,30,,,,,,,
+P2,,,,T1,Priorité du jour + premier appel,60,,,,,,,
+P2,,,,T2,Résultat d'appel + prospect suivant,30,,,,,,,
+P2,,,,T3,Prospect de Neuchâtel sans site,45,,,,,,,
+P2,,,,T4,Avancer une vente + annuler,30,,,,,,,
+P2,,,,T5,Prospect appelé hier + prochaine action,30,,,,,,,

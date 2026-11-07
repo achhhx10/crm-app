@@ -311,6 +311,12 @@ Créer un jeu **fictif** de 40 à 60 prospects. Tous les numéros de téléphone
 
 **Médiane avec 2 participants** : moyenne des deux temps. Toujours publier les deux temps individuels à côté de la médiane.
 
+### 6.3 Outils d’exécution
+
+- **Imprimer la grille** `docs/ux-test-observation-grid.md` en portrait (2 pages A4, une par participant) et en remplir une par session.
+- **Remplir le CSV** `docs/ux-test-results-template.csv` : une ligne par participant et par tâche, avec `success` (`true`/`false`), `duration_seconds`, `assistance` (`none`/`verbal`/`shown`), `severity` (`S1`/`S2`/`S3`, vide si réussi) et `verbatim`.
+- **Calculer la synthèse** : `node scripts/ux-test-summary.mjs docs/ux-test-results-template.csv` (ajouter `--json` pour une sortie machine) ; le script sort en code 1 si une tâche est sous le critère go/no-go.
+
 ---
 
 ## 7. Script du facilitateur
