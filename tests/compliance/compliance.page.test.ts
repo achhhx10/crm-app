@@ -12,6 +12,9 @@ import {
   ComplianceView,
   PURGE_CONFIRMATION,
   PurgeDialog,
+  humanizeAuditAction,
+  humanizeAuditEntity,
+  humanizeAuditField,
   isPurgeConfirmed,
   normalizeRetentionDays,
   parseRetentionDraft,
@@ -199,6 +202,19 @@ describe('Conformité — contrôles rendus', () => {
     expect(html).toContain('Journal indisponible');
     expect(html).not.toContain('90 j');
     expect(html).not.toContain('365 j');
+  });
+});
+
+describe('Conformité — vocabulaire du journal', () => {
+  it('traduit les codes d’action, de fiche et de champ en mots métier', () => {
+    expect(humanizeAuditAction('update')).toBe('Modification');
+    expect(humanizeAuditAction('retention.purge')).toBe('Purge des données');
+    expect(humanizeAuditAction('stage_change')).toBe('Changement d’étape');
+    expect(humanizeAuditEntity('contacts')).toBe('Prospects');
+    expect(humanizeAuditEntity('deal')).toBe('Vente');
+    expect(humanizeAuditEntity('retention')).toBe('Conservation');
+    expect(humanizeAuditField('stage')).toBe('Étape');
+    expect(humanizeAuditField('dnc')).toBe('Refus d’être contacté');
   });
 });
 

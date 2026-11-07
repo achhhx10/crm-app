@@ -121,7 +121,7 @@ describe('Synthèse — une panne ne devient jamais un tableau de zéros', () =>
 
     expect(html).toContain('Mise à jour impossible — données conservées');
     expect(html).toContain('Délai dépassé');
-    expect(html).toContain('Entonnoir de vente');
+    expect(html).toContain('Étapes de vente');
     expect(html).toContain('Pilotage par origine');
     expect(html).toContain('Objections');
     // L'horodatage de la dernière lecture réussie est écrit noir sur blanc.

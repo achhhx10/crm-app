@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  ChevronLeft, ChevronRight, Download, Filter, RotateCcw, Trash2,
+  ChevronLeft, ChevronRight, Download, Filter, History, RotateCcw,
+  ShieldAlert, Trash2,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Badge } from '../../components/ui/badge';
+import { EmptyState } from '../../components/ui/empty-state';
 import { Input } from '../../components/ui/input';
 import { Select } from '../../components/ui/select';
+import { Skeleton } from '../../components/ui/skeleton';
 import { ErrorState } from '../../components/ui/error-state';
 import { Dialog, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { useToast } from '../../components/ui/toast';
@@ -115,10 +118,182 @@ const dateFmt = new Intl.DateTimeFormat('fr-CH', {
   timeStyle: 'medium',
 });
 
+/**
+ * Vocabulaire du journal.
+ *
+ * La base stocke des clés techniques (`update`, `contact`, `assigned_to`) :
+ * elles restent dans l'attribut `title` pour la traçabilité, mais l'écran
+ * n'affiche que des mots métier. Une clé inconnue est lissée (tirets et
+ * points remplacés), jamais montrée telle quelle.
+ */
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  create: 'Création',
+  created: 'Création',
+  update: 'Modification',
+  edit: 'Modification',
+  updated: 'Modification',
+  delete: 'Suppression',
+  deleted: 'Suppression',
+  archive: 'Archivage',
+  restore: 'Restauration',
+  merge: 'Fusion',
+  unmerge: 'Annulation de fusion',
+  anonymize: 'Anonymisation',
+  export: 'Export',
+  export_contact: 'Export de fiche',
+  export_errors: 'Export des erreurs',
+  export_optouts: 'Export des refus de contact',
+  purge: 'Purge des données',
+  stage_change: 'Changement d’étape',
+  assign: 'Attribution',
+  unassign: 'Retrait d’attribution',
+  manager_assign: 'Attribution',
+  publish: 'Publication',
+  grant: 'Certification accordée',
+  revoke: 'Certification révoquée',
+  verify: 'Vérification',
+  reject: 'Refus',
+  reverse: 'Annulation',
+  resolve: 'Résolution',
+  transition: 'Changement d’état',
+  disable: 'Désactivation',
+  enable: 'Réactivation',
+  add_member: 'Ajout à l’équipe',
+  remove_member: 'Retrait de l’équipe',
+  view_readonly: 'Consultation en lecture seule',
+  batch_undo: 'Annulation groupée',
+};
+
+const AUDIT_ENTITY_LABELS: Record<string, string> = {
+  contact: 'Prospect',
+  contacts: 'Prospects',
+  deal: 'Vente',
+  deals: 'Ventes',
+  user: 'Utilisateur',
+  users: 'Utilisateurs',
+  retention: 'Conservation',
+  audit_log: 'Journal d’audit',
+  stage_probabilities: 'Probabilités par étape',
+  city_alias: 'Alias de ville',
+  contact_preference: 'Préférences de contact',
+  production_case: 'Dossier de production',
+  payment: 'Paiement',
+  offer: 'Offre',
+  import_job: 'Import',
+  team_members: 'Équipe',
+  teams: 'Équipe',
+  department: 'Département',
+  call_review: 'Revue d’appel',
+  candidate_test: 'Test de recrutement',
+  agent_workspace: 'Espace agent',
+  chat_channel: 'Salon de discussion',
+  chat_channel_pin: 'Salon épinglé',
+  chat_message: 'Message',
+  chat_message_report: 'Signalement de message',
+  script: 'Script d’appel',
+  training_agent_approval: 'Validation de formation',
+  training_attempt: 'Tentative de formation',
+  training_certification: 'Certification',
+  training_language_qualification: 'Qualification linguistique',
+  training_market_approval: 'Validation marché',
+  training_program: 'Programme de formation',
+  training_publication: 'Publication de formation',
+  training_review_queue: 'File de relecture',
+  training_roleplay: 'Jeu de rôle',
+};
+
+const AUDIT_FIELD_LABELS: Record<string, string> = {
+  stage: 'Étape',
+  dnc: 'Refus d’être contacté',
+  phone: 'Téléphone',
+  email: 'E-mail',
+  business_name: 'Nom',
+  contact_name: 'Contact',
+  city: 'Ville',
+  assigned_to: 'Assigné à',
+  notes: 'Notes',
+  amount: 'Montant',
+  status: 'Statut',
+  call_result: 'Résultat d’appel',
+  source: 'Origine',
+  revenue: 'Chiffre d’affaires',
+  tags: 'Étiquettes',
+  archived_at: 'Archivé le',
+  anonymized_at: 'Anonymisé le',
+};
+
+/** Actions proposées dans le filtre — les plus fréquentes, en mots métier. */
+const AUDIT_ACTION_FILTERS = [
+  'update',
+  'create',
+  'delete',
+  'archive',
+  'restore',
+  'merge',
+  'unmerge',
+  'stage_change',
+  'export',
+  'export_optouts',
+  'anonymize',
+  'grant',
+  'revoke',
+  'purge',
+  'disable',
+  'enable',
+] as const;
+
+/** Types de fiches proposés dans le filtre. */
+const AUDIT_ENTITY_FILTERS = [
+  'contacts',
+  'contact',
+  'deal',
+  'users',
+  'retention',
+  'stage_probabilities',
+  'city_alias',
+  'training_certification',
+  'chat_message',
+  'payment',
+] as const;
+
+function humanizeKey(key: string, labels: Record<string, string>): string {
+  const cleaned = key.trim();
+  if (!cleaned) return 'Non précisé';
+  const direct = labels[cleaned];
+  if (direct) return direct;
+  const last = cleaned.split('.').pop() ?? cleaned;
+  if (labels[last]) return labels[last];
+  return last
+    .replace(/[._-]+/g, ' ')
+    .replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase('fr-CH'));
+}
+
+export function humanizeAuditAction(action: string): string {
+  return humanizeKey(action, AUDIT_ACTION_LABELS);
+}
+
+export function humanizeAuditEntity(entity: string): string {
+  return humanizeKey(entity, AUDIT_ENTITY_LABELS);
+}
+
+export function humanizeAuditField(field: string): string {
+  return humanizeKey(field, AUDIT_FIELD_LABELS);
+}
+
 function retentionSummary(preview: RetentionPreview): string {
   const total = preview.events + preview.audit;
   if (total === 0) return 'Aucun enregistrement au-delà de la politique.';
   return `${preview.events} événement${preview.events > 1 ? 's' : ''} et ${preview.audit} entrée${preview.audit > 1 ? 's' : ''} d’audit dépasseraient la période.`;
+}
+
+function ComplianceSkeleton() {
+  return (
+    <div className="space-y-4" role="status" aria-label="Chargement de la conformité">
+      <Skeleton variant="text" className="h-6 w-56" />
+      <Skeleton variant="card" className="h-32 w-full" />
+      <Skeleton variant="card" className="h-72 w-full" />
+    </div>
+  );
 }
 
 /**
@@ -157,7 +332,7 @@ export function ComplianceView({
   const rows: AuditRow[] | null = auditPage?.audit ?? auditRows ?? null;
 
   if (loading && !preview && rows === null) {
-    return <p className="text-sm text-muted-foreground">Chargement de la conformité…</p>;
+    return <ComplianceSkeleton />;
   }
 
   if (error && !preview && rows === null) {
@@ -182,9 +357,11 @@ export function ComplianceView({
     ? retentionDraft.eventsDays !== String(preview.eventsDays)
       || retentionDraft.auditDays !== String(preview.auditDays)
     : false;
+  const actionHasOption = (AUDIT_ACTION_FILTERS as readonly string[]).includes(filters.action);
+  const entityHasOption = (AUDIT_ENTITY_FILTERS as readonly string[]).includes(filters.entity);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-8">
       {error && (
         <ErrorState
           variant="inline"
@@ -208,160 +385,336 @@ export function ComplianceView({
         <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
       )}
 
-      {/* 1. Le journal, avec SES filtres. */}
-      <Card data-testid="audit-filters">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Filter className="h-4 w-4 text-primary" aria-hidden="true" />
-            Filtres du journal
-          </CardTitle>
-          <CardDescription>
-            Type d’entité, action, acteur et période. Les filtres s’appliquent au journal
-            affiché ; les exports restent explicites.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="space-y-1">
-              <label htmlFor="audit-filter-entity" className="text-xs font-medium text-muted-foreground">
-                Type d’entité
-              </label>
-              <Input
-                id="audit-filter-entity"
-                placeholder="contacts, deals…"
-                value={filters.entity}
-                onChange={(e) => onFiltersChange?.({ ...filters, entity: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="audit-filter-action" className="text-xs font-medium text-muted-foreground">
-                Action
-              </label>
-              <Input
-                id="audit-filter-action"
-                placeholder="update, purge…"
-                value={filters.action}
-                onChange={(e) => onFiltersChange?.({ ...filters, action: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="audit-filter-actor" className="text-xs font-medium text-muted-foreground">
-                Acteur
-              </label>
-              <Select
-                id="audit-filter-actor"
-                className="w-full"
-                value={filters.actorUserId}
-                onChange={(e) => onFiltersChange?.({ ...filters, actorUserId: e.target.value })}
-              >
-                <option value="">Tous les acteurs</option>
-                {actorOptions.map((actor) => (
-                  <option key={actor.id} value={String(actor.id)}>{actor.name}</option>
-                ))}
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="audit-filter-from" className="text-xs font-medium text-muted-foreground">
-                Du
-              </label>
-              <Input
-                id="audit-filter-from"
-                type="date"
-                value={filters.from}
-                onChange={(e) => onFiltersChange?.({ ...filters, from: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1">
-              <label htmlFor="audit-filter-to" className="text-xs font-medium text-muted-foreground">
-                Au
-              </label>
-              <Input
-                id="audit-filter-to"
-                type="date"
-                value={filters.to}
-                onChange={(e) => onFiltersChange?.({ ...filters, to: e.target.value })}
-              />
-            </div>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="sm" onClick={onApplyFilters} data-testid="audit-filter-apply">
-              <Filter className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              Appliquer
-            </Button>
-            <Button size="sm" variant="outline" onClick={onResetFilters} data-testid="audit-filter-reset">
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-              Réinitialiser
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+      {/* 1 — LE JOURNAL : lecture seule, jamais mêlée aux actions dangereuses. */}
+      <section className="space-y-3" aria-labelledby="audit-log-title">
+        <div className="px-1">
+          <h2 id="audit-log-title" className="flex items-center gap-2 font-display text-xl font-semibold tracking-[-0.02em]">
+            <History className="h-5 w-5 text-primary" aria-hidden="true" />
+            Journal d’audit
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Qui a fait quoi, et quand. Le journal se lit ; il ne se modifie pas.
+          </p>
+        </div>
 
-      {/* 2. Rétention : lecture, configuration, purge confirmée. */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Card data-testid="retention-config">
+        <Card data-testid="audit-filters">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <Trash2 className="h-4 w-4 text-primary" aria-hidden="true" />
-              Politique de rétention
+              <Filter className="h-4 w-4 text-primary" aria-hidden="true" />
+              Filtres du journal
             </CardTitle>
             <CardDescription>
-              {preview
-                ? `Événements ${preview.eventsDays} j · audit ${preview.auditDays} j.`
-                : 'Politique de rétention indisponible — aucune valeur par défaut affichée.'}
+              Recherche simple : personne, action et période. Les filtres s’appliquent au
+              journal affiché ; les exports restent explicites.
             </CardDescription>
-            <p className="text-xs text-muted-foreground">
-              Les durées ci-dessous paramètrent l’aperçu et la purge ; elles ne réécrivent
-              pas les constantes serveur.
-            </p>
           </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+          <CardContent>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <div className="space-y-1">
-                <label htmlFor="retention-events-days" className="text-xs font-medium text-muted-foreground">
-                  Événements (jours)
+                <label htmlFor="audit-filter-entity" className="text-xs font-medium text-muted-foreground">
+                  <span className="sr-only">Type d’entité</span>
+                  Type de fiche
+                </label>
+                <Select
+                  id="audit-filter-entity"
+                  className="w-full"
+                  value={filters.entity}
+                  onChange={(e) => onFiltersChange?.({ ...filters, entity: e.target.value })}
+                >
+                  <option value="">Tous les types</option>
+                  {(AUDIT_ENTITY_FILTERS as readonly string[]).map((entity) => (
+                    <option key={entity} value={entity}>{humanizeAuditEntity(entity)}</option>
+                  ))}
+                  {filters.entity && !entityHasOption && (
+                    <option value={filters.entity}>{humanizeAuditEntity(filters.entity)}</option>
+                  )}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="audit-filter-action" className="text-xs font-medium text-muted-foreground">
+                  Action
+                </label>
+                <Select
+                  id="audit-filter-action"
+                  className="w-full"
+                  value={filters.action}
+                  onChange={(e) => onFiltersChange?.({ ...filters, action: e.target.value })}
+                >
+                  <option value="">Toutes les actions</option>
+                  {(AUDIT_ACTION_FILTERS as readonly string[]).map((action) => (
+                    <option key={action} value={action}>{humanizeAuditAction(action)}</option>
+                  ))}
+                  {filters.action && !actionHasOption && (
+                    <option value={filters.action}>{humanizeAuditAction(filters.action)}</option>
+                  )}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="audit-filter-actor" className="text-xs font-medium text-muted-foreground">
+                  Personne
+                </label>
+                <Select
+                  id="audit-filter-actor"
+                  className="w-full"
+                  value={filters.actorUserId}
+                  onChange={(e) => onFiltersChange?.({ ...filters, actorUserId: e.target.value })}
+                >
+                  <option value="">Tout le monde</option>
+                  {actorOptions.map((actor) => (
+                    <option key={actor.id} value={String(actor.id)}>{actor.name}</option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="audit-filter-from" className="text-xs font-medium text-muted-foreground">
+                  Du
                 </label>
                 <Input
-                  id="retention-events-days"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  inputMode="numeric"
-                  value={retentionDraft.eventsDays}
-                  onChange={(e) => onRetentionDraftChange?.({
-                    ...retentionDraft,
-                    eventsDays: e.target.value,
-                  })}
+                  id="audit-filter-from"
+                  type="date"
+                  value={filters.from}
+                  onChange={(e) => onFiltersChange?.({ ...filters, from: e.target.value })}
                 />
               </div>
               <div className="space-y-1">
-                <label htmlFor="retention-audit-days" className="text-xs font-medium text-muted-foreground">
-                  Audit (jours)
+                <label htmlFor="audit-filter-to" className="text-xs font-medium text-muted-foreground">
+                  Au
                 </label>
                 <Input
-                  id="retention-audit-days"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  inputMode="numeric"
-                  value={retentionDraft.auditDays}
-                  onChange={(e) => onRetentionDraftChange?.({
-                    ...retentionDraft,
-                    auditDays: e.target.value,
-                  })}
+                  id="audit-filter-to"
+                  type="date"
+                  value={filters.to}
+                  onChange={(e) => onFiltersChange?.({ ...filters, to: e.target.value })}
                 />
               </div>
             </div>
-            <p className="text-sm text-muted-foreground">
-              {preview
-                ? retentionSummary(preview)
-                : 'Le nombre d’enregistrements à purger est inconnu tant que la politique n’a pas été lue.'}
-            </p>
-            {retentionDirty && (
-              <p className="text-xs text-warning" data-testid="retention-dirty">
-                Configuration modifiée : actualisez l’aperçu avant de purger.
-              </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" onClick={onApplyFilters} data-testid="audit-filter-apply">
+                <Filter className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                Appliquer
+              </Button>
+              <Button size="sm" variant="outline" onClick={onResetFilters} data-testid="audit-filter-reset">
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                Réinitialiser
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card data-testid="audit-log">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle>Entrées récentes</CardTitle>
+              {auditPage && (
+                <Badge variant="secondary">
+                  Page {pageIndex + 1} · {rows?.length ?? 0} entrée{(rows?.length ?? 0) > 1 ? 's' : ''}
+                </Badge>
+              )}
+            </div>
+            <CardDescription>
+              {auditPage
+                ? auditPage.hasMore
+                  ? 'D’autres entrées existent au-delà de cette page.'
+                  : 'Fin du journal atteinte.'
+                : 'Lecture du journal en cours.'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            {rows === null ? (
+              loading ? (
+                <div className="space-y-2 p-4">
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                  <Skeleton variant="row" />
+                </div>
+              ) : error ? (
+                <div className="p-6">
+                  <ErrorState
+                    variant="inline"
+                    title="Journal d’audit indisponible"
+                    description={error}
+                    onRetry={onRetry}
+                  />
+                </div>
+              ) : (
+                <p className="p-6 text-sm text-muted-foreground">Chargement du journal d’audit…</p>
+              )
+            ) : rows.length === 0 ? (
+              <EmptyState
+                variant="inline"
+                icon={History}
+                title="Aucune action pour ces critères"
+                description="Modifiez la personne, l’action ou la période pour élargir la recherche."
+                action={onResetFilters ? (
+                  <Button size="sm" variant="outline" onClick={onResetFilters}>
+                    Réinitialiser les filtres
+                  </Button>
+                ) : undefined}
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
+                    <tr>
+                      <th className="px-6 py-2 font-medium">Quand</th>
+                      <th className="px-3 py-2 font-medium">Action</th>
+                      <th className="px-3 py-2 font-medium">Sur quoi</th>
+                      <th className="px-3 py-2 font-medium">Qui</th>
+                      <th className="px-6 py-2 font-medium">Ce qui a changé</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {rows.map((row) => (
+                      <tr key={row.id} data-testid={`audit-row-${row.id}`}>
+                        <td className="whitespace-nowrap px-6 py-2 text-xs tabular-nums text-muted-foreground">
+                          {dateFmt.format(new Date(row.createdAt))}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge variant="secondary" title={row.action}>
+                            {humanizeAuditAction(row.action)}
+                          </Badge>
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground" title={row.entity}>
+                          {humanizeAuditEntity(row.entity)}
+                          {row.entityId ? ` #${row.entityId}` : ''}
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground">
+                          {row.actorName ?? (row.actorUserId != null ? `Utilisateur #${row.actorUserId}` : 'Système')}
+                        </td>
+                        <td className="px-6 py-2">
+                          {row.changedFields && row.changedFields.length > 0 ? (
+                            <span className="flex flex-wrap gap-1">
+                              {row.changedFields.slice(0, 6).map((field) => (
+                                <Badge key={field} variant="outline" title={field}>
+                                  {humanizeAuditField(field)}
+                                </Badge>
+                              ))}
+                              {row.changedFields.length > 6 && (
+                                <span className="text-xs text-muted-foreground">
+                                  +{row.changedFields.length - 6}
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
-            <div className="flex flex-wrap gap-2">
+
+            {auditPage && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-4">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onPreviousPage}
+                  disabled={!canPrevious || loading}
+                  data-testid="audit-prev"
+                >
+                  <ChevronLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+                  Précédent
+                </Button>
+                <span className="text-sm text-muted-foreground" data-testid="audit-page">
+                  Page {pageIndex + 1}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onNextPage}
+                  disabled={!canNext || loading}
+                  data-testid="audit-next"
+                >
+                  Suivant
+                  <ChevronRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </section>
+
+      {/* 2 — LA CONSERVATION : lecture, réglage et exports de preuve. */}
+      <section className="space-y-3" aria-labelledby="retention-title">
+        <div className="px-1">
+          <h2 id="retention-title" className="flex items-center gap-2 font-display text-xl font-semibold tracking-[-0.02em]">
+            <Trash2 className="h-5 w-5 text-primary" aria-hidden="true" />
+            Durée de conservation
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Conservation et droits (LPD/RGPD) : les événements d’activité et le journal
+            d’audit ne sont pas conservés indéfiniment. Ces durées servent à calculer
+            l’aperçu, jamais à réécrire les constantes du serveur.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Card data-testid="retention-config">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Trash2 className="h-4 w-4 text-primary" aria-hidden="true" />
+                Durée de conservation
+              </CardTitle>
+              <CardDescription>
+                {preview
+                  ? `Événements ${preview.eventsDays} j · audit ${preview.auditDays} j.`
+                  : 'Durée de conservation indisponible — aucune valeur par défaut affichée.'}
+              </CardDescription>
+              <p className="text-xs text-muted-foreground">
+                Les durées ci-dessous paramètrent l’aperçu et la purge ; elles ne réécrivent
+                pas les constantes serveur.
+              </p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <label htmlFor="retention-events-days" className="text-xs font-medium text-muted-foreground">
+                    Événements d’activité (jours)
+                  </label>
+                  <Input
+                    id="retention-events-days"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    inputMode="numeric"
+                    value={retentionDraft.eventsDays}
+                    onChange={(e) => onRetentionDraftChange?.({
+                      ...retentionDraft,
+                      eventsDays: e.target.value,
+                    })}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="retention-audit-days" className="text-xs font-medium text-muted-foreground">
+                    Journal d’audit (jours)
+                  </label>
+                  <Input
+                    id="retention-audit-days"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    inputMode="numeric"
+                    value={retentionDraft.auditDays}
+                    onChange={(e) => onRetentionDraftChange?.({
+                      ...retentionDraft,
+                      auditDays: e.target.value,
+                    })}
+                  />
+                </div>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                {preview
+                  ? retentionSummary(preview)
+                  : 'Le nombre d’enregistrements à purger est inconnu tant que la durée de conservation n’a pas été lue.'}
+              </p>
+              {retentionDirty && (
+                <p className="text-xs text-warning" data-testid="retention-dirty">
+                  Configuration modifiée : actualisez l’aperçu avant de purger.
+                </p>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -372,170 +725,82 @@ export function ComplianceView({
               >
                 {previewingRetention ? 'Lecture…' : 'Actualiser l’aperçu'}
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={purgeAction}
-                disabled={busy || !preview || purgeCount === 0 || retentionDirty}
-                data-testid="retention-purge-open"
-              >
-                {busy ? 'Purge…' : 'Purger maintenant'}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
 
-        <Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Download className="h-4 w-4 text-primary" aria-hidden="true" />
+                Exporter les preuves
+              </CardTitle>
+              <CardDescription>
+                Refus d’être contacté et journal d’audit, en CSV. Ces exports documentent la
+                conservation et les droits (LPD/RGPD).
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() => onExport('optouts')}
+                disabled={exporting !== null}
+                aria-busy={exporting === 'optouts'}
+              >
+                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+                {exporting === 'optouts' ? 'Export…' : 'Refus de contact (.csv)'}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => onExport('audit')}
+                disabled={exporting !== null}
+                aria-busy={exporting === 'audit'}
+              >
+                <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+                {exporting === 'audit' ? 'Export…' : 'Journal d’audit (.csv)'}
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      {/* 3 — LA ZONE DANGEREUSE : en bas, séparée, avec confirmation textuelle. */}
+      <section className="mt-4 border-t border-destructive/30 pt-6" aria-labelledby="purge-title">
+        <Card className="border-destructive/40 bg-destructive/5" data-testid="retention-danger">
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Download className="h-4 w-4 text-primary" aria-hidden="true" />
-              Preuves d’opt-out (LPD)
+            <CardTitle id="purge-title" className="flex items-center gap-2 text-destructive">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+              Purge des données
             </CardTitle>
             <CardDescription>
-              Export CSV : motif et date pour chaque prospect ayant refusé le contact.
+              Zone dangereuse. Cette action supprime définitivement les enregistrements
+              au-delà de la durée de conservation. Elle est tracée dans le journal d’audit.
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-wrap gap-2">
+          <CardContent className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {preview
+                ? retentionSummary(preview)
+                : 'Le volume à purger est inconnu tant que la durée de conservation n’a pas été lue.'}
+            </p>
             <Button
-              variant="outline"
-              onClick={() => onExport('optouts')}
-              disabled={exporting !== null}
-              aria-busy={exporting === 'optouts'}
+              size="sm"
+              variant="destructive"
+              onClick={purgeAction}
+              disabled={busy || !preview || purgeCount === 0 || retentionDirty}
+              data-testid="retention-purge-open"
             >
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              {exporting === 'optouts' ? 'Export…' : 'Opt-outs.csv'}
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+              {busy ? 'Purge…' : 'Purger maintenant'}
             </Button>
-            <Button
-              variant="outline"
-              onClick={() => onExport('audit')}
-              disabled={exporting !== null}
-              aria-busy={exporting === 'audit'}
-            >
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              {exporting === 'audit' ? 'Export…' : 'Audit.csv'}
-            </Button>
+            {retentionDirty && (
+              <p className="text-xs text-warning">
+                Actualisez d’abord l’aperçu : les compteurs affichés ne correspondent plus
+                aux durées saisies.
+              </p>
+            )}
           </CardContent>
         </Card>
-      </div>
-
-      {/* 3. Le journal paginé. */}
-      <Card data-testid="audit-log">
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>Journal d’audit</CardTitle>
-            {auditPage && (
-              <Badge variant="secondary">
-                Page {pageIndex + 1} · {rows?.length ?? 0} entrée{(rows?.length ?? 0) > 1 ? 's' : ''}
-              </Badge>
-            )}
-          </div>
-          <CardDescription>
-            {auditPage
-              ? auditPage.hasMore
-                ? 'D’autres entrées existent au-delà de cette page.'
-                : 'Fin du journal atteinte.'
-              : 'Lecture du journal en cours.'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="p-0">
-          {rows === null ? (
-            error ? (
-              <div className="p-6">
-                <ErrorState
-                  variant="inline"
-                  title="Journal d’audit indisponible"
-                  description={error}
-                  onRetry={onRetry}
-                />
-              </div>
-            ) : (
-              <p className="p-6 text-sm text-muted-foreground">Chargement du journal d’audit…</p>
-            )
-          ) : rows.length === 0 ? (
-            <p className="p-6 text-sm text-muted-foreground">
-              {error
-                ? 'Aucune entrée lors de la dernière lecture réussie.'
-                : 'Aucune entrée pour ces critères.'}
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <tr>
-                    <th className="px-6 py-2 font-medium">Horodatage</th>
-                    <th className="px-3 py-2 font-medium">Action</th>
-                    <th className="px-3 py-2 font-medium">Entité</th>
-                    <th className="px-3 py-2 font-medium">Acteur</th>
-                    <th className="px-6 py-2 font-medium">Champs modifiés</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {rows.map((row) => (
-                    <tr key={row.id} data-testid={`audit-row-${row.id}`}>
-                      <td className="whitespace-nowrap px-6 py-2 text-xs tabular-nums text-muted-foreground">
-                        {dateFmt.format(new Date(row.createdAt))}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge variant="secondary">{row.action}</Badge>
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">
-                        {row.entity}{row.entityId ? ` #${row.entityId}` : ''}
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">
-                        {row.actorName ?? (row.actorUserId != null ? `Utilisateur #${row.actorUserId}` : 'Système')}
-                      </td>
-                      <td className="px-6 py-2">
-                        {row.changedFields && row.changedFields.length > 0 ? (
-                          <span className="flex flex-wrap gap-1">
-                            {row.changedFields.slice(0, 6).map((field) => (
-                              <Badge key={field} variant="outline">{field}</Badge>
-                            ))}
-                            {row.changedFields.length > 6 && (
-                              <span className="text-xs text-muted-foreground">
-                                +{row.changedFields.length - 6}
-                              </span>
-                            )}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          {auditPage && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border p-4">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={onPreviousPage}
-                disabled={!canPrevious || loading}
-                data-testid="audit-prev"
-              >
-                <ChevronLeft className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
-                Précédent
-              </Button>
-              <span className="text-sm text-muted-foreground" data-testid="audit-page">
-                Page {pageIndex + 1}
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={onNextPage}
-                disabled={!canNext || loading}
-                data-testid="audit-next"
-              >
-                Suivant
-                <ChevronRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      </section>
     </div>
   );
 }
@@ -571,8 +836,8 @@ export function PurgeDialog({
           Confirmer la purge
         </DialogTitle>
         <p className="text-sm text-muted-foreground">
-          Cette action supprime définitivement les enregistrements au-delà de la politique.
-          Elle est tracée dans le journal d’audit.
+          Cette action supprime définitivement les enregistrements au-delà de la durée de
+          conservation. Elle est tracée dans le journal d’audit.
         </p>
       </DialogHeader>
       <div className="mt-4 space-y-3">
@@ -670,7 +935,7 @@ export function CompliancePage() {
     } catch (err) {
       // Aucune valeur 90/365 inventée : le brouillon reste vide si rien n'a
       // encore été lu, et les valeurs précédentes survivent à un rafraîchissement raté.
-      setRetentionError(userFacingErrorMessage(err, 'Impossible de lire la politique de rétention.'));
+      setRetentionError(userFacingErrorMessage(err, 'Impossible de lire la durée de conservation.'));
     } finally {
       setPreviewingRetention(false);
     }
@@ -722,7 +987,7 @@ export function CompliancePage() {
   const previewRetention = () => {
     const days = parseRetentionDraft(retentionDraft);
     if (!days) {
-      setActionError('Indiquez des durées de rétention valides (1 à 3650 jours).');
+      setActionError('Indiquez des durées de conservation valides (1 à 3650 jours).');
       return;
     }
     setActionError(null);
@@ -734,7 +999,7 @@ export function CompliancePage() {
     const dirty = retentionDraft.eventsDays !== String(preview.eventsDays)
       || retentionDraft.auditDays !== String(preview.auditDays);
     if (dirty) {
-      setActionError('Actualisez l’aperçu de rétention avant de purger.');
+      setActionError('Actualisez l’aperçu de la durée de conservation avant de purger.');
       return;
     }
     setPurgePhrase('');
@@ -754,7 +1019,7 @@ export function CompliancePage() {
       // de la première page, avec les filtres réellement appliqués.
       setCursorStack([null]);
       await Promise.all([loadAudit(appliedFilters, null), loadRetention(days)]);
-      toast('Purge de rétention effectuée.', 'success');
+      toast('Purge des données effectuée.', 'success');
     } catch (err) {
       const message = userFacingErrorMessage(err, 'Purge impossible.');
       setActionError(message);
@@ -766,7 +1031,7 @@ export function CompliancePage() {
 
   // window.open() n'envoie pas l'en-tête Authorization : on passe par le client API (jeton + VITE_API_URL).
   const runExport = async (kind: 'optouts' | 'audit') => {
-    const label = kind === 'optouts' ? 'Export des opt-outs' : 'Export de l’audit';
+    const label = kind === 'optouts' ? 'Export des refus de contact' : 'Export du journal d’audit';
     setExporting(kind);
     setActionError(null);
     try {

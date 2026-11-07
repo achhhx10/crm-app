@@ -200,7 +200,7 @@ describe('les six écrans déclarent le motif complet', () => {
     {
       file: 'src/pages/AdminPilotagePage.tsx',
       prefix: 'pilotage',
-      tabs: ['synthese', 'qualite', 'objectifs', 'previsionnel', 'conversion'],
+      tabs: ['aujourdhui', 'equipe', 'previsions'],
     },
     {
       file: 'src/pages/AdminProductionPage.tsx',

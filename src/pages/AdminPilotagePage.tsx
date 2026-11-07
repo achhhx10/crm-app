@@ -2,17 +2,18 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, BarChart3, CircuitBoard, Database, Gauge, GraduationCap,
-  MapPin, Merge, Radar, Target, Trash2, TrendingUp, Undo2,
+  MapPin, Merge, Pencil, Radar, Target, Trash2, TrendingUp, Undo2, Users,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
+import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
+import { Skeleton } from '../components/ui/skeleton';
 import { DateRangePicker } from '../components/ui/date-range';
 import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ErrorState } from '../components/ui/error-state';
-import { FOCUS_RING } from '../components/ui/focus';
 import { PageHeader } from '../components/ui/page-header';
 import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
 import { useToast } from '../components/ui/toast';
@@ -64,15 +65,36 @@ import type { ObjectionBreakdown } from '../types';
  * dans Pilotage (entonnoir, table agents) n'est pas dupliqué.
  */
 
-type Tab = 'synthese' | 'qualite' | 'objectifs' | 'previsionnel' | 'conversion';
+type Tab = 'aujourdhui' | 'equipe' | 'previsions';
 
+/**
+ * TROIS QUESTIONS, PAS CINQ ONGLETS.
+ *
+ * Les anciens onglets Synthèse / Qualité / Objectifs / Prévisionnel / Conversion
+ * se recoupaient. L'écran ne garde que trois entrées, chacune répondant à une
+ * question concrète :
+ *   - Aujourd'hui : que faut-il traiter maintenant ?
+ *   - Mon équipe : qui a besoin d'aide cette semaine ?
+ *   - Prévisions : que peut-on espérer signer sur la période ?
+ */
 const TABS: Array<{ id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'synthese', label: 'Synthèse', icon: Gauge },
-  { id: 'qualite', label: 'Qualité des données', icon: Database },
-  { id: 'objectifs', label: 'Objectifs', icon: Target },
-  { id: 'previsionnel', label: 'Prévisionnel', icon: TrendingUp },
-  { id: 'conversion', label: 'Conversion', icon: TrendingUp },
+  { id: 'aujourdhui', label: "Aujourd'hui", icon: Gauge },
+  { id: 'equipe', label: 'Mon équipe', icon: Users },
+  { id: 'previsions', label: 'Prévisions', icon: TrendingUp },
 ];
+
+/**
+ * Anciennes URLs : un signet `?tab=objectifs` ne doit pas casser. La valeur est
+ * traduite vers l'onglet qui porte désormais le contenu, sans redirection.
+ */
+const LEGACY_TABS: Record<string, Tab> = {
+  synthese: 'aujourdhui',
+  pilotage: 'aujourdhui',
+  qualite: 'equipe',
+  objectifs: 'equipe',
+  conversion: 'previsions',
+  previsionnel: 'previsions',
+};
 
 /**
  * Message affichable d'un échec d'onglet.
@@ -163,20 +185,21 @@ export function AdminPilotagePage() {
   if (redirectTo) {
     return <Navigate to={redirectTo} replace />;
   }
-  // Ancienne valeur `pilotage` (onglet par défaut historique) : elle pointe
-  // désormais vers la Synthèse, sans casser les signets.
-  const normalizedTab = requestedTab === 'pilotage' ? 'synthese' : requestedTab;
+  // Anciennes valeurs (`synthese`, `qualite`, `objectifs`, `conversion`,
+  // `previsionnel`, `pilotage`) : traduites vers les trois onglets actuels,
+  // sans casser les signets.
+  const normalizedTab = requestedTab ? (LEGACY_TABS[requestedTab] ?? requestedTab) : 'aujourdhui';
   const tab: Tab = TABS.some((entry) => entry.id === normalizedTab)
     ? (normalizedTab as Tab)
-    : 'synthese';
+    : 'aujourdhui';
 
   const selectTab = (next: Tab) => {
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev);
-        // « Synthèse » est l'onglet par défaut : on n'encode pas un paramètre
-        // inutile, et l'URL reste lisible.
-        if (next === 'synthese') params.delete('tab');
+        // « Aujourd'hui » est l'onglet par défaut : on n'encode pas un
+        // paramètre inutile, et l'URL reste lisible.
+        if (next === 'aujourdhui') params.delete('tab');
         else params.set('tab', next);
         return params;
       },
@@ -198,34 +221,30 @@ export function AdminPilotagePage() {
         title="Pilotage"
         subtitle={
           <>
-            Décision d&apos;équipe : où en est l&apos;activité, qui la produit, sur quelle base — et ce qui
-            n&apos;est pas encore mesurable.
+            Trois questions pour décider : que traiter aujourd&apos;hui, qui aider cette
+            semaine, et que prévoir pour la période.
           </>
         }
       />
 
       <ScreenTabs
         idPrefix="pilotage"
-        ariaLabel="Sections de pilotage"
+        ariaLabel="Questions de pilotage"
         tabs={TABS}
         value={tab}
         onChange={selectTab}
+        variant="underline"
+        className="w-full"
       />
 
-      <TabPanel idPrefix="pilotage" tab="synthese" active={tab === 'synthese'}>
+      <TabPanel idPrefix="pilotage" tab="aujourdhui" active={tab === 'aujourdhui'}>
         <SyntheseTab />
       </TabPanel>
-      <TabPanel idPrefix="pilotage" tab="qualite" active={tab === 'qualite'}>
-        <QualityTab />
+      <TabPanel idPrefix="pilotage" tab="equipe" active={tab === 'equipe'}>
+        <EquipeTab />
       </TabPanel>
-      <TabPanel idPrefix="pilotage" tab="objectifs" active={tab === 'objectifs'}>
-        <TargetsTab />
-      </TabPanel>
-      <TabPanel idPrefix="pilotage" tab="previsionnel" active={tab === 'previsionnel'}>
-        <ForecastTab />
-      </TabPanel>
-      <TabPanel idPrefix="pilotage" tab="conversion" active={tab === 'conversion'}>
-        <ConversionTab />
+      <TabPanel idPrefix="pilotage" tab="previsions" active={tab === 'previsions'}>
+        <PrevisionsTab />
       </TabPanel>
     </div>
   );
@@ -549,7 +568,7 @@ export function SyntheseView({
   trainingError,
   onTrainingRetry,
 }: SyntheseViewProps) {
-  if (loading && !snapshot) return <p className="text-sm text-muted-foreground">Chargement du pilotage…</p>;
+  if (loading && !snapshot) return <PilotageSkeleton label="Chargement du pilotage…" />;
   if (error && !snapshot) {
     return (
       <PilotageTabError
@@ -562,7 +581,7 @@ export function SyntheseView({
   }
   if (!snapshot) return null;
 
-  const { summary, agents, funnel, sources, objections, diagnostics } = snapshot;
+  const { summary, funnel, sources, objections, diagnostics } = snapshot;
   const lastUpdatedLabel = formatPilotageTimestamp(lastUpdated);
 
   return (
@@ -589,36 +608,20 @@ export function SyntheseView({
         />
       )}
 
-      {/* 0 — DÉCISION DU JOUR : un signal, une action, puis le détail. */}
+      {/* 0 — LA QUESTION DU JOUR + 3 chiffres clés. */}
       <DecisionHero funnel={funnel} diagnostics={diagnostics} />
 
-      {/* 1 — ENTONNOIR 5 ÉTAPES + DIAGNOSTICS (fuite, cycle, devis en attente) */}
+      {/* 1 — ÉTAPES DE VENTE + diagnostics (fuite, cycle, devis en attente). */}
       <FunnelBlock funnel={funnel} diagnostics={diagnostics} />
 
-      {/* 2 — PERFORMANCE PAR AGENT (KPI personnels, vue lecture seule) */}
-      <AgentPerformanceTable
-        rows={agents}
-        emptyLabel="Aucun commercial à afficher."
-      />
-
-      {/* 3 — ORIGINES / SOURCES (6 colonnes) */}
+      {/* 2 — ORIGINES / SOURCES (6 colonnes). */}
       <SourcesBlock sources={sources} />
 
-      {/* 4 — OBJECTIONS */}
+      {/* 3 — OBJECTIONS. */}
       <ObjectionsBlock objections={objections} />
 
-      {/* 5 — SCRIPTS (la table campagnes vit dans l'onglet Conversion) */}
+      {/* 4 — SCRIPTS (la base historique de conversion vit dans Prévisions). */}
       <ScriptsBlock scripts={summary.scripts} />
-
-      {/* 6 — FORMATION (chiffres du serveur, via la console de formation) */}
-      <TrainingBlock
-        overview={trainingOverview}
-        error={trainingError}
-        onRetry={onTrainingRetry}
-      />
-
-      {/* 7 — FORMATION × PERFORMANCE (résumé, lien vers la console) */}
-      <TrainingPerformanceBlock performance={summary.trainingPerformance} />
     </div>
   );
 }
@@ -627,8 +630,10 @@ export function SyntheseView({
 export const FUNNEL_CONVERSION_FORMULA = 'Signés ÷ Prospects';
 
 /**
- * Bandeau de décision : le premier signal à traiter, pas un énième KPI.
- * Les données viennent du même instantané que l'entonnoir.
+ * LA QUESTION DU JOUR + 3 CHIFFRES CLÉS.
+ *
+ * Un seul signal à traiter, puis trois nombres qui répondent à la question.
+ * Les données viennent du même instantané que les étapes de vente.
  */
 function DecisionHero({
   funnel,
@@ -640,39 +645,71 @@ function DecisionHero({
   const friction = funnel.friction;
   const stalled = diagnostics?.openQuotes;
   const signed = funnel.steps[funnel.steps.length - 1]?.value ?? 0;
+  const prospects = funnel.steps[0]?.value ?? 0;
 
-  const title = friction
-    ? `La fuite est à l'étape « ${friction.label} ».`
+  const question = friction
+    ? 'Où perdons-nous le plus de ventes ?'
     : stalled?.count
-      ? `${stalled.count} devis sans réponse.`
-      : 'Le pipeline est lisible sur la période.';
+      ? 'Quelles ventes relancer en priorité ?'
+      : 'Où en sont les ventes sur la période ?';
 
   const body = friction
-    ? `${formatRate(friction.conversion)} arrivent à ${friction.label.toLowerCase()}. C'est le premier levier à traiter.`
+    ? `À l’étape « ${friction.label} », ${formatRate(friction.conversion)} passent. C’est le premier levier à traiter.`
     : stalled?.count
-      ? `${stalled.oldestAgeDays ?? '—'} jours pour le plus ancien${stalled.oldestAmount !== null ? `, ${formatCurrency(stalled.oldestAmount)}` : ''}.`
-      : `${signed} signés sur la période. Continuez à instrumenter le haut de l'entonnoir.`;
+      ? `${stalled.count} devis sans réponse, dont le plus ancien attend ${stalled.oldestAgeDays ?? '—'} jours${stalled.oldestAmount !== null ? ` pour ${formatCurrency(stalled.oldestAmount)}` : ''}.`
+      : `${signed} contrats signés sur la période. Continuez à alimenter le début des étapes.`;
 
   return (
     <Card className="border-l-2 border-l-primary bg-card">
-      <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-center md:justify-between">
-        <div className="space-y-1">
-          <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-            Décision du jour
-          </span>
-          <h2 className="font-display text-xl font-semibold tracking-[-0.03em] md:text-2xl">{title}</h2>
-          <p className="max-w-[70ch] text-sm text-muted-foreground">{body}</p>
+      <CardContent className="space-y-4 p-5">
+        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+          <div className="space-y-1">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+              La question du jour
+            </span>
+            <h2 className="font-display text-xl font-semibold tracking-[-0.03em] md:text-2xl">{question}</h2>
+            <p className="max-w-[70ch] text-sm text-muted-foreground">{body}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild>
+              <Link to="/affaires">Voir les ventes</Link>
+            </Button>
+            <Button variant="secondary" asChild>
+              <a href="#pilotage-funnel">Voir le détail</a>
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button asChild>
-            <Link to="/affaires">Voir les affaires</Link>
-          </Button>
-          <Button variant="secondary" asChild>
-            <a href="#pilotage-funnel">Analyser</a>
-          </Button>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          <KeyFigure
+            label="Ventes en cours"
+            value={stalled?.count ?? 0}
+            hint="devis en attente de réponse"
+          />
+          <KeyFigure label="Contrats signés" value={signed} hint="sur la période" />
+          <KeyFigure label="Prospects suivis" value={prospects} hint="entrés dans les étapes" />
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+function KeyFigure({ label, value, hint }: { label: string; value: React.ReactNode; hint?: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-background/60 p-3">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className="mt-1 text-xl font-semibold tabular-nums">{value}</p>
+      {hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function PilotageSkeleton({ label }: { label: string }) {
+  return (
+    <div className="space-y-3" role="status" aria-label={label}>
+      <Skeleton variant="card" className="h-28 w-full" />
+      <Skeleton variant="card" className="h-48 w-full" />
+      <Skeleton variant="card" className="h-32 w-full" />
+    </div>
   );
 }
 
@@ -692,11 +729,11 @@ function FunnelBlock({
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Radar className="h-4 w-4 text-primary" aria-hidden="true" />
-          Entonnoir de vente — prospects → contactés → qualifiés → devis → signés
+          Étapes de vente — prospects → contactés → qualifiés → devis → signés
         </CardTitle>
         <CardDescription>
-          Chaque barre est dimensionnée par rapport à l&apos;étape précédente. La conversion globale
-          est la seule définition de « conversion » : signés ÷ prospects.
+          Chaque barre est dimensionnée par rapport à l&apos;étape précédente. Le taux de
+          signature est calculé une seule fois : signés ÷ prospects.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -857,7 +894,7 @@ export function ObjectionsBlock({ objections }: { objections: ObjectionsView }) 
                   aria-hidden="true"
                 />
                 <span className="flex-1 truncate text-sm">
-                  {OBJECTIONS[objection.objection] || objection.objection}
+                  {OBJECTIONS[objection.objection] || humanizeTechnicalKey(objection.objection)}
                 </span>
                 <div className="h-2 w-28 overflow-hidden rounded bg-muted">
                   <div className="h-full bg-primary/80" style={{ width: `${objection.share}%` }} />
@@ -901,7 +938,7 @@ export function ScriptsBlock({ scripts }: { scripts?: PilotageSummary['scripts']
               {scripts.active} script(s) actif(s) sur {scripts.total} au catalogue
               {scripts.byKind && scripts.byKind.length > 0 ? (
                 <>
-                  {' '}· {scripts.byKind.map((kind) => `${kind.kind} : ${kind.active}/${kind.total}`).join(' · ')}
+                  {' '}· {scripts.byKind.map((kind) => `${scriptKindLabel(kind.kind)} : ${kind.active}/${kind.total}`).join(' · ')}
                 </>
               ) : null}
             </p>
@@ -949,9 +986,9 @@ export function dataQualityCounters(
   return [
     {
       key: 'dnc',
-      label: 'Prospects DNC (opt-out)',
+      label: 'Prospects à ne pas appeler',
       value: quality.dnc,
-      hint: 'Exclus de tout appel',
+      hint: 'Ont refusé d’être contactés',
       href: '/contacts?dnc=only&dueToday=all',
     },
     {
@@ -998,9 +1035,10 @@ export function DataQualityBlock({ quality }: { quality?: PilotageSummary['dataQ
       <CardHeader>
         <CardTitle>Qualité des données</CardTitle>
         <CardDescription>
-          Compteurs de la base de prospects : ce qui ne peut pas être travaillé, et pourquoi. Les
-          chiffres DNC et « sans téléphone » viennent du contrat de métriques. Un compteur mène à la
-          liste filtrée quand ce filtre existe réellement dans Prospects.
+          Compteurs de la base de prospects : ce qui ne peut pas être travaillé, et pourquoi.
+          Les chiffres « à ne pas appeler » et « sans téléphone » viennent du contrat de
+          métriques. Un compteur mène à la liste filtrée quand ce filtre existe réellement
+          dans Prospects.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -1215,8 +1253,9 @@ export function TrainingPerformanceBlock({
           Formation × performance
         </CardTitle>
         <CardDescription>
-          Résumé : cohortes de certification N1 croisées avec les KPI de la période. Le détail
-          par agent reste dans la console de formation — cet écran n&apos;en tient pas une copie.
+          Résumé : cohortes de certification N1 croisées avec les chiffres clés de la période.
+          Le détail par agent reste dans la console de formation — cet écran n&apos;en tient
+          pas une copie.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -1377,7 +1416,7 @@ function QualityTab() {
     }
   };
 
-  if (loading && !data) return <p className="text-sm text-muted-foreground">Analyse en cours…</p>;
+  if (loading && !data) return <PilotageSkeleton label="Analyse de la qualité des données…" />;
   if (dataError && !data) {
     return (
       <PilotageTabError
@@ -1426,8 +1465,8 @@ function QualityTab() {
         <Stat label="Notes de +30 jours" value={data.staleNotes} />
       </div>
       <p className="text-xs text-muted-foreground">
-        Doublons par téléphone {data.duplicates.byKind.phone} · email {data.duplicates.byKind.email} ·
-        {' '}placeId {data.duplicates.byKind.placeId} · nom+ville {data.duplicates.byKind.name} ·
+        Doublons par téléphone {data.duplicates.byKind.phone} · e-mail {data.duplicates.byKind.email} ·
+        {' '}identifiant Google {data.duplicates.byKind.placeId} · nom + ville {data.duplicates.byKind.name} ·
         {' '}non assignés {data.missing.unassigned}
       </p>
 
@@ -1580,7 +1619,7 @@ function QualityTab() {
                 <li key={`${g.key}-${g.ids.join('-')}`} className="flex flex-wrap items-center gap-3 py-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{g.sample}</p>
-                    <p className="truncate text-xs text-muted-foreground">{g.key} · {g.count} occurrences · ids {g.ids.join(', ')}</p>
+                    <p className="truncate text-xs text-muted-foreground">{duplicateKindLabel(g.key)} · {g.count} occurrences · fiches {g.ids.join(', ')}</p>
                   </div>
                   <Select
                     className="w-auto"
@@ -1666,7 +1705,7 @@ export function TargetsTabView({
   onRetry,
   onSave,
 }: TargetsTabViewProps) {
-  if (loading && !board) return <p className="text-sm text-muted-foreground">Chargement…</p>;
+  if (loading && !board) return <PilotageSkeleton label="Chargement des objectifs…" />;
   if (error && !board) {
     return (
       <PilotageTabError
@@ -1721,17 +1760,19 @@ function TargetsBoardTable({
   savingUserId: number | null;
   onSave: (userId: number, draft: TargetDraft) => Promise<void>;
 }) {
-  const [editing, setEditing] = useState<number | null>(null);
-  const [draft, setDraft] = useState<TargetDraft>({ calls: 0, rdv: 0, deals: 0, revenue: 0 });
+  const [editing, setEditing] = useState<TargetsBoard['rows'][number] | null>(null);
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Target className="h-4 w-4 text-primary" aria-hidden="true" />
-          Objectifs du mois ({board.periodStart})
+          Objectifs du mois ({formatPeriodStart(board.periodStart)})
         </CardTitle>
-        <CardDescription>Écart calculé en direct ; sous 70 % en fin de mois = alerte à J-7.</CardDescription>
+        <CardDescription>
+          Chaque commercial a quatre objectifs. « Modifier » ouvre un formulaire dédié :
+          les chiffres du tableau ne sont pas éditables directement.
+        </CardDescription>
       </CardHeader>
       <CardContent className="p-0">
         <div className="overflow-x-auto">
@@ -1743,7 +1784,8 @@ function TargetsBoardTable({
                 <th className="px-3 py-2 text-right font-medium">RDV</th>
                 <th className="px-3 py-2 text-right font-medium">Contrats</th>
                 <th className="px-3 py-2 text-right font-medium">CA</th>
-                <th className="px-6 py-2 text-right font-medium">Écart</th>
+                <th className="px-3 py-2 text-center font-medium">Objectif atteint</th>
+                <th className="px-6 py-2 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -1754,54 +1796,23 @@ function TargetsBoardTable({
                   <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.rdv} / {r.target?.rdv ?? '—'}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.deals} / {r.target?.deals ?? '—'}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.revenue.toLocaleString('fr-CH')} / {r.target?.revenue ?? '—'}</td>
-                  <td className="px-6 py-2.5 text-right">
-                    {editing === r.userId ? (
-                      <div className="flex items-center justify-end gap-1">
-                        {(['calls', 'rdv', 'deals', 'revenue'] as const).map((k) => (
-                          <Input
-                            key={k}
-                            className="h-8 w-16 text-right"
-                            type="number"
-                            aria-label={`${k} pour ${r.name}`}
-                            value={draft[k]}
-                            onChange={(e) => setDraft((d) => ({ ...d, [k]: Number(e.target.value) }))}
-                            disabled={savingUserId === r.userId}
-                          />
-                        ))}
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            void onSave(r.userId, draft)
-                              .then(() => setEditing(null))
-                              .catch(() => {
-                                // Message persistant déjà affiché : la ligne
-                                // reste en édition pour corriger et réessayer.
-                              });
-                          }}
-                          disabled={savingUserId === r.userId}
-                        >
-                          {savingUserId === r.userId ? '…' : 'OK'}
-                        </Button>
-                      </div>
+                  <td className="px-3 py-2.5 text-center">
+                    {r.gapPercent == null ? (
+                      <Badge variant="outline">à définir</Badge>
                     ) : (
-                      <button
-                        type="button"
-                        className={`inline-flex min-h-11 items-center gap-2 underline-offset-2 hover:underline ${FOCUS_RING}`}
-                        onClick={() => {
-                          setEditing(r.userId);
-                          setDraft({
-                            calls: r.target?.calls ?? 0,
-                            rdv: r.target?.rdv ?? 0,
-                            deals: r.target?.deals ?? 0,
-                            revenue: r.target?.revenue ?? 0,
-                          });
-                        }}
-                      >
-                        {r.gapPercent == null ? <Badge variant="outline">définir</Badge> : (
-                          <Badge variant={r.gapPercent >= 70 ? 'default' : 'secondary'}>{r.gapPercent} %</Badge>
-                        )}
-                      </button>
+                      <Badge variant={r.gapPercent >= 70 ? 'default' : 'secondary'}>{r.gapPercent} %</Badge>
                     )}
+                  </td>
+                  <td className="px-6 py-2.5 text-right">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setEditing(r)}
+                      aria-label={`Modifier les objectifs de ${r.name}`}
+                    >
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                      Modifier
+                    </Button>
                   </td>
                 </tr>
               ))}
@@ -1809,34 +1820,206 @@ function TargetsBoardTable({
           </table>
         </div>
       </CardContent>
+
+      <TargetEditorDialog
+        row={editing}
+        saving={editing !== null && savingUserId === editing.userId}
+        onSave={onSave}
+        onClose={() => setEditing(null)}
+      />
     </Card>
   );
 }
 
-function TargetsTab() {
+/** Tiroir d'édition : les objectifs se modifient ici, pas en cliquant un chiffre. */
+function TargetEditorDialog({
+  row,
+  saving,
+  onSave,
+  onClose,
+}: {
+  row: TargetsBoard['rows'][number] | null;
+  saving: boolean;
+  onSave: (userId: number, draft: TargetDraft) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState<TargetDraft>({ calls: 0, rdv: 0, deals: 0, revenue: 0 });
+
+  useEffect(() => {
+    if (!row) return;
+    setDraft({
+      calls: row.target?.calls ?? 0,
+      rdv: row.target?.rdv ?? 0,
+      deals: row.target?.deals ?? 0,
+      revenue: row.target?.revenue ?? 0,
+    });
+  }, [row]);
+
+  return (
+    <Dialog
+      open={row !== null}
+      onClose={onClose}
+      aria-label={row ? `Modifier les objectifs de ${row.name}` : 'Modifier les objectifs'}
+    >
+      <DialogHeader>
+        <DialogTitle>Modifier les objectifs{row ? ` de ${row.name}` : ''}</DialogTitle>
+        <p className="text-sm text-muted-foreground">
+          Objectifs du mois. Un champ vide ou à zéro signifie « pas encore défini ».
+        </p>
+      </DialogHeader>
+      {row && (
+        <form
+          className="mt-4 space-y-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            // L'échec est déjà affiché par le parent (message persistant) :
+            // la promesse est consommée pour garder le tiroir ouvert.
+            void onSave(row.userId, draft).then(onClose).catch(() => {});
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            {([
+              ['calls', 'Appels'],
+              ['rdv', 'Rendez-vous'],
+              ['deals', 'Contrats'],
+              ['revenue', 'Chiffre d’affaires'],
+            ] as const).map(([key, label]) => (
+              <div key={key} className="space-y-1">
+                <label htmlFor={`target-${key}-${row.userId}`} className="text-xs font-medium text-muted-foreground">
+                  {label}
+                </label>
+                <Input
+                  id={`target-${key}-${row.userId}`}
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={draft[key]}
+                  onChange={(event) => setDraft((prev) => ({ ...prev, [key]: Number(event.target.value) }))}
+                  disabled={saving}
+                />
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={saving}>
+              Annuler
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Enregistrement…' : 'Enregistrer'}
+            </Button>
+          </DialogFooter>
+        </form>
+      )}
+    </Dialog>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * MON ÉQUIPE — qui a besoin d'aide cette semaine ?
+ * ------------------------------------------------------------------ */
+
+type SummaryData = Awaited<ReturnType<typeof api.dashboard.summary>>;
+
+/**
+ * Bandeau commun aux onglets qui ne chargent pas un instantané existant :
+ * une question, puis deux ou trois chiffres clés. Il ne recompte aucune
+ * donnée : les valeurs sont celles des services serveur.
+ */
+function QuestionHero({
+  question,
+  description,
+  figures,
+}: {
+  question: string;
+  description: string;
+  figures: Array<{ label: string; value: React.ReactNode; hint?: string }>;
+}) {
+  return (
+    <div className="rounded-lg border-l-2 border-l-primary bg-card p-4 sm:p-5">
+      <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+        La question
+      </span>
+      <h2 className="font-display text-xl font-semibold tracking-[-0.03em] md:text-2xl">{question}</h2>
+      <p className="mt-1 max-w-[70ch] text-sm text-muted-foreground">{description}</p>
+      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {figures.map((figure) => (
+          <KeyFigure key={figure.label} label={figure.label} value={figure.value} hint={figure.hint} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function EquipeTab() {
   const { toast } = useToast();
+  const [agents, setAgents] = useState<AgentPerformanceRow[] | null>(null);
+  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
   const [board, setBoard] = useState<TargetsBoard | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [boardLoading, setBoardLoading] = useState(true);
+  const [boardError, setBoardError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingUserId, setSavingUserId] = useState<number | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+  const [boardUpdated, setBoardUpdated] = useState<string | null>(null);
+  const [trainingOverview, setTrainingOverview] = useState<TrainingAdminOverview | null>(null);
+  const [trainingError, setTrainingError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<SummaryData | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const loadAgents = useCallback(async () => {
+    setAgentsLoading(true);
+    try {
+      const report = await api.dashboard.agentPerformance();
+      setAgents(report?.agents ?? []);
+      setAgentsError(null);
+    } catch (err) {
+      setAgentsError(pilotageErrorMessage(err, 'Impossible de charger les chiffres clés de l’équipe.'));
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, []);
+
+  const loadBoard = useCallback(async () => {
+    setBoardLoading(true);
     try {
       const next = await api.targetsBoard();
       setBoard(next);
-      setError(null);
+      setBoardError(null);
       setSaveError(null);
-      setLastUpdated(new Date().toISOString());
+      setBoardUpdated(new Date().toISOString());
     } catch (err) {
-      setError(pilotageErrorMessage(err, 'Impossible de charger les objectifs.'));
+      setBoardError(pilotageErrorMessage(err, 'Impossible de charger les objectifs.'));
     } finally {
-      setLoading(false);
+      setBoardLoading(false);
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+
+  const loadTraining = useCallback(async () => {
+    try {
+      setTrainingOverview(await api.adminTraining.overview());
+      setTrainingError(null);
+    } catch (err) {
+      setTrainingError(pilotageErrorMessage(err, 'Service de formation injoignable.'));
+    }
+  }, []);
+
+  const loadSummary = useCallback(async () => {
+    try {
+      setSummary(await api.dashboard.summary());
+    } catch {
+      // Le résumé ne porte qu'un complément (formation × performance) :
+      // son échec ne doit pas masquer les objectifs ni les chiffres clés.
+      setSummary(null);
+    }
+  }, []);
+
+  const loadAll = useCallback(() => {
+    void loadAgents();
+    void loadBoard();
+    void loadTraining();
+    void loadSummary();
+  }, [loadAgents, loadBoard, loadTraining, loadSummary]);
+
+  useEffect(() => { loadAll(); }, [loadAll]);
 
   const save = async (userId: number, draft: TargetDraft) => {
     if (!board) return;
@@ -1844,12 +2027,10 @@ function TargetsTab() {
     setSaveError(null);
     try {
       await api.setTarget(userId, board.periodStart, draft);
-      await load();
+      await loadBoard();
       toast('Objectifs enregistrés.', 'success');
     } catch (err) {
       const message = pilotageErrorMessage(err, 'Enregistrement des objectifs impossible.');
-      // Message persistant ET toast : le toast peut manquer, le tableau doit
-      // continuer à dire que la valeur affichée n'est pas enregistrée.
       setSaveError(message);
       toast(`Objectifs non enregistrés : ${message}`, 'error');
       throw err;
@@ -1858,17 +2039,141 @@ function TargetsTab() {
     }
   };
 
+  const initialLoading = agentsLoading && agents === null && boardLoading && board === null;
+  if (initialLoading) return <PilotageSkeleton label="Chargement de l’équipe…" />;
+  if (agentsError && agents === null && boardError && board === null) {
+    return (
+      <PilotageTabError
+        title="Impossible de charger l’équipe"
+        error={`${agentsError} ${boardError}`}
+        hasData={false}
+        onRetry={loadAll}
+      />
+    );
+  }
+
+  const activeAgents = (agents ?? []).filter((agent) => !agent.disabled).length;
+  const definedTargets = (board?.rows ?? []).filter((row) => row.target !== null).length;
+  const totalTargets = board?.rows.length ?? 0;
+
   return (
-    <TargetsTabView
-      board={board}
-      loading={loading}
-      error={error}
-      saveError={saveError}
-      savingUserId={savingUserId}
-      lastUpdated={lastUpdated}
-      onRetry={() => void load()}
-      onSave={save}
-    />
+    <div className="space-y-6">
+      <QuestionHero
+        question="Qui a besoin d’aide cette semaine ?"
+        description="Les chiffres clés de chaque commercial, leurs objectifs du mois et leur avancement en formation. Une seule source par chiffre : les totaux ne sont jamais recomptés ici."
+        figures={[
+          {
+            label: 'Commerciaux actifs',
+            value: agents === null ? '—' : activeAgents,
+            hint: 'hors comptes désactivés',
+          },
+          {
+            label: 'Objectifs définis',
+            value: board === null ? '—' : `${definedTargets} / ${totalTargets}`,
+            hint: 'sur le mois en cours',
+          },
+          {
+            label: 'Certifiés N1',
+            value: trainingOverview === null ? '—' : trainingOverview.global.certified,
+            hint: 'formation validée',
+          },
+        ]}
+      />
+
+      {agentsError && (
+        <ErrorState
+          variant="inline"
+          title="Chiffres clés de l’équipe indisponibles"
+          description={agentsError}
+          onRetry={() => void loadAgents()}
+        />
+      )}
+
+      <AgentPerformanceTable
+        rows={agents ?? []}
+        title="Chiffres clés par commercial"
+        description="Les mêmes chiffres que sur l’accueil de chaque commercial. Un nom ouvre la lecture seule de son espace."
+        emptyLabel="Aucun commercial dans l’équipe."
+      />
+
+      <TargetsTabView
+        board={board}
+        loading={boardLoading}
+        error={boardError}
+        saveError={saveError}
+        savingUserId={savingUserId}
+        lastUpdated={boardUpdated}
+        onRetry={() => void loadBoard()}
+        onSave={save}
+      />
+
+      <TrainingBlock
+        overview={trainingOverview}
+        error={trainingError}
+        onRetry={() => void loadTraining()}
+      />
+
+      <TrainingPerformanceBlock performance={summary?.trainingPerformance} />
+
+      <QualityDisclosure />
+    </div>
+  );
+}
+
+/**
+ * La qualité des données reste disponible, mais ce n'est pas une décision du
+ * jour : elle vit derrière un bouton explicite, sous les chiffres de l'équipe.
+ */
+function QualityDisclosure() {
+  const [open, setOpen] = useState(false);
+  return (
+    <Card data-testid="quality-disclosure">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Database className="h-4 w-4 text-primary" aria-hidden="true" />
+          Qualité des données
+        </CardTitle>
+        <CardDescription>
+          Doublons, villes et prospects à ne pas appeler. Outil de fond, séparé des
+          décisions du jour.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button variant="outline" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
+          {open ? 'Masquer l’analyse' : 'Afficher l’analyse'}
+        </Button>
+        {open && (
+          <div className="mt-4">
+            <QualityTab />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * PRÉVISIONS — que peut-on espérer signer ?
+ * ------------------------------------------------------------------ */
+
+function PrevisionsTab() {
+  return (
+    <div className="space-y-8">
+      <ForecastTab />
+
+      <section className="space-y-3" aria-labelledby="conversion-history-title">
+        <div className="px-1">
+          <h2 id="conversion-history-title" className="font-display text-xl font-semibold tracking-[-0.02em]">
+            Base historique : performance par campagne
+          </h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Les taux ci-dessous expliquent les scénarios. Ils ne sont calculés qu’ici :
+            les étapes de vente du jour n’affichent pas un second taux de conversion.
+          </p>
+        </div>
+        <ConversionTab />
+      </section>
+    </div>
   );
 }
 
@@ -1895,7 +2200,9 @@ export function ForecastView({
   onRetry,
   onCommit,
 }: ForecastViewProps) {
-  if (loading && !data) return <p className="text-sm text-muted-foreground">Calcul en cours…</p>;
+  const [probabilitiesOpen, setProbabilitiesOpen] = useState(false);
+
+  if (loading && !data) return <PilotageSkeleton label="Calcul des prévisions…" />;
   if (error && !data) {
     return (
       <PilotageTabError
@@ -1932,13 +2239,27 @@ export function ForecastView({
       {lastUpdatedLabel && (
         <p className="text-xs text-muted-foreground">Dernière mise à jour : {lastUpdatedLabel}</p>
       )}
+
+      <div className="rounded-lg border-l-2 border-l-primary bg-card p-4 sm:p-5">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+          La question
+        </span>
+        <h2 className="font-display text-xl font-semibold tracking-[-0.03em] md:text-2xl">
+          Que peut-on espérer signer sur la période ?
+        </h2>
+        <p className="mt-1 max-w-[70ch] text-sm text-muted-foreground">
+          Trois scénarios calculés à partir des ventes en cours et de vos probabilités par
+          étape. Les montants sont pondérés, pas garantis.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Stat label="Scénario bas (60 %)" value={data.totals.scenarios.low} />
         <Stat label="Scénario central" value={data.totals.scenarios.central} />
         <Stat label="Scénario haut (140 %)" value={data.totals.scenarios.high} />
       </div>
       <p className="text-xs text-muted-foreground">
-        {data.totals.openDeals} devis en cours, {data.totals.openAmount.toLocaleString('fr-CH')} EUR pondérés par la probabilité du stage.
+        {data.totals.openDeals} devis en cours, {data.totals.openAmount.toLocaleString('fr-CH')} EUR pondérés par la probabilité de l’étape.
       </p>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -1948,6 +2269,9 @@ export function ForecastView({
               <BarChart3 className="h-4 w-4 text-primary" aria-hidden="true" />
               Par étape
             </CardTitle>
+            <CardDescription>
+              Devis en cours et montant pondéré, étape par étape.
+            </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <table className="w-full text-sm">
@@ -1962,7 +2286,7 @@ export function ForecastView({
               <tbody className="divide-y">
                 {data.byStage.map((s) => (
                   <tr key={s.stage}>
-                    <td className="px-6 py-2">{STAGES[s.stage]?.label ?? s.stage}</td>
+                    <td className="px-6 py-2">{stageLabel(s.stage)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{s.count}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{s.amount.toLocaleString('fr-CH')}</td>
                     <td className="px-6 py-2 text-right tabular-nums">{s.weighted.toLocaleString('fr-CH')}</td>
@@ -1976,17 +2300,20 @@ export function ForecastView({
         <Card>
           <CardHeader>
             <CardTitle>Probabilités par étape</CardTitle>
-            <CardDescription>Ajustables : le prévisionnel suit vos estimations.</CardDescription>
+            <CardDescription>
+              Les estimations restent modifiables, mais dans un formulaire dédié : un clic
+              sur un chiffre ne déclenche plus d’écriture.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {data.probabilities.map((p) => (
-              <ProbabilitySlider
-                key={p.stage}
-                stage={p.stage}
-                probability={p.probability}
-                onCommit={onCommit}
-              />
-            ))}
+            <p className="text-sm text-muted-foreground">
+              {data.probabilities.length} étape{data.probabilities.length > 1 ? 's' : ''} avec
+              une probabilité enregistrée. Le prévisionnel suit ces estimations.
+            </p>
+            <Button variant="outline" onClick={() => setProbabilitiesOpen(true)}>
+              <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+              Modifier les probabilités
+            </Button>
           </CardContent>
         </Card>
       </div>
@@ -1994,6 +2321,7 @@ export function ForecastView({
       <Card>
         <CardHeader>
           <CardTitle>Par commercial</CardTitle>
+          <CardDescription>Ventes en cours et montant pondéré par personne.</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <table className="w-full text-sm">
@@ -2021,8 +2349,91 @@ export function ForecastView({
           </table>
         </CardContent>
       </Card>
+
+      <Dialog
+        open={probabilitiesOpen}
+        onClose={() => setProbabilitiesOpen(false)}
+        aria-label="Modifier les probabilités par étape"
+      >
+        <DialogHeader>
+          <DialogTitle>Modifier les probabilités</DialogTitle>
+          <p className="text-sm text-muted-foreground">
+            La probabilité est enregistrée au relâchement du curseur, une seule fois.
+          </p>
+        </DialogHeader>
+        <div className="mt-4 space-y-3">
+          {data.probabilities.map((p) => (
+            <ProbabilitySlider
+              key={p.stage}
+              stage={p.stage}
+              probability={p.probability}
+              onCommit={onCommit}
+            />
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setProbabilitiesOpen(false)}>
+            Fermer
+          </Button>
+        </DialogFooter>
+      </Dialog>
     </div>
   );
+}
+
+/** Libellé d'étape : jamais la clé technique brute. */
+function stageLabel(stage: string): string {
+  const label = STAGES[stage]?.label;
+  if (label) return label;
+  return humanizeTechnicalKey(stage);
+}
+
+/** Lisse une clé technique (`cold_call` → « Cold call »). */
+function humanizeTechnicalKey(value: string): string {
+  return value
+    .replace(/[._-]+/g, ' ')
+    .replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase('fr-CH'));
+}
+
+const CAMPAIGN_STATUS_LABELS: Record<string, string> = {
+  active: 'Active',
+  paused: 'En pause',
+  draft: 'Brouillon',
+  completed: 'Terminée',
+  archived: 'Archivée',
+};
+
+function campaignStatusLabel(status: string): string {
+  return CAMPAIGN_STATUS_LABELS[status] ?? humanizeTechnicalKey(status);
+}
+
+const SCRIPT_KIND_LABELS: Record<string, string> = {
+  cold_call: 'Appels à froid',
+  follow_up: 'Relances',
+  rdv: 'Rendez-vous',
+  objection: 'Objections',
+  closing: 'Conclusion',
+};
+
+function scriptKindLabel(kind: string): string {
+  return SCRIPT_KIND_LABELS[kind] ?? humanizeTechnicalKey(kind);
+}
+
+const DUPLICATE_KIND_LABELS: Record<string, string> = {
+  phone: 'Téléphone',
+  email: 'E-mail',
+  placeId: 'Identifiant Google',
+  name: 'Nom + ville',
+};
+
+function duplicateKindLabel(kind: string): string {
+  return DUPLICATE_KIND_LABELS[kind] ?? humanizeTechnicalKey(kind);
+}
+
+/** `2026-10-01` → `01.10.2026`, sans dépendre du fuseau du navigateur. */
+function formatPeriodStart(value: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : value;
 }
 
 function ForecastTab() {
@@ -2138,7 +2549,7 @@ function ProbabilitySlider({
 
   return (
     <div className="flex items-center gap-3">
-      <span className="w-40 text-sm">{STAGES[stage]?.label ?? stage}</span>
+      <span className="w-40 text-sm">{stageLabel(stage)}</span>
       <input
         type="range"
         min={0}
@@ -2334,7 +2745,7 @@ export function ConversionReportView({
                   <th className="px-2 py-2 text-right font-medium">CA</th>
                   <th className="px-2 py-2 text-right font-medium">Durée moy.</th>
                   <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
-                  <th className="px-2 py-2 text-right font-medium">RDV→deal</th>
+                  <th className="px-2 py-2 text-right font-medium">RDV→contrat</th>
                   <th className="px-4 py-2 text-right font-medium">Contrats / appels</th>
                 </tr>
               </thead>
@@ -2344,7 +2755,7 @@ export function ConversionReportView({
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2">
                         <span className="font-medium">{campaign.name}</span>
-                        <Badge variant="outline">{campaign.status}</Badge>
+                        <Badge variant="outline">{campaignStatusLabel(campaign.status)}</Badge>
                       </div>
                     </td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{campaign.leads}</td>
@@ -2402,7 +2813,7 @@ function ConversionTab() {
       setLastUpdated(new Date().toISOString());
     } catch (err) {
       // Le rapport précédent reste affiché : seul le bandeau change.
-      setError(pilotageErrorMessage(err, 'Impossible de calculer la conversion.'));
+      setError(pilotageErrorMessage(err, 'Impossible de calculer la performance par campagne.'));
     } finally {
       setLoading(false);
     }
@@ -2410,11 +2821,11 @@ function ConversionTab() {
 
   useEffect(() => { void load(); }, [load]);
 
-  if (loading && !report) return <p className="text-sm text-muted-foreground">Calcul de la conversion…</p>;
+  if (loading && !report) return <PilotageSkeleton label="Calcul de la performance par campagne…" />;
   if (error && !report) {
     return (
       <PilotageTabError
-        title="Impossible de calculer la conversion"
+        title="Impossible de calculer la performance par campagne"
         error={error}
         hasData={false}
         onRetry={() => void load()}
@@ -2427,7 +2838,7 @@ function ConversionTab() {
     <div className="space-y-3">
       {error && (
         <PilotageTabError
-          title="Impossible de calculer la conversion"
+          title="Impossible de calculer la performance par campagne"
           error={error}
           hasData
           lastUpdated={lastUpdated}

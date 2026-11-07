@@ -18,8 +18,7 @@ export function AdminCompliancePage() {
           Conformité
         </h1>
         <p className="text-sm text-muted-foreground">
-          Preuves d&apos;opt-out, politique de rétention, purge et journal d&apos;audit.
-          Chaque action est tracée.
+          Journal d&apos;audit, durée de conservation et purge. Chaque action est tracée.
         </p>
       </div>
       <CompliancePage />
