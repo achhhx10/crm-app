@@ -1588,7 +1588,7 @@ export function AgentWorkspacePage() {
       </div>
 
       {callError && (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+        <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <p className="flex-1">{callError}</p>
           <button
@@ -1815,7 +1815,7 @@ export function AgentWorkspacePage() {
             <div className="flex items-center gap-2">
               {callActive && (
                 <span
-                  className="flex min-h-14 items-center rounded-lg border bg-card px-3 font-mono text-sm font-semibold tabular-nums shadow-lg"
+                  className="flex min-h-14 items-center rounded-md border border-border bg-card px-3 font-mono text-sm font-semibold tabular-nums shadow-card-hover"
                   role="timer"
                   aria-label="Temps d’appel"
                   aria-live="off"
@@ -1826,7 +1826,7 @@ export function AgentWorkspacePage() {
               <Button
                 type="button"
                 variant={mobileAction.variant ?? 'default'}
-                className="min-h-14 flex-1 gap-2 px-4 text-base shadow-lg"
+                className="min-h-14 flex-1 gap-2 px-4 text-base shadow-card-hover"
                 onClick={mobileAction.onClick}
                 disabled={mobileAction.disabled}
                 loading={mobileAction.loading}
@@ -1840,7 +1840,7 @@ export function AgentWorkspacePage() {
                   type="button"
                   variant="outline"
                   size="icon"
-                  className="min-h-14 min-w-14 shadow-lg"
+                  className="min-h-14 min-w-14 shadow-card-hover"
                   onClick={() => setCancelConfirmOpen(true)}
                   disabled={callBusy}
                   aria-label="Annuler l’appel"
@@ -1853,7 +1853,7 @@ export function AgentWorkspacePage() {
             <div
               role="tablist"
               aria-label="Sections du poste d’appel"
-              className="grid grid-cols-3 overflow-hidden rounded-lg border bg-card shadow-lg"
+              className="grid grid-cols-3 overflow-hidden rounded-md border border-border bg-card shadow-card-hover"
               data-testid="workspace-tabs"
             >
               {WORKSPACE_PANELS.map((panel) => {
@@ -1885,7 +1885,7 @@ export function AgentWorkspacePage() {
                       document.getElementById(`workspace-tab-${next.id}`)?.focus();
                     }}
                     className={cn(
-                      'flex min-h-12 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors',
+                      'flex min-h-12 flex-col items-center justify-center gap-0.5 px-1 text-meta font-medium transition-colors',
                       FOCUS_RING,
                       selected
                         ? 'bg-primary/10 text-primary'
@@ -1905,8 +1905,8 @@ export function AgentWorkspacePage() {
       {/* Les KPI ne sont plus un péage avant la fiche : ils restent disponibles,
           repliés, pour l'agent qui veut lire sa journée ou sa semaine. */}
       {leadStatus !== 'forbidden' && (
-        <details data-testid="phoning-kpis" className="group rounded-lg border bg-card">
-          <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+        <details data-testid="phoning-kpis" className="group rounded-lg bg-card shadow-card">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
             <Target className="h-4 w-4 text-primary" aria-hidden="true" />
             Mes indicateurs (jour · semaine · mois)
             <ArrowRight className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
@@ -1918,7 +1918,7 @@ export function AgentWorkspacePage() {
       )}
 
       {undoSkip && (
-        <div className="fixed bottom-[calc(11rem_+_env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border bg-card px-4 py-2 text-sm shadow-lg md:bottom-4">
+        <div className="fixed bottom-[calc(11rem_+_env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-card-hover md:bottom-4">
           <span>Fiche passée.</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void handleUndoSkip()}>
             Annuler (10 s)
@@ -2053,12 +2053,12 @@ function CallTimerBar({
     <Card className="border-primary/30 bg-primary/5">
       <CardContent className="flex flex-wrap items-center gap-4 p-4">
         <div className="flex items-center gap-3">
-          <span className="relative flex h-9 w-9 items-center justify-center rounded-full bg-primary/15">
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-md bg-primary/15">
             <Phone className="h-4 w-4 text-primary" />
-            <span className="absolute inset-0 animate-ping rounded-full bg-primary/10" />
+            <span className="absolute inset-0 animate-ping rounded-md bg-primary/10" />
           </span>
           <div>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <p className="text-meta font-semibold uppercase tracking-wider text-muted-foreground">
               {timerLabel(phase)}
             </p>
             <p className="font-mono text-3xl font-semibold tabular-nums" role="timer">
@@ -2141,7 +2141,7 @@ function StateCard({
   return (
     <Card>
       <CardContent className="flex flex-col items-start gap-3 p-6 sm:flex-row sm:items-center">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-muted">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-muted">
           <Icon className="h-5 w-5 text-muted-foreground" />
         </span>
         <div className="min-w-0 flex-1">
@@ -2197,7 +2197,7 @@ export function TrainingRequiredCard({
 
         {missing.length > 0 && (
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <p className="mb-2 text-meta font-semibold uppercase tracking-wider text-muted-foreground">
               Ce qui manque
             </p>
             <ul className="space-y-1.5 text-sm">
@@ -2224,7 +2224,7 @@ export function TrainingRequiredCard({
 
         {preview && (
           <div className="border-t pt-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <p className="mb-2 text-meta font-semibold uppercase tracking-wider text-muted-foreground">
               Ce qui vous attend ({preview.counts.queue + preview.counts.portfolio} fiches · lecture
               seule)
             </p>
@@ -2238,7 +2238,7 @@ export function TrainingRequiredCard({
                 {leads.slice(0, 6).map((lead) => (
                   <li
                     key={`q-${lead.item.id}`}
-                    className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 p-2.5 text-sm"
                   >
                     <span className="min-w-0 flex-1 truncate font-medium">
                       {lead.contact.businessName ?? `Prospect #${lead.contact.id}`}
@@ -2251,7 +2251,7 @@ export function TrainingRequiredCard({
                 {portfolio.slice(0, 4).map((contact) => (
                   <li
                     key={`p-${contact.id}`}
-                    className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 p-2.5 text-sm"
                   >
                     <span className="min-w-0 flex-1 truncate font-medium">
                       {contact.businessName ?? `Prospect #${contact.id}`}
@@ -2314,14 +2314,14 @@ function EmptyQueue({
 
         {mine.length > 0 && (
           <div className="border-t pt-4">
-            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <p className="mb-2 text-meta font-semibold uppercase tracking-wider text-muted-foreground">
               Vos fiches déjà réservées
             </p>
             <ul className="space-y-2">
               {mine.map((claim) => (
                 <li
                   key={claim.claim.id}
-                  className="flex flex-wrap items-center gap-2 rounded-lg border p-2.5 text-sm"
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/20 p-2.5 text-sm"
                 >
                   <span className="min-w-0 flex-1 truncate font-medium">
                     {claim.contact.businessName}
@@ -2351,14 +2351,14 @@ function ZoneLabel({
 }) {
   return (
     <div className="flex items-baseline gap-2 px-1">
-      <span className="font-mono text-[10px] font-semibold text-primary">
+      <span className="font-mono text-meta font-semibold text-primary">
         {String(index).padStart(2, '0')}
       </span>
       <div>
-        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-foreground">
+        <h2 className="text-meta font-semibold uppercase tracking-[0.14em] text-foreground">
           {title}
         </h2>
-        <p className="text-[11px] text-muted-foreground">{hint}</p>
+        <p className="text-meta text-muted-foreground">{hint}</p>
       </div>
     </div>
   );
@@ -2411,7 +2411,7 @@ function ShortcutCard() {
           <span>Fermer le panneau</span>
           <Kbd>Échap</Kbd>
         </p>
-        <p className="pt-1 text-[11px] text-muted-foreground/70">
+        <p className="pt-1 text-meta text-muted-foreground/70">
           Les raccourcis sont ignorés pendant une saisie.
         </p>
       </CardContent>

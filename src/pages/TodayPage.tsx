@@ -11,6 +11,7 @@ import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
 import { Select } from '../components/ui/select';
 import { BriefCardView } from '../components/collab/BriefCard';
+import { OnboardingChecklist } from '../components/onboarding/OnboardingChecklist';
 import {
   api,
   type AgentBriefCard,
@@ -326,6 +327,13 @@ export function AgentTodayView({
             dueOverdue={data?.followUps.overdue ?? null}
           />
 
+          {/* 1 bis. Premiers pas : la checklist reste DERRIÈRE l'action
+              principale. Elle est montée ici et nulle part ailleurs, donc
+              uniquement pour les agents — un admin rend `AdminTodayPage`
+              avant d'atteindre cette vue. La visite guidée est livrée avec
+              la checklist (DS-5). */}
+          <OnboardingChecklist />
+
           {/* 2. La formation revient tant qu'elle bloque les appels. */}
           {trainingIncomplete && <TrainingNudge training={training} />}
 
@@ -338,9 +346,9 @@ export function AgentTodayView({
           {/* 5. Les chiffres ne précèdent plus l'action : ils sont repliés. */}
           <details
             data-testid="today-kpis-details"
-            className="group rounded-lg border bg-card"
+            className="group rounded-lg bg-card shadow-card"
           >
-            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
               <TrendingUp className="h-4 w-4 text-primary" aria-hidden="true" />
               Mes chiffres du jour
               <span className="ml-auto text-xs font-normal text-muted-foreground">
@@ -357,9 +365,9 @@ export function AgentTodayView({
           <details
             data-testid="today-divers-details"
             open={deepLinkId ? true : undefined}
-            className="group rounded-lg border bg-card"
+            className="group rounded-lg bg-card shadow-card"
           >
-            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
               <Megaphone className="h-4 w-4 text-primary" aria-hidden="true" />
               Briefs, demandes et raccourcis
               <Badge variant="outline" className="ml-auto">
@@ -377,7 +385,7 @@ export function AgentTodayView({
               <ProspectingHistoryCard />
               <MyRequests />
               <details data-testid="today-shortcuts-details" className="group rounded-md border border-border">
-                <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md px-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
                   Raccourcis
                   <ArrowRight className="ml-auto h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
                 </summary>
@@ -395,7 +403,7 @@ export function AgentTodayView({
             style={{ bottom: 'calc(52px + env(safe-area-inset-bottom))' }}
           >
             <div className="mx-auto max-w-lg px-3 pb-2">
-              <Button asChild size="lg" className="min-h-[44px] w-full gap-2 shadow-lg">
+              <Button asChild size="lg" className="min-h-11 w-full gap-2 shadow-card-hover">
                 <Link to={AGENT_PHONING_PATH}>
                   <PhoneCall className="h-5 w-5" aria-hidden="true" />
                   Appeler maintenant
@@ -450,8 +458,8 @@ export function TodayPriorityCard({ dueTotal, dueOverdue }: TodayPriorityCardPro
   return (
     <section aria-labelledby="today-priority-title" data-testid="today-session">
       <Card className="overflow-hidden border-primary/30 bg-primary/5">
-        <CardContent className="p-5 sm:p-6">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
+        <CardContent>
+          <p className="text-meta font-semibold uppercase tracking-[0.14em] text-primary">
             Ta priorité aujourd’hui
           </p>
           <h2
@@ -464,13 +472,13 @@ export function TodayPriorityCard({ dueTotal, dueOverdue }: TodayPriorityCardPro
             {detail}
           </p>
           <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-            <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[16rem]">
+            <Button asChild size="lg" className="gap-2 sm:min-w-[16rem]">
               <Link to={AGENT_PHONING_PATH} data-testid="today-priority-call">
                 <PhoneCall className="h-5 w-5" aria-hidden="true" />
                 Appeler maintenant
               </Link>
             </Button>
-            <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2">
+            <Button asChild size="lg" variant="outline" className="gap-2">
               <Link to="/contacts?assignedTo=me&dueToday=today" data-testid="today-priority-list">
                 Voir ma liste
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -507,7 +515,7 @@ export function TrainingNudge({ training }: TrainingNudgeProps) {
   return (
     <section aria-labelledby="today-training-title" data-testid="today-training">
       <Card className="border-warning/40 bg-warning/5">
-        <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-5">
+        <CardContent className="flex flex-col gap-4 p-card sm:flex-row sm:items-center">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-warning/10 text-warning">
             <GraduationCap className="h-5 w-5" aria-hidden="true" />
           </span>
@@ -536,7 +544,7 @@ export function TrainingNudge({ training }: TrainingNudgeProps) {
               Prochaine {ÉTAPE.toLowerCase()} : {step.detail}
             </p>
           </div>
-          <Button asChild size="lg" className="min-h-[44px] gap-2 sm:shrink-0">
+          <Button asChild size="lg" className="min-h-11 gap-2 sm:shrink-0">
             <Link to={AGENT_ACADEMY_PATH} data-testid="session-training-cta">
               Continuer
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -666,7 +674,7 @@ export function ActiveProspectingSessionBanner({ data }: { data: ProspectingSess
             Votre session est enregistrée : reprenez-la sans perdre votre file.
           </p>
         </div>
-        <Button asChild className="min-h-[44px] gap-2">
+        <Button asChild className="min-h-11 gap-2">
           <Link to={AGENT_PHONING_PATH}>
             {paused ? 'Reprendre la session' : `Retour au ${POSTE_APPEL.toLowerCase()}`}
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -727,10 +735,10 @@ export function SessionBlock({
   return (
     <section aria-labelledby="today-session-title" data-testid="today-session">
       <Card className="overflow-hidden border-border border-l-2 border-l-primary bg-card">
-        <CardContent className="space-y-4 p-5 sm:p-6">
+        <CardContent className="space-y-4 p-card">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">
+              <p className="text-meta font-semibold uppercase tracking-wider text-primary">
                 Ma session
               </p>
               <h2 id="today-session-title" className="text-xl font-semibold tracking-tight">
@@ -786,14 +794,14 @@ export function SessionBlock({
           <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
             {certified ? (
               <>
-                <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
+                <Button asChild size="lg" className="min-h-11 gap-2 sm:min-w-[17rem]">
                   <Link to={prospectingHref} data-testid="session-prospecting-cta">
                     <PhoneCall className="h-5 w-5" aria-hidden="true" />
                     {prospectingLabel}
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Link>
                 </Button>
-                <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
+                <Button asChild size="lg" variant="outline" className="min-h-11 gap-2 sm:min-w-[15rem]">
                   <Link to={step.href} data-testid="session-training-cta">
                     <GraduationCap className="h-5 w-5" aria-hidden="true" />
                     Voir mon parcours
@@ -802,14 +810,14 @@ export function SessionBlock({
               </>
             ) : (
               <>
-                <Button asChild size="lg" className="min-h-[44px] gap-2 sm:min-w-[17rem]">
+                <Button asChild size="lg" className="min-h-11 gap-2 sm:min-w-[17rem]">
                   <Link to={step.href} data-testid="session-training-cta">
                     <GraduationCap className="h-5 w-5" aria-hidden="true" />
                     Reprendre ma formation
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </Link>
                 </Button>
-                <Button asChild size="lg" variant="outline" className="min-h-[44px] gap-2 sm:min-w-[15rem]">
+                <Button asChild size="lg" variant="outline" className="min-h-11 gap-2 sm:min-w-[15rem]">
                   <Link to={prospectingHref} data-testid="session-prospecting-cta">
                     <PhoneCall className="h-5 w-5" aria-hidden="true" />
                     {prospectingLabel}
@@ -880,7 +888,7 @@ export function PriorityActions({ items, loading, data = null }: PriorityActions
               <p className="text-sm text-muted-foreground">
                 Rien à rappeler pour l’instant : ta file est vide.
               </p>
-              <Button asChild variant="outline" size="sm" className="min-h-[44px] gap-2">
+              <Button asChild variant="outline" size="sm" className="min-h-11 gap-2">
                 <Link to={AGENT_PHONING_PATH}>
                   <PhoneCall className="h-4 w-4" aria-hidden="true" />
                   Lancer une session
@@ -911,7 +919,7 @@ export function PriorityActions({ items, loading, data = null }: PriorityActions
                       {item.ageDays != null && item.ageDays > 0 ? ` · ${item.ageDays} j` : ''}
                     </p>
                   </div>
-                  <Button asChild size="default" className="min-h-[44px]">
+                  <Button asChild size="default" className="min-h-11">
                     <Link
                       to={`${AGENT_PHONING_PATH}?contact=${item.contactId}`}
                       data-testid={`priority-call-${item.contactId}`}
@@ -929,7 +937,7 @@ export function PriorityActions({ items, loading, data = null }: PriorityActions
               data-testid="today-queue-details"
               className="group mt-3 border-t pt-2"
             >
-              <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+              <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
                 Voir les {items.length}
                 <span className="ml-auto text-xs font-normal text-muted-foreground">file complète</span>
                 <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
@@ -991,12 +999,12 @@ export function QueueCard({
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <Button asChild size="default" variant="outline" className="min-h-[44px]">
+                  <Button asChild size="default" variant="outline" className="min-h-11">
                     <Link to={`${AGENT_PHONING_PATH}?contact=${item.contactId}`}>
                       <Phone className="mr-1 h-4 w-4" aria-hidden="true" /> Appeler
                     </Link>
                   </Button>
-                  <Button asChild size="default" variant="ghost" className="min-h-[44px]">
+                  <Button asChild size="default" variant="ghost" className="min-h-11">
                     <Link to={item.link}>Ouvrir</Link>
                   </Button>
                 </div>
@@ -1070,7 +1078,7 @@ export function PersonalKpiTiles({ kpis }: PersonalKpiTilesProps) {
             {tiles.map((tile) => (
               <div key={tile.key} data-testid={`kpi-${tile.key}`} className="rounded-lg border border-border bg-muted/20 p-3">
                 <dt className="text-xs font-medium text-muted-foreground">{tile.label}</dt>
-                <dd className="mt-1 font-mono text-2xl font-semibold tabular-nums">{tile.value}</dd>
+                <dd className="mt-1 font-mono text-kpi font-semibold tabular-nums">{tile.value}</dd>
                 <p className="text-xs text-muted-foreground">{tile.hint}</p>
               </div>
             ))}
@@ -1400,7 +1408,7 @@ export function MyMeetings() {
         )}
         {others.length > 0 && (
           <details data-testid="today-meetings-others" className="group mt-3 border-t pt-2">
-            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md px-1 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&::-webkit-details-marker]:hidden">
               Tous mes rendez-vous
               <span className="ml-auto text-xs font-normal text-muted-foreground">{ordered.length}</span>
               <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
@@ -1443,13 +1451,13 @@ function MeetingRow({ meeting: m, onStatus }: { meeting: Meeting; onStatus: (id:
       </span>
       {m.status === 'planifie' ? (
         <span className="flex flex-wrap gap-1">
-          <Button size="sm" variant="outline" className="min-h-[44px]" onClick={() => onStatus(m.id, 'honore')}>
+          <Button size="sm" variant="outline" className="min-h-11" onClick={() => onStatus(m.id, 'honore')}>
             <CheckCircle2 className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Honoré
           </Button>
-          <Button size="sm" variant="ghost" className="min-h-[44px]" onClick={() => onStatus(m.id, 'annule')}>
+          <Button size="sm" variant="ghost" className="min-h-11" onClick={() => onStatus(m.id, 'annule')}>
             <XCircle className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Annulé
           </Button>
-          <Button size="sm" variant="ghost" className="min-h-[44px]" onClick={() => onStatus(m.id, 'manque')}>
+          <Button size="sm" variant="ghost" className="min-h-11" onClick={() => onStatus(m.id, 'manque')}>
             <CircleSlash className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Raté
           </Button>
         </span>

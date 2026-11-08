@@ -626,7 +626,7 @@ export function AffairesStatsCards({ stats }: { stats: AffaireStats | null }) {
             <Icon aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold tabular-nums">{value}</div>
+            <div className="text-kpi font-semibold tabular-nums">{value}</div>
           </CardContent>
         </Card>
       ))}
@@ -662,7 +662,7 @@ function SortableHead({
       <button
         type="button"
         onClick={() => onSort(column)}
-        className={`inline-flex min-h-[44px] items-center gap-1 text-left font-medium text-muted-foreground transition-colors hover:text-foreground ${FOCUS_RING}`}
+        className={`-my-2 inline-flex min-h-9 items-center gap-1 text-left font-medium text-muted-foreground transition-colors hover:text-foreground ${FOCUS_RING}`}
       >
         {label}
         {active ? (
@@ -752,7 +752,7 @@ export function AffairesListView({
                       aria-label={`Étape de « ${label} »`}
                       value={affaireStage(deal)}
                       onChange={(event) => onMove(deal, event.target.value as VenteStage)}
-                      className="h-11 w-48 text-xs"
+                      className="w-48 text-xs"
                     >
                       {VENTE_STAGE_ORDER.map((stage) => (
                         <option key={stage} value={stage}>
@@ -772,7 +772,6 @@ export function AffairesListView({
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-11 w-11"
                         title="Lignes du devis"
                         aria-label={`Lignes du devis de « ${label} »`}
                         onClick={() => onLines(deal)}
@@ -782,7 +781,6 @@ export function AffairesListView({
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-11 w-11"
                         title="Modifier"
                         aria-label={`Modifier « ${label} »`}
                         onClick={() => onEdit(deal)}
@@ -793,7 +791,6 @@ export function AffairesListView({
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-11 w-11"
                           title="Supprimer"
                           aria-label={`Supprimer « ${label} »`}
                           onClick={() => onDelete(deal)}
@@ -831,11 +828,13 @@ export interface VenteCardProps {
 
 function stageBadge(stage: VenteStage) {
   return (
-    <span
-      className={`inline-flex items-center rounded-full border border-border/60 px-2 py-0.5 text-[11px] font-semibold leading-4 ${venteStageColor(stage)}`}
+    <Badge
+      variant="outline"
+      title={`Étape de la vente : ${venteStageLabel(stage)}`}
+      className={`border-transparent ${venteStageColor(stage)}`}
     >
       {venteStageLabel(stage)}
-    </span>
+    </Badge>
   );
 }
 
@@ -875,7 +874,7 @@ export function VenteCard({
           : undefined
       }
       onDragEnd={draggable ? onDragEnd : undefined}
-      className={`rounded-lg border bg-background p-3 transition-all duration-200 hover:shadow-card-hover ${
+      className={`rounded-lg border border-border/70 bg-card p-card text-card-foreground shadow-card transition-[box-shadow,border-color,opacity] duration-200 hover:shadow-card-hover ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
       } ${dragging ? 'opacity-50' : ''}`}
     >
@@ -928,7 +927,7 @@ export function VenteCard({
         {primaryTarget && (
           <Button
             size="sm"
-            className="min-h-[44px]"
+            className="min-h-11"
             aria-label={`${terminal ? 'Rouvrir' : 'Faire avancer'} « ${label} » vers ${venteStageLabel(primaryTarget)}`}
             onClick={() => onMove(deal, primaryTarget)}
           >
@@ -944,7 +943,7 @@ export function VenteCard({
           <Button
             variant="outline"
             size="sm"
-            className="min-h-[44px]"
+            className="min-h-11"
             aria-label={`Marquer signée « ${label} »`}
             onClick={() => onMove(deal, 'signe')}
           >
@@ -956,7 +955,7 @@ export function VenteCard({
           <Button
             variant="outline"
             size="sm"
-            className="min-h-[44px]"
+            className="min-h-11"
             aria-label={`Marquer perdue « ${label} »`}
             onClick={() => onMove(deal, 'perdu')}
           >
@@ -968,7 +967,6 @@ export function VenteCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-11 w-11"
             title="Modifier"
             aria-label={`Modifier « ${label} »`}
             onClick={() => onEdit(deal)}
@@ -1037,8 +1035,8 @@ export function AffairesKanbanView({
           <section
             key={stage}
             aria-label={`Étape ${label}`}
-            className={`min-w-[260px] flex-1 rounded-xl border bg-card transition-colors ${
-              isDragOver ? 'border-2 border-primary bg-primary/5' : 'border-border'
+            className={`min-w-[260px] flex-1 rounded-lg border bg-card shadow-card transition-colors ${
+              isDragOver ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border'
             }`}
             onDragOver={
               onDragOver
@@ -1200,7 +1198,7 @@ function VentesSkeleton() {
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         {Array.from({ length: 4 }, (_, index) => (
-          <div key={index} className="space-y-2 rounded-xl border border-border bg-card p-3">
+          <div key={index} className="space-y-2 rounded-lg border border-border bg-card p-card">
             <Skeleton className="h-4 w-24" />
             <Skeleton variant="row" />
             <Skeleton variant="row" />
@@ -1787,7 +1785,7 @@ export function AffairesPage() {
                 ]}
               />
             </div>
-            <Button onClick={openCreate} className="min-h-[44px]">
+            <Button onClick={openCreate} className="min-h-11">
               <Plus aria-hidden="true" className="mr-1 h-4 w-4" /> Nouvelle vente
             </Button>
           </>
@@ -1829,7 +1827,7 @@ export function AffairesPage() {
       <AffairesStatsCards stats={stats} />
 
       {truncated && (
-        <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+        <p className="rounded-md border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
           Seules les {AFFAIRES_MAX_FETCH.toLocaleString('fr-FR')} ventes les plus récentes sont
           chargées, sur {availableTotal.toLocaleString('fr-FR')} au total. Affinez la recherche ou
           la période : les filtres portent sur cette fenêtre.
@@ -1885,10 +1883,10 @@ export function AffairesPage() {
           value={range}
           preset={rangePreset}
           onChange={onRangeChange}
-          className="rounded-lg border border-border bg-muted/20 p-2"
+          className="rounded-md border border-border bg-muted/20 p-2"
         />
         {activeFilters > 0 && (
-          <Button variant="ghost" onClick={resetFilters} className="min-h-[44px]">
+          <Button variant="ghost" onClick={resetFilters} className="min-h-11">
             Réinitialiser
           </Button>
         )}
@@ -1912,7 +1910,7 @@ export function AffairesPage() {
         </div>
         <Button
           variant="outline"
-          className="min-h-[44px] shrink-0"
+          className="min-h-11 shrink-0"
           aria-expanded={filtersOpen}
           onClick={() => setFiltersOpen(true)}
         >
@@ -1945,18 +1943,18 @@ export function AffairesPage() {
           }
           action={
             deals.length === 0 ? (
-              <Button onClick={openCreate} className="min-h-[44px]">
+              <Button onClick={openCreate} className="min-h-11">
                 <Plus aria-hidden="true" className="mr-1 h-4 w-4" /> Nouvelle vente
               </Button>
             ) : activeFilters > 0 ? (
-              <Button variant="outline" onClick={resetFilters} className="min-h-[44px]">
+              <Button variant="outline" onClick={resetFilters} className="min-h-11">
                 Réinitialiser les filtres
               </Button>
             ) : boundedPeriod ? (
               <Button
                 variant="outline"
                 onClick={() => onRangeChange({ from: '', to: '' }, 'all')}
-                className="min-h-[44px]"
+                className="min-h-11"
               >
                 Voir tout le portefeuille
               </Button>
@@ -2030,7 +2028,7 @@ export function AffairesPage() {
           role="status"
           aria-live="polite"
           aria-atomic="true"
-          className="fixed inset-x-4 bottom-20 z-40 mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm shadow-lg md:bottom-4"
+          className="fixed inset-x-4 bottom-20 z-40 mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm shadow-card-hover md:bottom-4"
         >
           <p className="min-w-0 flex-1">
             <span className="font-medium">« {undo.label} »</span> → {venteStageLabel(undo.toStage)}.
@@ -2040,7 +2038,7 @@ export function AffairesPage() {
           </p>
           <Button
             variant="outline"
-            className="min-h-[44px]"
+            className="min-h-11"
             onClick={() => void runUndo()}
             disabled={undoBusy}
           >

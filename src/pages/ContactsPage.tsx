@@ -130,7 +130,7 @@ function ResizableTh({
     <TableHead
       onMouseDown={handleMouseDown}
       sortDirection={isActive ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-      className="group relative h-10 px-3 text-left align-middle font-medium text-muted-foreground select-none"
+      className="group relative px-3 text-left align-middle font-medium text-muted-foreground select-none"
       style={{ width: widths[field], minWidth: 60 }}
     >
       <div className="flex cursor-pointer items-center gap-1" onClick={() => onSort(field)}>
@@ -203,7 +203,7 @@ export function RowActionsMenu({
     <button
       type="button"
       data-testid={testId}
-      className={`flex min-h-[44px] w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
+      className={`flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
       onClick={() => { setOpen(false); action(); }}
     >
       {icon}
@@ -224,7 +224,7 @@ export function RowActionsMenu({
         <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
       </Button>
       {open && (
-        <div className="absolute right-0 top-8 z-20 w-52 rounded-md border bg-card py-1 shadow-lg">
+        <div className="absolute right-0 top-11 z-20 w-52 rounded-md border border-border bg-card py-1 shadow-card-hover">
           {/* Appeler reste la PREMIÈRE action : c'est le geste métier de cet
               écran, avant toute consultation de fiche. */}
           {item('Appeler', <Phone className="h-4 w-4 text-primary" />, onCall, '', 'contact-row-call')}
@@ -318,7 +318,7 @@ export function SecondaryActionsMenu({
         <div
           role="menu"
           aria-label={label}
-          className="absolute right-0 top-12 z-30 w-64 rounded-md border border-border bg-card py-1 text-card-foreground shadow-lg"
+          className="absolute right-0 top-12 z-30 w-64 rounded-md border border-border bg-card py-1 text-card-foreground shadow-card-hover"
         >
           {items.map((item) => (
             <button
@@ -2854,18 +2854,18 @@ export function ContactsPage() {
               <div
                 role="dialog"
                 aria-label="Vues enregistrées"
-                className="absolute left-0 top-12 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-md border border-border bg-card p-2 shadow-lg"
+                className="absolute left-0 top-12 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-md border border-border bg-card p-2 shadow-card-hover"
               >
                 {savedViews.length === 0 ? (
                   <p className="px-2 py-1.5 text-xs text-muted-foreground">Aucune vue enregistrée pour le moment.</p>
                 ) : (
                   <ul className="space-y-0.5">
                     {savedViews.map((view) => (
-                      <li key={view.id} className="flex items-center gap-1 rounded hover:bg-muted/50">
+                      <li key={view.id} className="flex items-center gap-1 rounded-md hover:bg-muted/50">
                         <button
                           type="button"
                           onClick={() => applySavedView(view)}
-                          className="min-h-11 min-w-0 flex-1 truncate px-2 py-1.5 text-left text-sm"
+                          className="min-h-11 min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left text-sm"
                           title={`Appliquer « ${view.name} »`}
                         >
                           {view.name}
@@ -2876,7 +2876,7 @@ export function ContactsPage() {
                           onClick={() => void makeViewDefault(view)}
                           aria-label={view.isDefault ? `Retirer « ${view.name} » comme vue par défaut` : `Définir « ${view.name} » comme vue par défaut`}
                           title={view.isDefault ? 'Retirer la vue par défaut' : 'Ouvrir cette vue par défaut'}
-                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded hover:bg-accent"
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md hover:bg-accent"
                         >
                           <Star className={`h-3.5 w-3.5 ${view.isDefault ? 'text-warning' : 'text-muted-foreground'}`} aria-hidden="true" />
                         </button>
@@ -2885,7 +2885,7 @@ export function ContactsPage() {
                           onClick={() => void deleteSavedView(view)}
                           aria-label={`Supprimer la vue « ${view.name} »`}
                           title="Supprimer la vue"
-                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -3431,7 +3431,7 @@ export function ContactsPage() {
       {listState === 'table' && (
         <>
           {/* Mobile < md : la table de 1190 px est remplacée par des cartes. */}
-          <div className="space-y-2 md:hidden">
+          <div className="space-y-2 md:hidden [&>article]:shadow-card">
             <div className="flex items-center justify-between gap-2 px-1">
               <label className="flex min-h-11 items-center gap-2 text-sm">
                 <input
@@ -3489,7 +3489,6 @@ export function ContactsPage() {
           */}
           <Table
             caption="Prospects du portefeuille, avec coordonnées, étape, dernier appel et prochaine action."
-            density="compact"
             className="text-sm"
             style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_WIDTH }}
           >
@@ -3504,7 +3503,7 @@ export function ContactsPage() {
                 */}
                 <TableHead
                   sortDirection={sortField === 'businessName' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="h-10 px-3 text-left font-medium text-muted-foreground"
+                  className="px-3 text-left font-medium text-muted-foreground"
                   style={{ width: widths.businessName }}
                 >
                   <div className="flex items-center gap-2">
@@ -3533,23 +3532,23 @@ export function ContactsPage() {
                 <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 {isAdmin && (
-                  <TableHead className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
+                  <TableHead className="px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
                     Propriétaire
                   </TableHead>
                 )}
                 <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <TableHead className="h-10 px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
+                <TableHead className="px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
                   Prochaine action
                 </TableHead>
-                <TableHead className="h-10 px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
+                <TableHead className="px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {visibleContacts.map((contact) => {
                 const isHidden = hiddenView || hiddenIds.has(contact.id);
                 return (
-                  <TableRow key={contact.id} className="border-b transition-colors hover:bg-muted/50">
-                    <TableCell className="min-w-0 px-3 py-2" style={{ width: widths.businessName }}>
+                  <TableRow key={contact.id}>
+                    <TableCell className="min-w-0 px-3 py-[var(--cell-py)]" style={{ width: widths.businessName }}>
                       <div className="flex min-w-0 items-center gap-2">
                         <input
                           type="checkbox"
@@ -3569,7 +3568,7 @@ export function ContactsPage() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-3 py-2" style={{ width: widths.phone }}>
+                    <TableCell className="whitespace-nowrap px-3 py-[var(--cell-py)]" style={{ width: widths.phone }}>
                       {contact.phone ? (
                         <a href={`tel:${contact.phone}`} className="text-primary hover:underline">
                           {contact.phone}
@@ -3578,12 +3577,12 @@ export function ContactsPage() {
                         <span className="text-xs text-muted-foreground">Aucun numéro</span>
                       )}
                     </TableCell>
-                    <TableCell className="truncate px-3 py-2" style={{ width: widths.city }}>{contact.city || '-'}</TableCell>
-                    <TableCell className="px-3 py-2" style={{ width: widths.stage }}>
+                    <TableCell className="truncate px-3 py-[var(--cell-py)]" style={{ width: widths.city }}>{contact.city || '-'}</TableCell>
+                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.stage }}>
                       <StageBadge stage={contact.stage} />
                     </TableCell>
                     {isAdmin && (
-                      <TableCell className="truncate px-3 py-2 text-xs" style={{ width: widths.assignedTo }}>
+                      <TableCell className="truncate px-3 py-[var(--cell-py)] text-xs" style={{ width: widths.assignedTo }}>
                         {contact.assignedTo ? (
                           <span title={teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}>
                             {teamNameById.get(contact.assignedTo) ?? `Compte #${contact.assignedTo}`}
@@ -3593,7 +3592,7 @@ export function ContactsPage() {
                         )}
                       </TableCell>
                     )}
-                    <TableCell className="px-3 py-2" style={{ width: widths.lastCall }}>
+                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.lastCall }}>
                       {contact.lastCallAt ? (
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs font-medium">{formatDate(contact.lastCallAt)}</span>
@@ -3608,7 +3607,7 @@ export function ContactsPage() {
                         <span className="text-xs text-muted-foreground">Jamais appelé</span>
                       )}
                     </TableCell>
-                    <TableCell className="px-3 py-2" style={{ width: widths.nextStep }}>
+                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.nextStep }}>
                       {contact.nextStepAt || contact.nextStep ? (
                         <div className="flex flex-col gap-0.5">
                           {contact.nextStepAt && (
@@ -3624,7 +3623,7 @@ export function ContactsPage() {
                         <span className="text-xs text-muted-foreground">Aucune relance</span>
                       )}
                     </TableCell>
-                    <TableCell className="px-2 py-2 text-right">
+                    <TableCell className="px-2 py-[var(--cell-py)] text-right">
                       <RowActionsMenu
                         contact={contact}
                         isHidden={isHidden}
