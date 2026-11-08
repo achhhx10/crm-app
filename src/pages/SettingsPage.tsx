@@ -30,6 +30,8 @@ import {
   User,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
+import { AppearanceSection } from '../components/settings/appearance-section';
+import { AgentOnboardingSection } from '../components/settings/onboarding-section';
 
 /* ------------------------------------------------------------------ *
  * Erreurs — contrats purs, testables sans DOM
@@ -561,7 +563,7 @@ export function SettingsPage() {
       <div className="space-y-6">
         <div>
           <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Réglages</h1>
-          <p className="text-sm text-muted-foreground">Mon compte, sécurité et notifications.</p>
+          <p className="text-sm text-muted-foreground">Mon compte, apparence, sécurité et notifications.</p>
         </div>
         <ErrorState
           title="Impossible de charger votre profil"
@@ -578,7 +580,7 @@ export function SettingsPage() {
     <div className="space-y-8">
       <div>
         <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Réglages</h1>
-        <p className="text-sm text-muted-foreground">Mon compte, sécurité et notifications.</p>
+        <p className="text-sm text-muted-foreground">Mon compte, apparence, sécurité et notifications.</p>
       </div>
 
       {loadError && (
@@ -905,6 +907,12 @@ export function SettingsPage() {
           </CardContent>
         </Card>
       </section>
+
+      {/* Apparence : préférences locales (thème, densité). */}
+      <AppearanceSection />
+
+      {/* Prise en main : agents uniquement, la porte est dans la section. */}
+      <AgentOnboardingSection />
 
       {/* --- Activation MFA : QR + secret + premier code ------------------- */}
       <Dialog
