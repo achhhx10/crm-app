@@ -16,14 +16,19 @@
  * 1. Le script d'origine est écrit au féminin (« je suis tombée »). Tout le
  *    contenu est rédigé de façon NEUTRE : on ne conserve les extraits
  *    verbatim qu'après avoir neutralisé la formulation genrée.
- * 2. La promesse « 48 H » est un ARGUMENT À VALIDER AVEC LES OPÉRATIONS, pas
- *    une garantie. Le module M4 l'enseigne comme telle : on ne l'énonce que si
- *    les opérations l'ont confirmée pour le périmètre concerné.
- * 3. La réponse à l'objection « c'est une arnaque ? » est COMPLIANTE ET
+ * 2. La promesse validée est « Maquette sous 48h ». C'est un ENGAGEMENT À
+ *    VALIDER AVEC LES OPÉRATIONS, jamais une garantie de livraison du site :
+ *    la maquette n'est pas le site final. Le module M4 l'enseigne comme telle.
+ * 3. La réponse à l'objection « c'est une arnaque ? » est CONFORME ET
  *    FACTUELLE : on ne nie pas le risque, on donne des éléments vérifiables et
  *    on ne demande aucun paiement pendant l'appel de découverte.
  * 4. V2 = FRANÇAIS UNIQUEMENT. L'allemand viendra plus tard (autre
  *    `content_version`), pas dans ce fichier.
+ * 5. Le contenu apprendant VOUVOIE systématiquement. Aucun « tu / ton / tes »
+ *    ne doit subsister dans les leçons, exercices, checklists ou quiz.
+ * 6. Les redondances M1/M2 (accroche), M2/M3 (reformulation), M4/M5 (prix)
+ *    et M6/M7 (notes CRM) ont été fusionnées lors de la révision éditoriale :
+ *    le catalogue est passé de 48 à 41 blocs, sans perte de compétence.
  *
  * APPLICATION
  * -----------
@@ -50,6 +55,9 @@
  *                                    quiz, questions) — source de vérité
  *                                    éditoriale, utile pour l'affichage.
  *   - `TRAINING_MODULES_BY_KEY`    : index des modules par clé métier.
+ *   - `TRAINING_ROLEPLAY_SCENARIOS` : les 3 mises en situation structurées
+ *                                    (M2, M5, M6) avec un `scenarioText` prêt
+ *                                    à être stocké dans `training_roleplays`.
  *   - `REQUIRED_TRAINING_MODULE_KEYS` : les 7 modules exigés pour la N1.
  *   - `TRAINING_CONTENT_VERSION`   : version du contenu ('fr-v1'). À reporter
  *                                    dans `training_certifications.content_version`.
@@ -145,10 +153,10 @@ export const TRAINING_MODULES: TrainingContentModule[] = [
     key: 'm1-preparation',
     title: 'M1 — Préparer sa session et sa cible',
     objective:
-      "Préparer une session de prospection exploitable : un objectif chiffré, une liste de cibles qualifiées, un argumentaire prêt et un cadre de'appel respecté.",
+      "Préparer une session de prospection exploitable : un objectif chiffré, une liste de cibles qualifiées et un cadre d'appel respecté.",
     description:
-      "Ce que le script ne couvre pas. Avant de décrocher, on prépare : l'objectif de la session, la sélection des cibles, la mémorisation des snippets du script et les contrôles de conformité qui précèdent l'appel.",
-    durationMinutes: 45,
+      "Ce que le script ne couvre pas. Avant de décrocher, vous préparez l'objectif de la session, la sélection des cibles et les contrôles de conformité qui précèdent l'appel. L'accroche, elle, se travaille au module M2.",
+    durationMinutes: 51,
     isRequired: true,
     lessons: [
       {
@@ -156,7 +164,7 @@ export const TRAINING_MODULES: TrainingContentModule[] = [
         title: "Fixer l'objectif de la session",
         kind: 'lesson',
         durationMinutes: 8,
-        body: `Un appel sans objectif est un appel perdu. Avant de composer le premier numéro, on écrit l'objectif de la session — sinon on décide au feeling, et le feeling ne se pilote pas.
+        body: `Un appel sans objectif est un appel perdu. Avant de composer le premier numéro, vous écrivez l'objectif de la session — sinon vous décidez au feeling, et le feeling ne se pilote pas.
 
 L'objectif minimal tient en trois lignes :
 1. COMBIEN d'appels (repère : 15 appels représentent environ 45 minutes d'effort réel).
@@ -180,30 +188,13 @@ Deux erreurs classiques :
         body: `Une liste de 50 prospects tirés au hasard ne produit aucun rendez-vous : elle produit 50 conversations inutiles. On filtre, dans cet ordre.
 
 1. ACTIVITÉ — l'établissement existe-t-il réellement ? Vend-il ou preste-t-il ? A-t-il une adresse, une zone de chalandise identifiable ?
-2. PRÉSENCE EN LIGNE — a-t-il un site ? L'absence de site, un site vide et un site obsolète n'appellent pas la même ouverture (module M2). C'est LE filtre qui determine votre accroche : préparez votre argumentaire avant de composer.
+2. PRÉSENCE EN LIGNE — a-t-il un site ? L'absence de site, un site vide et un site obsolète n'appellent pas la même ouverture (module M2). C'est LE filtre qui détermine votre accroche : préparez votre argumentaire avant de composer.
 3. TAILLE — un indépendant seul et une structure de 30 personnes n'ont ni le même besoin, ni le même budget, ni le même interlocuteur.
-4. MOMENT — le secteur a-t-il une saisonnalité qui rend l'appel pertinent maintenant ? Un artisan du chauffage en septembre et le même artisan en mars ne s'appellent pas de la même façon.
+4. MOMENT — le secteur a-t-il une saisonnalité qui rend l'appel pertinent maintenant ? Un artisan du chauffage en septembre et le même artisan en mars ne se contactent pas de la même façon.
 
 Règle d'exclusion absolue : ne jamais appeler un prospect inscrit sur la liste de blocage (DNC) du CRM. Cette exclusion se vérifie AVANT de composer, pas pendant l'appel. Un prospect en liste de blocage n'est pas « un appel à faire plus tard » : c'est un appel à ne jamais faire.
 
 NOTE DE QUALITÉ : les informations de votre liste (présence en ligne, taille, secteur) doivent être VÉRIFIÉES et datées. Une information inventée se découvre en 20 secondes et détruit la confiance pour le reste de l'appel.`,
-      },
-      {
-        key: 'm1-lecon-03-argumentaire',
-        title: "Préparer son argumentaire : ce qu'on retient, ce qu'on récite pas",
-        kind: 'lesson',
-        durationMinutes: 8,
-        body: `On retient le script, on ne le récite pas. Un script récité s'entend et fait décrocher ; un script mémorisé libère l'attention pour écouter.
-
-Ce qu'il faut connaître PAR CŒUR avant d'appeler (deux phrases) :
-- L'ACCROCHE (extrait du script, formulation neutre) :
-« Bonjour, est-ce que je parle bien à [prénom] ? Je me présente : [prénom], [entreprise], on ne se connaît pas personnellement. J'accompagne des professionnels dans la création de leur site internet et, en parcourant les entreprises de votre secteur, j'ai relevé votre établissement qui a retenu mon attention. »
-- LA PREMIÈRE QUESTION (celle qui fait parler le client) :
-« Aujourd'hui, vos nouveaux clients vous trouvent principalement par quel biais ? »
-
-Ce qu'il faut adapter à chaque secteur : le nom du secteur, l'exemple de présence en ligne réellement observé (Google, Instagram, Facebook, annuaire professionnel), et le métier cite.
-
-La règle qui fait la différence entre un récité et un échange : poser une question. Un agent qui pose une question obtient une information. Un agent qui récite obtient un « oui » poli — et un « oui » poli ne se transforme jamais en rendez-vous.`,
       },
       {
         key: 'm1-lecon-04-cadre',
@@ -213,14 +204,14 @@ La règle qui fait la différence entre un récité et un échange : poser une q
         body: `Cinq contrôles, à faire AVANT de composer — jamais pendant l'appel.
 
 1. LISTE DE BLOCAGE (DNC) : le prospect n'y figure pas. Vérification faite, pas supposée.
-2. HORAIRES : je appelle dans les horaires autorisés (voir module M7 pour le détail et les exceptions).
+2. HORAIRES : j'appelle dans les horaires autorisés (voir module M7 pour le détail et les exceptions).
 3. ISSUE DE L'APPEL : je sais ce que je propose — un rendez-vous de 15 minutes, gratuit et non engageant. Je ne vends pas au premier appel, je ne demande aucun paiement, je ne demande pas de décision.
 4. IDENTITÉ : je peux dire mon nom, mon entreprise, et pourquoi j'ai ce numéro (présence en ligne observée, référence sectorielle, entreprise du secteur).
 5. TRAÇABILITÉ : je sais où je note le résultat (la session CRM), avec une suite (next step) et une date.
 
 Ce qui est INTERDIT pendant la phase d'ouverture :
-- Annoncer un prix au hasard. Un prix inventé engagement est un litige.
-- Promettre un délai de livraison non confirmé par les opérations (voir module M4 : l'argument « 48 H » est une Claim à valider, pas une garantie).
+- Annoncer un prix au hasard. Un prix inventé engage l'entreprise.
+- Promettre un délai ou une prestation non confirmés par les opérations (voir module M4 : la promesse « Maquette sous 48h » est un engagement à valider, pas une garantie).
 - Argumenter une qualité, une disponibilité ou une caractéristique que vous n'avez pas vérifiées.
 
 Un appel bien préparé est un appel où l'agent ne cherche pas ses mots : il cherche à comprendre.`,
@@ -234,12 +225,12 @@ Un appel bien préparé est un appel où l'agent ne cherche pas ses mots : il ch
 
 1. (3 min) Écrivez votre objectif de session en UNE phrase testable : secteur, zone, nombre d'appels, nombre de rendez-vous visés.
 2. (10 min) Sélectionnez 15 prospects et remplissez pour chacun cinq colonnes : activité / présence en ligne (pas de site, site, site à améliorer) / taille / déclencheur de l'appel / autorisation vérifiée (hors DNC).
-3. (4 min) Surlignez les 3 prospects que vous appellez EN PREMIER et justifiez chaque choix en une phrase.
+3. (4 min) Surlignez les 3 prospects que vous appelez EN PREMIER et justifiez chaque choix en une phrase.
 4. (3 min) Rédigez votre accroche et votre première question, adaptées à ce secteur. Recopiez-les mot pour mot : au téléphone, on improvise mal.
 
 VÉRIFICATION : un encadrant doit pouvoir relire votre feuille et répondre « c'est prêt » ou « il manque X ». S'il doit vous rappeler ce qu'il faut faire, l'exercice n'est pas terminé.
 
-Échec frequent : 15 prospects « au hasard », sans colonne déclencheur. Reprenez l'étape 2.`,
+Échec fréquent : 15 prospects « au hasard », sans colonne déclencheur. Reprenez l'étape 2.`,
       },
       {
         key: 'm1-checklist-01',
@@ -308,29 +299,29 @@ Si une seule case n'est pas cochée, la session commence quand même — mais el
         },
         {
           key: 'm1-q4',
-          prompt: "Pourquoi adapter l'accroche au secteur plutôt que la lire mot pour mot ?",
+          prompt: "Pourquoi dater les informations de votre liste de cibles (présence en ligne, taille, secteur) ?",
           options: [
-            "Parce qu'une accroche lue mot pour mot fait entendre une récitation et fait décrocher",
-            "Parce que le script d'origine est trop long",
-            "Parce que les opérations exigent une formulation standardisée",
-            "Parce qu'il faut savoir que le prospect sans site est un cas particulier",
-          ],
-          correctIndex: 0,
-          explanation:
-            "Un texte récité s'entend et ferme l'échange. Une accroche adaptée au secteur prouve que vous avez regardé l'établissement, et les questions obtiennent des réponses — là où la récitation n'obtient qu'un « oui » poli.",
-        },
-        {
-          key: 'm1-q5',
-          prompt: "Quand doit-on vérifier qu'un prospect n'est pas en liste de blocage (DNC) ?",
-          options: [
-            "Pendant l'appel, s'il semble mécontent",
-            "Avant de composer le numéro",
-            "À la clôture de la session CRM",
-            "Seulement pour les prospectscus qui requests un rappel",
+            "Pour remplir la colonne « date » de la feuille de préparation",
+            "Parce qu'une information qui change sans date devient une information fausse que l'agent suivant prendra pour un fait",
+            "Pour prouver au prospect que l'appel a été préparé",
+            "Parce que le CRM exige une date avant chaque appel",
           ],
           correctIndex: 1,
           explanation:
-            "La vérification se fait avant de composer : une exclusion ne se rattrape pas en cours d'appel. La note « liste DNC » fait partie de la préparation (module M1, leçon 2).",
+            "Une information périme : un site peut apparaître, un établissement peut fermer, une équipe peut changer. Sans date, l'agent suivant croit à une donnée fraîche et construit son accroche sur du faux. La date est ce qui permet de décider s'il faut revérifier.",
+        },
+        {
+          key: 'm1-q5',
+          prompt: "Quel élément ne fait PAS partie de la préparation d'une session d'appels ?",
+          options: [
+            "La présence en ligne de chaque cible",
+            "La taille de l'établissement",
+            "Le prix du site à annoncer pendant l'ouverture",
+            "Le déclencheur de l'appel",
+          ],
+          correctIndex: 2,
+          explanation:
+            "Le prix ne se prépare pas pour l'ouverture : on ne l'annonce pas au hasard et il dépend d'un périmètre qui n'est pas encore connu (module M5). Les trois autres éléments sont les colonnes minimales d'une liste exploitable (module M1, leçon 2).",
         },
         {
           key: 'm1-q6',
@@ -356,30 +347,34 @@ Si une seule case n'est pas cochée, la session commence quand même — mais el
     key: 'm2-ouverture',
     title: 'M2 — Ouvrir et obtenir l’autorisation',
     objective:
-      "Ouvrir l'appel en 30 secondes, identifier le cas du script qui correspond à la situation du prospect et obtenir l'autorisation de poursuivre l'échange.",
+      "Ouvrir l'appel en 30 secondes, identifier la situation du prospect parmi les cas du script, obtenir l'autorisation de poursuivre et fixer un créneau de rappel s'il n'est pas disponible.",
     description:
-      "Le cœur du script : une accroche, puis six situations d'ouverture. On apprend à reconnaître le cas en quelques secondes, à poser la bonne question et à ne jamais forcer un prospect qui n'en a pas besoin.",
-    durationMinutes: 60,
+      "Le cœur du script : une accroche, puis trois leçons de cas qui couvrent les six situations d'ouverture. Vous apprenez à reconnaître la situation en quelques secondes, à poser la bonne question et à ne jamais forcer un prospect qui n'en a pas besoin.",
+    durationMinutes: 74,
     isRequired: true,
     lessons: [
       {
         key: 'm2-lecon-01-accroche',
         title: "L'accroche : 30 secondes, et une seule question",
         kind: 'lesson',
-        durationMinutes: 10,
+        durationMinutes: 12,
         body: `EXTRAIT DU SCRIPT (formulation neutre — le script d'origine dit « je suis tombée ») :
 
 « Bonjour, est-ce que je parle bien à [prénom] ? Je me présente : [prénom], [entreprise], on ne se connaît pas personnellement. J'accompagne des professionnels dans la création de leur site internet et, en parcourant les entreprises de votre secteur, j'ai relevé votre établissement qui a retenu mon attention. J'ai regardé un petit peu votre présence en ligne et j'ai vu que vous étiez référencé sur Google, Instagram, etc. Mais sauf erreur de ma part, vous n'avez pas encore de site internet. C'est volontaire ou c'est quelque chose que vous avez déjà envisagé ? »
 
+LA PHRASE D'AUTORISATION, à placer avant de continuer : « Est-ce que je peux vous garder 30 secondes ? » On ne poursuit pas sans la réponse.
+
 CE QUE FAIT L'ACCROCHE, DANS L'ORDRE :
 1. IDENTITÉ — qui parle, et au nom de qui.
-2. AUTORISATION — « est-ce que je peux vous garder 30 secondes ? » : on ne continue pas sans la réponse.
+2. AUTORISATION — la demande explicite de 30 secondes : on ne continue pas sans accord.
 3. PREUVE — ce que vous avez réellement observé (une recherche en ligne, une présence sectorielle).
 4. QUESTION — une seule, fermée, facile à répondre.
 
-CE QU'ELLE NE FAIT PAS : elle ne demande pas encore de rendez-vous, elle ne parle pas de prix, elle ne récite pas de recette. L'objectif unique de l'accroche est d'obtenir le droit de poser la question suivante.
+MÉMORISER, PAS RÉCITER : retenez la STRUCTURE (identité → autorisation → preuve → question), pas les mots. Les mots changent avec le secteur ; la structure, non. Un script récité s'entend et fait décrocher ; un script mémorisé libère l'attention pour écouter. Adaptez à chaque secteur le nom du métier, l'exemple de présence en ligne réellement observé et la formulation de la question.
 
-MÉTHODE : mémorisez la STRUCTURE (identité → autorisation → preuve → question), pas les mots. Les mots changent avec le secteur ; la structure, non.`,
+SI LE PROSPECT N'EST PAS DISPONIBLE : ne forcez pas. Proposez un créneau précis (« je vous rappelle demain à 10 h ou jeudi à 14 h, qu'est-ce qui vous arrange ? »), notez-le dans le CRM avec une date et une suite. Un rappel demandé est un rendez-vous obtenu ; un rappel non daté est un prospect perdu.
+
+CE QU'ELLE NE FAIT PAS : elle ne demande pas encore de rendez-vous de diagnostic, elle ne parle pas de prix, elle ne récite pas de recette. L'objectif unique de l'accroche est d'obtenir le droit de poser la question suivante.`,
       },
       {
         key: 'm2-lecon-02-cas-satisfait',
@@ -400,14 +395,14 @@ PUIS LA SORTIE HONNÊTE (extrait du script) :
 CE QU'IL FAUT RETENIR :
 - On ne conteste PAS un client satisfait. On le remercie, on ne force rien.
 - La question de preuve est la seule qui compte ici : « vous apporte-t-il réellement des demandes ? » Elle déplace la conversation du site vers le résultat sans critiquer.
-- La sortie par le referral est légitime : demander un contact, pas vendre. Si la réponse est non, on remercie et on raccroche proprement.`,
+- La sortie par la recommandation est légitime : demander un contact, pas vendre. Si la réponse est non, on remercie et on raccroche proprement.`,
       },
       {
         key: 'm2-lecon-03-cas-ameliorer',
-        title: 'Cas — le prospect a un site qui pourrait être amélioré',
+        title: 'Cas — le prospect a un site à améliorer, ou dont il est insatisfait',
         kind: 'lesson',
-        durationMinutes: 8,
-        body: `SITUATION : le prospect a un site, mais « ça pourrait être amélioré ».
+        durationMinutes: 12,
+        body: `SITUATION A — le prospect a un site, mais « ça pourrait être amélioré ».
 
 QUESTION (extrait du script) :
 « D'accord, si vous pouviez changer UNE seule chose sur votre site aujourd'hui, ce serait quoi ? »
@@ -415,42 +410,29 @@ QUESTION (extrait du script) :
 PUIS LA RÉFORMULATION (extrait du script) :
 « Très bien, notre objectif n'est pas forcément de repartir de zéro ou de vous faire refaire entièrement un site qui existe déjà. On regarde d'abord ce qui fonctionne, ce qui peut être conservé, et surtout ce qui pourrait être amélioré pour que votre site serve davantage votre activité. »
 
-CE QU'IL FAUT RETENIR :
-- LA QUESTION FERMÉE (« une seule chose ») est la clé : elle force une réponse courte et concrète au lieu d'une énumération de problèmes. Un prospect qui se plaint de trois choses ne sait pas ce qu'il veut ; un prospect qui en cite une sait ce qu'il doit obtenir.
-- On ne dit JAMAIS « on va refaire votre site ». On dit : ce qui marche reste, on améliore le reste. C'est un argument de risque, pas un argument commercial.
-- La suite logique : on demande à voir le site, on propose un regard à 15 minutes (module M6).`,
-      },
-      {
-        key: 'm2-lecon-04-cas-insatisfait',
-        title: 'Cas — le prospect n\'est pas satisfait de son site',
-        kind: 'lesson',
-        durationMinutes: 8,
-        body: `SITUATION : le prospect a un site et n'en est pas satisfait.
+SITUATION B — le prospect a un site et n'en est pas satisfait.
 
-QUESTION (extrait du script) :
+QUESTIONS (extraits du script) :
 « D'accord, qu'est-ce qui vous déçoit principalement aujourd'hui ? »
-
-PUIS LA PRIORISATION (extrait du script) :
 « Et si vous pouviez changer UNE seule chose sur votre site, quelle serait votre priorité ? »
 
-PUIS LA REFORMULATION (extrait du script) :
+PUIS LA RÉFORMULATION ET LE CADRE (extraits du script) :
 « Très bien, donc si je comprends bien, votre problème aujourd'hui est surtout [le site ne reflète plus votre entreprise / il ne génère pas suffisamment de demandes / il est trop vieux / il est difficile à modifier]. C'est justement là que notre accompagnement peut être intéressant pour vous. »
-
-PUIS LE CADRE (extrait du script) :
 « Avant de parler de quoi que ce soit, on peut regarder votre site actuel, identifier ce qui mérite réellement d'être amélioré et voir s'il existe une solution pertinente pour vous. L'objectif n'est pas de vous vendre un nouveau site à tout prix, mais de déterminer comment faire en sorte que celui-ci serve réellement votre activité. »
 
 CE QU'IL FAUT RETENIR :
-- La reformulation nomme le problème AVEC SES MOTS. C'est ce qui prouve l'écoute, et c'est ce qui permet de vérifier qu'on a compris.
-- On ne se prononce pas encore sur le prix ni sur le délai : le rendez-vous de diagnostic vient d'abord.
-- On ne dit jamais « votre site est mauvais ». On dit « il ne sert plus votre activité ».
-- Attention : ne proposez JAMAIS de corriger vous-même le site d'un prospect pendant l'appel. C'est un engagement commercial.`,
+- LA QUESTION FERMÉE (« une seule chose ») est la clé : elle force une réponse courte et concrète au lieu d'une énumération de problèmes.
+- On ne dit JAMAIS « on va refaire votre site » ni « votre site est mauvais ». On dit : ce qui marche reste, on améliore le reste, ou « il ne sert plus votre activité ».
+- La reformulation nomme le problème AVEC LES MOTS du prospect : c'est ce qui prouve l'écoute et permet de vérifier que vous avez compris.
+- On ne se prononce pas encore sur le prix ni sur le délai : le rendez-vous de diagnostic vient d'abord (module M6).
+- Ne proposez JAMAIS de corriger vous-même le site pendant l'appel. C'est un engagement commercial.`,
       },
       {
         key: 'm2-lecon-05-deja-pense',
-        title: "Cas — le prospect y a déjà pensé (site prévu ou en cours)",
+        title: "Cas — le prospect n'a pas encore de site : il y a pensé, ou jamais eu besoin",
         kind: 'lesson',
-        durationMinutes: 8,
-        body: `SITUATION : le prospect a un site, ou l'a envisagé, mais ne l'a pas encore fait.
+        durationMinutes: 12,
+        body: `SITUATION A — le prospect a envisagé un site, mais ne l'a pas encore fait.
 
 QUESTION (extrait du script) :
 « Qu'est-ce qui a fait que vous ne l'avez pas encore fait jusqu'à maintenant ? »
@@ -461,17 +443,7 @@ PUIS LA RECONNAISSANCE (extrait du script) :
 PUIS LA QUESTION DE CANAL (extrait du script) :
 « Aujourd'hui, vos nouveaux clients vous trouvent principalement par quel biais ? Et quand quelqu'un entend parler de vous et veut découvrir votre travail avant de vous contacter, il va essentiellement sur Instagram, Google, Facebook… c'est bien ça ? »
 
-CE QU'IL FAUT RETENIR :
-- La question « qu'est-ce qui vous a retenu jusqu'à maintenant ? » est la plus utile de tout le script : elle fait apparaître l'obstacle réel (le budget, le temps, la peur du résultat, un associé qui bloque).
-- On ne conteste pas la décision déjà prise : on cherche ce qui a bloqué. Si un prestataire est déjà choisi, c'est l'objet de la leçon 5 du module M5.
-- La question sur les canaux d'acquisition ouvre la découverte (module M3) : c'est là que se joue la suite.`,
-      },
-      {
-        key: 'm2-lecon-06-jamais-besoin',
-        title: "Cas — le prospect n'a jamais eu besoin de site",
-        kind: 'lesson',
-        durationMinutes: 8,
-        body: `SITUATION : le prospect ne s'est jamais posé la question : son activité fonctionne déjà, notamment par bouche-à-oreille.
+SITUATION B — le prospect n'a jamais eu besoin de site : son activité fonctionne par bouche-à-oreille.
 
 RÉACTION (extrait du script) :
 « Je comprends, et si votre activité fonctionne déjà comme ça, c'est une excellente chose. Par curiosité, aujourd'hui, vos clients arrivent principalement par le bouche-à-oreille ? »
@@ -479,15 +451,15 @@ RÉACTION (extrait du script) :
 PUIS LA QUESTION CLÉ (extrait du script) :
 « Par contre, quand quelqu'un entend parler de votre entreprise et veut se renseigner sur vous avant de vous contacter, vous savez où il va généralement chercher ses informations ? »
 
-PUIS LE CADRE (extrait du script) :
+PUIS LE CADRE ET LA CLÔTURE (extraits du script) :
 « L'objectif d'un site ne serait pas de remplacer ce qui vous apporte déjà des clients, mais de compléter ce parcours. Parce qu'entre quelqu'un qui vous contacte réellement, il y a souvent une étape où la personne va vous chercher sur internet, comparer, regarder votre travail, vos prestations, vos tarifs, ou simplement essayer de se rassurer sur votre entreprise. Et aujourd'hui, vous n'avez pas forcément la maîtrise de ce qu'elle trouve à ce moment-là. »
-
-PUIS LA FORMULE DE CLÔTURE (extrait du script) :
 « La question serait plutôt : est-ce qu'un site pourrait vous permettre de transformer davantage de ces personnes qui s'intéressent déjà à vous en client ? C'est justement ce qu'on peut déterminer ensemble en une quinzaine de minutes. »
 
 CE QU'IL FAUT RETENIR :
-- On ne contredit pas un réflexe qui fonctionne : « si votre activité fonctionne déjà comme ça, c'est une excellente chose » — c'est la phrase qui désamorce la résistance.
-- On déplace la discussion vers la FRACTION de marché qui ne vous connaît pas encore, pas vers votre offre.
+- La question « qu'est-ce qui vous a retenu jusqu'à maintenant ? » fait apparaître l'obstacle réel (le budget, le temps, la peur du résultat, un associé qui bloque).
+- On ne conteste pas la décision déjà prise : on cherche ce qui a bloqué. Si un prestataire est déjà choisi, c'est l'objet de la leçon 5 du module M5.
+- On ne contredit pas un réflexe qui fonctionne : « si votre activité fonctionne déjà comme ça, c'est une excellente chose » désamorce la résistance.
+- On déplace la discussion vers la fraction de marché qui ne vous connaît pas encore, pas vers votre offre.
 - Si le prospect reste fermé, on remercie et on raccroche. Un « non » net vaut mieux qu'un rendez-vous non tenu.`,
       },
       {
@@ -508,7 +480,8 @@ Pour chacune des six situations ci-dessous, écrivez : (a) la PREMIÈRE question
 
 VÉRIFICATION :
 - Vos six premières questions doivent être DIFFÉRENTES les unes des autres (une question par cas, pas une question universelle).
-- Pour le cas 3, votre sortie ne doit contenir aucune vente : uniquement une demande de referral ou une fin polie.
+- Pour le cas 3, votre sortie ne doit contenir aucune vente : uniquement une demande de recommandation ou une fin polie.
+- Pour les cas 4 et 5, votre question doit faire émerger UNE priorité concrète.
 - Pour le cas 6, votre question doit chercher ce qui a été décidé et ce qui reste ouvert.
 
 Échec fréquent : réutiliser l'accroche « vous n'avez pas encore de site » face à un prospect qui en a un. C'est un signal d'inattention qui détruit la suite de l'appel.`,
@@ -528,9 +501,10 @@ VÉRIFICATION :
 □ Je n'ai pas parlé de prix ni de délai.
 □ Je n'ai pas présenté mon offre avant d'avoir compris la situation.
 □ Si le prospect a un site, je ne lui ai pas dit « vous n'avez pas de site ».
+□ Si le prospect n'est pas disponible, j'ai fixé un créneau précis de rappel et noté la date.
 □ J'ai noté dans le CRM le cas retenu et la phrase de l'ouverture utilisée.
 
-Rappel : l'ouverture n'a qu'un objectif — être autorisé à poser la question suivante. Tout ce qui la dépasse (valeur, objections, closing) appartient aux modules M3 à M6.`,
+Rappel : l'ouverture n'a qu'un objectif — être autorisé à poser la question suivante. Tout ce qui la dépasse (valeur, objections, clôture) appartient aux modules M3 à M6.`,
       },
     ],
     quiz: {
@@ -563,7 +537,7 @@ Rappel : l'ouverture n'a qu'un objectif — être autorisé à poser la question
           ],
           correctIndex: 1,
           explanation:
-            "Le script ne conteste jamais un client satisfait : on ne propose rien dont il n'a pas besoin, et on sort par la demande de referral. Insister sur les défauts d'un site qu'on aime est la manière la plus rapide de perdre la confiance.",
+            "Le script ne conteste jamais un client satisfait : on ne propose rien dont il n'a pas besoin, et on sort par la demande de recommandation. Insister sur les défauts d'un site qu'on aime est la manière la plus rapide de perdre la confiance.",
         },
         {
           key: 'm2-q3',
@@ -615,7 +589,7 @@ Rappel : l'ouverture n'a qu'un objectif — être autorisé à poser la question
           ],
           correctIndex: 1,
           explanation:
-            "Un rappel demandé est un rendez-vous obtenu : on fixe l'heure, on la note dans le CRM avec une date de relance, et on raccroche. Un rappel non daté est un prospect perdu.",
+            "Un rappel demandé est un rendez-vous obtenu : on fixe l'heure, on la note dans le CRM avec une date de relance, et on raccroche. Un rappel non daté est un prospect perdu. C'est la conduite enseignée dans la leçon d'accroche.",
         },
       ],
     },
@@ -630,84 +604,65 @@ Rappel : l'ouverture n'a qu'un objectif — être autorisé à poser la question
     objective:
       'Conduire une découverte courte qui fait apparaître le besoin réel, vérifier par la reformulation que l\'on a compris, et qualifier un prospect pour décider de la suite.',
     description:
-      "Ce que le script ne développe pas. On apprend à écouter, à ne pas parler de soi pendant les deux premières minutes, à reformuler avec les mots du client, et à qualifier avec un minimum d'informations utiles.",
-    durationMinutes: 45,
+      "Ce que le script ne développe pas. Vous apprenez à écouter, à ne pas parler de vous pendant les deux premières minutes, à reformuler avec les mots du client et à qualifier avec un minimum d'informations utiles.",
+    durationMinutes: 59,
     isRequired: true,
     lessons: [
       {
         key: 'm3-lecon-01-ecoute',
-        title: 'La découverte : trois questions, pas un interrogatoire',
+        title: 'Découverte et reformulation : écouter avant de proposer',
         kind: 'lesson',
-        durationMinutes: 8,
+        durationMinutes: 12,
         body: `Un interrogatoire produit des réponses défensives. Une découverte produit une information.
 
-LA RÈGLE DES DEUX MINUTES : pendant les deux premières minutes après l'ouverture, vous ne parlez pas de votre offre. Vous posez des questions et vous notez.
+LA RÈGLE DES DEUX MINUTES : pendant les deux premières minutes après l'ouverture, vous ne parlez pas de votre offre. Vous posez des questions, vous écoutez et vous notez.
 
 Les TROIS questions qui font le travail (dans cet ordre) :
 1. « Aujourd'hui, vos nouveaux clients vous trouvent principalement par quel biais ? » (source actuelle)
 2. « Quand quelqu'un entend parler de vous et veut découvrir votre travail avant de vous contacter, où va-t-il chercher ? » (parcours de décision)
 3. « Qu'est-ce qui vous a fait ne pas le faire jusqu'à maintenant ? » (obstacle — module M2, cas « déjà pensé »)
 
-À VÉRIFIER : après chaque réponse, on a au moins UNE information vérifiable (un canal, un concurrent, un motif). Si la réponse est un « ça dépend » ou un « rien de spécial », on ne passe pas à la question suivante : on creuse (« qui vous amène le plus de clients en ce moment ? »).
+À VÉRIFIER : après chaque réponse, vous avez au moins UNE information vérifiable (un canal, un concurrent, un motif). Si la réponse est un « ça dépend » ou un « rien de spécial », vous ne passez pas à la question suivante : vous creusez (« qui vous amène le plus de clients en ce moment ? »).
 
-CE QU'IL NE FAUT PAS FAIRE : enchaîner trois questions d'affilée sans reprendre la réponse. Une découverte sans reformulation n'est pas une découverte, c'est un interrogatoire.`,
-      },
-      {
-        key: 'm3-lecon-02-reformulation',
-        title: 'La reformulation : vérifier avant de proposer',
-        kind: 'lesson',
-        durationMinutes: 8,
-        body: `La reformulation est le test de vérité de l'écoute. Elle a deux formes, et les deux sont dans le script.
-
-FORME 1 — REFORMULER LE PROBLÈME (extrait du script, cas « site insatisfait ») :
-« Très bien, donc si je comprends bien, votre problème aujourd'hui est surtout [le site ne reflète plus votre entreprise / il ne génère pas suffisamment de demandes / il est trop vieux / il est difficile à modifier]. »
-
-FORME 2 — VALIDER L'INFORMATION (extrait du script, cas « pas de site ») :
-« Je regarde un petit peu votre présence en ligne… sauf erreur de ma part, vous n'avez pas encore de site internet. C'est volontaire ou c'est quelque chose que vous avez déjà envisagé ? »
+LA REFORMULATION est le test de vérité de l'écoute. Elle a deux formes :
+- REFORMULER LE PROBLÈME (extrait du script, cas « site insatisfait ») : « Très bien, donc si je comprends bien, votre problème aujourd'hui est surtout [le site ne reflète plus votre entreprise / il ne génère pas suffisamment de demandes / il est trop vieux / il est difficile à modifier]. »
+- VALIDER L'INFORMATION (extrait du script, cas « pas de site ») : « Je regarde un petit peu votre présence en ligne… sauf erreur de ma part, vous n'avez pas encore de site internet. C'est volontaire ou c'est quelque chose que vous avez déjà envisagé ? »
 
 MÉTHODE EN TROIS TEMPS :
 1. REPRENDRE les mots du client, pas les vôtres.
 2. NOMMER le problème en une phrase simple.
 3. LAISSER LE CLIENT VALIDER : « c'est bien ça ? »
 
-ERREUR FRÉQUENTE : reformuler avec le vocabulaire du produit (« vous avez besoin d'un site vitrine avec formulaire de contact ») alors que le client a parlé de « gens qui me trouvent mais qui comprennent pas ce que je fais ». Le premier est un discours de vente, le second est une preuve d'écoute.
+ERREUR FRÉQUENTE : reformuler avec le vocabulaire du produit (« vous avez besoin d'un site vitrine avec formulaire de contact ») alors que le client a parlé de « gens qui me trouvent mais qui ne comprennent pas ce que je fais ». Le premier est un discours de vente, le second est une preuve d'écoute.
 
 Test : si le client dit « oui, exactement » ou corrige votre reformulation, vous avez compris. S'il répond « euh… » ou change de sujet, vous n'avez pas compris — et il vaut mieux redemander que proposer.`,
       },
       {
         key: 'm3-lecon-03-qualification',
-        title: 'Qualifier : les quatre informations qui décident de la suite',
+        title: 'Qualifier : besoin, canal, frein et décideur',
         kind: 'lesson',
-        durationMinutes: 10,
+        durationMinutes: 12,
         body: `Qualifier, c'est décider quoi faire de cet appel. Quatre informations suffisent — pas davantage, l'appel de découverte dure quelques minutes.
 
 1. LE BESOIN EXPLICITE : ce que le prospect veut, formulé par lui. (« J'aimerais que les gens comprennent ce que je fais », « je veux des demandes », « je veux un site simple ».)
 2. LE CANAL ACTUEL : d'où viennent les clients aujourd'hui, et ce qui fonctionne déjà. (« Tout vient du bouche-à-oreille », « les gens me trouvent sur Instagram ».)
 3. LE FREIN : ce qui empêche aujourd'hui. (« le temps », « le budget », « je ne sais pas par où commencer », « mon associé décide ».)
-4. L'INTERLOCUTEUR : la personne a-t-elle le pouvoir de décider ? (voir leçon suivante)
+4. L'INTERLOCUTEUR : la personne a-t-elle le pouvoir de décider ?
 
-DEUX QUALIFICATIONS QUE L'AGENT NE DOIT PAS FAIRE :
-- Qualifier par PRÉSENCE : déduire l'absence de besoin parce que le prospect ne semble pas inspiré. Le silence n'est pas un refus.
-- Qualifier par BUDGET : demander « vous avez prévu combien ? » pendant la découverte. Le budget se cadre au moment de la proposition, pas avant (module M4).
-
-CE QUE LA QUALIFICATION PRODUIT : une décision de suite, écrite dans le CRM — rendez-vous obtenu, rappel à fixer, ou prospect à laisser reposer avec une date de reprise.`,
-      },
-      {
-        key: 'm3-lecon-04-interlocuteur',
-        title: "Trouver le bon interlocuteur",
-        kind: 'lesson',
-        durationMinutes: 9,
-        body: `Le script contient une indication directe sur ce point (extrait) :
-« Quelqu'un doit justement me faire le site ? Très bien, vous avez déjà défini avec cette personne ce que vous souhaitez ? Avez-vous déjà reçu le devis ? Si non : très bien, donc vous avez quelqu'un mais le projet n'est pas encore complètement défini. »
-
-Trois cas, trois attitudes :
-1. JE SUIS LE DÉCIDEUR — on continue la découverte normalement, on parle de son besoin et de son activité.
-2. JE N'AI PAS LE POUVOIR — on ne force rien et on ne donne pas de prix. On demande QUI décide et QUAND cette personne est joignable, puis on obtient le passage de relais : « est-ce que je peux l'appeler, ou préférez-vous lui en parler ? »
-3. C'EST DÉJÀ DÉCIDÉ AILLEURS — on ne se bat pas contre un prestataire en place (module M5, leçon 5).
+TROIS SITUATIONS D'INTERLOCUTEUR, TROIS ATTITUDES :
+- JE SUIS LE DÉCIDEUR — on continue la découverte normalement, on parle de son besoin et de son activité.
+- JE N'AI PAS LE POUVOIR — on ne force rien et on ne donne pas de prix. On demande QUI décide et QUAND cette personne est joignable, puis on obtient le passage de relais : « est-ce que je peux l'appeler, ou préférez-vous lui en parler ? »
+- C'EST DÉJÀ DÉCIDÉ AILLEURS — on ne se bat pas contre un prestataire en place (module M5, leçon 5).
 
 LA RÈGLE : ne jamais donner un prix, un délai ou un engagement à quelqu'un qui ne décide pas. Il le transmettra de travers — c'est mécanique, pas de la malveillance.
 
-BONUS : le script propose une alternative très utile quand la décision est déjà prise : « je peux regarder votre activité et vous présenter en 15 minutes ce que nous ferons de notre côté et à quel tarif. Vous aurez ensuite deux propositions concrètes à comparer et vous choisirez simplement celle qui vous paraît la plus pertinente. » Deux options, zéro risque.`,
+BONUS : le script propose une alternative très utile quand la décision est déjà prise : « je peux regarder votre activité et vous présenter en 15 minutes ce que nous ferons de notre côté et à quel tarif. Vous aurez ensuite deux propositions concrètes à comparer et vous choisirez simplement celle qui vous paraît la plus pertinente. » Deux options, zéro risque.
+
+DEUX QUALIFICATIONS QUE L'AGENT NE DOIT PAS FAIRE :
+- Qualifier par PRÉSENCE : déduire l'absence de besoin parce que le prospect ne semble pas inspiré. Le silence n'est pas un refus.
+- Qualifier par BUDGET : demander « vous avez prévu combien ? » pendant la découverte. Le budget se cadre au moment de la proposition, pas avant (module M5).
+
+CE QUE LA QUALIFICATION PRODUIT : une décision de suite, écrite dans le CRM — rendez-vous obtenu, rappel à fixer, ou prospect à laisser reposer avec une date de reprise.`,
       },
       {
         key: 'm3-lecon-05-note-crm',
@@ -718,7 +673,7 @@ BONUS : le script propose une alternative très utile quand la décision est dé
 
 LES 5 CHAMPS À REMPLIR (dans la session CRM) :
 1. CAS D'OUVERTURE retenu (sans site / satisfait / à améliorer / insatisfait / jamais eu besoin) — il conditionne la suite.
-2. RÉPONSE DU PROSPECT en une phrase, avec SES mots : « veut un site simple parce que les clients comprennent pas son métier ».
+2. RÉPONSE DU PROSPECT en une phrase, avec SES mots : « veut un site simple parce que les clients ne comprennent pas son métier ».
 3. FREIN identifié (temps / budget / décision / rien identifié).
 4. NEXT STEP : ce qui se passe maintenant (rendez-vous le X, rappel le X à telle heure, envoi de la proposition le X).
 5. DATE DE RELANCE : obligatoire dès qu'un rendez-vous n'est pas obtenu immédiatement.
@@ -737,17 +692,17 @@ ERREUR FRÉQUENTE : remplir la next step avec « rappeler » et ne jamais y reve
 Pour chacune des six réponses de prospect ci-dessous, écrivez :
 (a) une REFORMULATION en une phrase, avec les mots du client ;
 (b) la question de VALIDATION que vous ajoutez ;
-(c) l'information de qualification que vous en tirez (besoin / canal / frein).
+(c) l'information de qualification que vous en tirez (besoin / canal / frein / décideur).
 
-1. « On a du bouche-à-oreille, c'est mon mari qui s'en occupe des clients. »
-2. « Les gens me trouvent sur Instagram mais ils trouvent pas mes tarifs. »
+1. « On a du bouche-à-oreille, c'est mon mari qui s'occupe des clients. »
+2. « Les gens me trouvent sur Instagram mais ils ne trouvent pas mes tarifs. »
 3. « J'aimerais bien un truc plus moderne, le mien date de 2015. »
-4. « On m'a déjà dit que ça coûtait 5 000 €, j'ai pas le budget. »
-5. « Faut que j'en parle à mon associé. »
+4. « On m'a déjà dit que ça coûtait 5 000 €, je n'ai pas le budget. »
+5. « Il faut que j'en parle à mon associé. »
 6. « Non merci, on n'en a pas besoin, on a notre imprimerie. »
 
 VÉRIFICATION :
-- Aucune reformulation ne doit contenir de vocabulaire de produit (site vitrine, formulaire, referencing, SEO).
+- Aucune reformulation ne doit contenir de vocabulaire de produit (site vitrine, formulaire, référencement, SEO).
 - La réponse 5 ne doit JAMAIS recevoir un prix ni un délai : elle demande qui décide.
 - La réponse 6 doit se terminer par une sortie polie, pas par une relance.
 
@@ -796,7 +751,7 @@ Si trois cases de la première moitié ne sont pas cochées, l'appel n'a pas ét
           key: 'm3-q2',
           prompt: "Comment doit être formulée une reformulation efficace ?",
           options: [
-            "Avec le vocabulaire du produit, pour faire professionally",
+            "Avec le vocabulaire du produit, pour paraître professionnel",
             "Le plus court possible, en mots techniques",
             "Avec les mots du client, en une phrase, suivie d'une demande de validation",
             "Sous forme de trois questions ouvertes",
@@ -811,7 +766,7 @@ Si trois cases de la première moitié ne sont pas cochées, l'appel n'a pas ét
           options: [
             "Vous poursuivez avec l'argumentation pour ne pas perdre de temps",
             "Vous redemandez avec un exemple simple, ou vous reformulez autrement",
-            "Vous considerz que le besoin est confirmé",
+            "Vous considérez que le besoin est confirmé",
             "Vous raccrochez et notez le prospect comme non qualifié",
           ],
           correctIndex: 1,
@@ -838,7 +793,7 @@ Si trois cases de la première moitié ne sont pas cochées, l'appel n'a pas ét
             "Lui donner quand même le tarif, il sera transmis",
             "Lui demander qui décide et quand cette personne est joignable, puis organiser le passage de relais",
             "Insister pour obtenir un rendez-vous avec lui-même",
-            "Rappeler plus tard pour vérifier s'il a devenu décideur",
+            "Rappeler plus tard pour vérifier s'il est devenu décideur",
           ],
           correctIndex: 1,
           explanation:
@@ -868,10 +823,10 @@ Si trois cases de la première moitié ne sont pas cochées, l'appel n'a pas ét
     key: 'm4-argumentation',
     title: 'M4 — Argumenter la valeur',
     objective:
-      "Argumenter par le bénéfice avant la fonctionnalité, s'appuyer sur une preuve locale, présenter le prix de manière lisible et manier la promesse de délai avec honnêteté.",
+      "Argumenter par le bénéfice avant la fonctionnalité, s'appuyer sur une preuve locale et manier la promesse « Maquette sous 48h » avec honnêteté.",
     description:
-      "Le script fournit quatre arguments de valeur : le parcours de décision, la preuve locale, l'accessibilité du prix et le délai de production. Ce module les ordonne et fixe les limites : le « 48 H » est une claim à valider avec les opérations, jamais une garantie.",
-    durationMinutes: 45,
+      "Le script fournit trois arguments de valeur : le parcours de décision, la preuve locale et l'accessibilité du prix. Ce module travaille les deux premiers et fixe le cadre de la promesse « Maquette sous 48h » : un engagement à valider avec les opérations, jamais une garantie de livraison. Le prix, lui, se traite avec les objections au module M5.",
+    durationMinutes: 61,
     isRequired: true,
     lessons: [
       {
@@ -908,12 +863,12 @@ EXTRAIT DU SCRIPT :
 LA CHAÎNE À RÉPÉTER AU PROSPECT :
 VOIR (il tombe sur vous) → COMPARER (il hésite entre vous et d'autres) → CONTACTER (il se décide) → CONFIER (il commande).
 
-L'ARGUMENT QUI EN découle :
+L'ARGUMENT QUI EN DÉCOULE :
 « Entre les deux, il y a souvent une étape où la personne va vous chercher sur internet, comparer, regarder votre travail, vos prestations, vos tarifs, ou simplement essayer de se rassurer sur votre entreprise. »
 
-POURQUOI CELA FONCTIONNE : c'est le seul argument du script qui ne dépende ni de notre offre, ni du secteur, ni du prix. Il décrit une étape que le prospect a DÉJÀ VÉCUE. On peut donc le poser sans avoir à justifier quoi que ce soit.
+POURQUOI CELA FONCTIONNE : c'est le seul argument du script qui ne dépend ni de notre offre, ni du secteur, ni du prix. Il décrit une étape que le prospect a DÉJÀ VÉCUE. On peut donc le poser sans avoir à justifier quoi que ce soit.
 
-VÉRIFICATION AU TELÉPHONE : demandez au prospect « quand quelqu'un vous cherche avant de vous contacter, qu'est-ce qu'il regarde en premier ? ». S'il répond « les photos », « les tarifs » ou « les avis », vous venez de trouver son besoin réel.`,
+VÉRIFICATION AU TÉLÉPHONE : demandez au prospect « quand quelqu'un vous cherche avant de vous contacter, qu'est-ce qu'il regarde en premier ? ». S'il répond « les photos », « les tarifs » ou « les avis », vous venez de trouver son besoin réel.`,
       },
       {
         key: 'm4-lecon-03-preuve',
@@ -923,7 +878,7 @@ VÉRIFICATION AU TELÉPHONE : demandez au prospect « quand quelqu'un vous cherc
         body: `Le script s'appuie sur la proximité : « j'accompagne des professionnels », « en regardant les entreprises de votre secteur », « vous pouvez consulter des réalisations ». La version opérationnelle de cet argument est la preuve LOCALE et VÉRIFIABLE.
 
 TROIS NIVEAUX DE PREUVE, du plus faible au plus fort :
-1. GÉNÉRIQUE — « on accompagne des professionnels du secteur ». Peufficient, mais sans effet.
+1. GÉNÉRIQUE — « on accompagne des professionnels du secteur ». Peu convaincant, mais sans effet.
 2. SECTORIELLE — « on a travaillé avec des [type d'établissement] de votre zone ». Convaincante si elle est vraie et vérifiable.
 3. LOCALE ET NOMMÉE — « voilà le site qu'on a réalisé pour [établissement voisin], dans le même métier ». C'est la preuve qui transforme une affirmation en démonstration.
 
@@ -936,45 +891,33 @@ MÉTHODE : avant chaque session, préparez DEUX références de votre secteur. D
       },
       {
         key: 'm4-lecon-04-delai',
-        title: 'Le délai de production : une claim à valider, pas une garantie',
+        title: 'La promesse « Maquette sous 48h » : un engagement cadré, pas une garantie',
         kind: 'lesson',
-        durationMinutes: 9,
-        body: `Le script annonce un site « de A à Z en 48H ». Cet argument est puissant — il répond à l'objection « je n'ai pas le temps » avant qu'elle ne soit posée.
+        durationMinutes: 12,
+        body: `La promesse validée est « Maquette sous 48h ». Elle est puissante — elle répond à l'objection « je n'ai pas le temps » avant qu'elle ne soit posée — mais elle doit être comprise et énoncée avec précision.
 
-MAIS C'EST UNE CLAIM, PAS UNE GARANTIE. Annoncer un délai que les opérations ne peuvent pas tenir est une promesse commerciale que l'entreprise ne peut pas honorer : la conséquence arrive au moment de la livraison, pas au moment de l'appel.
+CE QUE PROMET « Maquette sous 48h » :
+- Une MAQUETTE, c'est-à-dire une proposition visuelle de la direction du site, pas le site final livré et mis en ligne.
+- Un délai de deux jours qui court à partir du moment où le brief est complet et où le client a fourni les éléments nécessaires (textes, photos, informations sur l'activité).
+- Un support de décision : la maquette permet au client de se projeter et de valider une direction avant la production.
+
+CE QU'ELLE NE PROMET PAS :
+- Une date de livraison du site fini.
+- Une mise en ligne automatique.
+- Un prix ferme : le tarif dépend du périmètre (module M5).
 
 LA RÈGLE À RETENIR :
-- On n'énonce le délai que si les OPÉRATIONS l'ont CONFIRMÉ pour le périmètre concerné (type de site, volume de contenus, disponibilité des éléments du client).
-- On l'énonce toujours comme un délai de PRODUCTION conditionné à la fourniture des éléments par le client, pas comme une date de livraison inconditionnelle.
+- On n'énonce « Maquette sous 48h » que si les OPÉRATIONS l'ont CONFIRMÉ pour le périmètre concerné (type de site, volume de contenus, disponibilité des éléments du client).
+- On l'énonce toujours comme une maquette conditionnée à la fourniture des éléments par le client, jamais comme une livraison inconditionnelle.
 - En cas de doute, on ne le dit pas. On ne remplace pas une promesse par une autre promesse.
 
-FORMULATIONS VALIDÉES (à n'utiliser que si le délai est confirmé) :
-« On prend en charge toute cette partie : on définit ensemble ce dont vous avez besoin et l'image que vous voulez donner, je récupère les éléments nécessaires et je m'occupe de construire un site fonctionnel de A à Z en 48 H. Vous gardez la validation finale, mais vous n'avez pas à passer vos soirées à essayer de comprendre comment créer un site. »
+FORMULATION VALIDÉE (à n'utiliser que si la promesse est confirmée) :
+« Après notre échange, je vous propose une Maquette sous 48h : vous voyez concrètement la direction que je prendrais pour votre site. Vous gardez la validation finale, et la production du site vient ensuite, une fois la maquette validée. »
 
-FORMULATION DE REPLI (délai non confirmé) :
+FORMULATION DE REPLI (promesse non confirmée pour ce périmètre) :
 « On s'occupe de toute la partie technique ; vous n'avez qu'à me transmettre vos éléments, on cale ensemble un calendrier réaliste, et vous gardez la validation finale. »
 
 CE QUI NE CHANGE JAMAIS : la charge transférée au client (« vous n'avez pas à passer vos soirées ») est l'argument fort. C'est lui, pas le chiffre, qui traite l'objection temps.`,
-      },
-      {
-        key: 'm4-lecon-05-prix',
-        title: 'Le prix accessible : la méthode, pas le montant',
-        kind: 'lesson',
-        durationMinutes: 12,
-        body: `EXTRAITS DU SCRIPT (réponses aux objections budget et coût) :
-« On travaille à partir de structures que l'on adapte entièrement à l'activité et à l'identité de chaque entreprise, et on utilise également des outils d'intelligence artificielle pour accélérer certaines étapes de conception. Ça nous permet de réduire considérablement le temps de production et donc de proposer des tarifs beaucoup plus accessibles sans avoir à faire l'impasse sur la qualité du résultat. »
-« Un professionnel qui a simplement besoin de présenter son activité et d'être contacté n'aura pas les mêmes besoins que quelqu'un qui veut de la réservation en ligne, plusieurs fonctionnalités ou un site plus développé. »
-« L'objectif, c'est de ne vous faire payer que ce dont votre entreprise a besoin. »
-
-LA MÉTHODE EN QUATRE TEMPS :
-1. LE RÉFÉRENTIEL — « un site vitrine développé de manière traditionnelle peut représenter plusieurs milliers d'euros ». On situe l'ordre de grandeur, on ne cite pas de prix précis au hasard.
-2. LA MÉTHODE — structures de départ adaptées + outils d'IA pour accélérer certaines étapes de conception.
-3. LA CONSÉQUENCE — « ça nous permet de réduire considérablement le temps de production et donc de proposer des tarifs beaucoup plus accessibles, sans faire l'impasse sur la qualité ».
-4. LE CADRE — « on ne vous fait payer que ce dont votre entreprise a besoin ».
-
-LA RÈGLE DU PRIX JUSTE : on ne dit JAMAIS de montant tant que le périmètre n'est pas connu. Le script le dit très clairement : « ça va dépendre de ce dont vous avez réellement besoin, donc je préfère éviter de vous annoncer un tarif au hasard. »
-
-CE QUI EST INTERDIT : annoncer un prix qui n'a pas été validé, ou annoncer un prix « plancher » pour réserver l'appel. Un prix non tenu est la seule manière de perdre définitivement un client.`,
       },
       {
         key: 'm4-exercice-01',
@@ -993,20 +936,20 @@ VÉRIFICATION :
 - Il ne doit contenir ni prix, ni délai, ni nom de technologie.
 - Un collègue qui ne connaît pas ce secteur doit pouvoir le comprendre.
 
-BONUS (5 min en option) : écrivez la version avec le délai de production, en indiquant explicitement à quelle condition les opérations l'ont confirmé. Si vous ne pouvez pas remplir cette condition, vous n'écrivez pas la phrase avec le délai.`,
+BONUS (5 min en option) : écrivez la version avec la promesse « Maquette sous 48h », en indiquant explicitement à quelle condition les opérations l'ont confirmée et ce que le client doit fournir. Si vous ne pouvez pas remplir cette condition, vous n'écrivez pas la phrase avec la promesse.`,
       },
       {
         key: 'm4-checklist-01',
         title: 'Checklist — argumenter la valeur',
         kind: 'checklist',
         durationMinutes: 5,
-        body: `Avant de présenter une valeur ou de répondre à une objection sur le prix :
+        body: `Avant de présenter une valeur :
 
 □ J'ai reformulé le besoin avec les mots du client AVANT d'argumenter.
 □ Mon argument commence par un bénéfice, pas par une fonctionnalité.
 □ J'ai une preuve locale vérifiable (au moins une référence du secteur).
 □ Je n'ai annoncé aucun prix qui n'ait été validé.
-□ Si je mentionne un délai, il est confirmé par les opérations pour ce périmètre, et j'ai conditionné la fourniture des éléments par le client.
+□ Si je mentionne « Maquette sous 48h », la promesse est confirmée par les opérations pour ce périmètre, et j'ai précisé ce que le client doit fournir.
 □ Je n'ai pas utilisé de vocabulaire technique dans une phrase censée convaincre.
 □ J'ai au moins une question qui fait parler le prospect pendant l'argumentation.
 
@@ -1036,7 +979,7 @@ Si vous ne pouvez pas cocher la case « preuve locale », remontez l'information
           key: 'm4-q2',
           prompt: "Quel argument du script ne dépend ni de l'offre, ni du secteur, ni du prix ?",
           options: [
-            "Le délai de production de 48 H",
+            "La promesse « Maquette sous 48h »",
             "Le parcours de décision : voir, comparer, contacter, se rassurer",
             "L'utilisation de l'intelligence artificielle",
             "Les structures de départ professionnelles",
@@ -1060,29 +1003,29 @@ Si vous ne pouvez pas cocher la case « preuve locale », remontez l'information
         },
         {
           key: 'm4-q4',
-          prompt: "Dans quelle condition peut-on annoncer le délai de production de 48 H ?",
+          prompt: "Dans quelle condition peut-on annoncer « Maquette sous 48h » ?",
           options: [
             "Toujours, c'est un argument fort qui rassure",
-            "Seulement si les opérations l'ont confirmé pour le périmètre concerné",
+            "Seulement si les opérations l'ont confirmé pour le périmètre concerné et si le brief est complet",
             "Seulement si le prospect pose la question",
             "Uniquement pour les sites vitrines simples",
           ],
           correctIndex: 1,
           explanation:
-            "C'est une claim, pas une garantie. Elle ne s'énonce que si les opérations l'ont confirmée pour le périmètre concerné (type de site, contenus, disponibilité du client) — et toujours conditionnée à la fourniture des éléments par le client.",
+            "C'est un engagement, pas une garantie. Il ne s'énonce que si les opérations l'ont confirmé pour le périmètre concerné (type de site, contenus, disponibilité du client) — et toujours conditionné à la fourniture des éléments par le client. La maquette n'est pas le site final.",
         },
         {
           key: 'm4-q5',
-          prompt: "Pourquoi dit-on « je préfère éviter de vous annoncer un tarif au hasard » ?",
+          prompt: "Que signifie la règle de test « si vous pouvez supprimer la phrase du MOYEN sans perdre l'échange, elle était inutile » ?",
           options: [
-            "Parce que le prix est confidentiel",
-            "Parce que le prix dépend du périmètre réel, qui n'est pas encore connu",
-            "Parce que le prix sera plus élevé plus tard",
-            "Parce qu'il faut obtenir une décision avant de parler d'argent",
+            "Qu'il faut supprimer toutes les phrases de moyen d'une argumentation",
+            "Que le moyen n'est utile que s'il produit la conséquence attendue par le client",
+            "Qu'il faut parler de la fonctionnalité avant le bénéfice",
+            "Que le moyen doit citer une technologie pour être crédible",
           ],
           correctIndex: 1,
           explanation:
-            "Le prix dépend du périmètre : présenter son activité et être contacté n'a pas le même coût qu'un site avec réservation en ligne. Un tarif inventé engagement l'entreprise.",
+            "Le moyen (ce qu'on fait) n'a de valeur que par la conséquence qu'il produit pour le client. S'il peut disparaître sans que le client perde l'essentiel, c'est qu'il était décoratif ou trop technique. Le prix, lui, se cadre au module M5, quand le périmètre est connu.",
         },
         {
           key: 'm4-q6',
@@ -1111,7 +1054,7 @@ Si vous ne pouvez pas cocher la case « preuve locale », remontez l'information
       "Identifier la nature d'une objection, y répondre de manière factuelle et non défensive, puis REFERMER l'échange en reprenant l'échange de valeur.",
     description:
       "Le script fournit sept objections et leurs réponses verbatim. Ce module les regroupe en cinq leçons, ajoute la mécanique du rebond et fixe les limites de la réponse « c'est une arnaque ? ».",
-    durationMinutes: 55,
+    durationMinutes: 84,
     isRequired: true,
     lessons: [
       {
@@ -1142,12 +1085,12 @@ ERREUR À ÉVITER : répondre à une objection par une autre phrase du script, s
         kind: 'lesson',
         durationMinutes: 10,
         body: `« JE MANQUE DE TEMPS » (extrait du script) :
-« C'est justement pour cette raison que je vous pose la question. L'idée, ce n'est pas de vous rajouter une tâche supplémentaire à gérer, mais de vous en alléger. Je peux justement prendre en charge toute cette partie pour vous. On définit ensemble ce dont vous avez besoin et l'image que vous voulez donner, je récupère les éléments nécessaires, et ensuite je m'occupe de vous construire un site fonctionnel de A à Z en 48 H. Vous gardez évidemment la validation finale, mais vous n'avez pas à passer vos soirées à essayer de comprendre comment créer un site. »
-→ L'argument central : on TRANSFÈRE la charge. (Le délai annoncé ici n'est utilisable que s'il est confirmé par les opérations — module M4.)
+« C'est justement pour cette raison que je vous pose la question. L'idée, ce n'est pas de vous rajouter une tâche supplémentaire à gérer, mais de vous en alléger. Je peux justement prendre en charge toute cette partie pour vous. On définit ensemble ce dont vous avez besoin et l'image que vous voulez donner, je récupère les éléments nécessaires, et ensuite je m'occupe de vous proposer une Maquette sous 48h. Vous gardez évidemment la validation finale, mais vous n'avez pas à passer vos soirées à essayer de comprendre comment créer un site. »
+→ L'argument central : on TRANSFÈRE la charge. La promesse « Maquette sous 48h » ne s'utilise que si elle est confirmée par les opérations pour ce périmètre (module M4).
 
 « ENVOYEZ-MOI UN EMAIL » (extrait du script) :
 « Bien sûr, je peux tout à fait vous envoyer un email. Le seul souci, c'est qu'en étant transparent avec vous dans un email, je vais pouvoir vous transmettre peut-être 10 % des informations, quelques exemples, une présentation et une idée de ce qu'on fait. Mais je ne connaîtrai toujours pas suffisamment votre activité pour vous dire ce qui serait réellement pertinent pour vous, et de votre côté, vous n'aurez probablement pas assez d'éléments pour savoir si notre solution mérite votre attention ou non. J'imagine que lorsque vous prenez une décision pour votre entreprise, vous préférez avoir l'ensemble des informations plutôt qu'une petite partie, n'est-ce pas ? »
-→ Puis la demande : « accordez-moi 15 minutes, je prendrais le temps de vous montrer concrètement et visuellement ce qu'on pourrait faire pour vous et je répondrais à l'ensemble de vos interrogations. Au bout de 15 minutes, vous aurez suffisamment d'informations pour décider si ça mérite d'aller plus loin ; et si ce n'est pas pertinent pour vous, aucun problème, on en reste là. »
+→ Puis la demande : « accordez-moi 15 minutes, je prendrai le temps de vous montrer concrètement et visuellement ce qu'on pourrait faire pour vous et je répondrai à l'ensemble de vos interrogations. Au bout de 15 minutes, vous aurez suffisamment d'informations pour décider si ça mérite d'aller plus loin ; et si ce n'est pas pertinent pour vous, aucun problème, on en reste là. »
 
 LE VRAI ENJEU : « envoyez-moi un email » n'est presque jamais une demande d'email. C'est une demande de DÉCALAGE : le client veut ne plus avoir la conversation maintenant. La réponse du script ne cherche pas à gagner, elle propose une alternative acceptable (15 minutes) — et c'est pour cela qu'elle fonctionne.`,
       },
@@ -1155,7 +1098,7 @@ LE VRAI ENJEU : « envoyez-moi un email » n'est presque jamais une demande d'em
         key: 'm5-lecon-03-budget-prix',
         title: '« Je n\'ai pas le budget » et « Combien ça va me coûter »',
         kind: 'lesson',
-        durationMinutes: 10,
+        durationMinutes: 12,
         body: `« JE N'AI PAS LE BUDGET » (extrait du script) :
 « Je comprends, et c'est une remarque qu'on entend régulièrement, parce qu'un site vitrine peut rapidement représenter plusieurs milliers d'euros lorsqu'il est développé de manière traditionnelle. Notre fonctionnement est un peu différent : on travaille à partir de structures que l'on adapte entièrement à l'activité et à l'identité de chaque entreprise, et on utilise également des outils d'intelligence artificielle pour accélérer certaines étapes de conception. Ça nous permet de réduire considérablement le temps de production et donc de proposer des tarifs beaucoup plus accessibles, sans avoir à faire l'impasse sur la qualité du résultat. Donc, avant d'écarter complètement l'idée pour une question de budget, je peux peut-être simplement vous donner une idée de ce qu'on pourrait faire pour vous et à quel tarif. »
 
@@ -1163,14 +1106,14 @@ LE VRAI ENJEU : « envoyez-moi un email » n'est presque jamais une demande d'em
 « Ça va dépendre de ce dont vous avez réellement besoin, donc je préfère éviter de vous annoncer un tarif au hasard. Un professionnel qui a simplement besoin de présenter son activité et d'être contacté n'aura pas les mêmes besoins que quelqu'un qui veut de la réservation en ligne, plusieurs fonctionnalités ou un site plus développé. En revanche, notre façon de travailler nous permet justement de proposer des tarifs beaucoup plus accessibles qu'une création traditionnelle. […] L'objectif, c'est de ne vous faire payer que ce dont votre entreprise a besoin. Si vous me donnez 15 minutes pour comprendre votre activité, je peux déterminer avec vous ce qui serait pertinent et vous donner un tarif clair. »
 
 LA STRUCTURE COMMUNE (à mémoriser) :
-1. ACCUSER RECEVOIR — « je comprends ».
+1. ACCUSER RÉCEPTION — « je comprends ».
 2. SITUER LE RÉFÉRENTIEL — un site traditionnel, plusieurs milliers d'euros.
 3. POSER LA MÉTHODE — structures adaptées + IA sur certaines étapes de conception.
 4. LA CONSÉQUENCE DE LA MÉTHODE — moins de temps de production, donc des tarifs plus accessibles, sans impasse sur la qualité.
 5. LE CADRE — on ne fait payer que ce dont l'entreprise a besoin.
 6. LA SUITE — 15 minutes pour un tarif clair, décision ensuite.
 
-INTERDIT : donner un chiffre non validé « pour donner une idée ». Un prix inventé engagement l'entreprise.`,
+INTERDIT : donner un chiffre non validé « pour donner une idée ». Un prix inventé engage l'entreprise.`,
       },
       {
         key: 'm5-lecon-04-arnaque',
@@ -1182,7 +1125,7 @@ INTERDIT : donner un chiffre non validé « pour donner une idée ». Un prix in
 EXTRAIT DU SCRIPT :
 « C'est une question totalement légitime, surtout quand quelqu'un que vous ne connaissez pas vous appelle directement. Nous avons une entreprise déclarée, une identité vérifiable et des réalisations que vous pouvez consulter. Je peux vous transmettre toutes ces informations pour que vous puissiez vérifier par vous-même avec qui vous échangez. Et surtout, l'objectif de cet appel n'est pas de vous demander un paiement ou de vous faire prendre une décision maintenant. Je vous propose simplement un échange de 15 minutes pour comprendre votre activité et vous montrer concrètement ce qu'on pourrait faire pour vous. Ensuite, vous aurez tous les éléments pour vérifier notre sérieux et décider tranquillement si vous souhaitez aller plus loin ou non. »
 
-LES QUATRE PILIERS D'UNE RÉPONSE COMPLIANTE ET FACTUELLE :
+LES QUATRE PILIERS D'UNE RÉPONSE CONFORME ET FACTUELLE :
 1. VALIDER — « c'est une question totalement légitime ». On ne traite jamais le client de naïf.
 2. DONNER DES FAITS — entreprise déclarée, identité vérifiable, réalisations consultables.
 3. OFFRIR LA VÉRIFICATION — transmettre les informations pour que le client vérifie LUI-MÊME.
@@ -1190,9 +1133,9 @@ LES QUATRE PILIERS D'UNE RÉPONSE COMPLIANTE ET FACTUELLE :
 
 CE QU'IL NE FAUT PAS FAIRE :
 - Se JUSTIFIER de manière défensive ou trop longue (un long discours de défense renforce le doute).
-- Nier le risque (« il n'y a aucun risque »). La mistrust est légitime.
+- Nier le risque (« il n'y a aucun risque »). La méfiance est légitime.
 - Demander de payer, de s'engager, ou de signer quoi que ce soit pendant l'appel.
-- Inventer un avis, un client, un chiffre ou une garantie pour réduire l'incertitude. Si vous n'avez pas la pièce, vous dites que vous l'envoierez.
+- Inventer un avis, un client, un chiffre ou une garantie pour réduire l'incertitude. Si vous n'avez pas la pièce, vous dites que vous l'enverrez.
 
 FORMULATION DE SORTIE : « je vous envoie les informations, vous vérifiez, et si un jour vous souhaitez en parler, je suis là. » Un prospect qui part avec une vérification, ce n'est pas un prospect perdu : c'est un prospect qui reviendra.`,
       },
@@ -1209,11 +1152,11 @@ FORMULATION DE SORTIE : « je vous envoie les informations, vous vérifiez, et s
 → Si le devis n'est pas reçu : « donc vous avez quelqu'un, mais le projet n'est pas encore complètement défini. Dans ce cas, ça peut justement être intéressant pour vous d'avoir un deuxième point de vue avant de prendre votre décision définitive. Je peux regarder votre activité et vous présenter en 15 minutes ce que nous ferons de notre côté et à quel tarif. Vous aurez ensuite deux propositions concrètes à comparer et vous choisirez simplement celle qui vous paraît la plus pertinente. »
 
 TROIS SITUATIONS, TROIS RÉPONSES :
-1. PRESTATAIRE SATISFAIT — on ne combat pas. On remercie, on demande éventuellement un referral, on raccroche.
+1. PRESTATAIRE SATISFAIT — on ne combat pas. On remercie, on demande éventuellement une recommandation, on raccroche.
 2. PRESTATAIRE INSATISFAIT — on ne critique pas le prestataire. On demande ce qui ne va pas et on se positionne sur « un seul point de vue de plus ».
 3. PROJET EN COURS SANS DEVIS — c'est le meilleur cas : il n'y a pas d'engagement. On propose un second avis, sans s'opposer à personne.
 
-LE LEVIER : le referral. La sortie « auriez-vous autour de vous un professionnel qui n'a pas de site ? » transforme un client satisfait en source. C'est gratuit et c'est le seul « argument » qui ne demande rien au client.`,
+LE LEVIER : la recommandation. La sortie « auriez-vous autour de vous un professionnel qui n'a pas de site ? » transforme un client satisfait en source. C'est gratuit et c'est le seul « argument » qui ne demande rien au client.`,
       },
       {
         key: 'm5-exercice-01',
@@ -1227,9 +1170,8 @@ Pour chacune des objections ci-dessous, écrivez : (a) la question d'ISOLATION q
 1. « Ça ne m'intéresse pas. »
 2. « Ce n'est pas une priorité. »
 3. « Je manque de temps. »
-4. « Je n'ai pas le budget. »
+4. « Je n'ai pas le budget » / « Combien ça va me coûter ? »
 5. « Envoyez-moi un email. »
-5b. « Combien ça va me coûter ? »
 6. « C'est une arnaque ? »
 7. « J'ai déjà quelqu'un qui s'en occupe. »
 
@@ -1248,7 +1190,7 @@ VÉRIFICATION :
         durationMinutes: 5,
         body: `Sur chaque objection, avant de répondre :
 
-□ J'ai ACCUEILLI l'objection (remerci, pas de défense).
+□ J'ai ACCUEILLI l'objection (remercié, pas de défense).
 □ J'ai ISOLÉ la cause avec une question précise.
 □ J'ai reformulé la cause et je l'ai fait valider.
 □ Ma réponse tient en trois phrases et porte sur la cause isolée, pas sur une autre objection.
@@ -1331,7 +1273,7 @@ Cas particuliers à ne pas oublier :
           ],
           correctIndex: 0,
           explanation:
-            "Le script ne combat jamais un client satisfait. La seule action utile est la demande de referral : c'est une source, pas une vente, et elle ne coûte rien au client.",
+            "Le script ne combat jamais un client satisfait. La seule action utile est la demande de recommandation : c'est une source, pas une vente, et elle ne coûte rien au client.",
         },
         {
           key: 'm5-q6',
@@ -1344,7 +1286,7 @@ Cas particuliers à ne pas oublier :
           ],
           correctIndex: 2,
           explanation:
-            "La réponse du script tient en cinq temps : accuser recevoir, situer le référentiel, poser la méthode, en déduire la conséquence, proposer l'étape suivante. Annoncer un prix plancher non validé engagement l'entreprise.",
+            "La réponse du script tient en six temps : accuser réception, situer le référentiel, poser la méthode, en déduire la conséquence, poser le cadre, proposer l'étape suivante. Annoncer un prix plancher non validé engage l'entreprise.",
         },
       ],
     },
@@ -1359,8 +1301,8 @@ Cas particuliers à ne pas oublier :
     objective:
       'Proposer un rendez-vous court et sans engagement avec deux créneaux concrets, le confirmer, limiter le risque de non-présentation et saisir la suite dans le CRM.',
     description:
-      "Le script propose un rendez-vous de 15 minutes, gratuit et non engageant. Ce module ajoute ce qui manque pour qu'il se tienne : deux créneaux précis, la confirmation, l'anticipation de l'absence, et la saisie de la suite.",
-    durationMinutes: 40,
+      "Le script propose un rendez-vous de 15 minutes, gratuit et non engageant. Ce module ajoute ce qui manque pour qu'il se tienne : deux créneaux précis, la confirmation, l'anticipation de l'absence et la saisie de la suite.",
+    durationMinutes: 65,
     isRequired: true,
     lessons: [
       {
@@ -1371,7 +1313,7 @@ Cas particuliers à ne pas oublier :
         body: `EXTRAIT DU SCRIPT :
 « Je vous propose de prendre 15 minutes cette semaine ensemble pour regarder votre activité et vous montrer ce que j'imaginerais pour vous, libre à vous de décider si cela mérite d'aller plus loin. Le rendez-vous est gratuit et non engageant. »
 
-LES TROIS QUALIFIERS QUI FONT LA DIFFÉRENCE :
+LES TROIS QUALIFICATIFS QUI FONT LA DIFFÉRENCE :
 1. DURÉE COURTE — 15 minutes. Un rendez-vous long est un rendez-vous qu'on refuse.
 2. GRATUIT — l'absence de risque financier lève l'objection budget avant qu'elle ne se pose.
 3. NON ENGAGEANT — « libre à vous de décider si cela mérite d'aller plus loin ». Le client peut venir sans s'engager : c'est ce qui lui permet d'accepter.
@@ -1438,7 +1380,7 @@ LE DÉROULÉ RECOMMANDÉ (le script : « regarder ensemble votre activité et vo
 
 LES RÈGLES :
 - On ne montre JAMAIS un site générique non personnalisé. Deux secondes suffisent à repérer un site qui n'est pas le sien.
-- On ne prépare pas une maquette complète : une structure et des exemples du secteur suffisent. La maquette complète est un engagement de production.
+- On ne prépare pas une maquette complète : une structure et des exemples du secteur suffisent. La maquette complète relève de la promesse « Maquette sous 48h », et seulement si elle est confirmée par les opérations (module M4).
 - On ne prolonge pas le rendez-vous : 15 minutes qui deviennent 40 minutes ne sont plus un rendez-vous de diagnostic, et l'engagement pris sur le temps n'est plus le même.
 - À la fin, la dernière phrase doit résumer la SUITE : qui fait quoi, et quand.`,
       },
@@ -1456,13 +1398,13 @@ CE QU'ON ÉCRIT DANS LA SESSION CRM, DÈS LA FIN DE L'APPEL :
 4. LA DATE DE RELANCE — obligatoire, même quand tout va bien.
 
 LA RÈGLE DE LA RELANCE :
-- Si le rendez-vous a eu lieu : relance écrite sous 24 h (récapitulatif + ce qui a été vu + tarif si il a été donné).
+- Si le rendez-vous a eu lieu : relance écrite sous 24 h (récapitulatif + ce qui a été vu + tarif s'il a été donné).
 - Si le rendez-vous a été manqué : on rappelle le jour même, on propose un nouveau créneau, on ne reproche pas, on note l'absence.
 - Si le client ne répond plus : on respecte le rythme de relance du CRM (jamais plus de trois relances non formelles), puis on classe le prospect avec une date de reprise.
 
 CE QUE LA RELANCE NE DOIT JAMAIS ÊTRE : une relance sans nouvel élément. « Je reviens vers vous » n'est pas une relance, c'est du bruit. Une relance apporte quelque chose : une référence, une disponibilité, une information sectorielle.
 
-LE LIEN AVEC LE COACHING : le module M7 le rappelle — ce que vous notez dans la session d'appel est ce qui sera relu en coaching. Une note de 15 mots est illisible trois mois plus tard.`,
+LE LIEN AVEC LE COACHING : ce que vous notez dans la session d'appel est ce qui sera relu en coaching (module M7). Une note de 15 mots est illisible trois mois plus tard.`,
       },
       {
         key: 'm6-exercice-01',
@@ -1472,7 +1414,7 @@ LE LIEN AVEC LE COACHING : le module M7 le rappelle — ce que vous notez dans l
         body: `OBJECTIF : 20 minutes, un échange complet écrit et une fiche CRM.
 
 1. (5 min) Écrivez la fin d'appel complète : la proposition de rendez-vous (avec les trois qualificatifs : 15 minutes, gratuit, non engageant), puis la demande de créneau avec DEUX options précises.
-2. (5 min) Écrivez le message de confirmation que vous enverrez juste après : jour, heure, durée, ce qui sera montré, ce qu'il n'a pas à préparer.
+2. (5 min) Écrivez le message de confirmation que vous enverrez juste après : jour, heure, durée, ce qui sera montré, ce que le client n'a pas à préparer.
 3. (5 min) Écrivez le rappel de la veille, en trois phrases maximum.
 4. (5 min) Remplissez une fiche CRM de session : disposition, rendez-vous, next step avec une date, date de relance.
 
@@ -1569,7 +1511,7 @@ Après le rendez-vous :
           ],
           correctIndex: 1,
           explanation:
-            "Le rendez-vous tient la promesse : on regarde son activité et on montre ce qu'on pourrait faire. Une maquette complète serait un engagement de production ; le contrat n'a rien à faire dans un rendez-vous de diagnostic.",
+            "Le rendez-vous tient la promesse : on regarde son activité et on montre ce qu'on pourrait faire. Une maquette complète relève de la promesse « Maquette sous 48h » et doit être cadrée ; le contrat n'a rien à faire dans un rendez-vous de diagnostic.",
         },
         {
           key: 'm6-q5',
@@ -1611,7 +1553,7 @@ Après le rendez-vous :
       "Respecter les règles de la prospection téléphonique, appliquer le RGPD aux données de prospects, et n'enregistrer dans le CRM que des informations vérifiées et utiles.",
     description:
       "Ce que le script ne couvre pas. La formation est obligatoire : une violation de la conformité ou une donnée inventée ne coûte pas un client, elle coûte l'entreprise.",
-    durationMinutes: 35,
+    durationMinutes: 48,
     isRequired: true,
     lessons: [
       {
@@ -1646,10 +1588,10 @@ EN CAS DE DOUTE : on ne rappelle pas, on demande l'avis de l'encadrement. Le co�
 1. MINIMISATION — on ne collecte que ce qui est nécessaire à la finalité. Un numéro de téléphone pour un rendez-vous : oui. Une date de naissance, un salaire, une opinion politique : non, jamais.
 2. FINALITÉ — la donnée collectée sert à ce qu'on a dit qu'elle servirait (prendre rendez-vous). Elle ne devient pas une base de prospection concurrente.
 3. CONSERVATION — la donnée ne vit pas éternellement. Une information qui ne sert plus est anonymisée ou purgée selon la politique de l'entreprise (voir l'anonymisation de prospect déjà implémentée dans le CRM).
-4. DROIT D'OPPOSITION — toute personne peut s'opposer, être opposée, et voir ses données corrigées ou effacées. C'est pour cela que la liste de blocage est la source de vérité : une opposition reçue oralement doit être enregistrée le jour même.
+4. DROIT D'OPPOSITION — toute personne peut s'opposer au traitement, demander l'accès, la rectification ou l'effacement de ses données. C'est pour cela que la liste de blocage est la source de vérité : une opposition reçue oralement doit être enregistrée le jour même.
 
 CE QUE ÇA CHANGE CONCRÈTEMENT DANS VOTRE POSTE :
-- Vous notez dans la CRM ce qui sert à la suite : besoin, canal, frein, next step, date. Pas des impressions personnelles, pas des commentaires injurieux, pas de jugements de valeur sur la personne.
+- Vous notez dans le CRM ce qui sert à la suite : besoin, canal, frein, next step, date. Pas des impressions personnelles, pas des commentaires injurieux, pas de jugements de valeur sur la personne.
 - Vous ne recueillez pas d'informations à l'insu du prospect (pas de « je vais chercher des infos sur vous » sur un compte personnel).
 - Une opposition orale (« ne me rappelez plus ») est enregistrée IMMÉDIATEMENT, et vous ne rappelez plus. C'est la règle la plus simple et la plus violée.
 
@@ -1664,7 +1606,7 @@ CE QUE VOUS NE FAITES PAS : vous n'êtes pas seul responsable du traitement. Si 
 
 LES TROIS INTERDITS ABSOLUS :
 1. INVENTER UN FAIT — « j'ai vu que vous aviez un site avec un formulaire qui ne fonctionne pas » alors que vous n'avez pas vérifié. Si vous ne l'avez pas vérifié, vous ne l'affirmez pas.
-2. INVENTER UNE PREUVE — une référence client, un chiffre, un avis, un délai. Le script le dit pour le délai : c'est une claim à valider avec les opérations. C'est vrai pour tout le reste.
+2. INVENTER UNE PREUVE — une référence client, un chiffre, un avis, un délai. Le script le dit pour la promesse : « Maquette sous 48h » est un engagement à valider avec les opérations. C'est vrai pour tout le reste.
 3. INVENTER UNE PROMESSE — un prix non validé, une date, une disponibilité.
 
 LES TROIS RÈGLES DE REMPLISSAGE :
@@ -1672,27 +1614,7 @@ LES TROIS RÈGLES DE REMPLISSAGE :
 2. DATES ET SOURCES — une information qui change (tarifs, site, équipe) porte sa date. Sans date, l'information périmera et l'agent suivant croira à une donnée ancienne.
 3. LA PHRASE DU PROSPECT — une note qui contient la formulation du client vaut trois notes qui contiennent votre interprétation.
 
-LE LIEN AVEC LE COACHING : les revues d'appels s'appuient sur les notes de session. Une note vague produit une revue vague, et l'agent ne progresse pas. Une note qui contient la phrase du client permet à l'encadrant de dire « écoute, tu as dit ça, qu'est-ce que tu voulais dire ? ».`,
-      },
-      {
-        key: 'm7-lecon-04-coaching',
-        title: 'Du script au coaching : ce qui est relu',
-        kind: 'lesson',
-        durationMinutes: 7,
-        body: `La formation ne s'arrête pas au quiz : le script que vous suivez sera RELU en coaching. Savoir ce qui est relu change la façon de travailler.
-
-CE QUI EST RELU :
-- La SESSION D'APPEL : l'ouverture utilisée, la découverte, l'objection traitée, la proposition de rendez-vous, et ce qui a été noté dans le CRM.
-- Le JEU DE RÔLE : les enregistrements ou transcriptions de pratique, avec le feedback de l'encadrant.
-- LA COHÉRENCE : le même script, les mêmes formulations, la même longueur de rendez-vous.
-
-CE QUE ÇA IMPLIQUE CONCRÈTEMENT :
-1. On ne « bidouille » pas : si on change une formulation, on le fait parce qu'on a une raison et on le remonte.
-2. On suit le script : les formulations retenues au module M2 (ouverture), M5 (objections) et M6 (closing) sont celles qui sont auditées.
-3. On documente : le CRM est la trace. Une trace complète protège l'agent et permet à l'encadrant de travailler sur des faits.
-4. On progresse : le parcours est obligatoire, la certification N1 est la porte d'entrée, et les revues d'appels servent ensuite à avancer.
-
-LA RÈGLE DE LA CERTIFICATION N1 : les sept modules sont requis. Un module non validé, c'est un module à refaire. La formation n'est pas une formalité de recrutement, c'est la condition pour phoner.`,
+LE LIEN AVEC LE COACHING : les revues d'appels s'appuient sur les notes de session (module M6). Une note vague produit une revue vague, et l'agent ne progresse pas. Une note qui contient la phrase du client permet à l'encadrant de dire : « vous avez dit cela, qu'est-ce que vous vouliez dire ? ».`,
       },
       {
         key: 'm7-exercice-01',
@@ -1705,7 +1627,7 @@ Pour chacun des trois cas ci-dessous, écrivez : (a) ce que vous faites, (b) ce 
 
 1. Au milieu d'un appel, le prospect dit : « Écoutez, arrêtez de m'appeler, je ne veux plus de nouvelles de votre part. » Que faites-vous dans les 10 secondes qui suivent ?
 2. Vous préparez votre session du matin. Un prospect figure dans votre liste, et votre collègue vous dit : « il n'a jamais dit qu'il ne voulait plus être appelé ». Que faites-vous ?
-3. Vous notez dans la CRM : « Prospect clés, gros budget, à relancer vite. » Que faut-il corriger, et pourquoi ?
+3. Vous notez dans le CRM : « Prospect clé, gros budget, à relancer vite. » Que faut-il corriger, et pourquoi ?
 
 VÉRIFICATION :
 - Cas 1 : vous raccrochez, et l'exclusion est enregistrée le jour même.
@@ -1753,82 +1675,183 @@ Et en permanence : en cas de doute sur un appel, on demande à l'encadrement AVA
           options: [
             "Pendant l'appel, s'il se montre mécontent",
             "Avant de composer le numéro",
-            "Au moment du closing",
+            "Au moment de la clôture",
             "Uniquement pour les prospects ayant demandé un rappel",
           ],
           correctIndex: 1,
           explanation:
             "La vérification se fait avant de composer. Une opposition est définitive : elle ne se rattrape pas en cours d'appel, et « le collègue dit qu'il n'a rien dit » ne vaut pas opposition.",
         },
-      {
-        key: 'm7-q2',
-        prompt: "Un prospect vous dit au téléphone « ne me rappelez plus ». Quelle est la conduite correcte ?",
-        options: [
-          "Vous notez l'opposition et vous ne le rappelez plus",
-          "Vous le rappelez dans un mois pour vérifier",
-          "Vous le rappelez par un autre canal (SMS, email)",
-          "Vous attendez qu'il change d'avis avant de noter l'opposition",
-        ],
-        correctIndex: 0,
-        explanation:
-          "L'opposition orale est une opposition : on l'enregistre immédiatement et on ne rappelle plus, par aucun canal. Le changement de canal n'est pas un contournement, c'est une violation.",
-      },
-      {
-        key: 'm7-q3',
-        prompt: "Parmi ces informations, laquelle ne doit PAS figurer dans une note de session CRM ?",
-        options: [
-          "Le frein identifié (« pas de budget ce mois-ci »)",
-          "La phrase du prospect reformulée",
-          "Un jugement de valeur personnel sur le prospect",
-          "La next step avec sa date",
-        ],
-        correctIndex: 2,
-        explanation:
-          "On note ce qui sert à la suite commerciale : besoin, canal, frein, next step, date. Un jugement de valeur personnel n'est ni utile, ni conforme à la minimisation, et il rend la relecture de coaching inconfortable.",
-      },
-      {
-        key: 'm7-q4',
-        prompt: "Pourquoi la note « Prospect clés, gros budget, à relancer vite » est-elle de mauvaise qualité ?",
-        options: [
-          "Parce qu'elle est trop courte",
-          "Parce qu'elle ne contient pas les mots du prospect",
-          "Parce qu'elle présente des informations non vérifiées comme des faits et ne porte aucune date",
-          "Parce qu'elle ne mentionne pas le canal d'acquisition",
-        ],
-        correctIndex: 2,
-        explanation:
-          "Deux problèmes : un budget supposé mais jamais vérifié, présenté comme un fait ; et aucune date, donc aucune re-fraîcheur. La correction : « budget non vérifié, à confirmer au prochain échange — vu le 12/03 ».",
-      },
-      {
-        key: 'm7-q5',
-        prompt: "Que faut-il faire face à une demande d'accès ou de rectification aux données d'un prospect ?",
-        options: [
-          "Répondre directement à l'agent qui a collecté les informations",
-          "Ne pas répondre et classement du prospect en liste d'exclusion",
-          "Transmettre la demande à l'encadrement le jour même, sans y répondre",
-          "Supprimer immédiatement toutes les informations du prospect",
-        ],
-        correctIndex: 2,
-        explanation:
-          "Le traitement d'une demande RGPD relève de l'encadrement et de la personne désignée. Le commercial ne répond pas, ne modifie rien et ne purge rien : il transmet le jour même. Il met en revanche immédiatement à jour la liste d'exclusion si la demande contient une opposition.",
-      },
-      {
-        key: 'm7-q6',
-        prompt: "Pourquoi la formation est-elle obligatoire avant de phoner ?",
-        options: [
-          "Parce que la direction l'exige pour des raisons contractuelles",
-          "Parce que le parcours est la condition de la certification N1, qui conditionne elle-même l'accès au phoning",
-          "Parce qu'un agent formé appelle trois fois moins",
-          "Parce que la revue de coaching n'a de sens qu'après la formation",
-        ],
-        correctIndex: 1,
-        explanation:
-          "Les sept modules sont requis pour la certification N1, et la certification N1 est la porte d'entrée du phoning. C'est une règle de gestion du risque et de qualité commerciale, pas une formalité administrative.",
-      },
-    ],
-  },
+        {
+          key: 'm7-q2',
+          prompt: "Un prospect vous dit au téléphone « ne me rappelez plus ». Quelle est la conduite correcte ?",
+          options: [
+            "Vous notez l'opposition et vous ne le rappelez plus",
+            "Vous le rappelez dans un mois pour vérifier",
+            "Vous le rappelez par un autre canal (SMS, email)",
+            "Vous attendez qu'il change d'avis avant de noter l'opposition",
+          ],
+          correctIndex: 0,
+          explanation:
+            "L'opposition orale est une opposition : on l'enregistre immédiatement et on ne rappelle plus, par aucun canal. Le changement de canal n'est pas un contournement, c'est une violation.",
+        },
+        {
+          key: 'm7-q3',
+          prompt: "Parmi ces informations, laquelle ne doit PAS figurer dans une note de session CRM ?",
+          options: [
+            "Le frein identifié (« pas de budget ce mois-ci »)",
+            "La phrase du prospect reformulée",
+            "Un jugement de valeur personnel sur le prospect",
+            "La next step avec sa date",
+          ],
+          correctIndex: 2,
+          explanation:
+            "On note ce qui sert à la suite commerciale : besoin, canal, frein, next step, date. Un jugement de valeur personnel n'est ni utile, ni conforme à la minimisation, et il rend la relecture de coaching inconfortable.",
+        },
+        {
+          key: 'm7-q4',
+          prompt: "Pourquoi la note « Prospect clé, gros budget, à relancer vite » est-elle de mauvaise qualité ?",
+          options: [
+            "Parce qu'elle est trop courte",
+            "Parce qu'elle ne contient pas les mots du prospect",
+            "Parce qu'elle présente des informations non vérifiées comme des faits et ne porte aucune date",
+            "Parce qu'elle ne mentionne pas le canal d'acquisition",
+          ],
+          correctIndex: 2,
+          explanation:
+            "Deux problèmes : un budget supposé mais jamais vérifié, présenté comme un fait ; et aucune date, donc aucune fraîcheur. La correction : « budget non vérifié, à confirmer au prochain échange — vu le 12/03 ».",
+        },
+        {
+          key: 'm7-q5',
+          prompt: "Que faut-il faire face à une demande d'accès ou de rectification aux données d'un prospect ?",
+          options: [
+            "Répondre directement à l'agent qui a collecté les informations",
+            "Ne pas répondre et classer le prospect en liste d'exclusion",
+            "Transmettre la demande à l'encadrement le jour même, sans y répondre",
+            "Supprimer immédiatement toutes les informations du prospect",
+          ],
+          correctIndex: 2,
+          explanation:
+            "Le traitement d'une demande RGPD relève de l'encadrement et de la personne désignée. Le commercial ne répond pas, ne modifie rien et ne purge rien : il transmet le jour même. Il met en revanche immédiatement à jour la liste d'exclusion si la demande contient une opposition.",
+        },
+        {
+          key: 'm7-q6',
+          prompt: "Un prospect vous demande de le rappeler à 21 h, un horaire hors des plages autorisées. Quelle est la conduite correcte ?",
+          options: [
+            "Vous acceptez : c'est sa demande, elle vaut autorisation",
+            "Vous proposez un créneau dans les horaires autorisés et vous l'expliquez simplement au prospect",
+            "Vous l'appelez à 21 h mais vous raccrochez s'il ne répond pas",
+            "Vous notez le prospect en liste d'exclusion",
+          ],
+          correctIndex: 1,
+          explanation:
+            "La demande du prospect ne crée pas une exception aux horaires autorisés : la conformité ne se négocie pas appel par appel. On propose un créneau dans les plages autorisées, on explique la contrainte, et on note le créneau retenu. Un prospect qui demande un rappel tardif n'est pas une opposition.",
+        },
+      ],
+    },
   },
 ];
+
+/**
+ * Mises en situation structurées (jeux de rôle).
+ *
+ * Le modèle `training_roleplays` stocke un `scenario` textuel : ces objets
+ * fournissent le contenu prêt à l'emploi sans créer de table ni de migration.
+ * Chaque scénario est évalué sur TROIS critères explicites.
+ */
+export interface TrainingRoleplayScenario {
+  key: string;
+  moduleKey: string;
+  title: string;
+  context: string;
+  prospectRole: string;
+  objective: string;
+  evaluationCriteria: [string, string, string];
+  sampleAnswer: string;
+  /** Texte prêt à être enregistré dans `training_roleplays.scenario`. */
+  scenarioText: string;
+}
+
+export type TrainingRoleplayScenarioDefinition = Omit<TrainingRoleplayScenario, 'scenarioText'>;
+
+/** Assemble le scénario textuel stocké en base à partir des champs structurés. */
+export function formatRoleplayScenarioText(
+  scenario: TrainingRoleplayScenarioDefinition,
+): string {
+  return [
+    `CONTEXTE : ${scenario.context}`,
+    `RÔLE DU PROSPECT : ${scenario.prospectRole}`,
+    `OBJECTIF : ${scenario.objective}`,
+    "CRITÈRES D'ÉVALUATION :",
+    ...scenario.evaluationCriteria.map((criteria, index) => `${index + 1}. ${criteria}`),
+    'EXEMPLE DE BONNE RÉPONSE :',
+    scenario.sampleAnswer,
+  ].join('\n\n');
+}
+
+const TRAINING_ROLEPLAY_SCENARIO_DEFINITIONS: TrainingRoleplayScenarioDefinition[] = [
+  {
+    key: 'm2-roleplay-accroche',
+    moduleKey: 'm2-ouverture',
+    title: "Mise en situation — l'accroche en 30 secondes",
+    context:
+      "Vous appelez un établissement de votre secteur. Le prospect a une fiche Google et un compte Instagram actifs, mais aucun site internet. Vous avez vérifié sa présence en ligne ce matin. Il décroche entre deux rendez-vous.",
+    prospectRole:
+      "Gérant d'un salon de coiffure de six salariés, poli mais pressé. Il coupe la parole si l'appel ressemble à une publicité.",
+    objective:
+      "Obtenir l'autorisation de poursuivre l'échange et faire émerger la situation « pas de site », en moins de 30 secondes.",
+    evaluationCriteria: [
+      "S'identifier (prénom, entreprise) et demander explicitement l'autorisation de poursuivre.",
+      'Citer une preuve réelle et vérifiée avant l\'appel (Google et Instagram actifs, absence de site).',
+      "Poser une seule question fermée, puis laisser le prospect répondre sans enchaîner sur l'offre.",
+    ],
+    sampleAnswer:
+      "« Bonjour, est-ce que je parle bien à [prénom] ? Je me présente : [prénom], de [entreprise]. Nous ne nous connaissons pas personnellement. J'accompagne des professionnels dans la création de leur site internet et, en parcourant les entreprises de votre secteur, j'ai relevé votre établissement. J'ai regardé votre présence en ligne : vous êtes bien référencé sur Google et Instagram, mais sauf erreur de ma part, vous n'avez pas encore de site. Est-ce que je peux vous garder 30 secondes ? » Puis : « C'est volontaire, ou c'est quelque chose que vous avez déjà envisagé ? »",
+  },
+  {
+    key: 'm5-roleplay-arnaque',
+    moduleKey: 'm5-objections',
+    title: "Mise en situation — « C'est une arnaque ? »",
+    context:
+      "Après l'accroche, le prospect se braque : il a déjà été démarché par un prestataire qui a disparu après un acompte. Il demande si votre entreprise est sérieuse avant de raccrocher.",
+    prospectRole:
+      "Artisan plombier méfiant, qui a perdu 800 € il y a deux ans. Il teste la réaction de l'agent avant de décider s'il continue l'échange.",
+    objective:
+      "Répondre de façon factuelle et non défensive, offrir une vérification autonome, et proposer un échange de 15 minutes sans paiement.",
+    evaluationCriteria: [
+      "Valider la méfiance sans traiter le prospect de naïf.",
+      "Donner des faits vérifiables (entreprise déclarée, identité, réalisations consultables) sans inventer de preuve.",
+      "Préciser qu'aucun paiement ni décision n'est demandé pendant l'appel, et proposer une vérification.",
+    ],
+    sampleAnswer:
+      "« C'est une question totalement légitime, surtout quand quelqu'un que vous ne connaissez pas vous appelle directement. Nous avons une entreprise déclarée, une identité vérifiable et des réalisations que vous pouvez consulter. Je peux vous transmettre ces informations pour que vous puissiez vérifier par vous-même avec qui vous échangez. Et surtout, l'objectif de cet appel n'est pas de vous demander un paiement ni de vous faire prendre une décision maintenant. Je vous propose simplement 15 minutes pour comprendre votre activité et vous montrer concrètement ce qu'on pourrait faire pour vous. »",
+  },
+  {
+    key: 'm6-roleplay-rdv',
+    moduleKey: 'm6-closing',
+    title: 'Mise en situation — deux créneaux et confirmation',
+    context:
+      "Le prospect est intéressé par un diagnostic de 15 minutes. Il répond « oui, pourquoi pas » mais reste vague sur ses disponibilités. Vous devez transformer cet accord en rendez-vous ferme.",
+    prospectRole:
+      "Responsable d'un cabinet dentaire, intéressé mais dispersé. Il dit « je ne sais pas trop, je suis chargé » et attend qu'on lui propose quelque chose de simple.",
+    objective:
+      "Proposer deux créneaux précis et réels, obtenir un choix, répéter les modalités et annoncer la confirmation écrite.",
+    evaluationCriteria: [
+      "Proposer deux créneaux précis, proches et réellement libres dans l'agenda.",
+      "Répéter jour, heure, durée (15 minutes) et canal avant de raccrocher.",
+      "Annoncer la confirmation écrite et préciser ce que le prospect n'a pas à préparer.",
+    ],
+    sampleAnswer:
+      "« Je vous propose deux créneaux : mardi à 10 h ou jeudi à 14 h, pour 15 minutes. Lequel vous conviendrait le mieux ? » Une fois le créneau choisi : « Je vous bloque donc [jour] à [heure] pendant 15 minutes. Je vous envoie une confirmation écrite avec le lien ; vous n'avez rien à préparer, venez simplement avec vos idées. »",
+  },
+];
+
+/** Les trois mises en situation validées, avec leur texte prêt pour le CRM. */
+export const TRAINING_ROLEPLAY_SCENARIOS: TrainingRoleplayScenario[] =
+  TRAINING_ROLEPLAY_SCENARIO_DEFINITIONS.map((scenario) => ({
+    ...scenario,
+    scenarioText: formatRoleplayScenarioText(scenario),
+  }));
 
 /** Clés des modules requis pour la certification N1, dans l'ordre du parcours. */
 export const REQUIRED_TRAINING_MODULE_KEYS: string[] = TRAINING_MODULES.filter(
@@ -1873,6 +1896,8 @@ export interface TrainingContentApplyResult {
   modules: number;
   /** Nombre de blocs (leçons + exercices + checklists) appliqués. */
   lessons: number;
+  /** Nombre de blocs retirés du catalogue et dépubliés (progression conservée). */
+  retiredLessons: number;
   /** Nombre de quiz appliqués. */
   quizzes: number;
   /** Nombre de questions appliquées. */
@@ -1899,6 +1924,11 @@ async function execute(db: TrainingContentExecutor, query: SQLWrapper): Promise<
  * ne remet aucun avancement à zéro : les tables de progression
  * (`training_lesson_progress`, `training_module_progress`,
  * `training_attempts`, `training_roleplays`) ne sont jamais écrites ici.
+ *
+ * RÉVISION ÉDITORIALE : un bloc retiré du catalogue (fusion, suppression) est
+ * DÉPUBLIÉ (`is_published = FALSE`), jamais supprimé. La progression de
+ * l'agent reste donc intacte, et le bloc disparaît des parcours et des
+ * compteurs (`lessons_total`) qui filtrent sur `is_published = TRUE`.
  *
  * TRANSACTION : si l'exécuteur expose `transaction()`, toute l'application est
  * atomique — un module ne peut pas être visible avec ses leçons manquantes.
@@ -2073,10 +2103,36 @@ async function applyTrainingContentInTx(
     }
   }
 
+  // Les blocs fusionnés ou supprimés lors d'une révision éditoriale ne doivent
+  // plus apparaître dans le parcours. On les DÉPUBLIE au lieu de les supprimer :
+  // la progression de l'agent (training_lesson_progress, ON DELETE CASCADE)
+  // reste ainsi intacte. Aucun autre service n'a besoin d'être modifié.
+  const catalogLessonKeys = TRAINING_MODULES.flatMap((module) =>
+    module.lessons.map((lesson) => lesson.key),
+  );
+  const retiredRows =
+    catalogLessonKeys.length === 0
+      ? []
+      : await execute(
+          db,
+          sql`
+            UPDATE training_lessons
+               SET is_published = FALSE
+             WHERE program_id = ${programId}
+               AND is_published = TRUE
+               AND key NOT IN (${sql.join(
+                 catalogLessonKeys.map((key) => sql`${key}`),
+                 sql`, `,
+               )})
+            RETURNING key
+          `,
+        );
+
   return {
     contentVersion: TRAINING_CONTENT_VERSION,
     modules: TRAINING_MODULES.length,
     lessons: lessonCount,
+    retiredLessons: retiredRows.length,
     quizzes: TRAINING_MODULES.length,
     questions: questionCount,
     moduleKeys: TRAINING_MODULES.map((module) => module.key),

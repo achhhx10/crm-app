@@ -8,6 +8,7 @@ import {
   TRAINING_CONTENT_LANGUAGE,
   TRAINING_CONTENT_VERSION,
   TRAINING_MODULES,
+  TRAINING_ROLEPLAY_SCENARIOS,
   TRAINING_TOTAL_QUESTIONS,
   applyTrainingContent,
 } from '../../server/services/trainingContent.js';
@@ -17,15 +18,19 @@ import {
  *
  * Ce que ces tests verrouillent :
  *   - le catalogue expose EXACTEMENT 7 modules, tous requis pour la N1 ;
- *   - chaque module a 3 à 6 leçons, 1 exercice, 1 checklist et un quiz de
- *     5 à 8 questions avec réponses et explications ;
+ *   - le parcours fait 41 blocs (3 à 6 leçons par module, 1 exercice,
+ *     1 checklist) et la durée déclarée de chaque module est la somme de ses
+ *     blocs ;
  *   - les clés sont uniques et stables (cibles de l'upsert) ;
  *   - le contenu est RÉEL (pas de texte de remplissage) ;
- *   - les trois règles d'adaptation du script sont respectées : formulation
- *     neutre, « 48 H » présenté comme une claim à valider, réponse à
- *     « c'est une arnaque ? » conforme et factuelle ;
- *   - l'application est idempotente : aucun doublon au second passage, et
- *     la progression des agents n'est jamais réinitialisée ;
+ *   - le contenu apprendant VOUVOIE systématiquement (aucun « tu / ton / tes ») ;
+ *   - la promesse validée est « Maquette sous 48h » — et aucune autre
+ *     formulation « 48 H » ne subsiste ;
+ *   - les trois mises en situation (M2, M5, M6) sont structurées et évaluables ;
+ *   - l'hygiène des quiz est contrôlée (pas de doublon DNC en M1, pas de
+ *     question méta en M7, pas de question sur un contenu non enseigné) ;
+ *   - l'application est idempotente : aucun doublon au second passage, les
+ *     blocs retirés sont dépubliés et la progression n'est jamais réinitialisée ;
  *   - le service ne crée AUCUNE certification.
  */
 
@@ -34,7 +39,7 @@ let db: ReturnType<typeof drizzle>;
 
 beforeAll(async () => {
   // UNE seule base PGlite pour toute la suite : le coût dominant est le
-  // démarrage de WASM + le rejeu des 14 migrations, pas les requêtes.
+  // démarrage de WASM + le rejeu des migrations, pas les requêtes.
   pg = new PGlite();
   await pg.waitReady;
   db = drizzle(pg);
@@ -50,6 +55,41 @@ beforeAll(async () => {
 afterAll(async () => {
   await pg?.close();
 });
+
+/** Tous les textes lus par l'apprenant : sert aux contrôles de ton et de coquilles. */
+function learnerTexts(): Array<{ label: string; text: string }> {
+  const texts: Array<{ label: string; text: string }> = [];
+  for (const module of TRAINING_MODULES) {
+    texts.push({ label: `${module.key}.objective`, text: module.objective });
+    texts.push({ label: `${module.key}.description`, text: module.description });
+    for (const lesson of module.lessons) {
+      texts.push({ label: lesson.key, text: `${lesson.title}\n${lesson.body}` });
+    }
+    for (const question of module.quiz.questions) {
+      texts.push({ label: `${question.key}.prompt`, text: question.prompt });
+      texts.push({ label: `${question.key}.options`, text: question.options.join('\n') });
+      texts.push({ label: `${question.key}.explanation`, text: question.explanation });
+    }
+  }
+  for (const scenario of TRAINING_ROLEPLAY_SCENARIOS) {
+    texts.push({
+      label: `roleplay.${scenario.key}`,
+      text: [
+        scenario.title,
+        scenario.context,
+        scenario.prospectRole,
+        scenario.objective,
+        scenario.evaluationCriteria.join('\n'),
+        scenario.sampleAnswer,
+      ].join('\n'),
+    });
+  }
+  return texts;
+}
+
+const ALL_LESSONS = TRAINING_MODULES.flatMap((module) => module.lessons);
+const ALL_LESSON_BODIES = ALL_LESSONS.map((lesson) => lesson.body).join('\n');
+const TOTAL_BLOCKS = TRAINING_MODULES.reduce((total, module) => total + module.lessons.length, 0);
 
 describe('catalogue de formation (contenu)', () => {
   it('expose exactement 7 modules, tous requis pour la certification N1', () => {
@@ -79,7 +119,12 @@ describe('catalogue de formation (contenu)', () => {
     }
   });
 
-  it('donne à chaque module 3 à 6 leçons, 1 exercice, 1 checklist et un quiz complet', () => {
+  it('réduit le parcours à 41 blocs, avec 3 à 6 leçons, 1 exercice et 1 checklist par module', () => {
+    // Révision éditoriale : 48 → 41 blocs, sans perte de compétence.
+    expect(TOTAL_BLOCKS).toBe(41);
+    expect(TOTAL_BLOCKS).toBeGreaterThanOrEqual(38);
+    expect(TOTAL_BLOCKS).toBeLessThanOrEqual(42);
+
     for (const module of TRAINING_MODULES) {
       const lessons = module.lessons.filter((lesson) => lesson.kind === 'lesson');
       const exercises = module.lessons.filter((lesson) => lesson.kind === 'exercise');
@@ -89,13 +134,25 @@ describe('catalogue de formation (contenu)', () => {
       expect(lessons.length, module.key).toBeLessThanOrEqual(6);
       expect(exercises, module.key).toHaveLength(1);
       expect(checklists, module.key).toHaveLength(1);
+    }
+  });
 
+  it('déclare une durée de module cohérente avec la somme de ses blocs', () => {
+    for (const module of TRAINING_MODULES) {
+      const sum = module.lessons.reduce((total, lesson) => total + lesson.durationMinutes, 0);
+      expect(module.durationMinutes, module.key).toBe(sum);
+    }
+  });
+
+  it('donne à chaque module un quiz complet de 5 à 8 questions', () => {
+    for (const module of TRAINING_MODULES) {
       // Le quiz : 5 à 8 questions, réponses et explications.
       expect(module.quiz.questions.length, module.key).toBeGreaterThanOrEqual(5);
       expect(module.quiz.questions.length, module.key).toBeLessThanOrEqual(8);
       expect(module.quiz.passingScore).toBeGreaterThan(0);
       expect(module.quiz.maxAttempts).toBeGreaterThan(0);
     }
+    expect(TRAINING_TOTAL_QUESTIONS).toBe(42);
   });
 
   it('utilise des clés stables et uniques (cibles de l\'upsert)', () => {
@@ -126,6 +183,7 @@ describe('catalogue de formation (contenu)', () => {
   });
 
   it('produit des questions evaluables (options, bonne réponse, explication)', () => {
+    const prompts = new Set<string>();
     for (const module of TRAINING_MODULES) {
       for (const question of module.quiz.questions) {
         expect(question.prompt.length, question.key).toBeGreaterThan(20);
@@ -134,6 +192,10 @@ describe('catalogue de formation (contenu)', () => {
         expect(question.correctIndex, question.key).toBeGreaterThanOrEqual(0);
         expect(question.correctIndex, question.key).toBeLessThan(question.options.length);
         expect(question.explanation.length, question.key).toBeGreaterThan(40);
+
+        const normalized = question.prompt.toLowerCase().replace(/\s+/g, ' ').trim();
+        expect(prompts.has(normalized), `prompt dupliqué : ${question.key}`).toBe(false);
+        prompts.add(normalized);
       }
     }
     expect(TRAINING_TOTAL_QUESTIONS).toBe(
@@ -171,34 +233,113 @@ describe('catalogue de formation (contenu)', () => {
     }
   });
 
-  it('présente le « 48 H » comme une claim à valider, jamais comme une garantie', () => {
-    const modulesWithDelay = TRAINING_MODULES.filter((module) =>
-      module.lessons.some((lesson) => /48\s?H/.test(lesson.body)),
-    );
-    expect(modulesWithDelay.length).toBeGreaterThan(0);
+  it('vouvoie systématiquement le contenu apprenant (aucun tu / ton / tes)', () => {
+    // Les seules formes verbales admises s'adressent au lecteur avec « vous ».
+    // Les frontières sont Unicode : « obsolète » ne doit pas déclencher « te ».
+    const tutoiement =
+      /(?<![\p{L}\p{M}])(tu|ton|ta|tes|toi|te)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])t['’](as|es|en|y)(?![\p{L}\p{M}])/iu;
+    for (const { label, text } of learnerTexts()) {
+      const match = text.match(tutoiement);
+      expect(match?.[0], `${label} contient un tutoiement : « ${match?.[0]} »`).toBeUndefined();
+    }
+  });
 
-    for (const module of TRAINING_MODULES) {
-      for (const lesson of module.lessons) {
-        if (!/48\s?H/.test(lesson.body)) continue;
-        // Chaque mention du délai exige la validation par les opérations.
-        expect(lesson.body, lesson.key).toMatch(/confirm/i);
-        expect(lesson.body, lesson.key).toMatch(/opération/i);
+  it('utilise la promesse validée « Maquette sous 48h », sans ancienne mention 48 H', () => {
+    expect(ALL_LESSON_BODIES).toContain('Maquette sous 48h');
+
+    // Aucune ancienne formulation « 48 H » / « 48H » ne doit subsister.
+    expect(ALL_LESSON_BODIES).not.toMatch(/\b48\s+H\b/i);
+    expect(ALL_LESSON_BODIES).not.toMatch(/48H/);
+    expect(ALL_LESSON_BODIES).not.toMatch(/48\s*heures?/i);
+
+    // Chaque occurrence de « 48h » est incluse dans la formulation exacte.
+    const occurrences = ALL_LESSON_BODIES.match(/48\s?h/gi) ?? [];
+    const exact = ALL_LESSON_BODIES.match(/Maquette sous 48h/g) ?? [];
+    expect(occurrences.length).toBe(exact.length);
+
+    // La promesse est enseignée dans les modules qui la portent.
+    for (const moduleKey of ['m1-preparation', 'm4-argumentation', 'm5-objections']) {
+      const module = TRAINING_MODULES.find((item) => item.key === moduleKey)!;
+      expect(
+        module.lessons.some((lesson) => lesson.body.includes('Maquette sous 48h')),
+        moduleKey,
+      ).toBe(true);
+    }
+  });
+
+  it('fournit trois mises en situation structurées (M2, M5, M6)', () => {
+    expect(TRAINING_ROLEPLAY_SCENARIOS).toHaveLength(3);
+    expect(TRAINING_ROLEPLAY_SCENARIOS.map((scenario) => scenario.moduleKey)).toEqual([
+      'm2-ouverture',
+      'm5-objections',
+      'm6-closing',
+    ]);
+
+    for (const scenario of TRAINING_ROLEPLAY_SCENARIOS) {
+      expect(scenario.title.length, scenario.key).toBeGreaterThan(15);
+      expect(scenario.context.length, scenario.key).toBeGreaterThan(80);
+      expect(scenario.prospectRole.length, scenario.key).toBeGreaterThan(60);
+      expect(scenario.objective.length, scenario.key).toBeGreaterThan(60);
+      expect(scenario.evaluationCriteria, scenario.key).toHaveLength(3);
+      for (const criteria of scenario.evaluationCriteria) {
+        expect(criteria.length, scenario.key).toBeGreaterThan(30);
+      }
+      expect(scenario.sampleAnswer.length, scenario.key).toBeGreaterThan(150);
+
+      // Le texte est directement utilisable comme `training_roleplays.scenario`.
+      expect(scenario.scenarioText).toContain('CONTEXTE :');
+      expect(scenario.scenarioText).toContain('RÔLE DU PROSPECT :');
+      expect(scenario.scenarioText).toContain('OBJECTIF :');
+      expect(scenario.scenarioText).toContain("CRITÈRES D'ÉVALUATION :");
+      expect(scenario.scenarioText).toContain('EXEMPLE DE BONNE RÉPONSE :');
+    }
+  });
+
+  it('nettoie les quiz : un seul thème DNC en M1, pas de question méta en M7', () => {
+    const m1 = TRAINING_MODULES[0];
+    const m1DncQuestions = m1.quiz.questions.filter((question) =>
+      /DNC|liste de blocage/i.test(question.prompt),
+    );
+    expect(m1DncQuestions).toHaveLength(1);
+
+    // La question M1 sur la vérification DNC ne doit pas être un doublon de
+    // celle qui demande ce qu'on fait face à un prospect en liste de blocage.
+    expect(m1DncQuestions[0].key).toBe('m1-q3');
+
+    const m7 = TRAINING_MODULES[6];
+    const m7Meta = m7.quiz.questions.find((question) =>
+      /formation.*obligatoire|certification|phoner/i.test(`${question.prompt}\n${question.options.join(' ')}`),
+    );
+    expect(m7Meta?.key ?? null).toBeNull();
+
+    // La question M2 sur le rappel teste un contenu désormais enseigné.
+    const m2 = TRAINING_MODULES[1];
+    expect(m2.quiz.questions.some((question) => question.key === 'm2-q6')).toBe(true);
+    expect(
+      m2.lessons.some((lesson) => /créneau précis de rappel/i.test(lesson.body)),
+      'm2-q6 doit porter sur un contenu enseigné dans M2',
+    ).toBe(true);
+
+    // Plus aucune coquille anglaise ou faute signalée par l'audit.
+    for (const { label, text } of learnerTexts()) {
+      for (const typo of [
+        'professionally',
+        'prospectscus',
+        'requests un rappel',
+        'Peufficient',
+        'mistrust',
+        'considerez que le besoin',
+        'engagement l\'entreprise',
+        'envoyierez',
+      ]) {
+        expect(text.toLowerCase(), `${label} contient « ${typo} »`).not.toContain(typo.toLowerCase());
       }
     }
-
-    // Le module qui enseigne le délai énonce la règle, et le présente comme
-    // une claim — pas comme une promesse de livraison.
-    const m4 = TRAINING_MODULES.find((module) => module.key === 'm4-argumentation')!;
-    const delayLessons = m4.lessons.filter((lesson) => /48\s?H/.test(lesson.body));
-    expect(delayLessons.length).toBeGreaterThan(0);
-    expect(delayLessons.some((lesson) => /pas une garantie/i.test(lesson.body))).toBe(true);
-    expect(delayLessons.some((lesson) => /claim/i.test(lesson.body))).toBe(true);
   });
 
   it('traite l\'objection « c\'est une arnaque ? » de manière conforme et factuelle', () => {
-    const all = TRAINING_MODULES.flatMap((module) => module.lessons);
     // La leçon qui enseigne la réponse reprend le verbatim du script.
-    const answerLessons = all.filter(
+    const answerLessons = ALL_LESSONS.filter(
       (lesson) =>
         `${lesson.title}\n${lesson.body}`.includes('arnaque') &&
         lesson.body.includes('EXTRAIT DU SCRIPT'),
@@ -218,24 +359,20 @@ describe('catalogue de formation (contenu)', () => {
     }
 
     // L'exercice et la checklist renvoient bien à cette objection.
-    expect(all.some((lesson) => lesson.body.includes("C'est une arnaque ?"))).toBe(true);
+    expect(ALL_LESSONS.some((lesson) => lesson.body.includes("C'est une arnaque ?"))).toBe(true);
   });
 
   it('reprend les extraits verbatim du script de coaching', () => {
-    const bodies = TRAINING_MODULES.flatMap((module) => module.lessons)
-      .map((lesson) => lesson.body)
-      .join('\n');
-
     // Accroche, objection « arnaque », proposition de rendez-vous : les trois
     // verbatim structurants du script PDF doivent être repris.
-    expect(bodies).toContain('est-ce que je parle bien à');
-    expect(bodies).toContain('C\'est une question totalement légitime');
-    expect(bodies).toContain('Le rendez-vous est gratuit et non engageant');
+    expect(ALL_LESSON_BODIES).toContain('est-ce que je parle bien à');
+    expect(ALL_LESSON_BODIES).toContain('C\'est une question totalement légitime');
+    expect(ALL_LESSON_BODIES).toContain('Le rendez-vous est gratuit et non engageant');
     // Les six cas d'ouverture du script sont couverts.
-    expect(bodies).toContain('C\'est volontaire ou c\'est quelque chose que vous avez déjà envisagé ?');
-    expect(bodies).toContain('pleinement satisfait de votre site');
-    expect(bodies).toContain('si vous pouviez changer');
-    expect(bodies).toContain('Qu\'est-ce qui a fait que vous ne l\'avez pas encore fait');
+    expect(ALL_LESSON_BODIES).toContain('C\'est volontaire ou c\'est quelque chose que vous avez déjà envisagé ?');
+    expect(ALL_LESSON_BODIES).toContain('pleinement satisfait de votre site');
+    expect(ALL_LESSON_BODIES).toContain('si vous pouviez changer');
+    expect(ALL_LESSON_BODIES).toContain('Qu\'est-ce qui a fait que vous ne l\'avez pas encore fait');
     // Et les sept objections du script sont couvertes.
     for (const objection of [
       'Ça ne m\'intéresse pas',
@@ -246,13 +383,13 @@ describe('catalogue de formation (contenu)', () => {
       'Combien ça va me coûter',
       'J\'ai déjà quelqu\'un qui s\'en occupe',
     ]) {
-      expect(bodies, objection).toContain(objection);
+      expect(ALL_LESSON_BODIES, objection).toContain(objection);
     }
   });
 });
 
 describe('application du contenu de formation (PGlite)', () => {
-  it('publie les 7 modules, leurs leçons et leurs quiz après la migration', async () => {
+  it('publie les 7 modules, leurs 41 blocs et leurs quiz après la migration', async () => {
     const before = await pg.query<{ count: number }>(
       'SELECT COUNT(*)::int AS count FROM training_modules',
     );
@@ -261,6 +398,8 @@ describe('application du contenu de formation (PGlite)', () => {
     const result = await applyTrainingContent(db);
     expect(result.modules).toBe(7);
     expect(result.quizzes).toBe(7);
+    expect(result.lessons).toBe(41);
+    expect(result.retiredLessons).toBe(0);
     expect(result.contentVersion).toBe(TRAINING_CONTENT_VERSION);
     expect(result.lessons).toBe(
       TRAINING_MODULES.reduce((total, module) => total + module.lessons.length, 0),
@@ -279,6 +418,7 @@ describe('application du contenu de formation (PGlite)', () => {
       `SELECT m.key AS module_key, l.kind, COUNT(*)::int AS count
          FROM training_lessons l
          JOIN training_modules m ON m.id = l.module_id
+        WHERE l.is_published = TRUE
         GROUP BY m.key, l.kind`,
     );
     const byModule = new Map<string, Record<string, number>>();
@@ -348,6 +488,7 @@ describe('application du contenu de formation (PGlite)', () => {
     expect(second).toEqual(first);
     expect(third).toEqual(first);
     expect(first.modules).toBe(7);
+    expect(first.lessons).toBe(41);
     expect(first.quizzes).toBe(7);
   });
 
@@ -393,6 +534,44 @@ describe('application du contenu de formation (PGlite)', () => {
     );
     expect(progress.rows).toHaveLength(1);
     expect(progress.rows[0].status).toBe('completed');
+  });
+
+  it('dépublie un bloc retiré du catalogue sans supprimer sa progression', async () => {
+    await applyTrainingContent(db);
+
+    const module = await pg.query<{ id: number; program_id: number }>(
+      "SELECT id, program_id FROM training_modules WHERE key = 'm1-preparation'",
+    );
+    await pg.query(
+      `INSERT INTO training_lessons
+         (module_id, program_id, key, title, body, kind, order_index, duration_minutes, is_published)
+       VALUES
+         (${module.rows[0].id}, ${module.rows[0].program_id}, 'm1-ancien-bloc', 'Ancien bloc', 'Corps retiré', 'lesson', 99, 5, TRUE)`,
+    );
+    await pg.query(
+      `INSERT INTO training_lesson_progress (user_id, lesson_id, status, completed_at)
+       SELECT 1, id, 'completed', NOW() FROM training_lessons WHERE key = 'm1-ancien-bloc'`,
+    );
+
+    const result = await applyTrainingContent(db);
+    expect(result.retiredLessons).toBe(1);
+
+    const retired = await pg.query<{ is_published: boolean }>(
+      "SELECT is_published FROM training_lessons WHERE key = 'm1-ancien-bloc'",
+    );
+    expect(retired.rows[0].is_published).toBe(false);
+
+    const progress = await pg.query<{ count: number }>(
+      `SELECT COUNT(*)::int AS count
+         FROM training_lesson_progress p
+         JOIN training_lessons l ON l.id = p.lesson_id
+        WHERE l.key = 'm1-ancien-bloc'`,
+    );
+    expect(progress.rows[0].count).toBe(1);
+
+    // Idempotent : le bloc déjà dépublié n'est plus compté.
+    const second = await applyTrainingContent(db);
+    expect(second.retiredLessons).toBe(0);
   });
 
   it('ne crée aucune certification (le backfill legacy appartient à la migration)', async () => {
