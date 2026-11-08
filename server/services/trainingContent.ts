@@ -16,8 +16,8 @@
  * 1. Le script d'origine est écrit au féminin (« je suis tombée »). Tout le
  *    contenu est rédigé de façon NEUTRE : on ne conserve les extraits
  *    verbatim qu'après avoir neutralisé la formulation genrée.
- * 2. La promesse validée est « Maquette sous 48h ». C'est un ENGAGEMENT À
- *    VALIDER AVEC LES OPÉRATIONS, jamais une garantie de livraison du site :
+ * 2. La promesse validée est « Maquette sous 48h ». C'est un ENGAGEMENT
+ *    VALIDÉ PAR LE PROPRIÉTAIRE, jamais une garantie de livraison du site :
  *    la maquette n'est pas le site final. Le module M4 l'enseigne comme telle.
  * 3. La réponse à l'objection « c'est une arnaque ? » est CONFORME ET
  *    FACTUELLE : on ne nie pas le risque, on donne des éléments vérifiables et
@@ -211,7 +211,7 @@ NOTE DE QUALITÉ : les informations de votre liste (présence en ligne, taille, 
 
 Ce qui est INTERDIT pendant la phase d'ouverture :
 - Annoncer un prix au hasard. Un prix inventé engage l'entreprise.
-- Promettre un délai ou une prestation non confirmés par les opérations (voir module M4 : la promesse « Maquette sous 48h » est un engagement à valider, pas une garantie).
+- Promettre un délai ou une prestation non confirmés par les opérations (voir module M4 : la promesse « Maquette sous 48h » est un engagement validé ; elle ne garantit pas la livraison du site final).
 - Argumenter une qualité, une disponibilité ou une caractéristique que vous n'avez pas vérifiées.
 
 Un appel bien préparé est un appel où l'agent ne cherche pas ses mots : il cherche à comprendre.`,
@@ -825,7 +825,7 @@ Si trois cases de la première moitié ne sont pas cochées, l'appel n'a pas ét
     objective:
       "Argumenter par le bénéfice avant la fonctionnalité, s'appuyer sur une preuve locale et manier la promesse « Maquette sous 48h » avec honnêteté.",
     description:
-      "Le script fournit trois arguments de valeur : le parcours de décision, la preuve locale et l'accessibilité du prix. Ce module travaille les deux premiers et fixe le cadre de la promesse « Maquette sous 48h » : un engagement à valider avec les opérations, jamais une garantie de livraison. Le prix, lui, se traite avec les objections au module M5.",
+      "Le script fournit trois arguments de valeur : le parcours de décision, la preuve locale et l'accessibilité du prix. Ce module travaille les deux premiers et fixe le cadre de la promesse « Maquette sous 48h » : un engagement validé, jamais une garantie de livraison du site final. Le prix, lui, se traite avec les objections au module M5.",
     durationMinutes: 61,
     isRequired: true,
     lessons: [
@@ -891,7 +891,7 @@ MÉTHODE : avant chaque session, préparez DEUX références de votre secteur. D
       },
       {
         key: 'm4-lecon-04-delai',
-        title: 'La promesse « Maquette sous 48h » : un engagement cadré, pas une garantie',
+        title: 'La promesse « Maquette sous 48h » : un engagement validé, pas une garantie de livraison',
         kind: 'lesson',
         durationMinutes: 12,
         body: `La promesse validée est « Maquette sous 48h ». Elle est puissante — elle répond à l'objection « je n'ai pas le temps » avant qu'elle ne soit posée — mais elle doit être comprise et énoncée avec précision.
@@ -907,14 +907,14 @@ CE QU'ELLE NE PROMET PAS :
 - Un prix ferme : le tarif dépend du périmètre (module M5).
 
 LA RÈGLE À RETENIR :
-- On n'énonce « Maquette sous 48h » que si les OPÉRATIONS l'ont CONFIRMÉ pour le périmètre concerné (type de site, volume de contenus, disponibilité des éléments du client).
+- La promesse est validée : on peut l'énoncer dès que le brief est complet et le périmètre convenu avec le client (type de site, volume de contenus, disponibilité des éléments).
 - On l'énonce toujours comme une maquette conditionnée à la fourniture des éléments par le client, jamais comme une livraison inconditionnelle.
-- En cas de doute, on ne le dit pas. On ne remplace pas une promesse par une autre promesse.
+- En cas de doute sur le périmètre, on ne le dit pas. On ne remplace pas une promesse par une autre promesse.
 
-FORMULATION VALIDÉE (à n'utiliser que si la promesse est confirmée) :
+FORMULATION VALIDÉE (brief complet et périmètre convenu) :
 « Après notre échange, je vous propose une Maquette sous 48h : vous voyez concrètement la direction que je prendrais pour votre site. Vous gardez la validation finale, et la production du site vient ensuite, une fois la maquette validée. »
 
-FORMULATION DE REPLI (promesse non confirmée pour ce périmètre) :
+FORMULATION DE REPLI (brief incomplet ou périmètre non convenu) :
 « On s'occupe de toute la partie technique ; vous n'avez qu'à me transmettre vos éléments, on cale ensemble un calendrier réaliste, et vous gardez la validation finale. »
 
 CE QUI NE CHANGE JAMAIS : la charge transférée au client (« vous n'avez pas à passer vos soirées ») est l'argument fort. C'est lui, pas le chiffre, qui traite l'objection temps.`,
@@ -936,7 +936,7 @@ VÉRIFICATION :
 - Il ne doit contenir ni prix, ni délai, ni nom de technologie.
 - Un collègue qui ne connaît pas ce secteur doit pouvoir le comprendre.
 
-BONUS (5 min en option) : écrivez la version avec la promesse « Maquette sous 48h », en indiquant explicitement à quelle condition les opérations l'ont confirmée et ce que le client doit fournir. Si vous ne pouvez pas remplir cette condition, vous n'écrivez pas la phrase avec la promesse.`,
+BONUS (5 min en option) : écrivez la version avec la promesse « Maquette sous 48h », en indiquant explicitement les conditions (brief complet, périmètre convenu) et ce que le client doit fournir. Si ces conditions ne sont pas réunies, vous n'écrivez pas la phrase avec la promesse.`,
       },
       {
         key: 'm4-checklist-01',
@@ -949,7 +949,7 @@ BONUS (5 min en option) : écrivez la version avec la promesse « Maquette sous 
 □ Mon argument commence par un bénéfice, pas par une fonctionnalité.
 □ J'ai une preuve locale vérifiable (au moins une référence du secteur).
 □ Je n'ai annoncé aucun prix qui n'ait été validé.
-□ Si je mentionne « Maquette sous 48h », la promesse est confirmée par les opérations pour ce périmètre, et j'ai précisé ce que le client doit fournir.
+□ Si je mentionne « Maquette sous 48h », le brief est complet et le périmètre convenu, et j'ai précisé ce que le client doit fournir.
 □ Je n'ai pas utilisé de vocabulaire technique dans une phrase censée convaincre.
 □ J'ai au moins une question qui fait parler le prospect pendant l'argumentation.
 
@@ -1006,13 +1006,13 @@ Si vous ne pouvez pas cocher la case « preuve locale », remontez l'information
           prompt: "Dans quelle condition peut-on annoncer « Maquette sous 48h » ?",
           options: [
             "Toujours, c'est un argument fort qui rassure",
-            "Seulement si les opérations l'ont confirmé pour le périmètre concerné et si le brief est complet",
+            "Seulement si le brief est complet et le périmètre convenu",
             "Seulement si le prospect pose la question",
             "Uniquement pour les sites vitrines simples",
           ],
           correctIndex: 1,
           explanation:
-            "C'est un engagement, pas une garantie. Il ne s'énonce que si les opérations l'ont confirmé pour le périmètre concerné (type de site, contenus, disponibilité du client) — et toujours conditionné à la fourniture des éléments par le client. La maquette n'est pas le site final.",
+            "C'est un engagement validé, pas une garantie de livraison du site final. La promesse est conditionnée au brief complet et au périmètre convenu (type de site, contenus, disponibilité du client) — et toujours à la fourniture des éléments par le client. La maquette n'est pas le site final : elle ne vaut pas livraison du site.",
         },
         {
           key: 'm4-q5',
@@ -1086,7 +1086,7 @@ ERREUR À ÉVITER : répondre à une objection par une autre phrase du script, s
         durationMinutes: 10,
         body: `« JE MANQUE DE TEMPS » (extrait du script) :
 « C'est justement pour cette raison que je vous pose la question. L'idée, ce n'est pas de vous rajouter une tâche supplémentaire à gérer, mais de vous en alléger. Je peux justement prendre en charge toute cette partie pour vous. On définit ensemble ce dont vous avez besoin et l'image que vous voulez donner, je récupère les éléments nécessaires, et ensuite je m'occupe de vous proposer une Maquette sous 48h. Vous gardez évidemment la validation finale, mais vous n'avez pas à passer vos soirées à essayer de comprendre comment créer un site. »
-→ L'argument central : on TRANSFÈRE la charge. La promesse « Maquette sous 48h » ne s'utilise que si elle est confirmée par les opérations pour ce périmètre (module M4).
+→ L'argument central : on TRANSFÈRE la charge. La promesse « Maquette sous 48h » s'utilise dans le cadre validé : brief complet et périmètre convenu (module M4).
 
 « ENVOYEZ-MOI UN EMAIL » (extrait du script) :
 « Bien sûr, je peux tout à fait vous envoyer un email. Le seul souci, c'est qu'en étant transparent avec vous dans un email, je vais pouvoir vous transmettre peut-être 10 % des informations, quelques exemples, une présentation et une idée de ce qu'on fait. Mais je ne connaîtrai toujours pas suffisamment votre activité pour vous dire ce qui serait réellement pertinent pour vous, et de votre côté, vous n'aurez probablement pas assez d'éléments pour savoir si notre solution mérite votre attention ou non. J'imagine que lorsque vous prenez une décision pour votre entreprise, vous préférez avoir l'ensemble des informations plutôt qu'une petite partie, n'est-ce pas ? »
@@ -1380,7 +1380,7 @@ LE DÉROULÉ RECOMMANDÉ (le script : « regarder ensemble votre activité et vo
 
 LES RÈGLES :
 - On ne montre JAMAIS un site générique non personnalisé. Deux secondes suffisent à repérer un site qui n'est pas le sien.
-- On ne prépare pas une maquette complète : une structure et des exemples du secteur suffisent. La maquette complète relève de la promesse « Maquette sous 48h », et seulement si elle est confirmée par les opérations (module M4).
+- On ne prépare pas une maquette complète : une structure et des exemples du secteur suffisent. La maquette complète relève de la promesse « Maquette sous 48h », dans le cadre validé (brief complet et périmètre convenu — module M4).
 - On ne prolonge pas le rendez-vous : 15 minutes qui deviennent 40 minutes ne sont plus un rendez-vous de diagnostic, et l'engagement pris sur le temps n'est plus le même.
 - À la fin, la dernière phrase doit résumer la SUITE : qui fait quoi, et quand.`,
       },
@@ -1606,7 +1606,7 @@ CE QUE VOUS NE FAITES PAS : vous n'êtes pas seul responsable du traitement. Si 
 
 LES TROIS INTERDITS ABSOLUS :
 1. INVENTER UN FAIT — « j'ai vu que vous aviez un site avec un formulaire qui ne fonctionne pas » alors que vous n'avez pas vérifié. Si vous ne l'avez pas vérifié, vous ne l'affirmez pas.
-2. INVENTER UNE PREUVE — une référence client, un chiffre, un avis, un délai. Le script le dit pour la promesse : « Maquette sous 48h » est un engagement à valider avec les opérations. C'est vrai pour tout le reste.
+2. INVENTER UNE PREUVE — une référence client, un chiffre, un avis, un délai. Le script le dit pour la promesse : « Maquette sous 48h » est un engagement validé. C'est vrai pour tout le reste.
 3. INVENTER UNE PROMESSE — un prix non validé, une date, une disponibilité.
 
 LES TROIS RÈGLES DE REMPLISSAGE :
