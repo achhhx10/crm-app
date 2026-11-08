@@ -6,6 +6,7 @@ import { cn } from '../../lib/utils';
 import { pageTitleForPath } from '../../lib/permissions';
 import { NotificationBell } from '../NotificationBell';
 import { SearchTrigger } from '../search/SearchTrigger';
+import { AppearanceMenu } from '../ui/dark-mode-toggle';
 
 interface HeaderProps {
   onMenuClick?: () => void;
@@ -116,6 +117,8 @@ export function Header({
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <SearchTrigger onClick={onSearch} />
         <NotificationBell />
+        {/* Thème + densité sans quitter l'écran courant. */}
+        <AppearanceMenu />
       </div>
     </header>
   );

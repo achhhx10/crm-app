@@ -113,10 +113,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <BriefBanner />
         <main
           className={cn(
-            'p-4 md:p-6 xl:p-8',
+            // La gouttière vient de `--page-gutter` (DS-1) : elle suit la
+            // densité choisie au lieu d'une échelle de padding codée en dur.
+            'p-gutter',
             // La barre fixe ne doit jamais recouvrir la fin du contenu sur
-            // téléphone ; la marge haute reprend la main dès `md`.
-            canAccessAgent && 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 xl:pb-8',
+            // téléphone ; la gouttière reprend la main dès `md`.
+            canAccessAgent && 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-gutter',
           )}
         >
           <AnimatePresence mode="wait" initial={false}>

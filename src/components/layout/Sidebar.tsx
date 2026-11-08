@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { NavLink, Link, useNavigate } from 'react-router-dom';
 import { FileText, Flag, GitBranch, ShieldCheck, LogOut, Users, PhoneCall, BellRing, Settings, Radio, ListChecks, Gauge, Megaphone, MessageSquare, GraduationCap, Headphones, LayoutDashboard, Upload, Factory, Tags, UserCog, ChevronDown, UserRoundPlus, Search } from 'lucide-react';
-import { DarkModeToggle } from '../ui/dark-mode-toggle';
 import { SIDEBAR_ID } from './Header';
 import { api, FOLLOWUPS_CHANGED_EVENT, type TrainingMyTraining } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
@@ -543,22 +542,20 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
           </nav>
 
           <div className="border-t border-border p-2.5">
-            <div className={cn('flex items-center gap-2', collapsed && 'lg:flex-col')}>
-              <button
-                onClick={handleLogout}
-                aria-label="Déconnexion"
-                title={collapsed ? 'Déconnexion' : undefined}
-                className={cn(
-                  'flex min-h-11 min-w-11 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm text-muted-foreground transition-colors duration-200 hover:bg-destructive/10 hover:text-destructive',
-                  FOCUS_RING,
-                  collapsed && 'lg:flex-none',
-                )}
-              >
-                <LogOut className="h-4 w-4 shrink-0" />
-                <span className={cn('whitespace-nowrap', collapsed && 'lg:hidden')}>Déconnexion</span>
-              </button>
-              <DarkModeToggle />
-            </div>
+            {/* Le thème et la densité vivent dans le Header et les Réglages :
+                le pied de la sidebar ne garde que la déconnexion. */}
+            <button
+              onClick={handleLogout}
+              aria-label="Déconnexion"
+              title={collapsed ? 'Déconnexion' : undefined}
+              className={cn(
+                'flex min-h-11 w-full items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-sm text-muted-foreground transition-colors duration-200 hover:bg-destructive/10 hover:text-destructive',
+                FOCUS_RING,
+              )}
+            >
+              <LogOut className="h-4 w-4 shrink-0" />
+              <span className={cn('whitespace-nowrap', collapsed && 'lg:hidden')}>Déconnexion</span>
+            </button>
           </div>
         </div>
       </aside>
