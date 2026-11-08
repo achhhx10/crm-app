@@ -54,7 +54,7 @@ export function FunnelChart({ steps, note }: FunnelChartProps) {
                 ) : (
                   <span>—</span>
                 )}
-                <span className="ml-auto tabular-nums text-muted-foreground/70">
+                <span className="ml-auto tabular-nums text-muted-foreground">
                   {shareOfMax}% du total
                 </span>
               </div>
@@ -65,11 +65,16 @@ export function FunnelChart({ steps, note }: FunnelChartProps) {
                 <div
                   className={cn(
                     'flex h-full items-center justify-end rounded-lg px-3 transition-[width] duration-700',
-                    index === steps.length - 1 ? 'bg-success/80 neon' : 'bg-primary/70',
+                    /* Full-strength tokens: compositing `primary/70` on the
+                       light card drops the white label under 4:1, which made
+                       the value unreadable in the light theme. */
+                    index === steps.length - 1
+                      ? 'bg-success text-success-foreground neon'
+                      : 'bg-primary text-primary-foreground',
                   )}
                   style={{ width: `${Math.max(ratio * 100, step.value > 0 ? 6 : 0)}%` }}
                 >
-                  <span className="font-mono text-sm font-semibold tabular-nums text-primary-foreground">
+                  <span className="font-mono text-sm font-semibold tabular-nums">
                     {step.value.toLocaleString('fr-FR')}
                   </span>
                 </div>
