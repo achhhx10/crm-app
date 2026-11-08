@@ -4,8 +4,8 @@
   "description": "Espace de travail Aigency",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0B0C0E",
-  "theme_color": "#0B0C0E",
+  "background_color": "#0C0C0E",
+  "theme_color": "#0C0C0E",
   "orientation": "any",
   "icons": [
     {

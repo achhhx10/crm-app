@@ -53,7 +53,7 @@ describe('marque Aigency', () => {
       '/brand/icon-192.png',
       '/brand/icon-512.png',
     ]);
-    expect(manifest.theme_color).toBe('#0B0C0E');
+    expect(manifest.theme_color).toBe('#0C0C0E');
   });
 
   it('affiche la marque sur le login et dans la sidebar, sans ancien libellé', () => {

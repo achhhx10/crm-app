@@ -145,7 +145,7 @@ describe('Thème clair — contrastes WCAG AA (>= 4,5:1)', () => {
     // Valeurs volontairement figées: si quelqu'un « harmonise » le clair et le
     // sombre, ce test casse avant que la régression n'arrive en production.
     // Graphite : le contrat sombre a changé avec la refonte B.
-    expect(dark['--primary']).toBe('216 100% 77%');
+    expect(dark['--primary']).toBe('221 92% 76%');
     expect(dark['--warning']).toBe('38 92% 56%');
     expect(dark['--info']).toBe('213 94% 68%');
     expect(dark['--success']).toBe('142 69% 58%');

@@ -14,6 +14,12 @@ const config: Config = {
         display: ['Inter Tight', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'SF Mono', 'Menlo', 'Consolas', 'Liberation Mono', 'monospace'],
       },
+      fontSize: {
+        // Corps 14 px, méta 12 px, chiffres clés 24 px.
+        meta: ['var(--text-meta)', { lineHeight: '1rem', letterSpacing: '0.01em' }],
+        body: ['var(--text-body)', { lineHeight: '1.25rem' }],
+        kpi: ['var(--text-kpi)', { lineHeight: '1.75rem', letterSpacing: '-0.02em' }],
+      },
       colors: {
         border: 'hsl(var(--border))',
         input: 'hsl(var(--input))',
@@ -22,7 +28,12 @@ const config: Config = {
         foreground: 'hsl(var(--foreground))',
         primary: {
           DEFAULT: 'hsl(var(--primary))',
+          hover: 'hsl(var(--primary-hover))',
           foreground: 'hsl(var(--primary-foreground))',
+        },
+        surface: {
+          DEFAULT: 'hsl(var(--surface))',
+          foreground: 'hsl(var(--card-foreground))',
         },
         secondary: {
           DEFAULT: 'hsl(var(--secondary))',
@@ -66,16 +77,26 @@ const config: Config = {
           '7': { DEFAULT: 'hsl(var(--stage-7))', foreground: 'hsl(var(--stage-7-fg))' },
         },
       },
+      spacing: {
+        // Densité consommable par DS-3 : h-row, h-control, p-cell, p-card, px-gutter.
+        row: 'var(--row-height)',
+        cell: 'var(--cell-py)',
+        control: 'var(--control-height)',
+        card: 'var(--card-padding)',
+        gutter: 'var(--page-gutter)',
+      },
       borderRadius: {
-        lg: 'var(--radius)',
-        md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+        // Rayon global 6 px : sm 4 px / md 6 px / lg 8 px.
+        sm: 'calc(var(--radius) - 2px)',
+        md: 'var(--radius)',
+        lg: 'calc(var(--radius) + 2px)',
       },
       boxShadow: {
-        'card': '0 1px 2px 0 rgb(15 23 42 / 0.04)',
-        'card-hover': '0 2px 6px -1px rgb(15 23 42 / 0.08)',
-        'card-dark': 'none',
-        'card-dark-hover': 'none',
+        card: 'var(--shadow-card)',
+        'card-hover': 'var(--shadow-card-hover)',
+        // Compatibilité avec les anciens `dark:shadow-card-dark`.
+        'card-dark': 'var(--shadow-card)',
+        'card-dark-hover': 'var(--shadow-card-hover)',
       },
       animation: {
         'fade-in': 'fadeIn 0.18s ease-out',
