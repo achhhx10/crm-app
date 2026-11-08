@@ -22,6 +22,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { EmptyState } from '../ui/empty-state';
 import { Input } from '../ui/input';
 import { Select } from '../ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 import { Textarea } from '../ui/textarea';
 import { useToast } from '../ui/toast';
 import { RecruitmentStatusBadge } from '../recruitment/RecruitmentStatusBadge';
@@ -218,9 +219,15 @@ export function RecruitmentPanel() {
       {loadError && (
         <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {loadError}{' '}
-          <button type="button" className="font-medium underline" onClick={() => void load()}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="px-1 underline"
+            onClick={() => void load()}
+          >
             Réessayer
-          </button>
+          </Button>
         </div>
       )}
 
@@ -241,96 +248,98 @@ export function RecruitmentPanel() {
               className="py-10"
             />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[880px] text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-3 font-medium">Recrue</th>
-                    <th className="px-4 py-3 font-medium">Contact</th>
-                    <th className="px-4 py-3 font-medium">Origine</th>
-                    <th className="px-4 py-3 font-medium">Statut</th>
-                    <th className="px-4 py-3 font-medium">Reçue</th>
-                    <th className="px-4 py-3 text-right font-medium">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.map((candidate) => (
-                    <tr key={candidate.id} className="border-b last:border-0 hover:bg-muted/40">
-                      <td className="px-4 py-3">
-                        <p className="font-medium">{candidate.name || candidate.email}</p>
-                        {candidate.name && (
-                          <p className="text-xs text-muted-foreground">{candidate.email}</p>
+            <Table
+              density="compact"
+              className="min-w-[880px]"
+              caption="Nouvelles recrues : contact, origine, statut et actions"
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Recrue</TableHead>
+                  <TableHead>Contact</TableHead>
+                  <TableHead>Origine</TableHead>
+                  <TableHead>Statut</TableHead>
+                  <TableHead>Reçue</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map((candidate) => (
+                  <TableRow key={candidate.id}>
+                    <TableCell>
+                      <p className="font-medium">{candidate.name || candidate.email}</p>
+                      {candidate.name && (
+                        <p className="text-xs text-muted-foreground">{candidate.email}</p>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      <p>{candidate.phone || '—'}</p>
+                      <p className="text-xs">{candidate.city || '—'}</p>
+                    </TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {candidate.source === 'public'
+                        ? 'Formulaire public'
+                        : candidate.invitedByName
+                          ? `Agent · ${candidate.invitedByName}`
+                          : 'Agent'}
+                    </TableCell>
+                    <TableCell>
+                      <RecruitmentStatusBadge status={candidate.status} />
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      {formatDate(candidate.createdAt)}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="min-h-11 min-w-11"
+                          title="Voir le détail"
+                          onClick={() => setDetail(candidate)}
+                        >
+                          <Eye className="h-4 w-4" />
+                        </Button>
+                        {candidate.status === 'pending_admin' && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="min-h-11 min-w-11 text-success"
+                              title="Approuver"
+                              onClick={() => openDecision(candidate, true)}
+                            >
+                              <Check className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="min-h-11 min-w-11 text-destructive"
+                              title="Refuser"
+                              onClick={() => openDecision(candidate, false)}
+                            >
+                              <X className="h-4 w-4" />
+                            </Button>
+                          </>
                         )}
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        <p>{candidate.phone || '—'}</p>
-                        <p className="text-xs">{candidate.city || '—'}</p>
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">
-                        {candidate.source === 'public'
-                          ? 'Formulaire public'
-                          : candidate.invitedByName
-                            ? `Agent · ${candidate.invitedByName}`
-                            : 'Agent'}
-                      </td>
-                      <td className="px-4 py-3">
-                        <RecruitmentStatusBadge status={candidate.status} />
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-muted-foreground">
-                        {formatDate(candidate.createdAt)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-1">
+                        {(candidate.status === 'invited' || candidate.status === 'approved') && (
                           <Button
                             variant="ghost"
                             size="icon"
                             className="min-h-11 min-w-11"
-                            title="Voir le détail"
-                            onClick={() => setDetail(candidate)}
+                            title={candidate.status === 'invited' ? 'Copier le lien d’invitation' : 'Copier le lien de mot de passe'}
+                            onClick={() => void openLink(candidate)}
+                            disabled={linkBusy}
                           >
-                            <Eye className="h-4 w-4" />
+                            <Link2 className="h-4 w-4" />
                           </Button>
-                          {candidate.status === 'pending_admin' && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="min-h-11 min-w-11 text-success"
-                                title="Approuver"
-                                onClick={() => openDecision(candidate, true)}
-                              >
-                                <Check className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="min-h-11 min-w-11 text-destructive"
-                                title="Refuser"
-                                onClick={() => openDecision(candidate, false)}
-                              >
-                                <X className="h-4 w-4" />
-                              </Button>
-                            </>
-                          )}
-                          {(candidate.status === 'invited' || candidate.status === 'approved') && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="min-h-11 min-w-11"
-                              title={candidate.status === 'invited' ? 'Copier le lien d’invitation' : 'Copier le lien de mot de passe'}
-                              onClick={() => void openLink(candidate)}
-                              disabled={linkBusy}
-                            >
-                              <Link2 className="h-4 w-4" />
-                            </Button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>

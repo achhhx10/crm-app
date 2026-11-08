@@ -6,7 +6,9 @@ import {
   type ImportJobStatus,
 } from '../lib/api';
 import { Button } from '../components/ui/button';
+import { Badge, type BadgeVariant } from '../components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../components/ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import {
   AlertCircle,
   CheckCircle,
@@ -38,12 +40,12 @@ export const IMPORT_STATUS_LABELS: Record<ImportJobStatus, string> = {
   cancelled: 'Annulé',
 };
 
-const STATUS_BADGE: Record<ImportJobStatus, string> = {
-  queued: 'bg-muted text-muted-foreground',
-  running: 'bg-primary/15 text-primary',
-  completed: 'bg-success/15 text-success',
-  failed: 'bg-destructive/10 text-destructive',
-  cancelled: 'bg-muted text-muted-foreground',
+const STATUS_BADGE: Record<ImportJobStatus, BadgeVariant> = {
+  queued: 'secondary',
+  running: 'default',
+  completed: 'success',
+  failed: 'destructive',
+  cancelled: 'secondary',
 };
 
 /** Un job queued/running est encore pilotable (polling, annulation). */
@@ -72,9 +74,9 @@ function formatDate(value: string | null): string {
 
 function StatusBadge({ status }: { status: ImportJobStatus }) {
   return (
-    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_BADGE[status]}`}>
+    <Badge variant={STATUS_BADGE[status]}>
       {IMPORT_STATUS_LABELS[status]}
-    </span>
+    </Badge>
   );
 }
 
@@ -244,70 +246,71 @@ export function ImportHistory({
         ) : jobs.length === 0 ? (
           <p className="text-sm text-muted-foreground">Aucun import pour le moment.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <caption className="sr-only">Historique des imports de prospects</caption>
-              <thead>
-                <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th scope="col" className="py-2 pr-3 font-medium">Date</th>
-                  <th scope="col" className="py-2 pr-3 font-medium">Fichier</th>
-                  <th scope="col" className="py-2 pr-3 font-medium">Statut</th>
-                  <th scope="col" className="py-2 pr-3 font-medium text-right">Importés</th>
-                  <th scope="col" className="py-2 pr-3 font-medium text-right">Ignorés</th>
-                  <th scope="col" className="py-2 pr-3 font-medium text-right">Erreurs</th>
-                  <th scope="col" className="py-2 font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.map((job) => {
-                  const active = isActiveImportStatus(job.status);
-                  const cancelBusy = busyAction === `cancel-${job.id}`;
-                  const downloadBusy = busyAction === `download-${job.id}`;
-                  return (
-                    <tr key={job.id} className="border-b last:border-0 align-middle">
-                      <td className="py-2 pr-3 whitespace-nowrap text-muted-foreground">
-                        {formatDate(job.createdAt)}
-                      </td>
-                      <td className="py-2 pr-3 max-w-[16rem] truncate" title={job.filename}>
-                        {job.filename}
-                      </td>
-                      <td className="py-2 pr-3"><StatusBadge status={job.status} /></td>
-                      <td className="py-2 pr-3 text-right tabular-nums">{job.imported}</td>
-                      <td className="py-2 pr-3 text-right tabular-nums">{job.skipped}</td>
-                      <td className="py-2 pr-3 text-right tabular-nums">{job.errorCount}</td>
-                      <td className="py-2">
-                        <div className="flex flex-wrap gap-1">
-                          {active && onCancel && (
-                            <ActionButton
-                              onClick={() => onCancel(job)}
-                              disabled={cancelBusy}
-                              aria-label={`Annuler l'import ${job.id}`}
-                            >
-                              <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                              {cancelBusy ? '…' : 'Annuler'}
-                            </ActionButton>
-                          )}
-                          {job.errorCount > 0 && onDownloadErrors && (
-                            <ActionButton
-                              onClick={() => onDownloadErrors(job)}
-                              disabled={downloadBusy}
-                              aria-label={`Télécharger les erreurs de l'import ${job.id}`}
-                            >
-                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                              {downloadBusy ? '…' : 'Erreurs'}
-                            </ActionButton>
-                          )}
-                          {!active && job.errorCount === 0 && (
-                            <span className="text-xs text-muted-foreground">—</span>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <Table
+            density="compact"
+            caption="Historique des imports de prospects"
+            className="min-w-[720px]"
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead>Fichier</TableHead>
+                <TableHead>Statut</TableHead>
+                <TableHead className="text-right">Importés</TableHead>
+                <TableHead className="text-right">Ignorés</TableHead>
+                <TableHead className="text-right">Erreurs</TableHead>
+                <TableHead>Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {jobs.map((job) => {
+                const active = isActiveImportStatus(job.status);
+                const cancelBusy = busyAction === `cancel-${job.id}`;
+                const downloadBusy = busyAction === `download-${job.id}`;
+                return (
+                  <TableRow key={job.id}>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">
+                      {formatDate(job.createdAt)}
+                    </TableCell>
+                    <TableCell className="max-w-[16rem] truncate" title={job.filename}>
+                      {job.filename}
+                    </TableCell>
+                    <TableCell><StatusBadge status={job.status} /></TableCell>
+                    <TableCell className="text-right tabular-nums">{job.imported}</TableCell>
+                    <TableCell className="text-right tabular-nums">{job.skipped}</TableCell>
+                    <TableCell className="text-right tabular-nums">{job.errorCount}</TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-1">
+                        {active && onCancel && (
+                          <ActionButton
+                            onClick={() => onCancel(job)}
+                            disabled={cancelBusy}
+                            aria-label={`Annuler l'import ${job.id}`}
+                          >
+                            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            {cancelBusy ? '…' : 'Annuler'}
+                          </ActionButton>
+                        )}
+                        {job.errorCount > 0 && onDownloadErrors && (
+                          <ActionButton
+                            onClick={() => onDownloadErrors(job)}
+                            disabled={downloadBusy}
+                            aria-label={`Télécharger les erreurs de l'import ${job.id}`}
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            {downloadBusy ? '…' : 'Erreurs'}
+                          </ActionButton>
+                        )}
+                        {!active && job.errorCount === 0 && (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>

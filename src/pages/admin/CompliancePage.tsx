@@ -11,6 +11,7 @@ import { Input } from '../../components/ui/input';
 import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { ErrorState } from '../../components/ui/error-state';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table';
 import { Dialog, DialogHeader, DialogTitle } from '../../components/ui/dialog';
 import { useToast } from '../../components/ui/toast';
 import { api, userFacingErrorMessage, type TeamUser } from '../../lib/api';
@@ -552,58 +553,59 @@ export function ComplianceView({
                 ) : undefined}
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th className="px-6 py-2 font-medium">Quand</th>
-                      <th className="px-3 py-2 font-medium">Action</th>
-                      <th className="px-3 py-2 font-medium">Sur quoi</th>
-                      <th className="px-3 py-2 font-medium">Qui</th>
-                      <th className="px-6 py-2 font-medium">Ce qui a changé</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {rows.map((row) => (
-                      <tr key={row.id} data-testid={`audit-row-${row.id}`}>
-                        <td className="whitespace-nowrap px-6 py-2 text-xs tabular-nums text-muted-foreground">
-                          {dateFmt.format(new Date(row.createdAt))}
-                        </td>
-                        <td className="px-3 py-2">
-                          <Badge variant="secondary" title={row.action}>
-                            {humanizeAuditAction(row.action)}
-                          </Badge>
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground" title={row.entity}>
-                          {humanizeAuditEntity(row.entity)}
-                          {row.entityId ? ` #${row.entityId}` : ''}
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {row.actorName ?? (row.actorUserId != null ? `Utilisateur #${row.actorUserId}` : 'Système')}
-                        </td>
-                        <td className="px-6 py-2">
-                          {row.changedFields && row.changedFields.length > 0 ? (
-                            <span className="flex flex-wrap gap-1">
-                              {row.changedFields.slice(0, 6).map((field) => (
-                                <Badge key={field} variant="outline" title={field}>
-                                  {humanizeAuditField(field)}
-                                </Badge>
-                              ))}
-                              {row.changedFields.length > 6 && (
-                                <span className="text-xs text-muted-foreground">
-                                  +{row.changedFields.length - 6}
-                                </span>
-                              )}
-                            </span>
-                          ) : (
-                            <span className="text-xs text-muted-foreground">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <Table
+                density="compact"
+                caption="Journal d’audit : date, action, entité, auteur et champs modifiés"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Quand</TableHead>
+                    <TableHead>Action</TableHead>
+                    <TableHead>Sur quoi</TableHead>
+                    <TableHead>Qui</TableHead>
+                    <TableHead>Ce qui a changé</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row) => (
+                    <TableRow key={row.id} data-testid={`audit-row-${row.id}`}>
+                      <TableCell className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+                        {dateFmt.format(new Date(row.createdAt))}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="secondary" title={row.action}>
+                          {humanizeAuditAction(row.action)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground" title={row.entity}>
+                        {humanizeAuditEntity(row.entity)}
+                        {row.entityId ? ` #${row.entityId}` : ''}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {row.actorName ?? (row.actorUserId != null ? `Utilisateur #${row.actorUserId}` : 'Système')}
+                      </TableCell>
+                      <TableCell>
+                        {row.changedFields && row.changedFields.length > 0 ? (
+                          <span className="flex flex-wrap gap-1">
+                            {row.changedFields.slice(0, 6).map((field) => (
+                              <Badge key={field} variant="outline" title={field}>
+                                {humanizeAuditField(field)}
+                              </Badge>
+                            ))}
+                            {row.changedFields.length > 6 && (
+                              <span className="text-xs text-muted-foreground">
+                                +{row.changedFields.length - 6}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
 
             {auditPage && (

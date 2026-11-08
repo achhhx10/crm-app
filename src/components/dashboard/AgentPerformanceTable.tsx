@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Badge } from '../ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
 
 /**
  * PERFORMANCE PAR AGENT — les KPI PERSONNELS de chaque commercial.
@@ -94,55 +95,57 @@ export function AgentPerformanceTable({
         {rows.length === 0 ? (
           <p className="p-6 text-sm text-muted-foreground">{emptyLabel}</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm" data-testid="agent-performance-table">
-              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Commercial</th>
-                  <th className="px-3 py-2 text-right font-medium">Appels aujourd&apos;hui</th>
-                  <th className="px-3 py-2 text-right font-medium">Appels ce mois</th>
-                  <th className="px-3 py-2 text-right font-medium">Décrochés</th>
-                  <th className="px-3 py-2 text-right font-medium">RDV</th>
-                  <th className="px-3 py-2 text-right font-medium">Contrats</th>
-                  <th className="px-3 py-2 text-right font-medium">RDV / appels</th>
-                  <th className="px-3 py-2 text-right font-medium">Relances dues</th>
-                  <th className="px-3 py-2 text-right font-medium">Durée moy.</th>
-                  <th className="px-4 py-2 font-medium">Détail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {rows.map((row) => (
-                  <tr key={row.userId}>
-                    <td className="px-4 py-2.5">
-                      <span className="font-medium">{row.name}</span>
-                      {row.disabled && (
-                        <Badge variant="secondary" className="ml-2">
-                          désactivé
-                        </Badge>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.today.calls}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.month.calls}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.month.connected}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.month.rdv}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.month.deals}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{formatRate(row.kpis.month.conversionRate)}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{row.kpis.month.dueFollowUps}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{formatDuration(row.kpis.month.avgDurationSeconds)}</td>
-                    <td className="px-4 py-2.5">
-                      <Link
-                        to={row.workspacePath}
-                        className="underline-offset-2 hover:underline"
-                        aria-label={`Ouvrir la vue lecture seule de ${row.name}`}
-                      >
-                        Vue lecture seule
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table
+            density="compact"
+            data-testid="agent-performance-table"
+            caption="Performance par agent : appels, décrochés, rendez-vous, contrats et relances"
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Commercial</TableHead>
+                <TableHead className="text-right">Appels aujourd&apos;hui</TableHead>
+                <TableHead className="text-right">Appels ce mois</TableHead>
+                <TableHead className="text-right">Décrochés</TableHead>
+                <TableHead className="text-right">RDV</TableHead>
+                <TableHead className="text-right">Contrats</TableHead>
+                <TableHead className="text-right">RDV / appels</TableHead>
+                <TableHead className="text-right">Relances dues</TableHead>
+                <TableHead className="text-right">Durée moy.</TableHead>
+                <TableHead>Détail</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.userId}>
+                  <TableCell>
+                    <span className="font-medium">{row.name}</span>
+                    {row.disabled && (
+                      <Badge variant="secondary" className="ml-2">
+                        désactivé
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.today.calls}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.month.calls}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.month.connected}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.month.rdv}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.month.deals}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatRate(row.kpis.month.conversionRate)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{row.kpis.month.dueFollowUps}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatDuration(row.kpis.month.avgDurationSeconds)}</TableCell>
+                  <TableCell>
+                    <Link
+                      to={row.workspacePath}
+                      className="underline-offset-2 hover:underline"
+                      aria-label={`Ouvrir la vue lecture seule de ${row.name}`}
+                    >
+                      Vue lecture seule
+                    </Link>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>

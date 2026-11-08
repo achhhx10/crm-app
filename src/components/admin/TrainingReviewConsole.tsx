@@ -43,8 +43,11 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
 import { Input } from '../ui/input';
+import { PageHeader } from '../ui/page-header';
 import { Select } from '../ui/select';
 import { Skeleton } from '../ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table';
+import { Textarea } from '../ui/textarea';
 import {
   MARKET_STATUSES,
   REVIEW_STATUSES,
@@ -105,9 +108,6 @@ import {
  * Cette console ne les reconstitue pas et n'affiche aucun aperçu de correction.
  * L'aperçu est structurel : volumes, modules connus, file de revue.
  */
-
-const FIELD_CLASS =
-  'flex min-h-[44px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
@@ -304,14 +304,16 @@ export function AdminDialog({
         className={cn('relative z-10 max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-4 text-card-foreground shadow-xl focus:outline-none sm:p-6', className)}
       >
         {children}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon"
           onClick={onClose}
           aria-label="Fermer la fenêtre"
-          className="absolute right-2 top-2 inline-flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute right-2 top-2"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -872,58 +874,44 @@ export function PublicationsSection({
           />
         )}
         {publications && publications.length > 0 && (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-sm">
-              <caption className="sr-only">
-                Publications de formation : référence, programme, locale, version, auteur et date
-              </caption>
-              <thead>
-                <tr className="border-b border-border text-left">
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Référence
-                  </th>
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Programme
-                  </th>
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Locale
-                  </th>
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Version
-                  </th>
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Auteur
-                  </th>
-                  <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                    Date
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {publications.map((publication) => (
-                  <tr
-                    key={publication.publicationId}
-                    className="border-b border-border last:border-0"
-                    data-testid={`publication-${publication.publicationId}`}
-                  >
-                    <td className="px-2 py-2 font-mono text-xs">#{publication.publicationId}</td>
-                    <td className="px-2 py-2">
-                      <span className="font-medium">{publication.programTitle}</span>
-                      <span className="ml-1 text-xs text-muted-foreground">
-                        ({publication.programKey})
-                      </span>
-                    </td>
-                    <td className="px-2 py-2">{localeLabel(publication.locale)}</td>
-                    <td className="px-2 py-2 tabular-nums">{publication.version}</td>
-                    <td className="px-2 py-2">
-                      {publication.author?.name || publication.authorName || '—'}
-                    </td>
-                    <td className="px-2 py-2 tabular-nums">{formatDateTime(publication.publishedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <Table
+            density="compact"
+            className="min-w-[720px]"
+            caption="Publications de formation : référence, programme, locale, version, auteur et date"
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Référence</TableHead>
+                <TableHead>Programme</TableHead>
+                <TableHead>Locale</TableHead>
+                <TableHead>Version</TableHead>
+                <TableHead>Auteur</TableHead>
+                <TableHead>Date</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {publications.map((publication) => (
+                <TableRow
+                  key={publication.publicationId}
+                  data-testid={`publication-${publication.publicationId}`}
+                >
+                  <TableCell className="font-mono text-xs">#{publication.publicationId}</TableCell>
+                  <TableCell>
+                    <span className="font-medium">{publication.programTitle}</span>
+                    <span className="ml-1 text-xs text-muted-foreground">
+                      ({publication.programKey})
+                    </span>
+                  </TableCell>
+                  <TableCell>{localeLabel(publication.locale)}</TableCell>
+                  <TableCell className="tabular-nums">{publication.version}</TableCell>
+                  <TableCell>
+                    {publication.author?.name || publication.authorName || '—'}
+                  </TableCell>
+                  <TableCell className="tabular-nums">{formatDateTime(publication.publishedAt)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>
@@ -1234,9 +1222,9 @@ export function ReviewDecisionDialog({
         <label htmlFor="review-decision-note" className="text-sm font-medium">
           Note de décision <span className="text-destructive">(obligatoire)</span>
         </label>
-        <textarea
+        <Textarea
           id="review-decision-note"
-          className={`${FIELD_CLASS} mt-1 min-h-[96px]`}
+          className="mt-1 min-h-[96px]"
           value={notes}
           onChange={(event) => setNotes(event.target.value)}
           required
@@ -1319,22 +1307,23 @@ export function ReviewQueueSection({
       <CardContent className="space-y-4">
         <div className="grid grid-cols-3 gap-2" role="group" aria-label="Filtrer par statut de revue">
           {REVIEW_STATUSES.map((value) => (
-            <button
+            <Button
               key={value}
               type="button"
               aria-pressed={status === value}
               onClick={() => onStatusChange(value)}
-              className={`rounded-md border px-2 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                status === value
-                  ? 'border-primary bg-primary/10 text-foreground'
-                  : 'border-border text-muted-foreground hover:bg-accent/50'
-              }`}
+              variant="outline"
+              size="sm"
+              className={cn(
+                'h-auto flex-col items-start justify-start gap-0 px-2 py-2 text-left text-xs',
+                status === value && 'border-primary bg-primary/10 text-foreground',
+              )}
             >
               <span className="block font-medium">{reviewStatusLabel(value)}</span>
               <span className="mt-0.5 block text-base font-semibold tabular-nums">
                 {displayCount(counts[value])}
               </span>
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -1577,94 +1566,85 @@ export function MarketMatrix({
           )
         ) : (
           <>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-sm">
-            <caption className="sr-only">
-              État des approbations par marché et par locale, avec action de décision
-            </caption>
-            <thead>
-              <tr className="border-b border-border text-left">
-                <th scope="col" className="px-2 py-2 text-xs font-medium text-muted-foreground">
-                  Marché
-                </th>
-                {TRAINING_LOCALES.map((locale) => (
-                  <th
-                    key={locale}
-                    scope="col"
-                    className="px-2 py-2 text-xs font-medium text-muted-foreground"
-                  >
-                    {localeLabel(locale)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {TRAINING_MARKETS.map((market) => (
-                <tr key={market} className="border-b border-border last:border-0">
-                  <th scope="row" className="px-2 py-2 text-left text-xs font-semibold">
-                    {market} — {marketLabel(market)}
-                  </th>
-                  {TRAINING_LOCALES.map((locale) => {
-                    const cell = cells.find(
-                      (candidate) => candidate.market === market && candidate.locale === locale,
-                    ) ?? {
-                      market,
-                      locale,
-                      status: null,
-                      programId: null,
-                      programTitle: null,
-                      evidence: null,
-                      approvedAt: null,
-                    };
-                    const key = marketKey(market, locale);
-                    return (
-                      <td key={locale} className="px-2 py-2 align-top" data-testid={`market-${market}-${locale}`}>
-                        <div className="flex flex-col items-start gap-1.5">
-                          <Badge variant={marketStatusVariant(cell.status)}>
-                            {marketStatusLabel(cell.status)}
-                          </Badge>
-                          {cell.programTitle && (
-                            <span className="max-w-[180px] text-[11px] text-muted-foreground">
-                              {cell.programTitle}
-                            </span>
-                          )}
-                          {cell.evidence && (
-                            <span className="max-w-[180px] break-words text-[11px] text-muted-foreground">
-                              Preuve : {cell.evidence}
-                            </span>
-                          )}
-                          {cell.approvedAt && (
-                            <span className="text-[11px] text-muted-foreground">
-                              Décidé le {formatDate(cell.approvedAt)}
-                            </span>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onDecide(cell)}
-                            disabled={busyKey === key || cell.programId === null}
-                            aria-label={
-                              cell.programId === null
-                                ? `Aucun programme importé pour ${marketLabel(market)} et ${localeLabel(locale)}`
-                                : `Décider pour ${marketLabel(market)} et ${localeLabel(locale)}`
-                            }
-                          >
-                            {cell.programId === null
-                              ? 'Sans programme'
-                              : cell.status
-                                ? 'Modifier'
-                                : 'Décider'}
-                          </Button>
-                        </div>
-                      </td>
-                    );
-                  })}
-                </tr>
+        <Table
+          density="compact"
+          className="min-w-[640px]"
+          caption="État des approbations par marché et par locale, avec action de décision"
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead>Marché</TableHead>
+              {TRAINING_LOCALES.map((locale) => (
+                <TableHead key={locale}>{localeLabel(locale)}</TableHead>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {TRAINING_MARKETS.map((market) => (
+              <TableRow key={market}>
+                <TableHead scope="row" className="font-semibold text-foreground">
+                  {market} — {marketLabel(market)}
+                </TableHead>
+                {TRAINING_LOCALES.map((locale) => {
+                  const cell = cells.find(
+                    (candidate) => candidate.market === market && candidate.locale === locale,
+                  ) ?? {
+                    market,
+                    locale,
+                    status: null,
+                    programId: null,
+                    programTitle: null,
+                    evidence: null,
+                    approvedAt: null,
+                  };
+                  const key = marketKey(market, locale);
+                  return (
+                    <TableCell key={locale} className="align-top" data-testid={`market-${market}-${locale}`}>
+                      <div className="flex flex-col items-start gap-1.5">
+                        <Badge variant={marketStatusVariant(cell.status)}>
+                          {marketStatusLabel(cell.status)}
+                        </Badge>
+                        {cell.programTitle && (
+                          <span className="max-w-[180px] text-[11px] text-muted-foreground">
+                            {cell.programTitle}
+                          </span>
+                        )}
+                        {cell.evidence && (
+                          <span className="max-w-[180px] break-words text-[11px] text-muted-foreground">
+                            Preuve : {cell.evidence}
+                          </span>
+                        )}
+                        {cell.approvedAt && (
+                          <span className="text-[11px] text-muted-foreground">
+                            Décidé le {formatDate(cell.approvedAt)}
+                          </span>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => onDecide(cell)}
+                          disabled={busyKey === key || cell.programId === null}
+                          aria-label={
+                            cell.programId === null
+                              ? `Aucun programme importé pour ${marketLabel(market)} et ${localeLabel(locale)}`
+                              : `Décider pour ${marketLabel(market)} et ${localeLabel(locale)}`
+                          }
+                        >
+                          {cell.programId === null
+                            ? 'Sans programme'
+                            : cell.status
+                              ? 'Modifier'
+                              : 'Décider'}
+                        </Button>
+                      </div>
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
         <p className="text-xs text-muted-foreground">
           Les statuts et preuves affichés viennent de la liste serveur des approbations. Une
           combinaison sans décision reste « Non approuvé » : elle n’est jamais affichée comme
@@ -1748,9 +1728,9 @@ export function MarketDecisionDialog({
 
         <label htmlFor="market-evidence" className="block text-sm font-medium">
           Preuve {evidenceRequired && <span className="text-destructive">(obligatoire)</span>}
-          <textarea
+          <Textarea
             id="market-evidence"
-            className={`${FIELD_CLASS} mt-1 min-h-[72px]`}
+            className="mt-1 min-h-[72px]"
             value={evidence}
             onChange={(event) => setEvidence(event.target.value)}
             required={evidenceRequired}
@@ -1764,9 +1744,9 @@ export function MarketDecisionDialog({
 
         <label htmlFor="market-notes" className="block text-sm font-medium">
           Notes
-          <textarea
+          <Textarea
             id="market-notes"
-            className={`${FIELD_CLASS} mt-1 min-h-[64px]`}
+            className="mt-1 min-h-[64px]"
             value={notes}
             onChange={(event) => setNotes(event.target.value)}
           />
@@ -1938,9 +1918,9 @@ export function PublicationDialog({
       >
         <label htmlFor="publication-reason" className="block text-sm font-medium">
           Motif de la publication <span className="text-destructive">(obligatoire)</span>
-          <textarea
+          <Textarea
             id="publication-reason"
-            className={`${FIELD_CLASS} mt-1 min-h-[72px]`}
+            className="mt-1 min-h-[72px]"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             required
@@ -2080,9 +2060,9 @@ export function UnpublishDialog({
       >
         <label htmlFor="unpublish-reason" className="block text-sm font-medium">
           Motif de la dépublication <span className="text-destructive">(obligatoire)</span>
-          <textarea
+          <Textarea
             id="unpublish-reason"
-            className={`${FIELD_CLASS} mt-1 min-h-[64px]`}
+            className="mt-1 min-h-[64px]"
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             required
@@ -2342,30 +2322,33 @@ export function StatsSection({
           ) : stats.attempts.length === 0 ? (
             <p className="mt-1 text-sm text-muted-foreground">Aucune tentative enregistrée.</p>
           ) : (
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full min-w-[480px] border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th scope="col" className="px-2 py-1.5 font-medium">Évaluation</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Total</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Réussies</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">À noter</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stats.attempts.map((row) => (
-                    <tr key={row.assessmentType} className="border-b border-border last:border-0">
-                      <th scope="row" className="px-2 py-1.5 text-left font-medium">
-                        {trainingAssessmentTypeLabel(row.assessmentType)}
-                      </th>
-                      <td className="px-2 py-1.5 tabular-nums">{displayCount(row.total)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{displayCount(row.passed)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{displayCount(row.pendingReview)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Table
+              density="compact"
+              className="min-w-[480px]"
+              containerClassName="mt-2"
+              caption="Tentatives par type d’évaluation"
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Évaluation</TableHead>
+                  <TableHead>Total</TableHead>
+                  <TableHead>Réussies</TableHead>
+                  <TableHead>À noter</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {stats.attempts.map((row) => (
+                  <TableRow key={row.assessmentType}>
+                    <TableHead scope="row" className="font-medium text-foreground">
+                      {trainingAssessmentTypeLabel(row.assessmentType)}
+                    </TableHead>
+                    <TableCell className="tabular-nums">{displayCount(row.total)}</TableCell>
+                    <TableCell className="tabular-nums">{displayCount(row.passed)}</TableCell>
+                    <TableCell className="tabular-nums">{displayCount(row.pendingReview)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </section>
 
@@ -2380,32 +2363,35 @@ export function StatsSection({
               Aucune donnée de complétion pour les programmes publiés.
             </p>
           ) : (
-            <div className="mt-2 overflow-x-auto">
-              <table className="w-full min-w-[560px] border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                    <th scope="col" className="px-2 py-1.5 font-medium">Locale</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Leçon</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Apprenants</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Terminés</th>
-                    <th scope="col" className="px-2 py-1.5 font-medium">Taux</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {stats.completionByModule.map((row) => (
-                    <tr key={row.moduleId} className="border-b border-border last:border-0">
-                      <td className="px-2 py-1.5">{localeLabel(row.locale)}</td>
-                      <th scope="row" className="px-2 py-1.5 text-left font-medium">
-                        {row.key} — {row.title}
-                      </th>
-                      <td className="px-2 py-1.5 tabular-nums">{displayCount(row.learners)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{displayCount(row.completed)}</td>
-                      <td className="px-2 py-1.5 tabular-nums">{formatPercent(row.completionRate)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <Table
+              density="compact"
+              className="min-w-[560px]"
+              containerClassName="mt-2"
+              caption="Progression par leçon : apprenants, terminés et taux"
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Locale</TableHead>
+                  <TableHead>Leçon</TableHead>
+                  <TableHead>Apprenants</TableHead>
+                  <TableHead>Terminés</TableHead>
+                  <TableHead>Taux</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {stats.completionByModule.map((row) => (
+                  <TableRow key={row.moduleId}>
+                    <TableCell>{localeLabel(row.locale)}</TableCell>
+                    <TableHead scope="row" className="font-medium text-foreground">
+                      {row.key} — {row.title}
+                    </TableHead>
+                    <TableCell className="tabular-nums">{displayCount(row.learners)}</TableCell>
+                    <TableCell className="tabular-nums">{displayCount(row.completed)}</TableCell>
+                    <TableCell className="tabular-nums">{formatPercent(row.completionRate)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </section>
 
@@ -2888,21 +2874,16 @@ export function TrainingReviewConsole({ focus }: { focus?: TrainingConsoleFocus 
 
   return (
     <div className="space-y-5" data-testid="training-review-console">
-      <div className="flex flex-col gap-3 px-1 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">
-            Formation initiale — revue et publication
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Relire le contenu importé, approuver les marchés, publier une locale. Aucun contenu
-            n’est modifié ici : le pack reste la source.
-          </p>
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={retryAll} disabled={loading}>
-          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-          Actualiser
-        </Button>
-      </div>
+      <PageHeader
+        title="Formation initiale — revue et publication"
+        subtitle="Relire le contenu importé, approuver les marchés, publier une locale. Aucun contenu n’est modifié ici : le pack reste la source."
+        actions={
+          <Button type="button" variant="outline" size="sm" onClick={retryAll} disabled={loading}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Actualiser
+          </Button>
+        }
+      />
 
       <TrainingErrorBanner errors={errorList} onRetry={retryAll} busy={loading || reviewLoading} />
 

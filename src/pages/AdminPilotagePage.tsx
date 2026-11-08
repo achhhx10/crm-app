@@ -16,6 +16,7 @@ import { ConfirmDialog } from '../components/ui/confirm-dialog';
 import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
 import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useToast } from '../components/ui/toast';
 import {
   AgentPerformanceTable,
@@ -819,52 +820,53 @@ export function SourcesBlock({ sources }: { sources: SourcesView }) {
         {rows.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted-foreground">Aucune donnée</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b">
-                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Origine</th>
-                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Prospects</th>
-                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Qualifiés</th>
-                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Devis</th>
-                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Signés (€)</th>
-                  <th className="px-4 py-3 text-right font-medium text-muted-foreground">Signés / devis</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.source} className="border-b last:border-0">
-                    <td className="px-4 py-3 font-medium">{formatSource(row.source)}</td>
-                    <td className="px-4 py-3">
-                      <MicroBar value={row.prospects} max={maxProspects} tone="muted" showLabel />
-                    </td>
-                    <td className="px-4 py-3">
-                      <MicroBar value={row.qualified} max={maxProspects} tone="primary" showLabel />
-                    </td>
-                    <td className="px-4 py-3">
-                      <MicroBar value={row.quotes} max={maxQuotes} tone="info" showLabel />
-                      <span className="text-xs tabular-nums text-muted-foreground">
-                        {formatCurrency(row.quotesAmount)}
+          <Table
+            density="compact"
+            caption="Pilotage par origine : prospects, qualifiés, devis, montants signés et taux"
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Origine</TableHead>
+                <TableHead>Prospects</TableHead>
+                <TableHead>Qualifiés</TableHead>
+                <TableHead>Devis</TableHead>
+                <TableHead>Signés (€)</TableHead>
+                <TableHead className="text-right">Signés / devis</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.source}>
+                  <TableCell className="font-medium">{formatSource(row.source)}</TableCell>
+                  <TableCell>
+                    <MicroBar value={row.prospects} max={maxProspects} tone="muted" showLabel />
+                  </TableCell>
+                  <TableCell>
+                    <MicroBar value={row.qualified} max={maxProspects} tone="primary" showLabel />
+                  </TableCell>
+                  <TableCell>
+                    <MicroBar value={row.quotes} max={maxQuotes} tone="info" showLabel />
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {formatCurrency(row.quotesAmount)}
+                    </span>
+                  </TableCell>
+                  <TableCell>
+                    <MicroBar value={row.signedAmount} max={maxSigned} tone="success" showLabel={false} />
+                    <span className="text-xs tabular-nums">{formatCurrency(row.signedAmount)}</span>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {row.closingRate !== null ? (
+                      <span className={row.closingRate >= 20 ? 'text-success' : 'text-muted-foreground'}>
+                        {row.closingRate}%
                       </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <MicroBar value={row.signedAmount} max={maxSigned} tone="success" showLabel={false} />
-                      <span className="text-xs tabular-nums">{formatCurrency(row.signedAmount)}</span>
-                    </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
-                      {row.closingRate !== null ? (
-                        <span className={row.closingRate >= 20 ? 'text-success' : 'text-muted-foreground'}>
-                          {row.closingRate}%
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>
@@ -1775,50 +1777,51 @@ function TargetsBoardTable({
         </CardDescription>
       </CardHeader>
       <CardContent className="p-0">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-              <tr>
-                <th className="px-6 py-2 font-medium">Commercial</th>
-                <th className="px-3 py-2 text-right font-medium">Appels</th>
-                <th className="px-3 py-2 text-right font-medium">RDV</th>
-                <th className="px-3 py-2 text-right font-medium">Contrats</th>
-                <th className="px-3 py-2 text-right font-medium">CA</th>
-                <th className="px-3 py-2 text-center font-medium">Objectif atteint</th>
-                <th className="px-6 py-2 text-right font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {board.rows.map((r) => (
-                <tr key={r.userId}>
-                  <td className="px-6 py-2.5 font-medium">{r.name}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.calls} / {r.target?.calls ?? '—'}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.rdv} / {r.target?.rdv ?? '—'}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.deals} / {r.target?.deals ?? '—'}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{r.progress.revenue.toLocaleString('fr-CH')} / {r.target?.revenue ?? '—'}</td>
-                  <td className="px-3 py-2.5 text-center">
-                    {r.gapPercent == null ? (
-                      <Badge variant="outline">à définir</Badge>
-                    ) : (
-                      <Badge variant={r.gapPercent >= 70 ? 'default' : 'secondary'}>{r.gapPercent} %</Badge>
-                    )}
-                  </td>
-                  <td className="px-6 py-2.5 text-right">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setEditing(r)}
-                      aria-label={`Modifier les objectifs de ${r.name}`}
-                    >
-                      <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                      Modifier
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Table
+          density="compact"
+          caption="Objectifs du mois par commercial"
+        >
+          <TableHeader>
+            <TableRow>
+              <TableHead>Commercial</TableHead>
+              <TableHead className="text-right">Appels</TableHead>
+              <TableHead className="text-right">RDV</TableHead>
+              <TableHead className="text-right">Contrats</TableHead>
+              <TableHead className="text-right">CA</TableHead>
+              <TableHead className="text-center">Objectif atteint</TableHead>
+              <TableHead className="text-right">Action</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {board.rows.map((r) => (
+              <TableRow key={r.userId}>
+                <TableCell className="font-medium">{r.name}</TableCell>
+                <TableCell className="text-right tabular-nums">{r.progress.calls} / {r.target?.calls ?? '—'}</TableCell>
+                <TableCell className="text-right tabular-nums">{r.progress.rdv} / {r.target?.rdv ?? '—'}</TableCell>
+                <TableCell className="text-right tabular-nums">{r.progress.deals} / {r.target?.deals ?? '—'}</TableCell>
+                <TableCell className="text-right tabular-nums">{r.progress.revenue.toLocaleString('fr-CH')} / {r.target?.revenue ?? '—'}</TableCell>
+                <TableCell className="text-center">
+                  {r.gapPercent == null ? (
+                    <Badge variant="outline">à définir</Badge>
+                  ) : (
+                    <Badge variant={r.gapPercent >= 70 ? 'default' : 'secondary'}>{r.gapPercent} %</Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setEditing(r)}
+                    aria-label={`Modifier les objectifs de ${r.name}`}
+                  >
+                    <Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    Modifier
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
 
       <TargetEditorDialog
@@ -2274,26 +2277,26 @@ export function ForecastView({
             </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <table className="w-full text-sm">
-              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="px-6 py-2 font-medium">Étape</th>
-                  <th className="px-3 py-2 text-right font-medium">Devis</th>
-                  <th className="px-3 py-2 text-right font-medium">Montant</th>
-                  <th className="px-6 py-2 text-right font-medium">Pondéré</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
+            <Table density="compact" caption="Devis en cours et montant pondéré par étape">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Étape</TableHead>
+                  <TableHead className="text-right">Devis</TableHead>
+                  <TableHead className="text-right">Montant</TableHead>
+                  <TableHead className="text-right">Pondéré</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {data.byStage.map((s) => (
-                  <tr key={s.stage}>
-                    <td className="px-6 py-2">{stageLabel(s.stage)}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{s.count}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{s.amount.toLocaleString('fr-CH')}</td>
-                    <td className="px-6 py-2 text-right tabular-nums">{s.weighted.toLocaleString('fr-CH')}</td>
-                  </tr>
+                  <TableRow key={s.stage}>
+                    <TableCell>{stageLabel(s.stage)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{s.count}</TableCell>
+                    <TableCell className="text-right tabular-nums">{s.amount.toLocaleString('fr-CH')}</TableCell>
+                    <TableCell className="text-right tabular-nums">{s.weighted.toLocaleString('fr-CH')}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </CardContent>
         </Card>
 
@@ -2324,29 +2327,33 @@ export function ForecastView({
           <CardDescription>Ventes en cours et montant pondéré par personne.</CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <table className="w-full text-sm">
-            <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-              <tr>
-                <th className="px-6 py-2 font-medium">Commercial</th>
-                <th className="px-3 py-2 text-right font-medium">Devis</th>
-                <th className="px-3 py-2 text-right font-medium">Montant</th>
-                <th className="px-6 py-2 text-right font-medium">Pondéré</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
+          <Table density="compact" caption="Ventes en cours et montant pondéré par commercial">
+            <TableHeader>
+              <TableRow>
+                <TableHead>Commercial</TableHead>
+                <TableHead className="text-right">Devis</TableHead>
+                <TableHead className="text-right">Montant</TableHead>
+                <TableHead className="text-right">Pondéré</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {data.byRep.map((r) => (
-                <tr key={r.userId}>
-                  <td className="px-6 py-2">{r.name}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{r.deals}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{r.amount.toLocaleString('fr-CH')}</td>
-                  <td className="px-6 py-2 text-right tabular-nums font-medium">{r.weighted.toLocaleString('fr-CH')}</td>
-                </tr>
+                <TableRow key={r.userId}>
+                  <TableCell>{r.name}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.deals}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.amount.toLocaleString('fr-CH')}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{r.weighted.toLocaleString('fr-CH')}</TableCell>
+                </TableRow>
               ))}
               {data.byRep.length === 0 && (
-                <tr><td colSpan={4} className="px-6 py-6 text-center text-muted-foreground">Aucun devis en cours.</td></tr>
+                <TableRow>
+                  <TableCell colSpan={4} className="py-6 text-center text-muted-foreground">
+                    Aucun devis en cours.
+                  </TableCell>
+                </TableRow>
               )}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
 
@@ -2732,56 +2739,57 @@ export function ConversionReportView({
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="px-4 py-2 font-medium">Campagne</th>
-                  <th className="px-2 py-2 text-right font-medium">Leads</th>
-                  <th className="px-2 py-2 text-right font-medium">Appels</th>
-                  <th className="px-2 py-2 text-right font-medium">Décrochés</th>
-                  <th className="px-2 py-2 text-right font-medium">RDV</th>
-                  <th className="px-2 py-2 text-right font-medium">Contrats</th>
-                  <th className="px-2 py-2 text-right font-medium">CA</th>
-                  <th className="px-2 py-2 text-right font-medium">Durée moy.</th>
-                  <th className="px-2 py-2 text-right font-medium">Appel→RDV</th>
-                  <th className="px-2 py-2 text-right font-medium">RDV→contrat</th>
-                  <th className="px-4 py-2 text-right font-medium">Contrats / appels</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {campaigns.map((campaign) => (
-                  <tr key={campaign.id}>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium">{campaign.name}</span>
-                        <Badge variant="outline">{campaignStatusLabel(campaign.status)}</Badge>
-                      </div>
-                    </td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.leads}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.calls}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.connected}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.rdv}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{campaign.deals}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{formatEur(campaign.revenue)}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">
-                      {campaign.avgDurationSeconds > 0 ? `${Math.round(campaign.avgDurationSeconds / 60)} min` : '—'}
-                    </td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{formatConversionRate(campaign.callToRdv)}</td>
-                    <td className="px-2 py-2.5 text-right tabular-nums">{formatConversionRate(campaign.rdvToDeal)}</td>
-                    <td className="px-4 py-2.5 text-right font-medium tabular-nums">{formatConversionRate(campaign.conversion)}</td>
-                  </tr>
-                ))}
-                {campaigns.length === 0 && (
-                  <tr>
-                    <td colSpan={11} className="px-4 py-6 text-center text-muted-foreground">
-                      Aucune campagne pour l&apos;instant.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+          <Table
+            density="compact"
+            caption="Performance par campagne : leads, appels, décrochés, rendez-vous, contrats et taux"
+          >
+            <TableHeader>
+              <TableRow>
+                <TableHead>Campagne</TableHead>
+                <TableHead className="text-right">Leads</TableHead>
+                <TableHead className="text-right">Appels</TableHead>
+                <TableHead className="text-right">Décrochés</TableHead>
+                <TableHead className="text-right">RDV</TableHead>
+                <TableHead className="text-right">Contrats</TableHead>
+                <TableHead className="text-right">CA</TableHead>
+                <TableHead className="text-right">Durée moy.</TableHead>
+                <TableHead className="text-right">Appel→RDV</TableHead>
+                <TableHead className="text-right">RDV→contrat</TableHead>
+                <TableHead className="text-right">Contrats / appels</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {campaigns.map((campaign) => (
+                <TableRow key={campaign.id}>
+                  <TableCell>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{campaign.name}</span>
+                      <Badge variant="outline">{campaignStatusLabel(campaign.status)}</Badge>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{campaign.leads}</TableCell>
+                  <TableCell className="text-right tabular-nums">{campaign.calls}</TableCell>
+                  <TableCell className="text-right tabular-nums">{campaign.connected}</TableCell>
+                  <TableCell className="text-right tabular-nums">{campaign.rdv}</TableCell>
+                  <TableCell className="text-right tabular-nums">{campaign.deals}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatEur(campaign.revenue)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {campaign.avgDurationSeconds > 0 ? `${Math.round(campaign.avgDurationSeconds / 60)} min` : '—'}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{formatConversionRate(campaign.callToRdv)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{formatConversionRate(campaign.rdvToDeal)}</TableCell>
+                  <TableCell className="text-right font-medium tabular-nums">{formatConversionRate(campaign.conversion)}</TableCell>
+                </TableRow>
+              ))}
+              {campaigns.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={11} className="py-6 text-center text-muted-foreground">
+                    Aucune campagne pour l&apos;instant.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
     </div>

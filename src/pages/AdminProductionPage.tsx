@@ -41,6 +41,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { Input } from '../components/ui/input';
 import { PageHeader } from '../components/ui/page-header';
 import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { Textarea } from '../components/ui/textarea';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/ui/toast';
@@ -287,7 +288,7 @@ function ProductionTab() {
       )}
 
       <Card>
-        <CardContent className="p-0 overflow-x-auto">
+        <CardContent className="p-0">
           {loading && cases.length === 0 ? (
             <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Chargement des dossiers…
@@ -298,41 +299,45 @@ function ProductionTab() {
               title="Aucun dossier de production. Créez-en un depuis une affaire signée."
             />
           ) : (
-            <table className="w-full min-w-[820px] text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-2.5 font-medium">Dossier</th>
-                  <th className="px-4 py-2.5 font-medium">Montant</th>
-                  <th className="px-4 py-2.5 font-medium">Statut</th>
-                  <th className="px-4 py-2.5 font-medium">Dernière validation</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
+            <Table
+              density="compact"
+              className="min-w-[820px]"
+              caption="Dossiers de production : montant, statut, dernière validation et actions"
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Dossier</TableHead>
+                  <TableHead>Montant</TableHead>
+                  <TableHead>Statut</TableHead>
+                  <TableHead>Dernière validation</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {cases.map((item) => {
                   const next = NEXT_PRODUCTION_STATUS[item.status];
                   return (
-                    <tr key={item.id} className="hover:bg-muted/40">
-                      <td className="px-4 py-3">
+                    <TableRow key={item.id}>
+                      <TableCell>
                         <p className="font-medium">{item.dealLabel}</p>
                         <p className="text-xs text-muted-foreground">
                           {item.contactName ?? 'Prospect supprimé'}
                           {item.siteType ? ` · ${item.siteType}` : ''}
                         </p>
-                      </td>
-                      <td className="px-4 py-3 tabular-nums">
+                      </TableCell>
+                      <TableCell className="tabular-nums">
                         {item.dealAmount == null
                           ? <span className="text-muted-foreground">—</span>
                           : `${item.dealAmount.toLocaleString('fr-CH')} EUR`}
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <Badge variant={STATUS_BADGE[item.status]}>{PRODUCTION_LABELS[item.status]}</Badge>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground">
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
                         {formatDateTime(item.statusChangedAt)}
                         {item.statusChangedByName ? ` · ${item.statusChangedByName}` : ''}
-                      </td>
-                      <td className="px-4 py-3">
+                      </TableCell>
+                      <TableCell>
                         <div className="flex justify-end gap-1.5">
                           <Button variant="outline" size="sm" onClick={() => void openDetail(item)}>
                             <History className="mr-1 h-3.5 w-3.5" /> Historique
@@ -343,12 +348,12 @@ function ProductionTab() {
                             </Button>
                           )}
                         </div>
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   );
                 })}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>
@@ -836,7 +841,7 @@ function PaymentsTab() {
             en attente ou rejetés ne réduisent jamais le solde.
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
+        <CardContent className="p-0">
           {!balances ? (
             <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Calcul des soldes…
@@ -847,49 +852,53 @@ function PaymentsTab() {
             </p>
           ) : (
             <>
-              <table className="w-full min-w-[760px] text-sm">
-                <thead>
-                  <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-2.5 font-medium">Affaire</th>
-                    <th className="px-4 py-2.5 font-medium">Montant signé</th>
-                    <th className="px-4 py-2.5 font-medium">Vérifié</th>
-                    <th className="px-4 py-2.5 font-medium">Solde</th>
-                    <th className="px-4 py-2.5 font-medium">Trop-perçu</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
+              <Table
+                density="compact"
+                className="min-w-[760px]"
+                caption="Reste à encaisser par affaire : montant signé, vérifié, solde et trop-perçu"
+              >
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Affaire</TableHead>
+                    <TableHead>Montant signé</TableHead>
+                    <TableHead>Vérifié</TableHead>
+                    <TableHead>Solde</TableHead>
+                    <TableHead>Trop-perçu</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {balances.deals.map((line) => (
-                    <tr key={line.dealId} className="hover:bg-muted/40">
-                      <td className="px-4 py-3">
+                    <TableRow key={line.dealId}>
+                      <TableCell>
                         <p className="font-medium">Affaire #{line.dealId}</p>
                         <p className="text-xs text-muted-foreground">
                           {line.contactName ?? 'Prospect supprimé'}
                           {line.dealStatus !== 'signe' ? ` · ${line.dealStatus ?? 'affaire supprimée'}` : ''}
                         </p>
-                      </td>
-                      <td className="px-4 py-3 tabular-nums">{money(line.signedAmount)}</td>
-                      <td className="px-4 py-3 tabular-nums">{money(line.verifiedAmount)}</td>
-                      <td className={`px-4 py-3 tabular-nums ${line.balance !== null && line.balance < 0 ? 'font-medium text-destructive' : ''}`}>
+                      </TableCell>
+                      <TableCell className="tabular-nums">{money(line.signedAmount)}</TableCell>
+                      <TableCell className="tabular-nums">{money(line.verifiedAmount)}</TableCell>
+                      <TableCell className={`tabular-nums ${line.balance !== null && line.balance < 0 ? 'font-medium text-destructive' : ''}`}>
                         {money(line.balance)}
-                      </td>
-                      <td className="px-4 py-3 tabular-nums">
+                      </TableCell>
+                      <TableCell className="tabular-nums">
                         {line.overpaid > 0 ? money(line.overpaid) : '—'}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
+                </TableBody>
                 <tfoot>
-                  <tr className="border-t bg-muted/30 font-medium">
-                    <td className="px-4 py-3">Total global ({balances.totals.dealCount} affaires)</td>
-                    <td className="px-4 py-3 tabular-nums">{money(balances.totals.signedAmount)}</td>
-                    <td className="px-4 py-3 tabular-nums">{money(balances.totals.attributedVerifiedAmount)}</td>
-                    <td className={`px-4 py-3 tabular-nums ${balances.totals.balance < 0 ? 'text-destructive' : ''}`}>
+                  <TableRow className="border-t bg-muted/30 font-medium hover:bg-muted/30">
+                    <TableCell>Total global ({balances.totals.dealCount} affaires)</TableCell>
+                    <TableCell className="tabular-nums">{money(balances.totals.signedAmount)}</TableCell>
+                    <TableCell className="tabular-nums">{money(balances.totals.attributedVerifiedAmount)}</TableCell>
+                    <TableCell className={`tabular-nums ${balances.totals.balance < 0 ? 'text-destructive' : ''}`}>
                       {money(balances.totals.balance)}
-                    </td>
-                    <td className="px-4 py-3 tabular-nums">{money(balances.totals.overpaid)}</td>
-                  </tr>
+                    </TableCell>
+                    <TableCell className="tabular-nums">{money(balances.totals.overpaid)}</TableCell>
+                  </TableRow>
                 </tfoot>
-              </table>
+              </Table>
               <div className="flex flex-wrap gap-x-6 gap-y-1 border-t bg-muted/20 px-4 py-2 text-xs">
                 <span>
                   Reste à encaisser (soldes positifs) :{' '}
@@ -914,7 +923,7 @@ function PaymentsTab() {
       </Card>
 
       <Card>
-        <CardContent className="p-0 overflow-x-auto">
+        <CardContent className="p-0">
           {loading && payments.length === 0 ? (
             <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" /> Chargement…
@@ -925,41 +934,45 @@ function PaymentsTab() {
               title={<>Aucun encaissement sur la période « {period.label} ».</>}
             />
           ) : (
-            <table className="w-full min-w-[1080px] text-sm">
-              <thead>
-                <tr className="border-b text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-2.5 font-medium">Date</th>
-                  <th className="px-4 py-2.5 font-medium">Affaire</th>
-                  <th className="px-4 py-2.5 font-medium">Montant</th>
-                  <th className="px-4 py-2.5 font-medium">Moyen / référence</th>
-                  <th className="px-4 py-2.5 font-medium">État</th>
-                  <th className="px-4 py-2.5 font-medium">Motif de rejet</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
+            <Table
+              density="compact"
+              className="min-w-[1080px]"
+              caption="Encaissements : date, affaire, montant, moyen, état, motif de rejet et actions"
+            >
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Affaire</TableHead>
+                  <TableHead>Montant</TableHead>
+                  <TableHead>Moyen / référence</TableHead>
+                  <TableHead>État</TableHead>
+                  <TableHead>Motif de rejet</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {payments.map((payment) => (
-                  <tr key={payment.id} className="hover:bg-muted/40">
-                    <td className="px-4 py-3 text-xs text-muted-foreground">{formatDateTime(payment.receivedAt)}</td>
-                    <td className="px-4 py-3">
+                  <TableRow key={payment.id}>
+                    <TableCell className="text-xs text-muted-foreground">{formatDateTime(payment.receivedAt)}</TableCell>
+                    <TableCell>
                       <p className="font-medium">{payment.contactName ?? 'Prospect supprimé'}</p>
                       <p className="text-xs text-muted-foreground">Affaire #{payment.dealId ?? '—'}</p>
-                    </td>
-                    <td className="px-4 py-3 tabular-nums font-medium">{money(payment.amount)}</td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground">
+                    </TableCell>
+                    <TableCell className="font-medium tabular-nums">{money(payment.amount)}</TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
                       {payment.method}{payment.reference ? ` · ${payment.reference}` : ''}
-                    </td>
-                    <td className="px-4 py-3">
+                    </TableCell>
+                    <TableCell>
                       <Badge variant={payment.status === 'verified' ? 'success' : payment.status === 'rejected' ? 'destructive' : 'warning'}>
                         {payment.status === 'verified' ? 'Vérifié' : payment.status === 'rejected' ? 'Rejeté' : 'En attente'}
                       </Badge>
-                    </td>
-                    <td className="max-w-[220px] px-4 py-3 text-xs">
+                    </TableCell>
+                    <TableCell className="max-w-[220px] text-xs">
                       {payment.status === 'rejected'
                         ? (payment.rejectionReason ?? <span className="text-muted-foreground">Non renseigné (historique)</span>)
                         : <span className="text-muted-foreground">—</span>}
-                    </td>
-                    <td className="px-4 py-3">
+                    </TableCell>
+                    <TableCell>
                       <div className="flex justify-end gap-1.5">
                         {payment.status === 'pending' ? (
                           <>
@@ -1000,11 +1013,11 @@ function PaymentsTab() {
                           </div>
                         )}
                       </div>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           )}
         </CardContent>
       </Card>

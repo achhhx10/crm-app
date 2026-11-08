@@ -39,6 +39,9 @@ import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu
 import { Button } from '../components/ui/button';
 import { Dialog, DialogTitle } from '../components/ui/dialog';
 import { FOCUS_RING } from '../components/ui/focus';
+import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
+import { Textarea } from '../components/ui/textarea';
 import { chatForwardErrorMessage, chatReadReceiptLabel, useChat } from '../hooks/useChat';
 import { useChatDraft } from '../hooks/useChatDraft';
 import { useAuth } from '../lib/auth';
@@ -608,17 +611,16 @@ export function ChatDialog({ title, description, error, onClose, children }: Cha
       {/* Placé après le corps dans le DOM pour que le premier élément focusable
           de la modale soit le champ/contrôle principal, pas la croix. La
           position absolue le garde visuellement dans l'en-tête. */}
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="icon"
         onClick={onClose}
         aria-label="Fermer"
-        className={cn(
-          'absolute right-3 top-3 flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-          FOCUS_RING,
-        )}
+        className="absolute right-3 top-3"
       >
         <X className="h-4 w-4" />
-      </button>
+      </Button>
     </Dialog>
   );
 }
@@ -1858,18 +1860,16 @@ export function ChatPage() {
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="icon"
                 onClick={openNewDirect}
                 aria-label="Nouveau message"
                 title="Nouveau message"
-                className={cn(
-                  'inline-flex h-11 w-11 items-center justify-center rounded-md border border-input bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -1961,18 +1961,17 @@ export function ChatPage() {
         </div>
 
         <div className="border-t px-3 py-2">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => setIncludeArchived(!includeArchived)}
             aria-pressed={includeArchived}
-            className={cn(
-              'mb-2 flex min-h-11 w-full items-center gap-2 rounded-md border border-input px-2 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-              FOCUS_RING,
-            )}
+            className="mb-2 w-full justify-start text-[11px] font-medium text-muted-foreground"
           >
             <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {includeArchived ? 'Masquer les archivés' : 'Afficher les archivés'}
-          </button>
+          </Button>
           <p className="mb-2 px-1 text-[10px] leading-snug text-muted-foreground">
             {isAdmin
               ? 'La gestion des canaux et les outils d’administration sont dans le menu de la conversation.'
@@ -1998,17 +1997,16 @@ export function ChatPage() {
         aria-label="Conversation"
       >
         <div className="flex items-center gap-3 border-b px-4 py-3">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon"
             onClick={() => setMobileView('list')}
             aria-label="Revenir à la liste des conversations"
-            className={cn(
-              'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground md:hidden',
-              FOCUS_RING,
-            )}
+            className="shrink-0 md:hidden"
           >
             <ArrowLeft className="h-4 w-4" />
-          </button>
+          </Button>
           {activeChannel ? (
             <>
               {activeIsDirect ? (
@@ -2039,30 +2037,28 @@ export function ChatPage() {
               {/* Une seule action par zone : recherche, nouveau message, menu.
                   Tout le reste (signets, épingles, actualisation, gestion du
                   canal, sorties, outils admin) vit dans ce menu. */}
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => setSearchOpen(true)}
                 aria-label="Rechercher dans les messages"
                 title="Rechercher dans les messages"
-                className={cn(
-                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
+                className="shrink-0"
               >
                 <Search className="h-4 w-4" />
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={openNewDirect}
                 aria-label="Nouveau message"
                 title="Nouveau message"
-                className={cn(
-                  'flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
-                  FOCUS_RING,
-                )}
+                className="shrink-0"
               >
                 <Plus className="h-4 w-4" />
-              </button>
+              </Button>
               <ContextMenu
                 label="Actions de la conversation"
                 items={conversationMenuItems}
@@ -2089,27 +2085,25 @@ export function ChatPage() {
           >
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <p className="min-w-0 flex-1">{visibleError}</p>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => void refresh()}
-              className={cn(
-                'min-h-11 shrink-0 rounded px-2 font-medium underline-offset-2 hover:underline',
-                FOCUS_RING,
-              )}
+              className="shrink-0 px-2 font-medium underline-offset-2 hover:underline"
             >
               Réessayer
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={clearErrors}
               aria-label="Masquer l'erreur"
-              className={cn(
-                'flex h-11 w-11 shrink-0 items-center justify-center rounded hover:bg-destructive/10',
-                FOCUS_RING,
-              )}
+              className="shrink-0 hover:bg-destructive/10"
             >
               <X className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           </div>
         )}
 
@@ -2283,14 +2277,12 @@ export function ChatPage() {
             <ul className="space-y-1">
               {people.map((person) => (
                 <li key={person.id}>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
                     disabled={busyAction}
                     onClick={() => void startDirect(person)}
-                    className={cn(
-                      'flex min-h-11 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted disabled:opacity-60',
-                      FOCUS_RING,
-                    )}
+                    className="h-auto w-full justify-start gap-3 px-2.5 py-2 text-left text-sm font-normal"
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
                       {initials(person.name)}
@@ -2299,7 +2291,7 @@ export function ChatPage() {
                     <span className="shrink-0 text-[11px] uppercase tracking-wide text-muted-foreground">
                       {roleLabel(person.role)}
                     </span>
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -2320,13 +2312,12 @@ export function ChatPage() {
               <label htmlFor="new-channel-name" className="mb-1 block text-xs font-medium">
                 Nom du canal
               </label>
-              <input
+              <Input
                 id="new-channel-name"
                 value={newChannelName}
                 onChange={(event) => setNewChannelName(event.target.value)}
                 maxLength={80}
                 placeholder="Ex. Partenariats Suisse"
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
 
@@ -2366,20 +2357,20 @@ export function ChatPage() {
             </fieldset>
 
             <div className="flex justify-end gap-2">
-              <button
+              <Button
+                variant="outline"
                 type="button"
                 onClick={() => setNewChannelOpen(false)}
-                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="default"
                 type="submit"
                 disabled={busyAction || newChannelName.trim().length === 0}
-                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Créer le canal
-              </button>
+              </Button>
             </div>
           </form>
         </ChatDialog>
@@ -2397,29 +2388,28 @@ export function ChatPage() {
               <label htmlFor="rename-channel" className="mb-1 block text-xs font-medium">
                 Nouveau nom
               </label>
-              <input
+              <Input
                 id="rename-channel"
                 value={renameName}
                 onChange={(event) => setRenameName(event.target.value)}
                 maxLength={80}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
             <div className="flex justify-end gap-2">
-              <button
+              <Button
+                variant="outline"
                 type="button"
                 onClick={() => setRenameTarget(null)}
-                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="default"
                 type="submit"
                 disabled={busyAction || renameName.trim().length === 0}
-                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Renommer
-              </button>
+              </Button>
             </div>
           </form>
         </ChatDialog>
@@ -2446,25 +2436,25 @@ export function ChatPage() {
             </span>
           </p>
           <div className="flex justify-end gap-2">
-            <button
+            <Button
+              variant="outline"
               type="button"
               onClick={() => setHideTarget(null)}
-              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
             >
               Annuler
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="default"
               type="button"
               disabled={hideBusy}
               onClick={() => void confirmHide()}
-              className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
               {hideBusy
                 ? 'Enregistrement…'
                 : hideTarget.prefs.archived
                   ? 'Remettre dans ma liste'
                   : 'Supprimer de ma liste'}
-            </button>
+            </Button>
           </div>
         </ChatDialog>
       )}
@@ -2504,47 +2494,47 @@ export function ChatPage() {
             )}
             {behavior.leavable ? (
               <div className="flex justify-end gap-2">
-                <button
+                <Button
+                  variant="outline"
                   type="button"
                   onClick={() => setLeaveTarget(null)}
-                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
                 >
                   Annuler
-                </button>
-                <button
+                </Button>
+                <Button
+                  variant="default"
                   type="button"
                   disabled={leaveBusy}
                   onClick={() => void confirmLeave()}
-                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
                 >
                   {behavior.confirmLabel ?? 'Confirmer'}
-                </button>
+                </Button>
               </div>
             ) : (
               <div className="flex flex-wrap justify-end gap-2">
-                <button
+                <Button
+                  variant="outline"
                   type="button"
                   onClick={() => setLeaveTarget(null)}
-                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
                 >
                   Annuler
-                </button>
-                <button
+                </Button>
+                <Button
+                  variant="outline"
                   type="button"
                   disabled={busyAction}
                   onClick={() => void muteFromLeaveDialog()}
-                  className={`min-h-11 rounded-md border border-input px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50 ${FOCUS_RING}`}
                 >
                   Mettre en sourdine
-                </button>
-                <button
+                </Button>
+                <Button
+                  variant="default"
                   type="button"
                   disabled={busyAction}
                   onClick={() => void archiveFromLeaveDialog()}
-                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
                 >
                   Supprimer de ma liste
-                </button>
+                </Button>
               </div>
             )}
           </ChatDialog>
@@ -2571,22 +2561,25 @@ export function ChatPage() {
                     Demande du {new Date(request.createdAt).toLocaleString('fr-CH')}
                   </p>
                   <div className="mt-2 flex gap-2">
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
                       disabled={decidingLeave !== null}
                       onClick={() => void decideLeave(request.id, true)}
-                      className="min-h-11 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                      className="text-xs"
                     >
                       Retirer l’agent
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
+                      size="sm"
+                      variant="outline"
                       disabled={decidingLeave !== null}
                       onClick={() => void decideLeave(request.id, false)}
-                      className="min-h-11 rounded-md border px-3 text-xs font-medium disabled:opacity-50"
+                      className="text-xs"
                     >
                       Refuser
-                    </button>
+                    </Button>
                   </div>
                 </li>
               ))}
@@ -2610,21 +2603,21 @@ export function ChatPage() {
             « Supprimer de ma liste ».
           </p>
           <div className="flex justify-end gap-2">
-            <button
+            <Button
+              variant="outline"
               type="button"
               onClick={() => setArchiveTarget(null)}
-              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
             >
               Annuler
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="destructive"
               type="button"
               disabled={busyAction}
               onClick={() => void archiveChannel()}
-              className={`min-h-11 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
               Archiver le canal
-            </button>
+            </Button>
           </div>
         </ChatDialog>
       )}
@@ -2638,30 +2631,30 @@ export function ChatPage() {
           onClose={() => setEditTarget(null)}
         >
           <form onSubmit={(event) => void saveEdit(event)} className="space-y-4">
-            <textarea
+            <Textarea
               value={editBody}
               onChange={(event) => setEditBody(event.target.value)}
               maxLength={2000}
               rows={5}
               aria-label="Nouveau texte du message"
-              className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="resize-y"
             />
             <p className="text-right text-[11px] text-muted-foreground">{editBody.length} / 2000</p>
             <div className="flex justify-end gap-2">
-              <button
+              <Button
+                variant="outline"
                 type="button"
                 onClick={() => setEditTarget(null)}
-                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="default"
                 type="submit"
                 disabled={busyMessageId !== null || editBody.trim().length === 0}
-                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Enregistrer
-              </button>
+              </Button>
             </div>
           </form>
         </ChatDialog>
@@ -2679,21 +2672,21 @@ export function ChatPage() {
             {deleteTarget.body}
           </p>
           <div className="flex justify-end gap-2">
-            <button
+            <Button
+              variant="outline"
               type="button"
               onClick={() => setDeleteTarget(null)}
-              className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
             >
               Annuler
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="destructive"
               type="button"
               disabled={busyMessageId !== null}
               onClick={() => void deleteMessage()}
-              className={`min-h-11 rounded-md bg-destructive px-3 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 ${FOCUS_RING}`}
             >
               Supprimer
-            </button>
+            </Button>
           </div>
         </ChatDialog>
       )}
@@ -2711,23 +2704,22 @@ export function ChatPage() {
               <label htmlFor="report-reason" className="mb-1 block text-xs font-medium">
                 Motif
               </label>
-              <select
+              <Select
                 id="report-reason"
                 value={reportReason}
                 onChange={(event) => setReportReason(event.target.value as ChatReportReason)}
-                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <option value="spam">Spam</option>
                 <option value="harassment">Harcèlement</option>
                 <option value="offensive">Contenu offensant</option>
                 <option value="other">Autre</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label htmlFor="report-note" className="mb-1 block text-xs font-medium">
                 Note (facultatif)
               </label>
-              <textarea
+              <Textarea
                 id="report-note"
                 value={reportNote}
                 onChange={(event) => setReportNote(event.target.value)}
@@ -2735,7 +2727,7 @@ export function ChatPage() {
                 rows={4}
                 aria-describedby="report-note-counter"
                 placeholder="Précisez le problème si utile."
-                className="w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="resize-y"
               />
               <p
                 id="report-note-counter"
@@ -2749,20 +2741,20 @@ export function ChatPage() {
               signalement.
             </p>
             <div className="flex justify-end gap-2">
-              <button
+              <Button
+                variant="outline"
                 type="button"
                 onClick={() => setReportTarget(null)}
-                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="default"
                 type="submit"
                 disabled={reportBusy}
-                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 {reportBusy ? 'Envoi…' : 'Envoyer le signalement'}
-              </button>
+              </Button>
             </div>
           </form>
         </ChatDialog>
@@ -2792,13 +2784,14 @@ export function ChatPage() {
               <ul aria-label="Canaux destinataires" className="space-y-1">
                 {forwardSuccess.map((channel) => (
                   <li key={channel.id}>
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
                       onClick={() => {
                         selectChannel(channel.id);
                         setForwardSuccess(null);
                       }}
-                      className={`flex min-h-11 w-full items-center gap-2 rounded-md border border-input px-3 text-left text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
+                      className="h-auto w-full justify-start gap-2 px-3 py-2 text-left text-sm font-normal"
                     >
                       <Hash className="h-3.5 w-3.5 shrink-0 opacity-60" aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">
@@ -2809,18 +2802,18 @@ export function ChatPage() {
                       <span className="text-[11px] text-muted-foreground">
                         {(KIND_META[channel.kind] ?? KIND_META.general).label}
                       </span>
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>
               <div className="flex justify-end">
-                <button
+                <Button
+                  variant="outline"
                   type="button"
                   onClick={() => setForwardSuccess(null)}
-                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
                 >
                   Fermer
-                </button>
+                </Button>
               </div>
             </div>
           ) : forwardTarget ? (
@@ -2833,7 +2826,7 @@ export function ChatPage() {
                 . Le texte sera recopié sans mention ni fil.
               </p>
               {(forwardTarget.attachments ?? []).length > 0 && (
-                <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                <p className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
                   Attention : les pièces jointes ne sont pas transférées.
                 </p>
               )}
@@ -2841,13 +2834,12 @@ export function ChatPage() {
                 <label htmlFor="forward-search" className="mb-1 block text-xs font-medium">
                   Rechercher un canal
                 </label>
-                <input
+                <Input
                   id="forward-search"
                   type="search"
                   value={forwardSearch}
                   onChange={(event) => setForwardSearch(event.target.value)}
                   placeholder="Nom du canal ou de la personne"
-                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
               </div>
               <div>
@@ -2899,20 +2891,20 @@ export function ChatPage() {
                 {forwardSelection.size} / {FORWARD_MAX_TARGETS} canaux sélectionnés
               </p>
               <div className="flex justify-end gap-2">
-                <button
+                <Button
+                  variant="outline"
                   type="button"
                   onClick={() => setForwardTarget(null)}
-                  className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
                 >
                   Annuler
-                </button>
-                <button
+                </Button>
+                <Button
+                  variant="default"
                   type="submit"
                   disabled={forwardBusy || forwardSelection.size === 0}
-                  className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
                 >
                   {forwardBusy ? 'Transfert…' : 'Transférer'}
-                </button>
+                </Button>
               </div>
             </form>
           ) : null}
@@ -2963,20 +2955,20 @@ export function ChatPage() {
               </ul>
             )}
             <div className="flex justify-end gap-2">
-              <button
+              <Button
+                variant="outline"
                 type="button"
                 onClick={() => setMembersTarget(null)}
-                className={`min-h-11 rounded-md border border-input px-3 text-sm hover:bg-accent hover:text-accent-foreground ${FOCUS_RING}`}
               >
                 Annuler
-              </button>
-              <button
+              </Button>
+              <Button
+                variant="default"
                 type="submit"
                 disabled={busyAction}
-                className={`min-h-11 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 ${FOCUS_RING}`}
               >
                 Enregistrer les membres
-              </button>
+              </Button>
             </div>
           </form>
         </ChatDialog>
@@ -3007,14 +2999,15 @@ export function ChatPage() {
                 >
                   <Hash className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate font-medium">{channel.name}</span>
-                  <button
+                  <Button
+                    variant="outline"
+                    size="sm"
                     type="button"
                     disabled={busyAction}
                     onClick={() => void restoreChannel(channel)}
-                    className={`min-h-11 shrink-0 rounded-md border border-input px-2 text-xs font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50 ${FOCUS_RING}`}
                   >
                     Restaurer
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>

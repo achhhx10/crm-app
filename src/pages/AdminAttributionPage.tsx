@@ -446,14 +446,14 @@ function AssistantStepper({
               {index > 0 && (
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               )}
-              <button
+              <Button
                 type="button"
+                variant="ghost"
                 onClick={() => onGoBack(item.id)}
                 disabled={item.id > current}
                 aria-current={active ? 'step' : undefined}
                 className={cn(
-                  'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left',
-                  FOCUS_RING,
+                  'h-auto min-h-11 min-w-0 flex-1 justify-start gap-2 px-2 py-1 text-left',
                   done ? 'hover:bg-accent' : 'cursor-default',
                 )}
               >
@@ -483,7 +483,7 @@ function AssistantStepper({
                     {item.hint}
                   </span>
                 </span>
-              </button>
+              </Button>
             </li>
           );
         })}
@@ -1134,14 +1134,12 @@ export function AdminAttributionPage() {
                   </span>
                 </div>
 
-                <button
+                <Button
                   type="button"
+                  variant="outline"
                   onClick={() => setDrawerOpen(true)}
                   data-testid="attribution-preset-refine"
-                  className={cn(
-                    'flex min-h-16 items-center gap-3 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent/40',
-                    FOCUS_RING,
-                  )}
+                  className="h-auto min-h-16 w-full justify-start gap-3 p-4 text-left"
                 >
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
                     <SlidersHorizontal className="h-5 w-5" aria-hidden="true" />
@@ -1159,7 +1157,7 @@ export function AdminAttributionPage() {
                       Portefeuille actuel, site internet, recherche…
                     </span>
                   </span>
-                </button>
+                </Button>
               </div>
 
               {/* Compteur immédiat */}

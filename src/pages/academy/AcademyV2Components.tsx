@@ -25,6 +25,8 @@ import {
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
+import { PageHeader } from '../../components/ui/page-header';
+import { Textarea } from '../../components/ui/textarea';
 import { Link } from 'react-router-dom';
 import { AGENT_PHONING_PATH, TRAINING_RETURNS_PATH } from '../../lib/permissions';
 import type {
@@ -274,23 +276,27 @@ export function AcademyV2Nav({
       className="flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border pb-3"
       data-testid="academy-v2-nav"
     >
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         onClick={() => onNavigate('catalog')}
         aria-current={view !== 'legacy' ? 'page' : undefined}
-        className={cn(linkClass, view !== 'legacy' ? 'text-primary' : 'text-muted-foreground')}
+        className={cn('px-2 text-xs', view !== 'legacy' ? 'text-primary' : 'text-muted-foreground')}
       >
         <GraduationCap className="h-3.5 w-3.5" aria-hidden="true" />
         Parcours
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         onClick={onOpenLegacy}
         aria-current={view === 'legacy' ? 'page' : undefined}
-        className={cn(linkClass, view === 'legacy' ? 'text-primary' : 'text-muted-foreground')}
+        className={cn('px-2 text-xs', view === 'legacy' ? 'text-primary' : 'text-muted-foreground')}
       >
         Programme actuel
-      </button>
+      </Button>
       <Link to={AGENT_PHONING_PATH} className={cn(linkClass, 'text-muted-foreground')}>
         <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" />
         Poste d’appel
@@ -576,10 +582,10 @@ export function AcademyV2CatalogView({
   return (
     <div className="space-y-6" data-testid="academy-v2-catalog">
       <div>
-        <h1 className="font-display text-[28px] font-semibold tracking-[-0.03em]">Formation</h1>
-        <p className="text-sm text-muted-foreground">
-          {program.title} · version {program.version} · locale {program.locale.toUpperCase()}
-        </p>
+        <PageHeader
+          title="Formation"
+          subtitle={`${program.title} · version ${program.version} · locale ${program.locale.toUpperCase()}`}
+        />
         <div className="mt-3 max-w-xl space-y-1">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Progression globale</span>
@@ -1325,14 +1331,13 @@ function OpenAnswerItem({
             <label htmlFor={`open-${item.id}`} className="text-sm font-medium">
               Votre réponse
             </label>
-            <textarea
+            <Textarea
               id={`open-${item.id}`}
               value={text}
               onChange={(event) => setText(event.target.value.slice(0, MAX_PRODUCTION_LENGTH))}
               rows={6}
               maxLength={MAX_PRODUCTION_LENGTH}
               placeholder="Rédigez votre réponse en vous appuyant sur le module…"
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               data-testid={`academy-v2-open-input-${item.key}`}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1516,14 +1521,14 @@ function DecisionCaseItem({
               <label htmlFor={`decision-justification-${item.id}`} className="text-sm font-medium">
                 Justification <span className="text-destructive">*</span>
               </label>
-              <textarea
+              <Textarea
                 id={`decision-justification-${item.id}`}
                 value={justification}
                 onChange={(event) => setJustification(event.target.value.slice(0, MAX_PRODUCTION_LENGTH))}
                 rows={4}
                 maxLength={MAX_PRODUCTION_LENGTH}
                 placeholder="Expliquez pourquoi cette décision est la bonne…"
-                className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                className="mt-1"
                 data-testid={`academy-v2-decision-justification-${item.key}`}
               />
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
@@ -1654,14 +1659,13 @@ function SimulationItem({
             <label htmlFor={`simulation-trace-${item.id}`} className="text-sm font-medium">
               Votre trace / notes d’appel
             </label>
-            <textarea
+            <Textarea
               id={`simulation-trace-${item.id}`}
               value={trace}
               onChange={(event) => setTrace(event.target.value.slice(0, MAX_PRODUCTION_LENGTH))}
               rows={6}
               maxLength={MAX_PRODUCTION_LENGTH}
               placeholder="Décrivez ce que vous dites, dans l’ordre, et pourquoi…"
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
               data-testid={`academy-v2-simulation-input-${item.key}`}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1908,7 +1912,7 @@ export function AcademyV2ModuleView({
           <ArrowLeft className="mr-1 h-4 w-4" aria-hidden="true" />
           Retour au parcours
         </Button>
-        <h1 className="mt-1 text-2xl font-bold">{detail.module.title}</h1>
+        <h1 className="mt-1 font-display text-[28px] font-semibold tracking-[-0.03em]">{detail.module.title}</h1>
         <p className="text-sm text-muted-foreground">{detail.module.objective}</p>
         {detail.module.description && (
           <p className="mt-1 text-sm text-muted-foreground">{detail.module.description}</p>
