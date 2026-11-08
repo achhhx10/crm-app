@@ -2,6 +2,7 @@ import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { FOCUS_RING } from './focus';
 
 export interface PageHeaderBreadcrumb {
   label: string;
@@ -57,7 +58,7 @@ export function PageHeader({
 }: PageHeaderProps) {
   const trail = breadcrumb ?? (breadcrumbs && breadcrumbs.length > 0 ? (
     <nav aria-label="Fil d’Ariane">
-      <ol className="flex flex-wrap items-center gap-1 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+      <ol className="flex flex-wrap items-center gap-1 text-meta font-medium text-muted-foreground">
         {breadcrumbs.map((crumb, index) => {
           const isLast = index === breadcrumbs.length - 1;
           return (
@@ -66,7 +67,13 @@ export function PageHeader({
               {isLast || !crumb.href ? (
                 <span aria-current={isLast ? 'page' : undefined}>{crumb.label}</span>
               ) : (
-                <a href={crumb.href} className="hover:text-foreground hover:underline">
+                <a
+                  href={crumb.href}
+                  className={cn(
+                    'inline-flex min-h-6 items-center rounded-sm px-0.5 transition-colors hover:text-foreground hover:underline',
+                    FOCUS_RING,
+                  )}
+                >
                   {crumb.label}
                 </a>
               )}

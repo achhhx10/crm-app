@@ -130,7 +130,7 @@ export function ScreenTabs<T extends string>({
             {...shared}
             variant="ghost"
             size="sm"
-            className={selected ? 'border border-border bg-card text-foreground shadow-none' : ''}
+            className={selected ? 'border border-border bg-card text-foreground shadow-card' : ''}
           >
             {Icon ? <Icon className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> : null}
             {entry.label}

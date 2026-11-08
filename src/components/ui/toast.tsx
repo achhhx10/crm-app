@@ -92,7 +92,7 @@ export function ToastItem({ toast, paused = false, onDismiss, onPause, onResume 
         onDismiss?.(toast.id);
       }}
       className={cn(
-        'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-lg border px-4 py-3 text-sm',
+        'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-md border px-4 py-3 text-sm shadow-card-hover',
         config.className
       )}
     >

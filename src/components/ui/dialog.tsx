@@ -109,7 +109,7 @@ export function Dialog({
           onClick={onClose}
         >
           <motion.div
-            className="absolute inset-0 bg-black/60"
+            className="absolute inset-0 bg-foreground/40 backdrop-blur-[2px] dark:bg-background/80"
             initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={reduce ? undefined : { opacity: 0 }}
@@ -122,13 +122,13 @@ export function Dialog({
             {...(ariaLabel ? { 'aria-label': ariaLabel } : { 'aria-labelledby': titleId })}
             aria-describedby={ariaDescribedBy}
             onClick={(e) => e.stopPropagation()}
-            className={cn('relative w-full max-w-lg rounded-lg border border-border bg-card text-card-foreground shadow-none focus:outline-none', className)}
+            className={cn('relative w-full max-w-lg rounded-md border border-border/70 bg-card text-card-foreground shadow-card-hover focus:outline-none', className)}
             initial={reduce ? false : { opacity: 0, scale: 0.98, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduce ? undefined : { opacity: 0, scale: 0.98, y: 6 }}
             transition={reduce ? { duration: 0 } : { duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           >
-            <div className="max-h-[80vh] overflow-y-auto p-6">
+            <div className="max-h-[80vh] overflow-y-auto p-4 sm:p-5">
               <DialogTitleContext.Provider value={{ titleId }}>{children}</DialogTitleContext.Provider>
             </div>
           </motion.div>
@@ -165,5 +165,5 @@ export function DialogTitle({
 }
 
 export function DialogFooter({ children, className = '' }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn('mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end sm:space-x-2', className)}>{children}</div>;
+  return <div className={cn('mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end', className)}>{children}</div>;
 }

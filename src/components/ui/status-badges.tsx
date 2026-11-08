@@ -36,7 +36,7 @@ export function StageBadge({ stage, className = '' }: { stage: string | null | u
     <Badge
       variant='outline'
       title={`${ÉTAPE} : ${label}`}
-      className={cn(stageColor(stage), 'whitespace-nowrap', className)}
+      className={cn('border-transparent', stageColor(stage), 'whitespace-nowrap', className)}
     >
       {label}
     </Badge>

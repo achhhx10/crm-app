@@ -27,7 +27,7 @@ export function Segmented<T extends string>({
     <div
       role="group"
       aria-label={ariaLabel}
-      className={cn('inline-flex items-center rounded-lg border border-input bg-muted/50 p-0.5', className)}
+      className={cn('inline-flex items-center rounded-md border border-border bg-muted/60 p-0.5', className)}
     >
       {options.map((opt) => (
         <button
@@ -45,7 +45,7 @@ export function Segmented<T extends string>({
               ? 'min-h-9 px-2.5 py-2 text-xs before:-inset-y-1'
               : 'min-h-10 px-3 py-2 text-sm before:-inset-y-0.5',
             value === opt.value
-              ? 'bg-background text-foreground shadow-sm'
+              ? 'bg-card text-foreground shadow-card'
               : 'text-muted-foreground hover:text-foreground'
           )}
         >

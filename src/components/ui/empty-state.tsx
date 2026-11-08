@@ -52,8 +52,8 @@ export function EmptyState({
       className={cn(
         'flex flex-col items-center justify-center gap-4 text-center',
         isPage
-          ? 'rounded-lg border border-border bg-card px-6 py-10'
-          : 'px-4 py-6',
+          ? 'rounded-lg border border-border bg-card px-card py-10 shadow-card'
+          : 'rounded-md px-4 py-6',
         className
       )}
     >

@@ -18,8 +18,8 @@ export interface TextareaProps
 }
 
 const variantStyles: Record<TextareaVariant, string> = {
-  default: 'border-input',
-  error: 'border-destructive focus-visible:ring-destructive',
+  default: 'border-border hover:border-muted-foreground/50',
+  error: 'border-destructive hover:border-destructive focus-visible:ring-destructive',
 };
 
 const sizeStyles: Record<TextareaSize, string> = {
@@ -71,7 +71,7 @@ export function Textarea({
       data-slot="textarea"
       id={fieldId}
       className={cn(
-        'flex w-full rounded-md border bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+        'flex w-full rounded-md border bg-background text-foreground ring-offset-background placeholder:text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:border-border disabled:bg-muted disabled:text-muted-foreground',
         variantStyles[isError ? 'error' : 'default'],
         sizeStyles[size],
         className

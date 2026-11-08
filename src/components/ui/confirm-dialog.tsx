@@ -50,7 +50,7 @@ export function ConfirmDialog({
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
       {description && (
-        <p className="mt-3 text-sm text-muted-foreground whitespace-pre-line">{description}</p>
+        <p className="mt-3 text-sm leading-relaxed text-muted-foreground whitespace-pre-line">{description}</p>
       )}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
