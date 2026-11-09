@@ -56,12 +56,14 @@ import {
   TrainingError,
   CERTIFICATION_CAPABILITIES,
   TRAINING_LEVEL,
+  bulkReviewRoleplays,
   createRoleplay,
   evaluateTrainingGateV2,
   getAdminOverview,
   getCatalog,
   getModuleDetail,
   getMyTraining,
+  getRoleplayOverview,
   grantCertification,
   listRoleplaysForAdmin,
   markLessonProgress,
@@ -253,13 +255,21 @@ const quizAttemptSchema = z
 /** Création d'un jeu de rôle par l'agent. */
 const roleplayCreateSchema = z
   .object({
+    /** Scénario officiel : le serveur retrouve module, énoncé et critères. */
+    scenarioKey: z.string().trim().min(1, 'La clé du scénario est requise').max(120).optional(),
     moduleKey: moduleKeySchema.optional(),
     moduleId: z.coerce.number().int().positive().optional(),
-    scenario: z.string().trim().min(1, 'La situation est requise').max(4000, 'Situation trop longue'),
+    scenario: z.string().trim().min(1, 'La situation est requise').max(8000, 'Situation trop longue').optional(),
+    /** Réponse écrite de l'agent (alias de `script`). */
+    response: z.string().max(20000, 'La réponse est trop longue').nullish(),
     script: z.string().max(20000, 'Le déroulé est trop long').nullish(),
     status: z.enum(['draft', 'submitted']).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => Boolean(value.scenarioKey || value.scenario), {
+    message: 'La situation est requise',
+    path: ['scenario'],
+  });
 
 /** Relecture admin d'un jeu de rôle : publier ou renvoyer. */
 const roleplayReviewSchema = z
@@ -270,6 +280,21 @@ const roleplayReviewSchema = z
     score: z.coerce.number().min(0, 'La note est négative').max(100, 'La note dépasse 100').nullish(),
     feedback: z.string().trim().max(5000, 'Le retour est trop long').nullish(),
     status: z.enum(['draft', 'submitted']).optional(),
+  })
+  .strict();
+
+/** Relecture admin EN LOT : 1 à 50 jeux de rôle, tout ou rien. */
+const roleplayBulkReviewSchema = z
+  .object({
+    action: z.enum(['publish', 'send_back'], {
+      errorMap: () => ({ message: 'Action invalide : « publish » ou « send_back »' }),
+    }),
+    ids: z
+      .array(z.coerce.number().int().positive('Identifiant invalide'))
+      .min(1, 'Sélectionnez au moins un jeu de rôle')
+      .max(50, '50 jeux de rôle maximum par lot'),
+    score: z.coerce.number().min(0, 'La note est négative').max(100, 'La note dépasse 100').nullish(),
+    feedback: z.string().trim().max(5000, 'Le retour est trop long').nullish(),
   })
   .strict();
 
@@ -418,11 +443,31 @@ router.post(
 );
 
 /**
+ * GET /api/training/roleplays/overview — les trois scénarios et leur état.
+ *
+ * L'agent voit EXACTEMENT ce qui reste : chaque carte porte le scénario
+ * officiel, son état (`todo`, `draft`, `submitted`, `published`, `rejected`)
+ * et sa dernière réponse. Aucun identifiant d'agent n'est accepté : le suivi
+ * vient du jeton.
+ */
+router.get(
+  '/roleplays/overview',
+  handle(async (req, res) => {
+    const overview = await getRoleplayOverview(req.user!.userId);
+    res.json(overview);
+  }),
+);
+
+/**
  * POST /api/training/roleplays — créer un jeu de rôle.
  *
  * `status: 'submitted'` envoie la mise en situation à l'encadrant ; par
  * défaut le jeu de rôle naît en `draft`. Seul le statut `published` compte
  * pour la certification N1.
+ *
+ * Avec `scenarioKey`, l'agent travaille sur un scénario OFFICIEL : le serveur
+ * retrouve le module et l'énoncé dans le contenu éditorial. `response` est
+ * l'alias lisible de `script`.
  */
 router.post(
   '/roleplays',
@@ -433,7 +478,11 @@ router.post(
       badRequest(res, parsed.error);
       return;
     }
-    if (!parsed.data.moduleKey && parsed.data.moduleId === undefined) {
+    if (
+      !parsed.data.scenarioKey &&
+      !parsed.data.moduleKey &&
+      parsed.data.moduleId === undefined
+    ) {
       res.status(400).json({
         error: 'Module de formation requis',
         code: 'module_required',
@@ -540,6 +589,27 @@ adminRouter.get(
     const limit = Number.isInteger(limitRaw) && (limitRaw as number) > 0 ? (limitRaw as number) : undefined;
     const roleplays = await listRoleplaysForAdmin({ status, limit });
     res.json({ roleplays: await withRoleplayAuthors(roleplays) });
+  }),
+);
+
+/**
+ * POST /api/admin/training/roleplays/bulk-review — publier ou renvoyer une
+ * sélection (1 à 50), en une transaction.
+ *
+ * Les identifiants sont les seuls paramètres : l'identité de l'admin vient du
+ * jeton. Le service valide que TOUTES les lignes sont `submitted` avant
+ * d'écrire ; sinon le lot entier est refusé (409). Chaque ligne est auditée.
+ */
+adminRouter.post(
+  '/roleplays/bulk-review',
+  handle(async (req, res) => {
+    const parsed = roleplayBulkReviewSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      badRequest(res, parsed.error);
+      return;
+    }
+    const result = await bulkReviewRoleplays(req.user!.userId, parsed.data);
+    res.json(result);
   }),
 );
 

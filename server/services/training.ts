@@ -66,7 +66,12 @@
 import { sql, type SQLWrapper } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { audit } from '../utils/audit.js';
-import { TRAINING_CERTIFICATION_LEVEL, TRAINING_CONTENT_VERSION } from './trainingContent.js';
+import {
+  TRAINING_CERTIFICATION_LEVEL,
+  TRAINING_CONTENT_VERSION,
+  TRAINING_ROLEPLAY_SCENARIOS,
+  type TrainingRoleplayScenario,
+} from './trainingContent.js';
 import type {
   TrainingCertificationSource,
   TrainingCertificationStatus,
@@ -346,6 +351,44 @@ export interface TrainingRoleplayView {
   reviewerUserId: number | null;
   createdAt: string;
   reviewedAt: string | null;
+}
+
+/**
+ * Scénario officiel exposé à l'agent.
+ *
+ * Le contenu reste dans `trainingContent.ts` (source éditoriale unique) ; ce
+ * type est la forme PUBLIQUE renvoyée par l'API. Le `scenarioText` complet
+ * n'est pas nécessaire au client : il envoie `scenarioKey` et le serveur
+ * reconstruit le texte stocké, ce qui garantit qu'un scénario officiel n'est
+ * jamais altéré par le formulaire.
+ */
+export interface TrainingRoleplayScenarioView {
+  key: string;
+  moduleKey: string;
+  title: string;
+  context: string;
+  prospectRole: string;
+  objective: string;
+  evaluationCriteria: string[];
+  sampleAnswer: string;
+}
+
+/** État d'un scénario vu par l'agent : la carte « à faire / soumis / publié / refusé ». */
+export type TrainingRoleplayScenarioState = 'todo' | 'draft' | 'submitted' | 'published' | 'rejected';
+
+export interface TrainingRoleplayScenarioCard extends TrainingRoleplayScenarioView {
+  state: TrainingRoleplayScenarioState;
+  /** Dernière réponse pertinente pour ce scénario (la plus avancée). */
+  roleplay: TrainingRoleplayView | null;
+}
+
+export interface TrainingRoleplayOverview {
+  required: number;
+  published: number;
+  submitted: number;
+  remaining: number;
+  scenarios: TrainingRoleplayScenarioCard[];
+  roleplays: TrainingRoleplayView[];
 }
 
 /** Débriefing d'une tentative : livré APRÈS l'enregistrement. */
@@ -3052,11 +3095,131 @@ export async function submitQuizAttempt(
  * ========================================================================= */
 
 export interface TrainingRoleplayInput {
+  /** Scénario officiel (`m2-roleplay-accroche`, `m5-roleplay-arnaque`, `m6-roleplay-rdv`). */
+  scenarioKey?: string;
   moduleKey?: string;
   moduleId?: number;
-  scenario: string;
+  scenario?: string;
+  /** La réponse écrite de l'agent (alias de `script`, plus parlant côté UI). */
+  response?: string | null;
   script?: string | null;
   status?: TrainingRoleplayStatus;
+}
+
+/** Les trois scénarios officiels, dans l'ordre éditorial. */
+export function getRoleplayScenarios(): TrainingRoleplayScenarioView[] {
+  return TRAINING_ROLEPLAY_SCENARIOS.map((scenario) => ({
+    key: scenario.key,
+    moduleKey: scenario.moduleKey,
+    title: scenario.title,
+    context: scenario.context,
+    prospectRole: scenario.prospectRole,
+    objective: scenario.objective,
+    evaluationCriteria: [...scenario.evaluationCriteria],
+    sampleAnswer: scenario.sampleAnswer,
+  }));
+}
+
+function scenarioDefinition(key: string): TrainingRoleplayScenario | null {
+  return TRAINING_ROLEPLAY_SCENARIOS.find((scenario) => scenario.key === key) ?? null;
+}
+
+/**
+ * Construit les cartes de suivi SANS base de données.
+ *
+ * L'association scénario → réponse se fait par `moduleKey` : chaque scénario
+ * officiel porte un module distinct (M2, M5, M6), et la table historique
+ * `training_roleplays` n'a pas de colonne `scenario_key`. Cette fonction est
+ * donc volontairement pure et testable ; `getRoleplayOverview` ne fait que
+ * charger les lignes et l'appeler.
+ *
+ * Priorité d'affichage : une réussite (`published`) reste visible même si
+ * l'agent a ensuite ouvert un brouillon ; sinon la réponse envoyée la plus
+ * récente ; sinon un brouillon refusé, puis un brouillon en cours.
+ */
+export function buildRoleplayOverview(
+  scenarios: readonly TrainingRoleplayScenarioView[],
+  roleplays: readonly TrainingRoleplayView[],
+): TrainingRoleplayOverview {
+  const byModule = new Map<string, TrainingRoleplayView[]>();
+  for (const roleplay of roleplays) {
+    if (!roleplay.moduleKey) continue;
+    const list = byModule.get(roleplay.moduleKey) ?? [];
+    list.push(roleplay);
+    byModule.set(roleplay.moduleKey, list);
+  }
+
+  const newestFirst = (items: TrainingRoleplayView[]): TrainingRoleplayView[] =>
+    [...items].sort((a, b) => {
+      const timeA = Date.parse(a.createdAt) || 0;
+      const timeB = Date.parse(b.createdAt) || 0;
+      return timeB - timeA || b.id - a.id;
+    });
+
+  const cards: TrainingRoleplayScenarioCard[] = scenarios.map((scenario) => {
+    const rows = newestFirst(byModule.get(scenario.moduleKey) ?? []);
+    const published = rows.find((row) => row.status === 'published') ?? null;
+    const submitted = rows.find((row) => row.status === 'submitted') ?? null;
+    const latest = rows[0] ?? null;
+
+    let state: TrainingRoleplayScenarioState = 'todo';
+    let roleplay: TrainingRoleplayView | null = null;
+    if (published) {
+      state = 'published';
+      roleplay = published;
+    } else if (submitted) {
+      state = 'submitted';
+      roleplay = submitted;
+    } else if (latest) {
+      // Un brouillon déjà relu est un refus : l'agent doit voir le motif et
+      // pouvoir resoumettre. Un brouillon jamais relu reste « à faire ».
+      state = latest.feedback || latest.reviewedAt ? 'rejected' : 'draft';
+      roleplay = latest;
+    }
+
+    return { ...scenario, state, roleplay };
+  });
+
+  const published = roleplays.filter((roleplay) => roleplay.status === 'published').length;
+  const submitted = roleplays.filter((roleplay) => roleplay.status === 'submitted').length;
+  return {
+    required: TRAINING_REQUIRED_PUBLISHED_ROLEPLAYS,
+    published,
+    submitted,
+    remaining: Math.max(0, TRAINING_REQUIRED_PUBLISHED_ROLEPLAYS - published),
+    scenarios: cards,
+    roleplays: [...roleplays],
+  };
+}
+
+/** Le suivi des trois scénarios pour l'agent connecté. */
+export async function getRoleplayOverview(userId: number): Promise<TrainingRoleplayOverview> {
+  const rows = await query<RoleplayRow & { module_key: string | null; module_title: string | null }>(sql`
+    SELECT r.id, r.user_id, r.module_id, r.scenario, r.script, r.status, r.score, r.feedback,
+           r.reviewer_user_id, r.created_at, r.reviewed_at,
+           m.key AS module_key, m.title AS module_title
+      FROM training_roleplays r
+      JOIN training_modules m ON m.id = r.module_id
+     WHERE r.user_id = ${userId}
+     ORDER BY r.created_at DESC, r.id DESC
+  `);
+
+  const roleplays: TrainingRoleplayView[] = rows.map((row) => ({
+    id: toInt(row.id),
+    moduleId: toInt(row.module_id),
+    moduleKey: row.module_key ?? null,
+    moduleTitle: row.module_title ?? null,
+    scenario: row.scenario,
+    script: row.script ?? null,
+    status: row.status as TrainingRoleplayStatus,
+    score: row.score === null ? null : toInt(row.score),
+    feedback: row.feedback ?? null,
+    reviewerUserId: row.reviewer_user_id === null ? null : toInt(row.reviewer_user_id),
+    createdAt: toIso(row.created_at) ?? '',
+    reviewedAt: toIso(row.reviewed_at),
+  }));
+
+  return buildRoleplayOverview(getRoleplayScenarios(), roleplays);
 }
 
 /**
@@ -3070,11 +3233,30 @@ export async function createRoleplay(userId: number, input: TrainingRoleplayInpu
   let moduleId: number | null = null;
   let moduleKey: string | null = null;
   let moduleTitle: string | null = null;
+  let scenarioText = input.scenario?.trim() ?? '';
+  let requestedModuleKey = input.moduleKey;
+  let requestedModuleId = input.moduleId;
 
-  if (input.moduleKey) {
+  // Un scénario OFFICIEL est identifié par sa clé : le serveur retrouve le
+  // module et le texte exacts dans le contenu éditorial. L'agent ne peut donc
+  // ni modifier l'énoncé, ni le rattacher à un autre module.
+  if (input.scenarioKey) {
+    const definition = scenarioDefinition(input.scenarioKey);
+    if (!definition) {
+      throw new TrainingError(404, 'Scénario de jeu de rôle introuvable', 'scenario_not_found');
+    }
+    requestedModuleKey = definition.moduleKey;
+    requestedModuleId = undefined;
+    scenarioText = definition.scenarioText;
+  }
+  if (!scenarioText) {
+    throw new TrainingError(400, 'La situation est requise', 'scenario_required');
+  }
+
+  if (requestedModuleKey) {
     const rows = await query<{ id: number; key: string; title: string }>(sql`
       SELECT id, key, title FROM training_modules
-       WHERE key = ${input.moduleKey} AND is_published = TRUE
+       WHERE key = ${requestedModuleKey} AND is_published = TRUE
        LIMIT 1
     `);
     const module = rows[0];
@@ -3084,10 +3266,10 @@ export async function createRoleplay(userId: number, input: TrainingRoleplayInpu
     moduleId = toInt(module.id);
     moduleKey = module.key;
     moduleTitle = module.title;
-  } else if (typeof input.moduleId === 'number') {
+  } else if (typeof requestedModuleId === 'number') {
     const rows = await query<{ id: number; key: string; title: string }>(sql`
       SELECT id, key, title FROM training_modules
-       WHERE id = ${input.moduleId} AND is_published = TRUE
+       WHERE id = ${requestedModuleId} AND is_published = TRUE
        LIMIT 1
     `);
     const module = rows[0];
@@ -3102,6 +3284,7 @@ export async function createRoleplay(userId: number, input: TrainingRoleplayInpu
   }
 
   const status: TrainingRoleplayStatus = input.status === 'submitted' ? 'submitted' : 'draft';
+  const response = input.response ?? input.script ?? null;
 
   const inserted = await query<{
     id: number;
@@ -3115,7 +3298,7 @@ export async function createRoleplay(userId: number, input: TrainingRoleplayInpu
     reviewed_at: unknown;
   }>(sql`
     INSERT INTO training_roleplays (user_id, module_id, scenario, script, status)
-    VALUES (${userId}, ${moduleId}, ${input.scenario}, ${input.script ?? null}, ${status})
+    VALUES (${userId}, ${moduleId}, ${scenarioText}, ${response}, ${status})
     RETURNING id, scenario, script, status, score, feedback, reviewer_user_id, created_at, reviewed_at
   `);
 
@@ -3605,6 +3788,194 @@ export async function reviewRoleplay(
     reviewerUserId: updated[0].reviewer_user_id === null ? null : toInt(updated[0].reviewer_user_id),
     createdAt: toIso(updated[0].created_at) ?? '',
     reviewedAt: toIso(updated[0].reviewed_at),
+  };
+}
+
+/* ========================================================================= *
+ * RELECTURE EN LOT (ADMIN)
+ * ========================================================================= */
+
+/** Nombre maximal de jeux de rôle traités par un lot admin. */
+export const TRAINING_ROLEPLAY_BULK_MAX = 50;
+
+export interface TrainingRoleplayBulkReviewInput {
+  action: 'publish' | 'send_back';
+  /** Identifiants sélectionnés : 1 à 50, sans doublon. */
+  ids: number[];
+  /** Note commune (obligatoire pour `publish`). */
+  score?: number | null;
+  /** Retour commun (obligatoire pour `send_back`). */
+  feedback?: string | null;
+}
+
+export interface TrainingRoleplayBulkReviewResult {
+  action: 'publish' | 'send_back';
+  reviewed: TrainingRoleplayView[];
+}
+
+/**
+ * POST /api/admin/training/roleplays/bulk-review — relire une sélection.
+ *
+ * Le lot est ATOMIQUE : toutes les lignes doivent être `submitted`, sinon
+ * aucune n'est modifiée (409 `roleplay_not_submitted`). Cette règle évite un
+ * demi-lot publié que l'admin croirait complet.
+ *
+ * Chaque ligne est AUDITÉE séparément (`review_publish` / `review_send_back`),
+ * avec son état avant et après. Après publication, l'auto-délivrance de la N1
+ * est tentée pour chaque agent concerné — la règle reste dans
+ * `maybeIssueAssessmentCertification`, jamais dupliquée ici.
+ */
+export async function bulkReviewRoleplays(
+  adminUserId: number,
+  input: TrainingRoleplayBulkReviewInput,
+): Promise<TrainingRoleplayBulkReviewResult> {
+  const ids = [...new Set(input.ids.map((id) => Number(id)))];
+  if (ids.length === 0) {
+    throw new TrainingError(400, 'Sélectionnez au moins un jeu de rôle', 'ids_required');
+  }
+  if (ids.some((id) => !Number.isInteger(id) || id <= 0)) {
+    throw new TrainingError(400, 'Identifiant de jeu de rôle invalide', 'invalid_ids');
+  }
+  if (ids.length > TRAINING_ROLEPLAY_BULK_MAX) {
+    throw new TrainingError(
+      400,
+      `${TRAINING_ROLEPLAY_BULK_MAX} jeux de rôle maximum par lot`,
+      'too_many_roleplays',
+      { max: TRAINING_ROLEPLAY_BULK_MAX },
+    );
+  }
+
+  let status: TrainingRoleplayStatus;
+  let score: number | null;
+  let feedback: string | null;
+
+  if (input.action === 'publish') {
+    if (typeof input.score !== 'number' || !Number.isFinite(input.score)) {
+      throw new TrainingError(400, 'Une note est obligatoire pour publier un jeu de rôle', 'score_required');
+    }
+    if (input.score < 0 || input.score > 100) {
+      throw new TrainingError(400, 'La note doit être comprise entre 0 et 100', 'score_out_of_range');
+    }
+    status = 'published';
+    score = Math.round(input.score);
+    feedback = input.feedback ?? null;
+  } else {
+    feedback = (input.feedback ?? '').trim();
+    if (!feedback) {
+      throw new TrainingError(400, 'Un retour est obligatoire pour renvoyer un jeu de rôle', 'feedback_required');
+    }
+    status = 'draft';
+    score = typeof input.score === 'number' && Number.isFinite(input.score) ? Math.round(input.score) : null;
+  }
+
+  const rows = await query<RoleplayRow & { module_key: string | null; module_title: string | null }>(sql`
+    SELECT r.id, r.user_id, r.module_id, r.scenario, r.script, r.status, r.score, r.feedback,
+           r.reviewer_user_id, r.created_at, r.reviewed_at,
+           m.key AS module_key, m.title AS module_title
+      FROM training_roleplays r
+      JOIN training_modules m ON m.id = r.module_id
+     WHERE r.id IN (${sql.join(ids, sql`, `)})
+  `);
+  if (rows.length !== ids.length) {
+    const found = new Set(rows.map((row) => toInt(row.id)));
+    throw new TrainingError(404, 'Jeu de rôle introuvable', 'roleplay_not_found', {
+      missingIds: ids.filter((id) => !found.has(id)),
+    });
+  }
+  const notSubmitted = rows.filter((row) => row.status !== 'submitted');
+  if (notSubmitted.length > 0) {
+    throw new TrainingError(
+      409,
+      'Seuls les jeux de rôle envoyés pour relecture peuvent être traités en lot',
+      'roleplay_not_submitted',
+      { ids: notSubmitted.map((row) => toInt(row.id)) },
+    );
+  }
+
+  const beforeById = new Map(rows.map((row) => [toInt(row.id), row]));
+
+  // Une seule transaction : l'UPDATE et son contrôle de cardinalité sont
+  // atomiques. Si une ligne a changé de statut entre la lecture et l'écriture,
+  // le lot entier est annulé.
+  const updated = await db.transaction(async (tx) => {
+    const result = (await tx.execute(sql`
+      UPDATE training_roleplays
+         SET status = ${status},
+             score = ${score},
+             feedback = ${feedback},
+             reviewer_user_id = ${adminUserId},
+             reviewed_at = NOW()
+       WHERE id IN (${sql.join(ids, sql`, `)})
+         AND status = 'submitted'
+      RETURNING id, user_id, module_id, scenario, script, status, score, feedback,
+                reviewer_user_id, created_at, reviewed_at
+    `)) as { rows?: unknown } | null;
+    const updatedRows = Array.isArray(result?.rows) ? (result?.rows as RoleplayRow[]) : [];
+    if (updatedRows.length !== ids.length) {
+      throw new TrainingError(
+        409,
+        'Un jeu de rôle a changé de statut pendant la relecture ; aucun n’a été modifié',
+        'roleplay_not_submitted',
+      );
+    }
+    return updatedRows;
+  });
+
+  const updatedById = new Map(updated.map((row) => [toInt(row.id), row]));
+
+  // Audit PAR LIGNE : chaque décision reste opposable séparément.
+  for (const id of ids) {
+    const before = beforeById.get(id);
+    const after = updatedById.get(id);
+    if (!before || !after) continue;
+    await audit({
+      entity: 'training_roleplay',
+      entityId: id,
+      action: input.action === 'publish' ? 'review_publish' : 'review_send_back',
+      actorUserId: adminUserId,
+      before: {
+        status: before.status,
+        score: before.score,
+        feedback: before.feedback,
+        reviewerUserId: before.reviewer_user_id,
+      },
+      after: {
+        status: after.status,
+        score: after.score,
+        feedback: after.feedback,
+        reviewerUserId: adminUserId,
+      },
+    });
+  }
+
+  if (input.action === 'publish') {
+    for (const userId of new Set(rows.map((row) => toInt(row.user_id)))) {
+      await maybeIssueAssessmentCertification(userId);
+    }
+  }
+
+  return {
+    action: input.action,
+    reviewed: ids.map((id) => {
+      const row = updatedById.get(id) as RoleplayRow;
+      const source = beforeById.get(id);
+      return {
+        id: toInt(row.id),
+        moduleId: toInt(row.module_id),
+        moduleKey: source?.module_key ?? null,
+        moduleTitle: source?.module_title ?? null,
+        scenario: row.scenario,
+        script: row.script ?? null,
+        status: row.status as TrainingRoleplayStatus,
+        score: row.score === null || row.score === undefined ? null : toInt(row.score),
+        feedback: row.feedback ?? null,
+        reviewerUserId: row.reviewer_user_id === null || row.reviewer_user_id === undefined
+          ? null
+          : toInt(row.reviewer_user_id),
+        createdAt: toIso(row.created_at) ?? '',
+        reviewedAt: toIso(row.reviewed_at),
+      };
+    }),
   };
 }
 

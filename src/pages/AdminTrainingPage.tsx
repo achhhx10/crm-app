@@ -1220,6 +1220,18 @@ export function GrantCertificationForm({
 }
 
 /**
+ * Actions de relecture EN LOT proposées à la file.
+ *
+ * Le parent reste propriétaire de l'appel API : la file ne fait que collecter
+ * la sélection et les valeurs communes (note, retour), puis délègue.
+ */
+export interface RoleplayBulkActions {
+  onPublish: (ids: number[], input: { score: number; feedback: string }) => void;
+  onSendBack: (ids: number[], input: { feedback: string }) => void;
+  busy?: boolean;
+}
+
+/**
  * LA FILE DE RELECTURE DES JEUX DE RÔLE.
  *
  * L'admin lit la mise en situation et le déroulé de l'agent, puis PUBLIE
@@ -1230,6 +1242,9 @@ export function GrantCertificationForm({
  * validé : la règle est côté serveur, jamais ici. Comme l'admin ne peut pas
  * savoir à l'avance si ce clic va CERTIFIER l'agent, la publication demande
  * une confirmation nominative (voir `RoleplayPublishConfirmation`).
+ *
+ * Quand `bulk` est fourni, la file ajoute la sélection multiple et les deux
+ * actions de lot (« Publier la sélection », « Rejeter la sélection »).
  */
 export function RoleplayReviewQueue({
   roleplays,
@@ -1237,6 +1252,7 @@ export function RoleplayReviewQueue({
   onPublish,
   onSendBack,
   onRetry,
+  bulk,
 }: {
   roleplays: TrainingRoleplay[];
   busyId: number | null;
@@ -1246,7 +1262,16 @@ export function RoleplayReviewQueue({
   ) => void;
   onSendBack: (roleplay: TrainingRoleplay, input: { feedback: string }) => void;
   onRetry?: () => void;
+  bulk?: RoleplayBulkActions;
 }) {
+  const [selected, setSelected] = useState<number[]>([]);
+  const [bulkScore, setBulkScore] = useState('100');
+  const [bulkFeedback, setBulkFeedback] = useState('');
+
+  useEffect(() => {
+    setSelected((current) => current.filter((id) => roleplays.some((row) => row.id === id)));
+  }, [roleplays]);
+
   if (roleplays.length === 0) {
     return (
       <div data-testid="training-roleplays-empty">
@@ -1267,19 +1292,133 @@ export function RoleplayReviewQueue({
       </div>
     );
   }
+
+  const allSelected = selected.length === roleplays.length;
+  const parsedBulkScore = Number(bulkScore);
+  const bulkScoreValid =
+    bulkScore.trim() !== '' &&
+    Number.isFinite(parsedBulkScore) &&
+    parsedBulkScore >= 0 &&
+    parsedBulkScore <= 100;
+
+  const toggleAll = () => {
+    setSelected(allSelected ? [] : roleplays.map((roleplay) => roleplay.id));
+  };
+
+  const toggleOne = (id: number) => {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((value) => value !== id) : [...current, id],
+    );
+  };
+
   return (
-    <ul className="space-y-3" data-testid="training-roleplay-queue">
-      {roleplays.map((roleplay) => (
-        <li key={roleplay.id}>
-          <RoleplayReviewCard
-            roleplay={roleplay}
-            busy={busyId === roleplay.id}
-            onPublish={onPublish}
-            onSendBack={onSendBack}
-          />
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-3">
+      {bulk && (
+        <div
+          className="rounded-lg border border-border bg-muted/30 p-3"
+          data-testid="roleplay-bulk-toolbar"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleAll}
+                aria-label="Sélectionner toutes les mises en situation"
+                data-testid="roleplay-select-all"
+              />
+              Tout sélectionner
+            </label>
+            <span className="text-sm text-muted-foreground">
+              {selected.length} / {roleplays.length} sélectionnée{selected.length > 1 ? 's' : ''}
+            </span>
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-[8rem_1fr]">
+            <div>
+              <label className="block text-xs font-medium" htmlFor="roleplay-bulk-score">
+                Note commune / 100
+              </label>
+              <Input
+                id="roleplay-bulk-score"
+                type="number"
+                min={0}
+                max={100}
+                value={bulkScore}
+                onChange={(event) => setBulkScore(event.target.value)}
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium" htmlFor="roleplay-bulk-feedback">
+                Retour commun (obligatoire pour rejeter)
+              </label>
+              <Textarea
+                id="roleplay-bulk-feedback"
+                rows={2}
+                value={bulkFeedback}
+                onChange={(event) => setBulkFeedback(event.target.value)}
+                className="mt-1"
+                placeholder="Ce qui a bien fonctionné, ce qui doit être repris…"
+              />
+            </div>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              data-testid="roleplay-bulk-publish"
+              loading={bulk.busy}
+              disabled={selected.length === 0 || !bulkScoreValid}
+              onClick={() =>
+                bulk.onPublish(selected, {
+                  score: parsedBulkScore,
+                  feedback: bulkFeedback.trim(),
+                })
+              }
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              Publier la sélection
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="roleplay-bulk-send-back"
+              loading={bulk.busy}
+              disabled={selected.length === 0 || bulkFeedback.trim().length === 0}
+              onClick={() => bulk.onSendBack(selected, { feedback: bulkFeedback.trim() })}
+            >
+              <XCircle className="h-4 w-4" aria-hidden="true" />
+              Rejeter la sélection
+            </Button>
+            {!bulkScoreValid && (
+              <p className="self-center text-xs text-muted-foreground">
+                Une note entre 0 et 100 est nécessaire pour publier.
+              </p>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Publier peut délivrer la formation initiale des agents dont le parcours est complet.
+            Le lot est refusé en entier si une seule mise en situation n’est plus soumise.
+          </p>
+        </div>
+      )}
+
+      <ul className="space-y-3" data-testid="training-roleplay-queue">
+        {roleplays.map((roleplay) => (
+          <li key={roleplay.id}>
+            <RoleplayReviewCard
+              roleplay={roleplay}
+              busy={busyId === roleplay.id}
+              onPublish={onPublish}
+              onSendBack={onSendBack}
+              selected={bulk ? selected.includes(roleplay.id) : undefined}
+              onToggleSelected={bulk ? () => toggleOne(roleplay.id) : undefined}
+            />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
@@ -1346,6 +1485,8 @@ export function RoleplayReviewCard({
   busy,
   onPublish,
   onSendBack,
+  selected,
+  onToggleSelected,
 }: {
   roleplay: TrainingRoleplay;
   busy: boolean;
@@ -1354,6 +1495,9 @@ export function RoleplayReviewCard({
     input: { score: number; feedback: string },
   ) => void;
   onSendBack: (roleplay: TrainingRoleplay, input: { feedback: string }) => void;
+  /** Sélection multiple : `undefined` = pas de case à cocher. */
+  selected?: boolean;
+  onToggleSelected?: () => void;
 }) {
   const [score, setScore] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -1373,10 +1517,21 @@ export function RoleplayReviewCard({
   return (
     <div className="rounded-lg border border-border p-4" data-testid={`roleplay-${roleplay.id}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-medium">
-          {roleplay.agent?.name ?? 'Compte supprimé'}
-          {roleplay.moduleTitle ? ` · ${roleplay.moduleTitle}` : ''}
-        </p>
+        <div className="flex min-w-0 items-center gap-2">
+          {onToggleSelected && (
+            <input
+              type="checkbox"
+              checked={selected === true}
+              onChange={onToggleSelected}
+              aria-label={`Sélectionner la mise en situation de ${roleplay.agent?.name ?? 'cet agent'}`}
+              data-testid={`roleplay-select-${roleplay.id}`}
+            />
+          )}
+          <p className="font-medium">
+            {roleplay.agent?.name ?? 'Compte supprimé'}
+            {roleplay.moduleTitle ? ` · ${roleplay.moduleTitle}` : ''}
+          </p>
+        </div>
         <p className="text-xs text-muted-foreground">
           Envoyé le {formatDateTime(roleplay.createdAt)}
         </p>
@@ -1518,6 +1673,7 @@ function LegacyN1Console() {
   const [grantUserId, setGrantUserId] = useState<number | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<number | null>(null);
   const [busyRoleplayId, setBusyRoleplayId] = useState<number | null>(null);
+  const [bulkRoleplayBusy, setBulkRoleplayBusy] = useState(false);
   const [refusal, setRefusal] = useState<CertificationRefusal | null>(null);
   const [filters, setFilters] = useState<TrainingAgentFilters>(EMPTY_TRAINING_AGENT_FILTERS);
   const [revokeConfirmUser, setRevokeConfirmUser] = useState<TrainingAdminAgentRow | null>(null);
@@ -1674,6 +1830,55 @@ function LegacyN1Console() {
         toast(detail.message, 'error');
       } finally {
         setBusyRoleplayId(null);
+      }
+    },
+    [load, toast],
+  );
+
+  const bulkPublishRoleplays = useCallback(
+    async (ids: number[], input: { score: number; feedback: string }) => {
+      setBulkRoleplayBusy(true);
+      try {
+        const result = await api.adminTraining.bulkReviewRoleplays({
+          action: 'publish',
+          ids,
+          score: input.score,
+          feedback: input.feedback || null,
+        });
+        toast(
+          `${result.reviewed.length} mise${result.reviewed.length > 1 ? 's' : ''} en situation publiée${result.reviewed.length > 1 ? 's' : ''}`,
+          'success',
+        );
+        await load();
+      } catch (err) {
+        const detail = refusalFrom(err, ids[0] ?? 0);
+        toast(detail.message, 'error');
+      } finally {
+        setBulkRoleplayBusy(false);
+      }
+    },
+    [load, toast],
+  );
+
+  const bulkSendBackRoleplays = useCallback(
+    async (ids: number[], input: { feedback: string }) => {
+      setBulkRoleplayBusy(true);
+      try {
+        const result = await api.adminTraining.bulkReviewRoleplays({
+          action: 'send_back',
+          ids,
+          feedback: input.feedback,
+        });
+        toast(
+          `${result.reviewed.length} mise${result.reviewed.length > 1 ? 's' : ''} en situation rejetée${result.reviewed.length > 1 ? 's' : ''}`,
+          'success',
+        );
+        await load();
+      } catch (err) {
+        const detail = refusalFrom(err, ids[0] ?? 0);
+        toast(detail.message, 'error');
+      } finally {
+        setBulkRoleplayBusy(false);
       }
     },
     [load, toast],
@@ -1851,6 +2056,11 @@ function LegacyN1Console() {
                 onPublish={(roleplay, input) => void publishRoleplay(roleplay, input)}
                 onSendBack={(roleplay, input) => void sendBackRoleplay(roleplay, input)}
                 onRetry={() => void load()}
+                bulk={{
+                  busy: bulkRoleplayBusy,
+                  onPublish: (ids, input) => void bulkPublishRoleplays(ids, input),
+                  onSendBack: (ids, input) => void bulkSendBackRoleplays(ids, input),
+                }}
               />
             </CardContent>
           </Card>

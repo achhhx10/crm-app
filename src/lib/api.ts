@@ -4509,6 +4509,54 @@ export interface TrainingRoleplay {
   agent?: { userId: number; name: string; email: string } | null;
 }
 
+/** Scénario officiel de mise en situation (`GET /api/training/roleplays/overview`). */
+export interface TrainingRoleplayScenario {
+  key: string;
+  moduleKey: string;
+  title: string;
+  context: string;
+  prospectRole: string;
+  objective: string;
+  evaluationCriteria: string[];
+  sampleAnswer: string;
+}
+
+/** État d'une carte de suivi : à faire, brouillon, soumis, publié ou refusé. */
+export type TrainingRoleplayScenarioState =
+  | 'todo'
+  | 'draft'
+  | 'submitted'
+  | 'published'
+  | 'rejected';
+
+export interface TrainingRoleplayScenarioCard extends TrainingRoleplayScenario {
+  state: TrainingRoleplayScenarioState;
+  roleplay: TrainingRoleplay | null;
+}
+
+/** `GET /api/training/roleplays/overview` — les trois cartes de l'agent. */
+export interface TrainingRoleplayOverview {
+  required: number;
+  published: number;
+  submitted: number;
+  remaining: number;
+  scenarios: TrainingRoleplayScenarioCard[];
+  roleplays: TrainingRoleplay[];
+}
+
+/** `POST /api/admin/training/roleplays/bulk-review` — sélection 1..50. */
+export interface TrainingRoleplayBulkReviewInput {
+  action: 'publish' | 'send_back';
+  ids: number[];
+  score?: number | null;
+  feedback?: string | null;
+}
+
+export interface TrainingRoleplayBulkReviewResult {
+  action: 'publish' | 'send_back';
+  reviewed: TrainingRoleplay[];
+}
+
 /**
  * Débriefing d'une tentative — livré APRÈS l'enregistrement.
  *
@@ -5845,11 +5893,16 @@ export const api = {
     /**
      * Créer un jeu de rôle. `status: 'submitted'` l'envoie à l'encadrant ;
      * par défaut il naît en brouillon.
+     *
+     * Avec `scenarioKey`, le serveur retrouve le module et l'énoncé du
+     * scénario officiel : `response` porte la réponse écrite de l'agent.
      */
     createRoleplay: (input: {
+      scenarioKey?: string;
       moduleKey?: string;
       moduleId?: number;
-      scenario: string;
+      scenario?: string;
+      response?: string | null;
       script?: string | null;
       status?: 'draft' | 'submitted';
     }) =>
@@ -5857,6 +5910,9 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
+    /** Les trois scénarios officiels + l'état de mes réponses. */
+    roleplayOverview: () =>
+      request<TrainingRoleplayOverview>('/training/roleplays/overview'),
     /** Tout mon parcours en un appel : certifications, modules, quiz, jeux de rôle. */
     me: () => request<TrainingMyTraining>('/training/me'),
   },
@@ -6234,6 +6290,16 @@ export const api = {
       },
     ) =>
       request<TrainingRoleplay>(`/admin/training/roleplays/${roleplayId}/review`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+    /**
+     * Relire une SÉLECTION (1 à 50), en une transaction. Toutes les lignes
+     * doivent être `submitted` ; sinon le serveur refuse le lot entier (409).
+     * Chaque ligne est auditée séparément.
+     */
+    bulkReviewRoleplays: (input: TrainingRoleplayBulkReviewInput) =>
+      request<TrainingRoleplayBulkReviewResult>('/admin/training/roleplays/bulk-review', {
         method: 'POST',
         body: JSON.stringify(input),
       }),
