@@ -710,7 +710,13 @@ describe('Formation — console admin', () => {
 
   it('accorde une dérogation admin et l’enregistre', async () => {
     const granted = await auth(request(app).post('/api/admin/training/certifications'), adminToken)
-      .send({ action: 'grant', userId: otherAgentId, source: 'admin_override', score: 100 });
+      .send({
+        action: 'grant',
+        userId: otherAgentId,
+        source: 'admin_override',
+        score: 100,
+        reason: 'Dérogation de test — reprise du pilote',
+      });
     expect(granted.status, JSON.stringify(granted.body)).toBe(201);
     expect(granted.body.certification).toMatchObject({
       level: 'N1',
@@ -762,6 +768,7 @@ describe('Formation — certification partielle et droit de conclure', () => {
       userId: agentId,
       source: 'admin_override',
       capabilities: ['call'],
+      reason: 'Capacité call vérifiée en entretien',
     });
     expect(granted.status, JSON.stringify(granted.body)).toBe(201);
     expect(granted.body.certification).toMatchObject({
@@ -798,6 +805,7 @@ describe('Formation — certification partielle et droit de conclure', () => {
       userId: agentId,
       source: 'admin_override',
       capabilities: ['call', 'close_deal'],
+      reason: 'Capacités call et close_deal vérifiées',
     });
     expect(grantCallAndClose.status, JSON.stringify(grantCallAndClose.body)).toBe(201);
 
@@ -876,13 +884,25 @@ describe('Formation — certification partielle et droit de conclure', () => {
     const empty = await auth(
       request(app).post('/api/admin/training/certifications'),
       adminToken,
-    ).send({ action: 'grant', userId: agentId, source: 'admin_override', capabilities: [] });
+    ).send({
+      action: 'grant',
+      userId: agentId,
+      source: 'admin_override',
+      capabilities: [],
+      reason: 'Validation du refus de capacités vides',
+    });
     expect(empty.status).toBe(400);
 
     const unknown = await auth(
       request(app).post('/api/admin/training/certifications'),
       adminToken,
-    ).send({ action: 'grant', userId: agentId, source: 'admin_override', capabilities: ['teleport'] });
+    ).send({
+      action: 'grant',
+      userId: agentId,
+      source: 'admin_override',
+      capabilities: ['teleport'],
+      reason: 'Validation du refus d’une capacité inconnue',
+    });
     expect(unknown.status).toBe(400);
   });
 });

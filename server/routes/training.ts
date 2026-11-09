@@ -52,6 +52,8 @@ import { db } from '../db/index.js';
 import { authMiddleware, requireAdmin, type AuthRequest } from '../middleware/auth.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
+import { audit } from '../utils/audit.js';
+import { AGENT_ROLES } from '../utils/ownership.js';
 import {
   TrainingError,
   CERTIFICATION_CAPABILITIES,
@@ -64,7 +66,9 @@ import {
   getModuleDetail,
   getMyTraining,
   getRoleplayOverview,
+  getTrainingStatus,
   grantCertification,
+  invalidateTrainingGateV2,
   listRoleplaysForAdmin,
   markLessonProgress,
   revokeCertification,
@@ -308,6 +312,13 @@ const certificationSchema = z.discriminatedUnion('action', [
       source: z.enum(['assessment', 'admin_override']).optional(),
       score: z.coerce.number().min(0).max(100).nullish(),
       /**
+       * MOTIF de la dérogation. Obligatoire UNIQUEMENT pour
+       * `source: 'admin_override'` (le défaut) : une dérogation sans motif
+       * n'est pas opposable. La longueur minimale (5) est vérifiée après le
+       * schéma pour renvoyer un `code` stable (`reason_required`).
+       */
+      reason: z.string().trim().max(1000).optional(),
+      /**
        * Capacités accordées. Absent = certification complète. Une liste vide
        * est refusée : une certification qui ne couvre rien n'est pas une
        * certification.
@@ -323,21 +334,70 @@ const certificationSchema = z.discriminatedUnion('action', [
        * Le MOTIF est obligatoire : une révocation sans motif n'est pas
        * opposable (« pourquoi ce rep est-il bloqué ? » n'a pas de réponse).
        *
-       * Le message est EXPLICITE : la validation de la charge utile renvoie
-       * sinon « Required », que l'admin lirait comme une panne. L'écran de
-       * console affiche ce refus tel quel — il doit donc se comprendre seul.
+       * La longueur est vérifiée dans la route (pas ici) pour renvoyer le
+       * `code` stable `reason_required` et un message explicite, au lieu du
+       * « Required » de zod que l'admin lirait comme une panne.
        */
-      reason: z
-        .string({
-          required_error: 'Un motif de révocation est obligatoire',
-          invalid_type_error: 'Un motif de révocation est obligatoire',
-        })
-        .trim()
-        .min(3, 'Un motif de révocation est obligatoire (3 caractères minimum)')
-        .max(1000),
+      reason: z.string().trim().max(1000).optional(),
     })
     .strict(),
 ]);
+
+/** Longueur minimale d'un motif de dérogation ou de révocation. */
+const CERTIFICATION_REASON_MIN_LENGTH = 5;
+
+/**
+ * Compte visé par une décision de certification.
+ *
+ * Une certification N1 est un droit de TRAVAIL : elle ne s'applique qu'à un
+ * compte agent actif. Accorder une dérogation à un admin, un manager ou un
+ * compte désactivé produirait une ligne qui ne serait jamais lue par le gate
+ * (ou qui rouvrirait un compte fermé) — on refuse donc explicitement.
+ */
+interface CertificationTargetRow {
+  id: number | string;
+  role: string;
+  disabled_at: unknown;
+}
+
+async function assertCertificationTarget(actorUserId: number, targetUserId: number): Promise<void> {
+  // Auto-action : un admin ne se certifie pas lui-même. Le rôle admin serait
+  // déjà refusé plus bas, mais le message doit dire POURQUOI sans ambiguïté.
+  if (actorUserId === targetUserId) {
+    throw new TrainingError(
+      409,
+      'Vous ne pouvez pas modifier votre propre certification',
+      'self_action_forbidden',
+    );
+  }
+
+  const result = (await db.execute(sql`
+    SELECT id, role, disabled_at
+      FROM users
+     WHERE id = ${targetUserId}
+     LIMIT 1
+  `)) as { rows?: unknown } | null;
+  const rows = Array.isArray(result?.rows) ? (result!.rows as CertificationTargetRow[]) : [];
+  const target = rows[0];
+  if (!target) {
+    throw new TrainingError(404, 'Compte introuvable', 'account_not_found');
+  }
+  if (target.disabled_at !== null && target.disabled_at !== undefined) {
+    throw new TrainingError(
+      409,
+      'Ce compte est désactivé : sa certification ne peut pas être modifiée',
+      'account_disabled',
+    );
+  }
+  const role = typeof target.role === 'string' ? target.role : '';
+  if (!(AGENT_ROLES as readonly string[]).includes(role)) {
+    throw new TrainingError(
+      409,
+      'La certification N1 ne s’applique qu’aux comptes agents',
+      'not_agent_account',
+    );
+  }
+}
 
 /* ========================================================================= *
  * ROUTEUR AGENT — /api/training
@@ -645,6 +705,17 @@ adminRouter.post(
 /**
  * POST /api/admin/training/certifications — accorder ou révoquer une N1.
  *
+ * CONTRÔLE TOTAL, MAIS TRACÉ. L'admin peut certifier N'IMPORTE QUEL compte
+ * agent actif, même si son parcours n'est pas validé (`admin_override`), et
+ * retirer la certification de n'importe qui. Les garde-fous sont :
+ *   - le compte doit exister et être ACTIF (un compte désactivé est refusé) ;
+ *   - le compte doit être un AGENT (jamais un admin ni un manager) ;
+ *   - l'admin ne peut pas modifier sa propre certification ;
+ *   - le MOTIF est obligatoire (5 caractères minimum) pour une dérogation
+ *     comme pour une révocation ;
+ *   - toute action est AUDITÉE ;
+ *   - la réponse porte `canCall`, l'effet réel de l'action.
+ *
  * ACCORDER (`action: 'grant'`) :
  *   - `source: 'assessment'` : refusé (409) si le parcours n'est pas validé —
  *     la certification CONSTATE un parcours réel ;
@@ -654,7 +725,8 @@ adminRouter.post(
  *
  * RÉVOQUER (`action: 'revoke'`) : le motif est OBLIGATOIRE et la date de
  * révocation est posée. La révocation est un VETO : l'agent reste bloqué
- * jusqu'à une nouvelle certification.
+ * jusqu'à une nouvelle certification. Le cache du gate est invalidé pour que
+ * le blocage soit IMMÉDIAT, sans attendre les 5 secondes de TTL.
  */
 adminRouter.post(
   '/certifications',
@@ -664,22 +736,78 @@ adminRouter.post(
       badRequest(res, parsed.error);
       return;
     }
+
+    const actorUserId = req.user!.userId;
+    const targetUserId = parsed.data.userId;
+    await assertCertificationTarget(actorUserId, targetUserId);
+
     if (parsed.data.action === 'grant') {
-      const certification = await grantCertification(req.user!.userId, {
-        userId: parsed.data.userId,
+      const source = parsed.data.source ?? 'admin_override';
+      const reason = (parsed.data.reason ?? '').trim();
+
+      if (source === 'admin_override' && reason.length < CERTIFICATION_REASON_MIN_LENGTH) {
+        res.status(400).json({
+          error: 'Un motif de dérogation est obligatoire (5 caractères minimum)',
+          code: 'reason_required',
+        });
+        return;
+      }
+
+      const certification = await grantCertification(actorUserId, {
+        userId: targetUserId,
         level: parsed.data.level ?? 'N1',
-        source: parsed.data.source ?? 'admin_override',
+        source,
         score: parsed.data.score ?? null,
         capabilities: parsed.data.capabilities,
       });
-      res.status(201).json({ action: 'grant', certification });
+
+      // Le cache du gate est une optimisation, jamais une source de vérité :
+      // on le vide pour que `canCall` bascule au prochain appel, sans TTL.
+      invalidateTrainingGateV2(targetUserId);
+      const status = await getTrainingStatus(targetUserId);
+
+      if (source === 'admin_override') {
+        // Le service audite déjà le `grant` ; cette seconde trace porte le
+        // MOTIF, qui n'existe pas dans la table de certification.
+        await audit({
+          entity: 'training_certification',
+          entityId: certification.id,
+          action: 'grant_override',
+          actorUserId,
+          before: null,
+          after: {
+            userId: targetUserId,
+            level: 'N1',
+            source,
+            reason,
+            capabilities: parsed.data.capabilities ?? null,
+            canCall: status.canCall,
+          },
+        });
+      }
+
+      res.status(201).json({ action: 'grant', certification, canCall: status.canCall });
       return;
     }
-    const certification = await revokeCertification(req.user!.userId, {
-      userId: parsed.data.userId,
-      reason: parsed.data.reason,
+
+    const reason = (parsed.data.reason ?? '').trim();
+    if (reason.length < CERTIFICATION_REASON_MIN_LENGTH) {
+      res.status(400).json({
+        error: 'Un motif de révocation est obligatoire (5 caractères minimum)',
+        code: 'reason_required',
+      });
+      return;
+    }
+
+    const certification = await revokeCertification(actorUserId, {
+      userId: targetUserId,
+      reason,
     });
-    res.json({ action: 'revoke', certification });
+
+    invalidateTrainingGateV2(targetUserId);
+    const status = await getTrainingStatus(targetUserId);
+
+    res.json({ action: 'revoke', certification, canCall: status.canCall });
   }),
 );
 

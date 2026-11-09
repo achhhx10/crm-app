@@ -41,6 +41,7 @@ import {
   CERTIFICATION_CAPABILITIES,
   CERTIFICATION_CAPABILITY_LABELS,
   n1StatusKind,
+  n1StatusLabel,
   type CertificationCapability,
   type N1StatusKind,
   type TrainingAdminAgentRow,
@@ -490,6 +491,20 @@ export function certificationSourceLabel(source: string | null | undefined): str
   }
 }
 
+/** Le statut brut d'une certification, en français. */
+export function certificationStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'active':
+      return 'Active';
+    case 'revoked':
+      return 'Révoquée';
+    case 'expired':
+      return 'Expirée';
+    default:
+      return status || '—';
+  }
+}
+
 /** Le détail de certification : source, statut, dates, motif de révocation. */
 export function CertificationDetail({ row }: { row: TrainingAdminAgentRow }) {
   const certification = row.certification;
@@ -511,6 +526,16 @@ export function CertificationDetail({ row }: { row: TrainingAdminAgentRow }) {
       <div className="flex justify-between gap-2">
         <dt className="text-muted-foreground">Source</dt>
         <dd className="font-medium">{certificationSourceLabel(certification.source)}</dd>
+      </div>
+      <div className="flex justify-between gap-2">
+        <dt className="text-muted-foreground">Statut</dt>
+        <dd className="font-medium">{certificationStatusLabel(certification.status)}</dd>
+      </div>
+      <div className="flex justify-between gap-2">
+        <dt className="text-muted-foreground">Expire le</dt>
+        <dd className="font-medium tabular-nums" data-testid="certification-expiry">
+          {certification.expiresAt ? formatDate(certification.expiresAt) : 'Sans expiration'}
+        </dd>
       </div>
       <div className="flex justify-between gap-2 sm:col-span-2">
         <dt className="text-muted-foreground">Capacités</dt>
@@ -690,11 +715,17 @@ export function TrainingAgentStatusCell({ row }: { row: TrainingAdminAgentRow })
   const status = agentTrainingStatus(row);
   const statusVariant =
     status === 'a_jour' ? 'success' : status === 'en_cours' ? 'warning' : 'destructive';
+  const kind = agentN1Kind(row);
   return (
     <div>
-      <Badge variant={statusVariant} data-testid={`training-status-${row.userId}`}>
-        {TRAINING_AGENT_STATUS_LABELS[status]}
-      </Badge>
+      <div className="flex flex-wrap items-center gap-1">
+        <Badge variant={statusVariant} data-testid={`training-status-${row.userId}`}>
+          {TRAINING_AGENT_STATUS_LABELS[status]}
+        </Badge>
+        <Badge variant={n1BadgeVariant(kind)} data-testid={`n1-kind-${row.userId}`}>
+          {n1StatusLabel(kind)}
+        </Badge>
+      </div>
       <p className="mt-1 text-xs text-muted-foreground">
         Formation :{' '}
         <span className="font-medium text-foreground" data-testid={`n1-status-${row.userId}`}>
@@ -702,6 +733,16 @@ export function TrainingAgentStatusCell({ row }: { row: TrainingAdminAgentRow })
         </span>{' '}
         · {agentCertificationSource(row)}
       </p>
+      {row.certification && (
+        <p
+          className="mt-0.5 text-xs text-muted-foreground"
+          data-testid={`certification-expiry-${row.userId}`}
+        >
+          {row.certification.expiresAt
+            ? `Expire le ${formatDate(row.certification.expiresAt)}`
+            : 'Sans expiration'}
+        </p>
+      )}
       {row.certification?.status === 'revoked' && row.certification.revokeReason && (
         <p className="mt-1 max-w-[16rem] text-xs text-destructive">
           {row.certification.revokeReason}
@@ -714,6 +755,11 @@ export function TrainingAgentStatusCell({ row }: { row: TrainingAdminAgentRow })
 /**
  * Une seule action primaire par ligne : Certifier quand tout est réuni,
  * sinon Voir. Les autres actions vivent dans le menu.
+ *
+ * Le menu porte les deux gestes de CONTRÔLE TOTAL :
+ *   - « Certifier (dérogation) » : ouvre la N1 à un agent même non éligible ;
+ *   - « Retirer la certification » : révoque la dernière N1 active.
+ * Les deux demandent un motif et sont audités côté serveur.
  */
 export function TrainingAgentActions({
   row,
@@ -721,6 +767,7 @@ export function TrainingAgentActions({
   onToggle,
   onGrant,
   onGrantPartial,
+  onGrantOverride,
   onRevoke,
 }: {
   row: TrainingAdminAgentRow;
@@ -728,9 +775,13 @@ export function TrainingAgentActions({
   onToggle: (userId: number) => void;
   onGrant: (row: TrainingAdminAgentRow) => void;
   onGrantPartial: (row: TrainingAdminAgentRow) => void;
+  /** Dérogation N1 : motif obligatoire, même parcours incomplet. */
+  onGrantOverride?: (row: TrainingAdminAgentRow) => void;
   onRevoke: (row: TrainingAdminAgentRow) => void;
 }) {
-  const canCertify = !row.certified && row.missing.length === 0;
+  const canCertify = !row.disabled && !row.certified && row.missing.length === 0;
+  const canOverride = !row.disabled;
+  const canRevoke = !row.disabled && row.certification?.status === 'active';
   const items: ContextMenuItem[] = [
     {
       id: 'detail',
@@ -746,18 +797,26 @@ export function TrainingAgentActions({
       onSelect: () => onGrant(row),
     },
     {
-      id: 'capabilities',
-      label: 'Capacités / dérogation',
+      id: 'override',
+      label: 'Certifier (dérogation)',
       icon: <Award className="h-4 w-4" aria-hidden="true" />,
+      disabled: !canOverride,
+      onSelect: () => onGrantOverride?.(row),
+    },
+    {
+      id: 'capabilities',
+      label: 'Certifier avec capacités…',
+      icon: <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />,
+      disabled: row.disabled,
       onSelect: () => onGrantPartial(row),
     },
     { type: 'separator', id: 'agent-actions-separator' },
     {
       id: 'revoke',
-      label: 'Révoquer la certification',
+      label: 'Retirer la certification',
       icon: <ShieldOff className="h-4 w-4" aria-hidden="true" />,
       destructive: true,
-      disabled: row.certification?.status !== 'active',
+      disabled: !canRevoke,
       onSelect: () => onRevoke(row),
     },
   ];
@@ -871,6 +930,7 @@ export function TrainingAgentsTable({
   onToggle,
   onGrant,
   onGrantPartial,
+  onGrantOverride,
   onRevoke,
   renderExpandedFooter,
   emptyAction,
@@ -880,6 +940,8 @@ export function TrainingAgentsTable({
   onToggle: (userId: number) => void;
   onGrant: (row: TrainingAdminAgentRow) => void;
   onGrantPartial: (row: TrainingAdminAgentRow) => void;
+  /** Dérogation N1 : motif obligatoire, même parcours incomplet. */
+  onGrantOverride?: (row: TrainingAdminAgentRow) => void;
   onRevoke: (row: TrainingAdminAgentRow) => void;
   /**
    * Contenu additionnel rendu DANS la ligne dépliée, sous le détail.
@@ -954,6 +1016,7 @@ export function TrainingAgentsTable({
                       onToggle={onToggle}
                       onGrant={onGrant}
                       onGrantPartial={onGrantPartial}
+                      onGrantOverride={onGrantOverride}
                       onRevoke={onRevoke}
                     />
                   </TableCell>
@@ -1000,6 +1063,7 @@ export function TrainingAgentsTable({
                   onToggle={onToggle}
                   onGrant={onGrant}
                   onGrantPartial={onGrantPartial}
+                  onGrantOverride={onGrantOverride}
                   onRevoke={onRevoke}
                 />
               </div>
@@ -1056,12 +1120,12 @@ export function TrainingBlockedList({
 }
 
 /**
- * LE FORMULAIRE DE RÉVOCATION — le motif est OBLIGATOIRE.
+ * LE FORMULAIRE DE RETRAIT — le motif est OBLIGATOIRE.
  *
  * Une révocation sans motif n'est pas opposable : on ne peut plus expliquer
  * plus tard pourquoi l'agent a été bloqué. Le champ est donc marqué
- * obligatoire, le bouton reste désactivé tant qu'il est vide, et le serveur
- * refuse de toute façon (400, `reason_required`).
+ * obligatoire (5 caractères minimum), le bouton reste désactivé tant qu'il est
+ * vide, et le serveur refuse de toute façon (400, `reason_required`).
  */
 export function RevokeCertificationForm({
   agentName,
@@ -1075,7 +1139,7 @@ export function RevokeCertificationForm({
   onConfirm: (reason: string) => void;
 }) {
   const [reason, setReason] = useState('');
-  const tooShort = reason.trim().length < 3;
+  const tooShort = reason.trim().length < 5;
   return (
     <form
       className="mt-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3"
@@ -1087,11 +1151,12 @@ export function RevokeCertificationForm({
       }}
     >
       <p className="text-sm font-medium">
-        Confirmer la révocation de la formation initiale de {agentName}
+        Retirer la certification de {agentName}
       </p>
       <p className="mt-1 text-xs text-muted-foreground">
-        Le motif est obligatoire : il sera conservé avec la certification et affiché à l&apos;admin.
-        La révocation est un veto — l&apos;agent reste bloqué jusqu&apos;à une nouvelle validation.
+        Le motif est obligatoire (5 caractères minimum) : il sera conservé avec la
+        certification et affiché à l&apos;admin. Le retrait est un veto — l&apos;agent
+        reste bloqué jusqu&apos;à une nouvelle certification.
       </p>
       <label className="mt-2 block text-xs font-medium" htmlFor="revoke-reason">
         Motif de la révocation <span aria-hidden="true">*</span>
@@ -1102,6 +1167,7 @@ export function RevokeCertificationForm({
         onChange={(event) => setReason(event.target.value)}
         rows={2}
         required
+        minLength={5}
         aria-required="true"
         placeholder="Ex. parcours de formation non validé, réintégration en formation"
         className="mt-1"
@@ -1109,7 +1175,7 @@ export function RevokeCertificationForm({
       <div className="mt-2 flex flex-wrap gap-2">
         <Button type="submit" variant="destructive" size="sm" loading={busy} disabled={tooShort}>
           <ShieldOff className="h-4 w-4" aria-hidden="true" />
-          Révoquer la certification
+          Retirer la certification
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
           Annuler
@@ -1120,32 +1186,46 @@ export function RevokeCertificationForm({
 }
 
 /**
- * LE FORMULAIRE DE CAPACITÉS — certification complète ou partielle.
+ * LE FORMULAIRE DE CERTIFICATION — complète, partielle ou par dérogation.
  *
  * L'admin choisit explicitement ce que la certification couvre. Le serveur
  * reste juge : `assessment` exige un parcours validé ; `admin_override` est
- * une dérogation tracée. Une liste vide est refusée des deux côtés.
+ * une dérogation qui exige un MOTIF (5 caractères minimum) et reste tracée.
+ * Une liste vide est refusée des deux côtés.
+ *
+ * `mode="admin_override"` verrouille la source : c'est le geste « Certifier
+ * (dérogation) », utilisable même quand le parcours n'est pas validé. Le
+ * formulaire lui-même est la confirmation : le motif est obligatoire et le
+ * bouton reste désactivé tant qu'il manque.
  */
 export function GrantCertificationForm({
   agentName,
   initialCapabilities,
+  mode = 'choose',
   busy,
   onCancel,
   onConfirm,
 }: {
   agentName: string;
   initialCapabilities: CertificationCapability[];
+  mode?: 'choose' | 'admin_override';
   busy: boolean;
   onCancel: () => void;
   onConfirm: (input: {
     source: 'assessment' | 'admin_override';
     capabilities: CertificationCapability[];
+    reason: string;
   }) => void;
 }) {
   const [source, setSource] = useState<'assessment' | 'admin_override'>('admin_override');
+  const [reason, setReason] = useState('');
   const [capabilities, setCapabilities] = useState<CertificationCapability[]>(
     initialCapabilities.length > 0 ? initialCapabilities : [...CERTIFICATION_CAPABILITIES],
   );
+
+  const isOverride = source === 'admin_override';
+  const reasonTooShort = isOverride && reason.trim().length < 5;
+  const blocked = capabilities.length === 0 || reasonTooShort || busy;
 
   const toggle = (capability: CertificationCapability) => {
     setCapabilities((current) =>
@@ -1158,17 +1238,22 @@ export function GrantCertificationForm({
   return (
     <form
       className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3"
-      data-testid="grant-form"
+      data-testid={isOverride ? 'override-form' : 'grant-form'}
       onSubmit={(event) => {
         event.preventDefault();
-        if (capabilities.length === 0 || busy) return;
-        onConfirm({ source, capabilities });
+        if (blocked) return;
+        onConfirm({ source, capabilities, reason: reason.trim() });
       }}
     >
-      <p className="text-sm font-medium">Valider la formation initiale de {agentName}</p>
+      <p className="text-sm font-medium">
+        {isOverride
+          ? `Certifier ${agentName} par dérogation`
+          : `Valider la formation initiale de ${agentName}`}
+      </p>
       <p className="mt-1 text-xs text-muted-foreground">
-        Cochez les capacités réellement couvertes. « Conclure un deal » exige en plus le flag
-        « Droit de conclure » dans la fiche du compte.
+        {isOverride
+          ? 'La dérogation ouvre la N1 sans parcours validé. Elle est auditée avec son motif et peut être retirée à tout moment.'
+          : 'Cochez les capacités réellement couvertes. « Conclure un deal » exige en plus le flag « Droit de conclure » dans la fiche du compte.'}
       </p>
 
       <div className="mt-3">
@@ -1179,12 +1264,35 @@ export function GrantCertificationForm({
           id="grant-source"
           value={source}
           onChange={(event) => setSource(event.target.value as 'assessment' | 'admin_override')}
-          className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          disabled={mode === 'admin_override'}
+          className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
         >
           <option value="admin_override">Dérogation administrateur (tracée)</option>
           <option value="assessment">Parcours de formation validé</option>
         </select>
       </div>
+
+      {isOverride && (
+        <div className="mt-3">
+          <label className="block text-xs font-medium" htmlFor="grant-reason">
+            Motif de la dérogation <span aria-hidden="true">*</span>
+          </label>
+          <Textarea
+            id="grant-reason"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            rows={2}
+            required
+            minLength={5}
+            aria-required="true"
+            placeholder="Ex. pilote terrain, décision de la direction, compétence vérifiée en entretien"
+            className="mt-1"
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            5 caractères minimum. Ce motif est conservé dans le journal d&apos;audit.
+          </p>
+        </div>
+      )}
 
       <fieldset className="mt-3">
         <legend className="text-xs font-medium">Capacités couvertes</legend>
@@ -1204,9 +1312,9 @@ export function GrantCertificationForm({
       </fieldset>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button type="submit" size="sm" loading={busy} disabled={capabilities.length === 0}>
+        <Button type="submit" size="sm" loading={busy} disabled={blocked}>
           <UserCheck className="h-4 w-4" aria-hidden="true" />
-          Valider la formation initiale
+          {isOverride ? 'Certifier par dérogation' : 'Valider la formation initiale'}
         </Button>
         <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
           Annuler
@@ -1671,12 +1779,14 @@ function LegacyN1Console() {
   const [expandedUserId, setExpandedUserId] = useState<number | null>(null);
   const [revokeUserId, setRevokeUserId] = useState<number | null>(null);
   const [grantUserId, setGrantUserId] = useState<number | null>(null);
+  const [overrideUserId, setOverrideUserId] = useState<number | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<number | null>(null);
   const [busyRoleplayId, setBusyRoleplayId] = useState<number | null>(null);
   const [bulkRoleplayBusy, setBulkRoleplayBusy] = useState(false);
   const [refusal, setRefusal] = useState<CertificationRefusal | null>(null);
   const [filters, setFilters] = useState<TrainingAgentFilters>(EMPTY_TRAINING_AGENT_FILTERS);
   const [revokeConfirmUser, setRevokeConfirmUser] = useState<TrainingAdminAgentRow | null>(null);
+  const [overrideConfirmUser, setOverrideConfirmUser] = useState<TrainingAdminAgentRow | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1703,6 +1813,7 @@ function LegacyN1Console() {
     setExpandedUserId((current) => (current === userId ? null : userId));
     setRevokeUserId(null);
     setGrantUserId(null);
+    setOverrideUserId(null);
     setRefusal(null);
   }, []);
 
@@ -1711,11 +1822,18 @@ function LegacyN1Console() {
       setBusyAgentId(row.userId);
       setRefusal(null);
       try {
-        await api.adminTraining.grantCertification({
+        const result = await api.adminTraining.grantCertification({
           userId: row.userId,
           source: 'assessment',
         });
-        toast(`Formation initiale validée pour ${row.name}`, 'success');
+        toast(
+          result.canCall
+            ? `Formation initiale validée pour ${row.name} : l’agent peut appeler.`
+            : `Formation initiale validée pour ${row.name}.`,
+          'success',
+        );
+        setGrantUserId(null);
+        setOverrideUserId(null);
         await load();
       } catch (err) {
         const detail = refusalFrom(err, row.userId);
@@ -1738,24 +1856,39 @@ function LegacyN1Console() {
   const grantWithCapabilities = useCallback(
     async (
       row: TrainingAdminAgentRow,
-      input: { source: 'assessment' | 'admin_override'; capabilities: CertificationCapability[] },
+      input: {
+        source: 'assessment' | 'admin_override';
+        capabilities: CertificationCapability[];
+        reason: string;
+      },
     ) => {
       setBusyAgentId(row.userId);
       setRefusal(null);
       try {
-        await api.adminTraining.grantCertification({
+        const result = await api.adminTraining.grantCertification({
           userId: row.userId,
           source: input.source,
+          reason: input.source === 'admin_override' ? input.reason : undefined,
           capabilities: input.capabilities,
         });
         const complete = input.capabilities.length === CERTIFICATION_CAPABILITIES.length;
-        toast(
-          complete
-            ? `Certification complète accordée à ${row.name}`
-            : `Certification partielle accordée à ${row.name}`,
-          'success',
-        );
+        if (input.source === 'admin_override') {
+          toast(
+            result.canCall
+              ? `Dérogation accordée à ${row.name} : l’agent peut appeler.`
+              : `Dérogation accordée à ${row.name}, mais le droit d’appeler reste fermé (capacités insuffisantes).`,
+            'success',
+          );
+        } else {
+          toast(
+            complete
+              ? `Certification complète accordée à ${row.name}`
+              : `Certification partielle accordée à ${row.name}`,
+            'success',
+          );
+        }
         setGrantUserId(null);
+        setOverrideUserId(null);
         await load();
       } catch (err) {
         const detail = refusalFrom(err, row.userId);
@@ -1772,8 +1905,13 @@ function LegacyN1Console() {
     async (row: TrainingAdminAgentRow, reason: string) => {
       setBusyAgentId(row.userId);
       try {
-        await api.adminTraining.revokeCertification({ userId: row.userId, reason });
-        toast(`Certification de ${row.name} révoquée`, 'success');
+        const result = await api.adminTraining.revokeCertification({ userId: row.userId, reason });
+        toast(
+          result.canCall
+            ? `Certification de ${row.name} retirée.`
+            : `Certification de ${row.name} retirée : l’appel est bloqué immédiatement.`,
+          'success',
+        );
         setRevokeUserId(null);
         await load();
       } catch (err) {
@@ -1954,8 +2092,9 @@ function LegacyN1Console() {
                 Agents
               </CardTitle>
               <CardDescription>
-                Cherchez un agent, filtrez par état, puis ouvrez son détail : ce qui manque et
-                d&apos;où vient la validation sont écrits en clair.
+                Tous les comptes agent, y compris désactivés et non éligibles. Cherchez par nom
+                ou email, puis certifiez par dérogation ou retirez la certification : le motif
+                est obligatoire et chaque geste est audité.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -1973,9 +2112,11 @@ function LegacyN1Console() {
                 onGrantPartial={(row) => {
                   setExpandedUserId(row.userId);
                   setGrantUserId(row.userId);
+                  setOverrideUserId(null);
                   setRevokeUserId(null);
                   setRefusal(null);
                 }}
+                onGrantOverride={(row) => setOverrideConfirmUser(row)}
                 onRevoke={(row) => setRevokeConfirmUser(row)}
                 emptyAction={
                   filtersActive ? (
@@ -1995,6 +2136,18 @@ function LegacyN1Console() {
                   )
                 }
                 renderExpandedFooter={(row) => {
+                  if (overrideUserId === row.userId) {
+                    return (
+                      <GrantCertificationForm
+                        agentName={row.name}
+                        initialCapabilities={row.capabilities}
+                        mode="admin_override"
+                        busy={busyAgentId === row.userId}
+                        onCancel={() => setOverrideUserId(null)}
+                        onConfirm={(input) => void grantWithCapabilities(row, input)}
+                      />
+                    );
+                  }
                   if (grantUserId === row.userId) {
                     return (
                       <GrantCertificationForm
@@ -2073,9 +2226,26 @@ function LegacyN1Console() {
       )}
 
       <ConfirmDialog
+        open={overrideConfirmUser !== null}
+        title={`Certifier ${overrideConfirmUser?.name ?? 'cet agent'} par dérogation ?`}
+        description="La dérogation accorde la N1 sans parcours de formation validé : l’agent pourra appeler immédiatement. Elle est auditée avec son motif et peut être retirée à tout moment. Un motif vous sera demandé à l’étape suivante."
+        confirmLabel="Continuer"
+        onClose={() => setOverrideConfirmUser(null)}
+        onConfirm={() => {
+          if (!overrideConfirmUser) return;
+          setExpandedUserId(overrideConfirmUser.userId);
+          setOverrideUserId(overrideConfirmUser.userId);
+          setGrantUserId(null);
+          setRevokeUserId(null);
+          setRefusal(null);
+          setOverrideConfirmUser(null);
+        }}
+      />
+
+      <ConfirmDialog
         open={revokeConfirmUser !== null}
-        title={`Révoquer la formation initiale de ${revokeConfirmUser?.name ?? 'cet agent'} ?`}
-        description="La révocation est immédiate : l’agent ne pourra plus travailler tant que sa formation n’aura pas été validée à nouveau. Un motif vous sera demandé à l’étape suivante."
+        title={`Retirer la certification de ${revokeConfirmUser?.name ?? 'cet agent'} ?`}
+        description="Le retrait est immédiat : l’agent ne pourra plus travailler tant qu’une nouvelle certification n’aura pas été accordée. Un motif vous sera demandé à l’étape suivante."
         confirmLabel="Continuer"
         destructive
         onClose={() => setRevokeConfirmUser(null)}
@@ -2084,6 +2254,7 @@ function LegacyN1Console() {
           setExpandedUserId(revokeConfirmUser.userId);
           setRevokeUserId(revokeConfirmUser.userId);
           setGrantUserId(null);
+          setOverrideUserId(null);
           setRefusal(null);
           setRevokeConfirmUser(null);
         }}

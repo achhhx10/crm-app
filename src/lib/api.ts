@@ -5282,6 +5282,13 @@ export interface TrainingAdminOverview {
 export interface TrainingCertificationMutation {
   action: 'grant' | 'revoke';
   certification: TrainingCertification;
+  /**
+   * Le droit d'appeler APRÈS l'action, calculé par le serveur.
+   *
+   * Une dérogation complète l'ouvre immédiatement ; une révocation le ferme
+   * immédiatement. L'écran n'a pas à le déduire de la certification.
+   */
+  canCall: boolean;
 }
 
 /* ---- Qualification N1 : le vocabulaire partagé des écrans ---- */
@@ -6307,14 +6314,21 @@ export const api = {
      * Accorder ou révoquer une N1.
      *
      * `source: 'assessment'` est refusé (409) si le parcours n'est pas validé ;
-     * `source: 'admin_override'` est une dérogation. La révocation exige un
-     * motif et pose `revokedAt`.
+     * `source: 'admin_override'` est une dérogation : elle exige un MOTIF
+     * (5 caractères minimum) et fonctionne pour tout compte agent actif, même
+     * non éligible. La révocation exige également un motif et pose
+     * `revokedAt`.
+     *
+     * La réponse porte `canCall`, l'état du droit d'appeler APRÈS l'action :
+     * l'admin voit l'effet réel sans recharger une seconde fois.
      */
     grantCertification: (input: {
       userId: number;
       level?: 'N1';
       source?: 'assessment' | 'admin_override';
       score?: number | null;
+      /** Obligatoire pour `admin_override` (5 caractères minimum). */
+      reason?: string;
       /** Absent = certification complète ; une liste vide est refusée. */
       capabilities?: CertificationCapability[];
     }) =>
