@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import { hashPassword } from '../../server/utils/password.js';
+import { certifyLegacyAgents } from '../helpers/training.js';
 
 /**
  * MP-1 — PROSPECTION MANAGER (PORTEFEUILLE PERSONNEL).
@@ -62,6 +63,7 @@ let salesFrId = 0;
 let managerOneToken = '';
 let managerTwoToken = '';
 let adminToken = '';
+let agentTeamToken = '';
 
 let contactManagerOneId = 0;
 let contactManagerTwoId = 0;
@@ -148,6 +150,10 @@ beforeAll(async () => {
   agentTeamId = await insertUser('Agent Équipe MP1', 'agent-team-mp1@test.ch', 'agent', salesChId, 'CH');
   agentOtherId = await insertUser('Agent Hors MP1', 'agent-other-mp1@test.ch', 'agent', salesFrId, 'FR');
 
+  // L'agent qui doit conserver le comportement historique passe le gate de
+  // formation comme un commercial déjà en activité (N1 legacy).
+  await certifyLegacyAgents(db, [agentTeamId]);
+
   contactManagerOneId = await insertContact('Portefeuille Manager Un', {
     assignedTo: managerOneId,
   });
@@ -204,6 +210,7 @@ beforeAll(async () => {
   adminToken = await login('admin-mp1@test.ch');
   managerOneToken = await login('manager-one-mp1@test.ch');
   managerTwoToken = await login('manager-two-mp1@test.ch');
+  agentTeamToken = await login('agent-team-mp1@test.ch');
 });
 
 afterAll(async () => {
@@ -258,17 +265,25 @@ describe('MP-1 — prospection portefeuille du manager', () => {
   });
 
   it('refuse le claim d’une fiche de campagne avec un 403', async () => {
-    const res = await auth(
-      request(app).post(`/api/queue/${campaignItemSharedId}/claim`),
-    );
-    expect(res.status).toBe(403);
+    // Les deux cas tentants : une fiche partagée, et une fiche que l'admin a
+    // explicitement RÉSERVÉE au manager. Aucune ne doit être claimable.
+    for (const itemId of [campaignItemSharedId, campaignItemManagerOneId]) {
+      const res = await auth(request(app).post(`/api/queue/${itemId}/claim`));
+      expect(res.status, `item ${itemId} : le manager ne claim jamais`).toBe(403);
+    }
 
-    const [item] = await db
+    const items = await db
       .select()
       .from(schema.queueItems)
-      .where(eq(schema.queueItems.id, campaignItemSharedId));
-    expect(item.status).toBe('pending');
-    expect(item.assignedTo).toBeNull();
+      .where(eq(schema.queueItems.campaignId, campaignId));
+    for (const item of items) {
+      expect(item.status).toBe('pending');
+      expect(item.attempts).toBe(0);
+    }
+    expect(items.find((item) => item.id === campaignItemSharedId)?.assignedTo).toBeNull();
+    expect(items.find((item) => item.id === campaignItemManagerOneId)?.assignedTo).toBe(managerOneId);
+    const claims = await db.select().from(schema.queueClaims);
+    expect(claims).toHaveLength(0);
   });
 
   it('garde l’aperçu de la file inchangé pour admin/agent', async () => {
@@ -351,6 +366,62 @@ describe('MP-1 — prospection portefeuille du manager', () => {
     expect(list.body.contacts.map((contact: any) => contact.id)).toEqual([contactManagerTwoId]);
   });
 
+  it('ne renvoie jamais le portefeuille d’un autre manager via assignedTo=me', async () => {
+    // Isolation explicitement demandée par le brief : « mes prospects » est
+    // calculé à partir du jeton, jamais d'un filtre fourni par le client.
+    const one = await auth(
+      request(app).get('/api/contacts?assignedTo=me&limit=100'),
+      managerOneToken,
+    );
+    expect(one.status, JSON.stringify(one.body)).toBe(200);
+    const oneIds = one.body.contacts.map((contact: any) => contact.id).sort((a: number, b: number) => a - b);
+    expect(oneIds).toEqual([contactManagerOneId, contactManagerOneCampaignId].sort((a, b) => a - b));
+    expect(oneIds).not.toContain(contactManagerTwoId);
+    expect(oneIds).not.toContain(contactAgentTeamId);
+
+    const two = await auth(
+      request(app).get('/api/contacts?assignedTo=me&limit=100'),
+      managerTwoToken,
+    );
+    expect(two.status, JSON.stringify(two.body)).toBe(200);
+    const twoIds = two.body.contacts.map((contact: any) => contact.id).sort((a: number, b: number) => a - b);
+    expect(twoIds).toEqual([contactManagerTwoId]);
+    expect(twoIds).not.toContain(contactManagerOneId);
+    expect(twoIds).not.toContain(contactManagerOneCampaignId);
+
+    // Un manager ne peut pas non plus lire le portefeuille d'un pair en
+    // passant son id : la portée « moi » reste posée avant le filtre.
+    const forged = await auth(
+      request(app).get(`/api/contacts?assignedTo=${managerTwoId}&limit=100`),
+      managerOneToken,
+    );
+    expect(forged.status).toBe(200);
+    expect(forged.body.contacts).toEqual([]);
+  });
+
+  it('ne dérive jamais vers un item de campagne, même sur des tirages répétés', async () => {
+    // Deux items `pending` existent dans la campagne (dont un réservé au
+    // manager) : aucun ne doit être servi ni consommé par `/next`.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const res = await auth(request(app).get('/api/queue/next'), managerOneToken);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body.source).toBe('portfolio');
+      expect(res.body.item).toMatchObject({ id: 0, campaignId: 0 });
+      expect(res.body.claim).toMatchObject({ id: 0 });
+      expect([contactManagerOneId, contactManagerOneCampaignId]).toContain(res.body.contact.id);
+      expect(res.body.contact.id).not.toBe(contactSharedId);
+    }
+
+    const items = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.campaignId, campaignId));
+    expect(items.filter((item) => item.status === 'pending')).toHaveLength(2);
+    expect(items.every((item) => item.attempts === 0)).toBe(true);
+    const claims = await db.select().from(schema.queueClaims);
+    expect(claims).toHaveLength(0);
+  });
+
   it('accepte un manager actif comme cible d’attribution (aperçu + application)', async () => {
     const preview = await auth(
       request(app).post('/api/contacts/bulk-assign/filter/preview'),
@@ -415,5 +486,59 @@ describe('MP-1 — prospection portefeuille du manager', () => {
     const next = await auth(request(app).get('/api/queue/next'));
     expect(next.status).toBe(204);
     expect(next.headers['x-queue-reason']).toBe('quota_daily_calls');
+  });
+
+  /**
+   * NON-RÉGRESSION MP-3 — le manager est une EXTENSION, pas un remplacement.
+   *
+   * Un agent doit continuer à voir les deux surfaces : la file de campagne
+   * d'abord (claim réel), puis son portefeuille personnel quand la file est
+   * épuisée. La décision manager ne doit rien avoir changé pour lui.
+   */
+  it('un agent conserve son comportement : campagne puis portefeuille', async () => {
+    // Aperçu : l'agent voit la file ET son portefeuille avant tout claim.
+    const preview = await auth(request(app).get('/api/queue/preview'), agentTeamToken);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body.counts.queue).toBe(1);
+    expect(preview.body.queue.map((row: any) => row.contact.id)).toContain(contactSharedId);
+    expect(preview.body.portfolio.map((contact: any) => contact.id)).toContain(contactAgentTeamId);
+
+    // 1) CAMPAGNE — le premier tirage sert un vrai item de file et crée un
+    // claim au nom de l'agent.
+    const campaign = await auth(request(app).get('/api/queue/next'), agentTeamToken);
+    expect(campaign.status, JSON.stringify(campaign.body)).toBe(200);
+    expect(campaign.body.source).toBe('queue');
+    expect(campaign.body.item.id).toBe(campaignItemSharedId);
+    expect(campaign.body.contact.id).toBe(contactSharedId);
+    expect(campaign.body.claim.userId).toBe(agentTeamId);
+
+    const [claimedItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, campaignItemSharedId));
+    expect(claimedItem.status).toBe('claimed');
+    expect(claimedItem.assignedTo).toBe(agentTeamId);
+
+    // 2) PORTEFEUILLE — file épuisée pour cet agent, son contact assigné est
+    // servi hors campagne, sans second claim de file.
+    const portfolio = await auth(request(app).get('/api/queue/next'), agentTeamToken);
+    expect(portfolio.status, JSON.stringify(portfolio.body)).toBe(200);
+    expect(portfolio.body.source).toBe('portfolio');
+    expect(portfolio.body.contact.id).toBe(contactAgentTeamId);
+    expect(portfolio.body.item).toMatchObject({ id: 0, campaignId: 0 });
+    expect(portfolio.body.claim).toMatchObject({ id: 0 });
+
+    const claims = await db.select().from(schema.queueClaims);
+    expect(claims).toHaveLength(1);
+    expect(claims[0].userId).toBe(agentTeamId);
+
+    // L'item réservé au manager n'a pas bougé : l'agent n'a pas élargi son
+    // périmètre en passant par la même route.
+    const [managerItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, campaignItemManagerOneId));
+    expect(managerItem.status).toBe('pending');
+    expect(managerItem.assignedTo).toBe(managerOneId);
   });
 });

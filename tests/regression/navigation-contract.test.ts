@@ -17,6 +17,7 @@ import {
   type CanonicalRole,
 } from '../../src/lib/permissions';
 import { PAGE_TABS, readTab, type PageTabKey } from '../../src/lib/tabParams';
+import { MOBILE_AGENT_TABS } from '../../src/components/layout/MobileTabBar';
 import { agentRoutes } from '../../src/routes/agent';
 import { adminRoutes } from '../../src/routes/admin';
 import { managerRoutes } from '../../src/routes/manager';
@@ -185,7 +186,7 @@ describe('contrat — une route privée est joignable', () => {
     }
   });
 
-  it('la navigation admin compte 16 entrées réparties en 3 groupes', () => {
+  it('la navigation admin compte 17 entrées réparties en 3 groupes', () => {
     const adminEntries = navigationForRole({ role: 'admin' });
     expect(adminEntries).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
     expect(
@@ -921,5 +922,103 @@ describe('contrat — gardes de routes', () => {
           'est dupliquée et peut diverger de la matrice de navigation',
       ).toContain(predicate);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Contrat manager MP-2/MP-3 — prospection personnelle, pas administration
+// ---------------------------------------------------------------------------
+
+describe('contrat — navigation manager (prospection personnelle)', () => {
+  const managerEntries = navigationForRole({ role: 'manager' });
+  const managerPaths = managerEntries.map((entry) => matrixPath(entry.to));
+
+  it('le manager voit SES six destinations, dans l’ordre de sa journée', () => {
+    expect(managerPaths).toEqual([
+      '/today',
+      '/phoning',
+      '/contacts',
+      '/affaires',
+      '/manager',
+      '/chat',
+    ]);
+    expect(managerEntries).toHaveLength(6);
+    expect(navigationSectionsForRole({ role: 'manager' })).toHaveLength(3);
+  });
+
+  it('chaque destination manager est déclarée et admise par sa garde', () => {
+    for (const path of managerPaths) {
+      expect(declaredPaths.has(path), `${path} n’est déclarée par aucun module`).toBe(true);
+    }
+    // Les quatre gestes de prospection partagent les routes agent, avec la
+    // même garde élargie explicitement au manager.
+    for (const path of ['/today', '/phoning', '/contacts', '/affaires']) {
+      const route = routesByPath.get(path);
+      expect(route, `${path} doit rester une route déclarée`).toBeTruthy();
+      if (route?.agentOnly) {
+        expect(
+          route.agentAllowManager,
+          `${path} est agentOnly : sans agentAllowManager, le lien manager est mort`,
+        ).toBe(true);
+      } else {
+        // Route partagée non gardée : la matrice et la route restent alignées.
+        expect(route?.admin, `${path} ne doit pas être admin`).toBeFalsy();
+        expect(route?.manager, `${path} ne doit pas devenir une route /manager`).toBeFalsy();
+      }
+    }
+  });
+
+  it('/phoning est ouvert au manager, /training reste strictement agent', () => {
+    const phoning = routesByPath.get('/phoning');
+    expect(phoning?.agentOnly).toBe(true);
+    expect(phoning?.agentAllowManager, '/phoning doit ouvrir le cockpit au manager').toBe(true);
+    expect(
+      managerEntries.some((entry) => matrixPath(entry.to) === '/phoning'),
+      'le manager doit voir « Appeler » dans sa matrice',
+    ).toBe(true);
+
+    const training = routesByPath.get('/training');
+    expect(training?.agentOnly, '/training reste un écran agent').toBe(true);
+    expect(
+      training?.agentAllowManager,
+      '/training ne doit JAMAIS être ouvert au manager',
+    ).toBeFalsy();
+    expect(
+      managerEntries.some((entry) => matrixPath(entry.to) === '/training'),
+      'Formation ne doit pas apparaître dans la navigation manager',
+    ).toBe(false);
+    // `canAccessAgent` reste strict : c'est la route, pas le prédicat, qui
+    // porte l'exception manager.
+    expect(canAccessAgent({ role: 'manager' })).toBe(false);
+  });
+
+  it('la barre mobile du manager reprend ses quatre destinations de prospection', () => {
+    expect(MOBILE_AGENT_TABS.map((tab) => tab.to)).toEqual([
+      '/today',
+      '/phoning',
+      '/contacts',
+      '/affaires',
+    ]);
+    expect(MOBILE_AGENT_TABS).toHaveLength(4);
+    const managerPathSet = new Set(managerPaths);
+    for (const tab of MOBILE_AGENT_TABS) {
+      expect(
+        managerPathSet.has(tab.to),
+        `${tab.to} est dans la barre mobile mais absent de la matrice manager`,
+      ).toBe(true);
+    }
+    // Le shell monte la barre pour agent ET manager, jamais pour un admin.
+    expect(read('src/components/layout/Layout.tsx')).toContain(
+      '(canAccessAgent || canAccessManager) && <MobileTabBar />',
+    );
+  });
+
+  it('aucune entrée admin ne fuit vers le manager', () => {
+    expect(managerPaths.some((path) => path.startsWith('/admin'))).toBe(false);
+    expect(managerPaths).not.toContain('/users');
+    expect(managerPaths).not.toContain('/import');
+    // Les compteurs admin et agent ne sont pas rognés par l'ajout manager.
+    expect(navigationForRole({ role: 'admin' })).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
+    expect(navigationForRole({ role: 'agent' })).toHaveLength(7);
   });
 });

@@ -838,3 +838,41 @@ describe('R1 — synchronisation membres d’équipe (team_members + users.team_
     expect(await membershipsOf(userId)).toEqual([]);
   });
 });
+
+/**
+ * MP-3 — FRONTIÈRE ENTRE LE SCOPE ÉQUIPE ET LE PORTEFEUILLE PERSONNEL.
+ *
+ * `/api/manager/contacts` est une LECTURE du périmètre (agents du département
+ * et du pays) ; `/api/contacts?assignedTo=me` est le portefeuille PERSONNEL du
+ * manager. Les deux surfaces ne doivent jamais se confondre : voir un prospect
+ * de son équipe ne veut pas dire pouvoir le travailler dans « Mes prospects ».
+ */
+describe('MP-3 — scope équipe en lecture vs portefeuille personnel', () => {
+  it('un contact d’équipe est visible dans /manager/contacts mais jamais dans assignedTo=me', async () => {
+    const [contact] = await db
+      .insert(schema.contacts)
+      .values({
+        businessName: 'Client équipe MP-3',
+        city: 'Lausanne',
+        country: 'CH',
+        assignedTo: agentSalesChId,
+      })
+      .returning();
+
+    const team = await auth(request(app).get('/api/manager/contacts'));
+    expect(team.status, JSON.stringify(team.body)).toBe(200);
+    expect(team.body.contacts.map((row: any) => row.id)).toContain(contact.id);
+
+    // Le même manager n'a aucun portefeuille personnel dans cette fixture :
+    // le contact de son agent ne doit pas « remonter » par le filtre me.
+    const mine = await auth(request(app).get('/api/contacts?assignedTo=me&limit=100'));
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    const mineIds = mine.body.contacts.map((row: any) => row.id);
+    expect(mineIds).not.toContain(contact.id);
+
+    // Un manager d'un autre pays ne voit ni le contact ni l'agent.
+    const fr = await auth(request(app).get('/api/manager/contacts'), managerFrToken);
+    expect(fr.status, JSON.stringify(fr.body)).toBe(200);
+    expect(fr.body.contacts.map((row: any) => row.id)).not.toContain(contact.id);
+  });
+});
