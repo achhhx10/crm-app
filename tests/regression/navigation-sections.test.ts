@@ -106,7 +106,7 @@ describe('F2 — filtre local du menu', () => {
     filterNavigationSections(adminSections, 'formation');
     const after = adminSections.flatMap((group) => group.entries.map((entry) => entry.key));
     expect(after).toEqual(before);
-    expect(after).toHaveLength(16);
+    expect(after).toHaveLength(17);
   });
 
   it('une recherche sans résultat rend une liste vide (et un message dédié)', () => {

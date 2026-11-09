@@ -28,6 +28,9 @@ const AdminModerationPage = lazyRetry(() => import('../pages/AdminModerationPage
 // Attribution de masse : filtres → aperçu → confirmation → annulation 5 min.
 // Réservé à l'admin, comme les deux routes API correspondantes.
 const AdminAttributionPage = lazyRetry(() => import('../pages/AdminAttributionPage').then((m) => ({ default: m.AdminAttributionPage })));
+// Répartition : lecture seule « qui a combien de prospects, dans quelles
+// villes ». Même garde admin que l'API `/api/admin/distribution`.
+const AdminDistributionPage = lazyRetry(() => import('../pages/AdminDistributionPage').then((m) => ({ default: m.AdminDistributionPage })));
 
 export const adminRoutes: AppRoute[] = [
   { path: '/import', element: <ImportPage />, admin: true },
@@ -45,6 +48,8 @@ export const adminRoutes: AppRoute[] = [
   { path: '/admin/moderation', element: <AdminModerationPage />, admin: true },
   // Attribution par filtres : admin seul, plafond 5 000 et annulation 5 min.
   { path: '/admin/attribution', element: <AdminAttributionPage />, admin: true },
+  // Répartition par agent et par ville : consultation admin, lecture seule.
+  { path: '/admin/repartition', element: <AdminDistributionPage />, admin: true },
   // Supervision en LECTURE SEULE d'un agent : support/diagnostic sans prise
   // de contrôle. La page et l'API refusent toute mutation.
   { path: '/admin/agents/:id', element: <AdminAgentViewPage />, admin: true },

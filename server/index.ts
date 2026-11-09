@@ -25,6 +25,7 @@ import devSeedRoutes from './routes/devSeed.js';
 import importRoutes from './routes/import.js';
 import streamRoutes from './routes/stream.js';
 import adminRoutes from './routes/admin.js';
+import adminDistributionRoutes from './routes/adminDistribution.js';
 import meRoutes from './routes/me.js';
 import { prospectingSessionsRoutes } from './routes/prospectingSessions.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
@@ -280,6 +281,9 @@ app.use('/api', streamRoutes);
 app.use('/api/metrics', metricsRoutes);
 // Poste de commandement admin (équipe live, alertes).
 app.use('/api', adminRoutes);
+// Répartition des prospects par agent et par ville : lecture seule, admin
+// uniquement. Le routeur porte lui-même `authMiddleware + requireAdmin`.
+app.use('/api/admin', adminDistributionRoutes);
 // Cockpit d'observabilité admin (santé DB/bus/workers/file/imports/SSE).
 // La route porte elle-même `authMiddleware + requireAdmin` : le montage après
 // `globalApiAuth` est une seconde barrière, pas la seule.

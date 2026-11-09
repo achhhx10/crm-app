@@ -4200,6 +4200,50 @@ export interface ObservabilityWorkerSummary {
   lastResult: Record<string, number | string | boolean | null> | null;
 }
 
+/** Une ville et son nombre de prospects pour un agent. */
+export interface DistributionCityCount {
+  city: string;
+  count: number;
+}
+
+/**
+ * Portefeuille agrégé d'un agent actif.
+ *
+ * L'API ne renvoie aucune coordonnée de prospect : seulement le nom et
+ * l'e-mail professionnels de l'agent, et des compteurs par ville.
+ */
+export interface DistributionAgent {
+  id: number;
+  name: string;
+  email: string;
+  /** Prospects actifs assignés, ville renseignée ou non. */
+  totalProspects: number;
+  /** Villes distinctes comportant au moins un prospect. */
+  cityCount: number;
+  /** Cinq villes les plus fournies, pour le tableau compact. */
+  topCities: DistributionCityCount[];
+  /** Liste complète des villes, du plus grand volume au plus petit. */
+  cities: DistributionCityCount[];
+  /** Dernier appel enregistré par l'agent, ou `null` s'il n'a jamais appelé. */
+  lastCallAt: string | null;
+}
+
+/** Totaux globaux affichés en tête de `/admin/repartition`. */
+export interface DistributionTotals {
+  unassigned: number;
+  assigned: number;
+  activeAgents: number;
+  /** Somme des portefeuilles des agents actifs affichés. */
+  activeAgentProspects: number;
+}
+
+/** Réponse de `GET /api/admin/distribution` (lecture seule, admin). */
+export interface DistributionSnapshot {
+  generatedAt: string;
+  totals: DistributionTotals;
+  agents: DistributionAgent[];
+}
+
 /**
  * Réponse de `GET /api/admin/observability`.
  *
@@ -5862,6 +5906,16 @@ export const api = {
 
   /** Cockpit admin : santé DB, bus, workers, file, imports et connexions SSE. */
   observability: () => request<ObservabilitySnapshot>('/admin/observability'),
+
+  /**
+   * Répartition des prospects par agent et par ville (`/admin/repartition`).
+   *
+   * Lecture seule : aucune méthode d'écriture ici. L'écran ne déplace jamais
+   * un prospect — l'attribution de masse garde son propre assistant.
+   */
+  distribution: {
+    get: () => request<DistributionSnapshot>('/admin/distribution'),
+  },
 
   /**
    * Académie de formation (V2 lot 2) — certification N1.

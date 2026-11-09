@@ -53,6 +53,9 @@ const OWN_HEADER_ROUTES = new Set([
   // `/admin/attribution` porte son PageHeader (« Attribution des prospects ») :
   // la barre collante ne doit pas produire un second h1.
   '/admin/attribution',
+  // `/admin/repartition` porte son PageHeader (« Répartition ») : même règle,
+  // un seul h1 par écran.
+  '/admin/repartition',
   '/manager',
   '/admin/live',
   '/admin/pilotage',

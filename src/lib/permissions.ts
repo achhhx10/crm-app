@@ -258,6 +258,15 @@ export const ADMIN_MODERATION_PATH = '/admin/moderation';
  * API `/contacts/bulk-assign/filter*`.
  */
 export const ADMIN_ATTRIBUTION_PATH = '/admin/attribution';
+/**
+ * RÉPARTITION DES PROSPECTS — `/admin/repartition`.
+ *
+ * Écran de LECTURE SEULE : « quel agent a combien de prospects, et dans
+ * quelles villes ? ». Il ne déplace jamais un prospect ; l'attribution de
+ * masse garde son propre assistant (`/admin/attribution`). Réservé à
+ * l'administration, comme `GET /api/admin/distribution`.
+ */
+export const ADMIN_DISTRIBUTION_PATH = '/admin/repartition';
 
 /**
  * CONSOLE DE FORMATION DE L'ADMIN — `/admin/formation`.
@@ -351,6 +360,15 @@ export const NAV_MATRIX: readonly NavEntry[] = [
     to: ADMIN_ATTRIBUTION_PATH,
     label: 'Attribution',
     title: 'Attribution des prospects',
+  },
+  // Après « Attribution » : la répartition est la LECTURE qui précède ou suit
+  // l'action de masse. Deux écrans distincts, jamais de mutation ici.
+  {
+    key: 'admin-distribution',
+    role: 'admin',
+    section: 'Piloter',
+    to: ADMIN_DISTRIBUTION_PATH,
+    label: 'Répartition',
   },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
