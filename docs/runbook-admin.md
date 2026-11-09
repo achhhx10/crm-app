@@ -12,8 +12,9 @@ d'être écrite.
 - Les chemins sont relatifs à la racine du dépôt.
 - Les exemples `curl` supposent deux variables d'environnement :
   ```bash
-  export API=https://<service>.up.railway.app/api   # en prod
-  export API=http://localhost:3001/api             # en local
+  export API=https://crm-app-production-f268.up.railway.app/api   # prod
+  export APP=https://app-aigency.pages.dev                       # front Pages
+  # En local : export API=http://localhost:3001/api
   ```
 
 ---
@@ -29,6 +30,7 @@ d'être écrite.
 7. [Variables d'environnement](#7-variables-denvironnement)
 8. [Commandes utiles](#8-commandes-utiles)
 9. [Points ouverts / à vérifier](#9-points-ouverts--à-vérifier)
+10. [R5 — Répartition, équipes, quotas et monitorage](#10-r5--répartition-équipes-quotas-et-monitorage)
 
 ---
 
@@ -36,9 +38,9 @@ d'être écrite.
 
 | Brique | Où | Fait quoi |
 | --- | --- | --- |
-| **Front** | Cloudflare Pages (`public/_redirects`, `public/_headers`) | React 19 + Vite 6 + `vite-plugin-pwa` (`registerType: 'autoUpdate'`). Build `npm run build` (sortie `dist`). Fallback `/(.*)` → `/index.html` (200), `Cache-Control: no-cache` sur `/sw.js` et `/index.html`. |
-| **API** | Railway (`railway.json`) | Express 4, port `PORT` ou **3001**, `app.set('trust proxy', 1)`. Build NIXPACKS, `startCommand: npm run start`, healthcheck `/api/health`, `numReplicas: 1`. |
-| **Base** | Railway Postgres | `pg` `Pool` (`max: 10`) + Drizzle. `DATABASE_URL` obligatoire. |
+| **Front** | Cloudflare Pages, projet `app-aigency` (`https://app-aigency.pages.dev`) — `public/_redirects`, `public/_headers` | React 19 + Vite 6 + `vite-plugin-pwa` (`registerType: 'autoUpdate'`). Build `npm run build` (sortie `dist`), `VITE_API_URL=https://crm-app-production-f268.up.railway.app/api` au build. Fallback `/(.*)` → `/index.html` (200), `Cache-Control: no-cache` sur `/sw.js` et `/index.html`. |
+| **API** | Railway, projet `robust-dream`, service `crm-app` (`https://crm-app-production-f268.up.railway.app`) | Express 4, port `PORT` ou **3001**, `app.set('trust proxy', 1)`. Build Railpack (`RAILPACK_BUILD_CMD`, `RAILPACK_START_CMD='npm run start'`), healthcheck `/api/health`, `numReplicas: 1`. |
+| **Base** | Railway, service Postgres `Postgres` | `pg` `Pool` + Drizzle. `DATABASE_URL` (rôle `crm_app`) obligatoire ; `MIGRATION_DATABASE_URL` (rôle `crm_migrator`) pour les migrations. Post-R5 : **49 migrations**, 0 en attente. |
 | **Temps réel** | SSE **natif** (pas de socket.io) | `GET /api/stream` + repli `GET /api/activity`. |
 | **Travailleurs** | In-process | `setInterval` 60 s dans `server/index.ts` : drain outbox, rappels RDV, digest. |
 
@@ -872,3 +874,121 @@ l'environnement Railway, et `npm run start` est correct.
 | 8 | Purge de rétention : les deux `DELETE` (`activity_events`, `audit_log`) ne sont pas dans une transaction commune ; un échec partiel laisserait la base à moitié purgée. | Connaisance, faible probabilité |
 | 9 | `npm start` ne charge pas `.env` ; piège documenté en §8.3, candidat à un correctif dans `package.json`. | Correctif possible |
 | 10 | Toute référence à la panne `opendirectoryd` de §5 relève de l'historique d'exploitation ; le corps exact du shim SSH2 est reconstitué. | `[A VERIFIER]` |
+
+---
+
+## 10. R5 — Répartition, équipes, quotas et monitorage
+
+### 10.1 Nouvelle URL de production et contrôles de base
+
+La production tourne sur Railway, projet `robust-dream`, service `crm-app` :
+
+- API : `https://crm-app-production-f268.up.railway.app`
+- Front : `https://app-aigency.pages.dev` (Cloudflare Pages, projet
+  `app-aigency`, `VITE_API_URL` figée au build vers l'API ci-dessus)
+- Base : service Railway `Postgres`, rôles `crm_app` (API) et `crm_migrator`
+  (migrations). Après R5 : **49 migrations appliquées, 0 en attente**.
+
+```bash
+curl -fsS "$API/health" | jq '{status, version}'
+curl -fsS "$API/health/ready" | jq .status
+curl -fsS -H "X-Ops-Token: $OPS_HEALTH_TOKEN" "$API/health/ops" \
+  | jq '{status, migrations: .checks.migrations, http: .checks.http}'
+```
+
+Attendu : `status: ok`, `migrations {ok:true, applied:49, pending:0,
+unknown:0}`, `checks.http` présent. Le jeton reste dans l'en-tête, jamais dans
+l'URL. Un `checks.http.ok=false` signale un 5xx récent mais **ne change pas** le
+statut HTTP de la sonde.
+
+### 10.2 Répartition des prospects — `/admin/repartition`
+
+- Entrée de navigation **Répartition** (section « Piloter »), réservée aux
+  admins. L'écran est **strictement en lecture seule** : il ne réaffecte aucun
+  prospect. L'action de masse reste `/admin/attribution`.
+- API : `GET /api/admin/distribution`, avec `authMiddleware + requireAdmin`.
+  - anonyme → **401** (pas 404 : la route existe) ;
+  - agent → **403** ;
+  - admin → **200** avec `{generatedAt, totals, agents}`.
+- `totals` : `unassigned`, `assigned`, `activeAgents`, `activeAgentProspects`.
+  `agents[]` : identité professionnelle (`id`, `name`, `email`), nombre de
+  prospects actifs, nombre de villes, cinq premières villes, liste complète et
+  date du dernier appel. Aucune coordonnée de prospect.
+- Cinq agrégats SQL lancés en parallèle, jamais une requête par agent.
+- Vérification négative :
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' "$API/admin/distribution"
+# attendu : 401 sans session ; 403 avec un agent ; 200 avec un admin
+```
+
+- Ne pas déduire une affectation de cet écran et ne pas appeler une route
+  d'écriture pour « corriger » la répartition : la seule écriture est
+  `/admin/attribution` (aperçu → confirmation → annulation 5 min).
+
+### 10.3 Équipes et membres — `/users`
+
+- `/users` → carte **Équipes**. Le compteur « N membre(s) » et la liste lisent
+  `team_members` ; la fiche d'un compte lit `users.team_id` (équipe
+  principale).
+- Depuis R5, les deux sources sont écrites dans la **même transaction** :
+  `PUT /api/auth/users/:id` avec `teamId` migre l'appartenance principale,
+  `POST /api/auth/teams/:id/members` ajoute la ligne et ne pose
+  `users.team_id` que s'il est vide, `DELETE /api/auth/teams/:id/members/:userId`
+  retire la ligne et remet l'équipe principale à `NULL` si c'était la même.
+  Rejouer un retrait est idempotent (`removed: false`).
+- La migration `0048_team_members_backfill.sql` a créé les appartenances
+  manquantes pour les comptes ayant déjà une équipe principale. Elle est
+  additive et idempotente.
+- Contrôle de cohérence en lecture seule :
+
+```sql
+SELECT COUNT(*) AS missing_memberships
+  FROM users u
+  LEFT JOIN team_members tm
+    ON tm.team_id = u.team_id AND tm.user_id = u.id
+ WHERE u.team_id IS NOT NULL
+   AND tm.user_id IS NULL;
+```
+
+Attendu : **0**. Ne pas corriger `team_members` en SQL : utiliser `/users` ou
+les routes `/api/auth/teams/*`, qui auditent l'action et mettent les deux
+sources à jour.
+
+### 10.4 Quotas de file — `/admin/campaigns`
+
+- Interface : `/admin/campaigns` → panneau **Quotas** par agent (admin
+  uniquement).
+- API, montée sous `/api/queue` (auth globale puis `requireAdmin`) :
+
+| Méthode | Chemin | Effet |
+|---|---|---|
+| `GET` | `/api/queue/quotas` | liste `{quotas:[…]}` |
+| `PUT` | `/api/queue/quotas/:userId` | upsert `{campaignId?, dailyCalls?, dailyRdv?, maxConcurrent?}` |
+| `DELETE` | `/api/queue/quotas/:quotaId` | supprime un quota ; 404 `quota_not_found` si inconnu |
+
+- `campaignId` absent ou `null` = quota global de l'agent ; sinon quota propre
+  à la campagne. Les trois compteurs acceptent `null` (pas de limite). L'upsert
+  est unique sur `(user_id, COALESCE(campaign_id, 0))`.
+- Les quotas sont consommés par `GET /api/queue/next`. Un **204** porte
+  `X-Queue-Reason` : il distingue un quota atteint d'une file vide ou d'une
+  distribution manuelle. Ne pas interpréter un 204 comme une panne.
+- Un appel anonyme reçoit 401 ; un agent reçoit 403. Ne pas modifier
+  `agent_quotas` en SQL : le panneau et les routes sont la voie auditée.
+
+### 10.5 Monitorage Better Stack
+
+- Moniteur HTTP Better Stack : **monitor #5184216**, à ouvrir dans Better
+  Stack → **Monitors** (`https://uptime.betterstack.com/team/<workspace>/monitors/5184216`,
+  le segment `<workspace>` dépend de l'espace de travail).
+- Sonde surveillée : `https://crm-app-production-f268.up.railway.app/api/health/ops`,
+  méthode **GET**, intervalle **60 s**, **2 confirmations**, timeout **10 s**,
+  en-tête `X-Ops-Token: <OPS_HEALTH_TOKEN>`, statut attendu **200**.
+- Le jeton est un secret de monitorage : il reste côté Better Stack, jamais
+  dans l'URL ni dans ce document.
+- `checks.http.ok=false` (5xx récent) ne change pas le statut HTTP : pour être
+  paged sur les 5xx, ajouter une assertion de corps `"ok":false` ou une alerte
+  sur les logs `level":"error"`. Sinon le monitor reste vert malgré les 5xx.
+- Après un déploiement : vérifier le monitor vert et
+  `checks.http.totalRequests` qui augmente. **401** = jeton absent/faux ;
+  **404** = `OPS_HEALTH_TOKEN` absent ou blanc côté API.

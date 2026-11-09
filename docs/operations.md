@@ -61,13 +61,20 @@ Elle vérifie la base (`SELECT 1` ≤ 2 s), les migrations en attente (fichiers
 `cadence`, `import`, `chatMaintenance`), l'outbox e-mail (`pending`, `failed`,
 âge de la plus ancienne, `smtpConfigured`), la dernière sauvegarde `database`
 réussie de `ops_backup_runs` (**< 26 h**) et, si `OPS_BACKUP_S3_*` est
-configuré, un `HEAD` S3 optionnel.
+configuré, un `HEAD` S3 optionnel. Depuis R5, elle expose aussi
+`checks.http` (compteurs HTTP en mémoire, §28.2).
 
 - **503 `critical`** : base injoignable, migration en attente/inconnue, aucune
   sauvegarde réussie ou dernière sauvegarde > 26 h.
 - **200 `degraded`** : workers arrêtés, outbox en échec/ancienne sans
   `SMTP_HOST` (voir §3 pour l'API Brevo), sonde S3 configurée mais en échec.
 - **200 `ok`** : tout est sain.
+
+`checks.http` est un compteur **en mémoire, par processus** : `ok` passe à
+`false` dès qu'un 5xx a été émis dans la fenêtre
+`OPS_HTTP_5XX_WINDOW_MIN` (défaut 15 min), mais il ne modifie **pas** le statut
+global de la route. Un 5xx isolé reste donc un signal de diagnostic (voir
+§28.2), pas un `degraded` automatique.
 
 Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail ou message
 d'erreur de worker n'est renvoyé. Le jeton se génère avec
@@ -2149,3 +2156,157 @@ protections, conflits et annulation) et
 `tests/regression/navigation-routes.test.ts` +
 `tests/unit/permissions.test.ts` (route et entrée de menu admin uniques).
 
+
+---
+
+## 28. R5 — plateforme cible, logs structurés, PWA et équipes
+
+### 28.1 Hôtes de production
+
+| Brique | Valeur |
+|---|---|
+| API | `https://crm-app-production-f268.up.railway.app` |
+| Front | `https://app-aigency.pages.dev` |
+| Railway | projet `robust-dream`, service `crm-app`, base `Postgres` |
+| Cloudflare Pages | projet `app-aigency` |
+
+- `VITE_API_URL` est lue **au build** par le front et vaut, en production comme
+  en preview, `https://crm-app-production-f268.up.railway.app/api`. La changer
+  exige un **rebuild + redéploiement Cloudflare Pages**, pas un simple
+  redémarrage.
+- `CORS_ORIGIN` côté API et `connect-src` de `public/_headers` côté Pages
+  doivent citer l'origine de l'API. Un `VITE_API_URL` correct mais un CSP qui
+  ne cite pas l'API produit des appels bloqués **dans le navigateur
+  uniquement**.
+- Contrôle rapide :
+
+```bash
+curl -fsS https://crm-app-production-f268.up.railway.app/api/health \
+  | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).status'
+curl -fsS -o /dev/null -w '%{http_code}\n' https://app-aigency.pages.dev/login
+```
+
+### 28.2 Logs HTTP structurés et `checks.http`
+
+Chaque requête produit **une seule ligne JSON** : sur `stdout` pour un statut
+< 500, sur `stderr` pour un 5xx. Les champs sont stables :
+
+| Champ | Valeur |
+|---|---|
+| `timestamp` | date ISO de fin de requête |
+| `level` | `info`, ou `error` pour un 5xx |
+| `event` | toujours `http_request` |
+| `requestId` | UUID v4, identique à l'en-tête de réponse `X-Request-Id` |
+| `method`, `path` | méthode et chemin **sans query string** |
+| `status`, `durationMs` | statut HTTP et durée |
+| `userId` | identifiant authentifié, absent avant authentification |
+| `ipHash` | SHA-256 tronqué (16 hex) de l'IP, jamais l'IP en clair |
+
+- `X-Request-Id` est posé sur **toutes** les réponses, y compris 401/404/500,
+  et exposé par CORS : le front peut le joindre à un signalement.
+- Ne sont **jamais** journalisés : query string (jetons SSE `?t=`, jetons de
+  devis), corps de requête, en-têtes (`Authorization` incluse). Les segments de
+  chemin porteurs de secrets (`/api/q/:token`, invitation/set-password
+  recrutement) sont remplacés par `[REDACTED]`, les e-mails par
+  `[REDACTED_EMAIL]`.
+- En développement seulement (`NODE_ENV=development` ou
+  `npm run dev:server`), morgan ajoute une ligne lisible. En production, la
+  ligne JSON est l'unique source : aucun double log, même si Railway n'expose
+  pas `NODE_ENV`.
+- Corrélation d'un incident :
+
+```bash
+curl -i -sS https://crm-app-production-f268.up.railway.app/api/health \
+  | grep -i '^x-request-id:'
+# puis, dans les logs Railway : grep '"requestId":"<uuid>"'
+```
+
+`GET /api/health/ops` expose `checks.http` :
+
+```json
+{"ok":true,"totalRequests":1234,"errors5xx":0,"last5xxAt":null,"last5xxPath":null}
+```
+
+- `ok=false` dès qu'au moins un 5xx a été émis dans la fenêtre
+  `OPS_HTTP_5XX_WINDOW_MIN` (défaut **15** minutes ; une valeur absente,
+  non numérique ou ≤ 0 retombe sur 15).
+- `errors5xx` reste le **total depuis le démarrage** ; la fenêtre ne remet
+  jamais le compteur à zéro, elle ne conditionne que `ok`.
+- Compteurs **en mémoire et par processus** : un redémarrage les remet à zéro.
+  Ils ne modifient pas le statut global de `/api/health/ops` (voir §1).
+
+### 28.3 PWA — bandeau de mise à jour
+
+- `src/main.tsx` monte `PwaUpdatePrompt` à la racine, **hors** de `Layout` :
+  le bandeau est présent dès `/login`, avant même la connexion.
+- `src/components/layout/UpdatePrompt.tsx` affiche
+  « Une nouvelle version est disponible. » avec les actions **Recharger** et
+  fermer. Il est non bloquant (`role="status"`, aucun overlay, aucun focus
+  forcé) et la fermeture ne vaut que pour la session courante.
+- Le composant écoute `onNeedRefresh` **et** `onNeedReload` : avec
+  `registerType: 'autoUpdate'` + `skipWaiting` + `clientsClaim`,
+  `vite-plugin-pwa` déclenche `onNeedReload` au lieu de `onNeedRefresh`. Le clic
+  sur « Recharger » attend l'activation du worker en attente
+  (`controllerchange`, plafond **2 s**) puis recharge la page.
+- Objectif : un téléphone qui exécute encore l'ancien bundle precaché appelle
+  l'ancienne API et affiche « Impossible de joindre le serveur ». Le bandeau
+  rend la bascule visible, sans rechargement surprise pendant une saisie.
+- Tests : `tests/ui/pwa-update.test.ts`. Après un build, vérifier que le bundle
+  contient la chaîne française et l'hôte d'API (§28.5).
+
+### 28.4 Équipes — une seule source pour les membres
+
+- `users.team_id` est l'**équipe principale**, dénormalisée pour la couche de
+  politiques. `team_members` est la **liste complète** lue par `/users` →
+  onglet **Équipes** et par le compteur « N membre(s) ».
+- Depuis R5, les écritures synchronisent les deux sources dans la **même
+  transaction** :
+  - `PUT /api/auth/users/:id` avec `teamId` retire l'ancienne appartenance
+    principale et pose la nouvelle (`ON CONFLICT DO NOTHING` si elle existe
+    déjà) ;
+  - `POST /api/auth/teams/:id/members` ajoute la ligne `team_members` et ne
+    renseigne `users.team_id` que s'il est `NULL` (la première équipe devient
+    l'équipe principale) ;
+  - `DELETE /api/auth/teams/:id/members/:userId` supprime l'appartenance et
+    remet `users.team_id` à `NULL` si c'était cette équipe. Rejouer l'appel est
+    idempotent (`removed: false`, aucun doublon d'audit).
+- La migration `0048_team_members_backfill.sql` répare l'historique : chaque
+  compte qui a déjà `users.team_id` reçoit la ligne `team_members`
+  correspondante, en `ON CONFLICT DO NOTHING`. Elle est additive et
+  idempotente. État attendu après R5 : **49 migrations appliquées, 0 en
+  attente**.
+- Contrôle de cohérence en lecture seule :
+
+```sql
+SELECT COUNT(*) AS missing_memberships
+  FROM users u
+  LEFT JOIN team_members tm
+    ON tm.team_id = u.team_id AND tm.user_id = u.id
+ WHERE u.team_id IS NOT NULL
+   AND tm.user_id IS NULL;
+```
+
+Attendu : **0**. Ne pas réparer en SQL : passer par `/users` ou les routes
+`/api/auth/teams/*`, qui écrivent l'audit et les deux sources ensemble.
+
+### 28.5 Tests et vérification R5
+
+```bash
+npm run typecheck
+npx vitest run tests/observability tests/regression tests/manager tests/auth \
+  tests/db/migrations.pglite.test.ts
+npm run build
+```
+
+- `tests/observability` : en-tête `X-Request-Id`, ligne JSON, fenêtre 5xx,
+  `checks.http`, chemins expurgés.
+- `tests/regression` : navigation et contrat lecture seule de
+  `/admin/repartition`.
+- `tests/manager` : périmètre manager et synchronisation des équipes.
+- `tests/auth` : `PUT /users/:id`, ajout/retrait de membre et cohérence
+  `team_members`.
+- `tests/db/migrations.pglite.test.ts` : backfill 0048 rejouable.
+- Après `npm run build`, vérifier dans `dist/assets/*.js` la présence de
+  `crm-app-production-f268.up.railway.app` et de
+  `Une nouvelle version est disponible.` — c'est la preuve que le front déployé
+  pointe la bonne API et embarque le bandeau PWA.
