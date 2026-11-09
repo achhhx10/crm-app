@@ -2825,9 +2825,21 @@ type ResolutionCibleAttribution =
   | { ok: false; status: number; error: string };
 
 /**
+ * Cibles valides d'une affectation : agent (alias historique compris) ET
+ * manager. Un manager peut désormais tenir un portefeuille personnel et
+ * prospecter ses propres contacts ; il doit donc être proposé par les aperçus
+ * et accepté par l'application.
+ *
+ * Un admin n'est PAS une cible : la page d'attribution sert à confier un
+ * portefeuille à un commercial. La décision précédente est conservée.
+ */
+const ATTRIBUTION_TARGET_ROLES = [...AGENT_ROLES, 'manager'] as const;
+
+/**
  * Résout la CIBLE de l'affectation : `null` = désassignation, sinon un agent
- * ACTIF. Un admin n'est pas une cible : la page d'attribution sert à confier
- * un portefeuille à un commercial, pas à alimenter un compte d'administration.
+ * ou manager ACTIF. Un admin n'est pas une cible : la page d'attribution sert
+ * à confier un portefeuille à un commercial, pas à alimenter un compte
+ * d'administration.
  */
 async function resoudreCibleAttribution(brut: unknown): Promise<ResolutionCibleAttribution> {
   if (brut === undefined || brut === null || brut === '') {
@@ -2844,11 +2856,11 @@ async function resoudreCibleAttribution(brut: unknown): Promise<ResolutionCibleA
   if (!owner) {
     return { ok: false, status: 400, error: 'Utilisateur inconnu' };
   }
-  if (!(AGENT_ROLES as readonly string[]).includes(owner.role) || owner.disabledAt) {
+  if (!(ATTRIBUTION_TARGET_ROLES as readonly string[]).includes(owner.role) || owner.disabledAt) {
     return {
       ok: false,
       status: 400,
-      error: 'assignedTo doit désigner un agent actif (rôle agent, compte non désactivé).',
+      error: 'assignedTo doit désigner un agent ou un manager actif (compte non désactivé).',
     };
   }
   return { ok: true, id: owner.id, name: owner.name };

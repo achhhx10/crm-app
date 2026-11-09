@@ -776,6 +776,22 @@ export interface ClaimOptions {
    * `no_items` — jamais une erreur qui confirmerait son existence.
    */
   contactId?: number | null;
+  /**
+   * PORTEFEUILLE UNIQUEMENT — aucun item de campagne ne peut être sélectionné
+   * ni claimé.
+   *
+   * Utilisé par le rôle `manager` : il prospecte les contacts que l'admin lui
+   * a personnellement assignés (`contacts.assigned_to = manager`) et ne prend
+   * JAMAIS une fiche de la file partagée. Le mode est un paramètre de SERVICE
+   * (et non un contournement de rôle dispersé) : le chemin campagne est
+   * entièrement sauté, y compris le diagnostic de file, et seule la sélection
+   * du portefeuille est exécutée. Aucun `queue_item` n'est verrouillé, réservé
+   * ou claimé.
+   *
+   * Le mode est STRICTEMENT plus restrictif que le comportement normal : il ne
+   * peut pas élargir un périmètre.
+   */
+  portfolioOnly?: boolean;
 }
 
 interface ClaimTarget {
@@ -1257,6 +1273,12 @@ async function findActiveClaimForContact(userId: number, contactId: number): Pro
  *     « prochain lead » avance au lieu de resservir la même fiche ;
  *   • elle exclut un contact sous claim actif d'un pair (transfert en cours).
  *
+ * MODE PORTEFEUILLE PUR (`includeCampaignContacts`) : le manager ne claim
+ * jamais un item de campagne. Exclure les contacts qui ont encore une ligne de
+ * file le rendrait aveugle à une partie de SON portefeuille, précisément parce
+ * que l'admin lui a confié la fiche. Le mode est donc passé explicitement par
+ * `claimNext({ portfolioOnly: true })`, et jamais déduit ailleurs.
+ *
  * La fiche est renvoyée avec un item/campagne/claim SYNTHÉTIQUES (`id = 0`,
  * campagne « Mon portefeuille »). Aucun claim n'est écrit : il n'existe pas de
  * ligne de file à verrouiller. L'atomicité inter-agents est portée par
@@ -1265,12 +1287,36 @@ async function findActiveClaimForContact(userId: number, contactId: number): Pro
  */
 async function claimPortfolioLead(
   userId: number,
-  options: { contactId?: number | null; ttlSeconds?: number; excludeContactIds?: number[] } = {},
+  options: {
+    contactId?: number | null;
+    ttlSeconds?: number;
+    excludeContactIds?: number[];
+    /**
+     * `true` : un contact assigné reste servi même s'il possède encore un item
+     * de campagne. Réservé au mode `portfolioOnly` (manager) : ce mode ne
+     * sélectionne jamais l'item, il ne fait que servir le propriétaire.
+     */
+    includeCampaignContacts?: boolean;
+  } = {},
 ): Promise<ClaimSuccess | ClaimFailure> {
   const now = new Date();
   const ttlSeconds = Math.min(Math.max(Number(options.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
   const contactFilter = options.contactId ?? null;
   const excludeContactIds = normalizeExcludeIds(options.excludeContactIds);
+  // L'exclusion « encore dans une campagne non fermée » protège le cycle de
+  // travail normal : une fiche déjà travaillée dans une campagne ne doit pas
+  // revenir en boucle par le portefeuille. En mode portefeuille pur, elle
+  // cacherait au manager une fiche que l'admin lui a explicitement confiée ;
+  // l'appelant doit donc l'ouvrir nommément.
+  const campaignItemExclusion = options.includeCampaignContacts
+    ? undefined
+    : sql`NOT EXISTS (
+        SELECT 1
+          FROM queue_items qi
+          JOIN campaigns cp ON cp.id = qi.campaign_id
+         WHERE qi.contact_id = ${contacts.id}
+           AND cp.status <> 'closed'
+      )`;
 
   const [contact] = await db
     .select()
@@ -1288,13 +1334,7 @@ async function claimPortfolioLead(
         sql`COALESCE(${contacts.stage}, 'identifie') NOT IN ('signe', 'perdu')`,
         contactFilter === null ? undefined : eq(contacts.id, contactFilter),
         excludeContactIds.length === 0 ? undefined : notInArray(contacts.id, excludeContactIds),
-        sql`NOT EXISTS (
-          SELECT 1
-            FROM queue_items qi
-            JOIN campaigns cp ON cp.id = qi.campaign_id
-           WHERE qi.contact_id = ${contacts.id}
-             AND cp.status <> 'closed'
-        )`,
+        campaignItemExclusion,
         sql`NOT EXISTS (
           SELECT 1
             FROM queue_claims qc
@@ -1393,7 +1433,12 @@ async function claimPortfolioLead(
 /**
  * Tire le prochain prospect (agent). 204 côté route si `ok === false`.
  *
- * ORDRE DE DÉCISION — il est volontaire :
+ * MODE `portfolioOnly` (manager) : branche séparée, AVANT toute sélection de
+ * campagne. Elle vérifie le compte et les quotas, puis sert uniquement un
+ * contact assigné au manager. Aucun item de campagne n'est lu, verrouillé,
+ * réservé ou claimé.
+ *
+ * ORDRE DE DÉCISION (mode normal) — il est volontaire :
  *   1. deep link : un claim actif sur ce contact est renvoyé tel quel ;
  *   2. claim atomique d'un item de campagne (comportement historique) ;
  *   3. diagnostic (quota / manuel / vide) — un quota atteint ARRÊTE tout,
@@ -1402,6 +1447,28 @@ async function claimPortfolioLead(
  *      explicitement demandée — un filtre `campaignId` reste une consigne).
  */
 export async function claimNext(userId: number, options: ClaimOptions = {}): Promise<ClaimResult> {
+  // PORTEFEUILLE UNIQUEMENT (manager) — on ne construit même pas la cible de
+  // campagne : aucun `SELECT … FOR UPDATE` sur `queue_items`, donc aucune
+  // réservation ou claim possible. Le contrôle est placé AVANT le deep link de
+  // campagne : un claim de file préexistant ne doit pas être renvoyé à un rôle
+  // qui n'a pas le droit de travailler la file partagée.
+  if (options.portfolioOnly) {
+    const user = await loadUser(db, userId);
+    if (!user || user.disabledAt) return { ok: false, reason: 'disabled' };
+
+    // Les quotas s'appliquent EXACTEMENT comme pour un agent : le portefeuille
+    // n'est pas une porte de contournement des plafonds quotidiens.
+    const quotaFailure = await diagnoseQuotaFailure(userId, null);
+    if (quotaFailure) return quotaFailure;
+
+    return claimPortfolioLead(userId, {
+      contactId: options.contactId ?? null,
+      ttlSeconds: options.ttlSeconds,
+      excludeContactIds: options.excludeContactIds,
+      includeCampaignContacts: true,
+    });
+  }
+
   const target: ClaimTarget = {
     campaignId: options.campaignId ?? null,
     ttlSeconds: options.ttlSeconds,

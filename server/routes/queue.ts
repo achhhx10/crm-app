@@ -33,6 +33,7 @@ import {
   type ContactFilters,
 } from '../services/queue.js';
 import { authMiddleware, requireAdmin, requireRole, type AuthRequest } from '../middleware/auth.js';
+import { isManagerUser } from '../middleware/policy.js';
 import { trainingGateMiddleware, checkTrainingGate } from '../middleware/trainingGate.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
@@ -66,6 +67,13 @@ const router = Router();
 router.use(authMiddleware);
 
 const isAdmin = (req: AuthRequest): boolean => req.user?.role === 'admin';
+
+/**
+ * Portefeuille uniquement : un manager prospecte SES contacts, jamais la file
+ * de campagne. La décision est prise ici, au bord de l'API, puis portée par le
+ * paramètre de service `portfolioOnly` — le service ne rejoue pas le rôle.
+ */
+const isPortfolioOnlyManager = (req: AuthRequest): boolean => isManagerUser(req.user);
 
 function sendError(res: Response, error: unknown): void {
   if (error instanceof QueueError) {
@@ -194,6 +202,12 @@ function sendItemFailure(res: Response, reason: string | undefined): void {
  * n'est jamais bloqué par le gate de formation. La sélection du service reste
  * la même : un item déjà claim par un agent n'est jamais volé.
  *
+ * LE MANAGER est accepté UNIQUEMENT EN MODE PORTEFEUILLE. Sa garde passe
+ * `portfolioOnly` au service : aucun `queue_item` de campagne n'est sélectionné
+ * ni claimé, la fiche servie est un contact `contacts.assigned_to = manager`.
+ * C'est une restriction, pas une ouverture de la file partagée ; le gate de
+ * formation ne le concerne pas (déjà exempté par `trainingGate`).
+ *
  * `contactId` est le deep link `/phoning?contact=<id>` : le service renvoie le
  * claim actif sur CE prospect s'il existe, sinon tente de le claim, sinon le
  * sert depuis le portefeuille de l'agent. Un id inaccessible répond 204
@@ -208,7 +222,7 @@ function sendItemFailure(res: Response, reason: string | undefined): void {
  */
 router.get(
   '/next',
-  requireRole('agent', 'admin'),
+  requireRole('agent', 'admin', 'manager'),
   trainingGateMiddleware(),
   handle(async (req, res) => {
     const campaignId = req.query.campaignId === undefined ? null : parseId(req.query.campaignId);
@@ -244,6 +258,7 @@ router.get(
       contactId,
       ttlSeconds: Number.isFinite(ttl) ? ttl : undefined,
       excludeContactIds,
+      portfolioOnly: isPortfolioOnlyManager(req),
     });
     sendClaim(req, res, result);
   }),
@@ -290,10 +305,16 @@ router.get(
  * certifié dont le quota est atteint peut voir des fiches qu'il ne prendra
  * pas — la file est la même pour tout le monde, seule la prise en charge est
  * bornée.
+ *
+ * MANAGER : aperçu EN MODE PORTEFEUILLE SEUL. `queue` est toujours vide et
+ * `portfolio` contient ses contacts assignés, y compris ceux qui ont encore un
+ * item de campagne (il ne peut pas prendre l'item, mais il peut travailler son
+ * prospect). Le front `/phoning` appelle cette route après chaque fiche :
+ * l'écran ne casse pas, il affiche simplement 0 fiche de file.
  */
 router.get(
   '/preview',
-  requireRole('agent', 'admin'),
+  requireRole('agent', 'admin', 'manager'),
   handle(async (req, res) => {
     const userId = req.user!.userId;
     const limit = Math.min(Math.max(Number(req.query.limit ?? 20) || 20, 1), 100);
@@ -301,6 +322,10 @@ router.get(
     // (`authMiddleware`), jamais dans la requête — un agent ne doit pas
     // pouvoir élargir son périmètre de file.
     const teamId = req.user!.teamId ?? null;
+    // MANAGER — l'aperçu suit exactement ce que `/next` peut servir : son
+    // portefeuille, jamais la file de campagne. Sans ce drapeau, l'écran
+    // afficherait des fiches que le manager ne pourra jamais prendre.
+    const portfolioOnly = isPortfolioOnlyManager(req);
 
     // L'état de formation accompagne l'aperçu : le cockpit peut ainsi afficher
     // le bandeau « Formation requise » même s'il n'a pas (ou plus) la réponse
@@ -309,48 +334,68 @@ router.get(
     const decision = await checkTrainingGate(userId, req.user!.role);
     const gate = decision.payload;
 
-    const queueRows = (await db.execute(sql`
-      SELECT qi.id, qi.campaign_id, qi.contact_id, qi.attempts, qi.last_outcome,
-             c.name AS campaign_name,
-             ct.business_name, ct.city, ct.phone, ct.activity
-        FROM queue_items qi
-        JOIN campaigns c ON c.id = qi.campaign_id
-        JOIN contacts ct ON ct.id = qi.contact_id
-        LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
-       WHERE qi.status = 'pending'
-         AND c.status = 'active'
-         AND (c.start_at IS NULL OR c.start_at <= NOW())
-         AND (c.end_at IS NULL OR c.end_at >= NOW())
-         AND COALESCE(ct.dnc, 0) = 0
-         AND ct.archived_at IS NULL
-         AND ct.merged_into IS NULL
-         AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId} OR qi.assigned_to = ${userId})
-         AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
-         AND (c.team_id IS NULL
-              OR (${teamId}::int IS NOT NULL AND c.team_id = ${teamId}::int)
-              OR EXISTS (
-                   SELECT 1 FROM team_members tm
-                    WHERE tm.user_id = ${userId} AND tm.team_id = c.team_id
-                 ))
-         AND (COALESCE(ar.strategy, 'round_robin') <> 'manual' OR qi.assigned_to = ${userId})
-         AND NOT EXISTS (
-               SELECT 1 FROM queue_claims qc
-                WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
-             )
-       ORDER BY
-         CASE WHEN qi.assigned_to = ${userId} THEN 0 ELSE 1 END,
-         c.priority DESC,
-         CASE WHEN COALESCE(ar.strategy, 'round_robin') = 'scoring'
-              THEN qi.priority_score ELSE 0 END DESC,
-         qi.position ASC,
-         qi.due_at ASC NULLS LAST,
-         qi.id ASC
-       LIMIT ${limit}
-    `)) as { rows?: unknown } | null;
+    // La file de campagne n'est même pas interrogée pour un manager : aucune
+    // lecture de `queue_items` ne peut donc lui faire croire qu'il peut la
+    // prendre. `queue` reste un tableau vide, contrat inchangé pour le front.
+    let queueList: Array<Record<string, unknown>> = [];
+    if (!portfolioOnly) {
+      const queueRows = (await db.execute(sql`
+        SELECT qi.id, qi.campaign_id, qi.contact_id, qi.attempts, qi.last_outcome,
+               c.name AS campaign_name,
+               ct.business_name, ct.city, ct.phone, ct.activity
+          FROM queue_items qi
+          JOIN campaigns c ON c.id = qi.campaign_id
+          JOIN contacts ct ON ct.id = qi.contact_id
+          LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+         WHERE qi.status = 'pending'
+           AND c.status = 'active'
+           AND (c.start_at IS NULL OR c.start_at <= NOW())
+           AND (c.end_at IS NULL OR c.end_at >= NOW())
+           AND COALESCE(ct.dnc, 0) = 0
+           AND ct.archived_at IS NULL
+           AND ct.merged_into IS NULL
+           AND (ct.assigned_to IS NULL OR ct.assigned_to = ${userId} OR qi.assigned_to = ${userId})
+           AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
+           AND (c.team_id IS NULL
+                OR (${teamId}::int IS NOT NULL AND c.team_id = ${teamId}::int)
+                OR EXISTS (
+                     SELECT 1 FROM team_members tm
+                      WHERE tm.user_id = ${userId} AND tm.team_id = c.team_id
+                   ))
+           AND (COALESCE(ar.strategy, 'round_robin') <> 'manual' OR qi.assigned_to = ${userId})
+           AND NOT EXISTS (
+                 SELECT 1 FROM queue_claims qc
+                  WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+               )
+         ORDER BY
+           CASE WHEN qi.assigned_to = ${userId} THEN 0 ELSE 1 END,
+           c.priority DESC,
+           CASE WHEN COALESCE(ar.strategy, 'round_robin') = 'scoring'
+                THEN qi.priority_score ELSE 0 END DESC,
+           qi.position ASC,
+           qi.due_at ASC NULLS LAST,
+           qi.id ASC
+         LIMIT ${limit}
+      `)) as { rows?: unknown } | null;
 
-    const queueList = Array.isArray(queueRows?.rows)
-      ? (queueRows!.rows as Array<Record<string, unknown>>)
-      : [];
+      queueList = Array.isArray(queueRows?.rows)
+        ? (queueRows!.rows as Array<Record<string, unknown>>)
+        : [];
+    }
+
+    // En mode portefeuille pur, un contact encore présent dans une campagne
+    // reste visible : l'admin l'a confié au manager, et le manager ne peut pas
+    // prendre l'item de campagne. L'exclusion historique ne vaut que pour la
+    // file normale, où elle évite de resservir une fiche déjà travaillée.
+    const campaignItemExclusion = portfolioOnly
+      ? sql``
+      : sql`AND NOT EXISTS (
+          SELECT 1
+            FROM queue_items qi
+            JOIN campaigns cp ON cp.id = qi.campaign_id
+           WHERE qi.contact_id = ct.id
+             AND cp.status <> 'closed'
+        )`;
 
     const portfolioRows = (await db.execute(sql`
       SELECT ct.id, ct.business_name, ct.city, ct.phone, ct.activity
@@ -360,13 +405,7 @@ router.get(
          AND ct.archived_at IS NULL
          AND ct.merged_into IS NULL
          AND COALESCE(ct.stage, 'identifie') NOT IN ('signe', 'perdu')
-         AND NOT EXISTS (
-               SELECT 1
-                 FROM queue_items qi
-                 JOIN campaigns cp ON cp.id = qi.campaign_id
-                WHERE qi.contact_id = ct.id
-                  AND cp.status <> 'closed'
-             )
+         ${campaignItemExclusion}
          AND NOT EXISTS (
                SELECT 1
                  FROM calls cl
@@ -445,7 +484,13 @@ router.get(
   }),
 );
 
-/** Prise en charge d'une fiche réservée (lien direct, distribution manuelle). */
+/**
+ * Prise en charge d'une fiche réservée (lien direct, distribution manuelle).
+ *
+ * LE MANAGER RESTE REFUSÉ (403 par la garde de rôle) : il ne claim JAMAIS un
+ * item de campagne. Son accès au travail passe exclusivement par `/next` en
+ * mode portefeuille (`portfolioOnly`). Ne pas ajouter `manager` ici.
+ */
 router.post(
   '/:id/claim',
   requireRole('agent', 'admin'),

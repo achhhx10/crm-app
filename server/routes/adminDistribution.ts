@@ -15,13 +15,13 @@ import { activeContactCondition } from '../services/metrics.js';
  * LECTURE SEULE. Aucune affectation n'est proposée ni déclenchée ici : la
  * distribution manuelle reste l'affaire de `/admin/attribution`.
  *
- * INFORMATIONS EXPOSÉES. Uniquement l'identité professionnelle de l'agent
+ * INFORMATIONS EXPOSÉES. Uniquement l'identité professionnelle du commercial
  * (nom, e-mail) et des agrégats. Aucune coordonnée de prospect, aucun nom de
  * société, aucun téléphone.
  *
  * COÛT. Cinq agrégats SQL lancés en parallèle, jamais une requête par agent :
  *   1. totaux globaux (assignés / non assignés) ;
- *   2. roster des agents actifs ;
+ *   2. roster des commerciaux actifs (agents + managers) ;
  *   3. total de prospects par agent ;
  *   4. villes par agent (une ligne par couple agent + ville) ;
  *   5. dernier appel par agent.
@@ -66,8 +66,12 @@ export interface DistributionSnapshot {
   agents: DistributionAgent[];
 }
 
-/** Alias historique lu comme « agent » par le reste de l'application. */
-const AGENT_ROLES = ['agent', 'demarcheur'] as const;
+/**
+ * Destinataires d'un portefeuille : agent (alias historique compris) ET
+ * manager. Un manager actif peut tenir un portefeuille personnel ; sa
+ * répartition doit donc apparaître ici. L'admin reste exclu.
+ */
+const ASSIGNEE_ROLES = ['agent', 'demarcheur', 'manager'] as const;
 
 /** Convertit une valeur de date (Date ou chaîne pg) en ISO, sans jeter. */
 function isoOrNull(value: unknown): string | null {
@@ -95,13 +99,13 @@ router.get(
           .from(contacts)
           .where(activeContactCondition()),
 
-        // 2. Roster : seuls les agents ACTIFS sont affichés. Un compte
-        // désactivé garde ses prospects (l'historique reste rattaché à lui),
-        // mais il n'est pas un destinataire de travail.
+        // 2. Roster : seuls les commerciaux ACTIFS (agents + managers) sont
+        // affichés. Un compte désactivé garde ses prospects (l'historique reste
+        // rattaché à lui), mais il n'est pas un destinataire de travail.
         db
           .select({ id: users.id, name: users.name, email: users.email })
           .from(users)
-          .where(and(inArray(users.role, [...AGENT_ROLES]), isNull(users.disabledAt)))
+          .where(and(inArray(users.role, [...ASSIGNEE_ROLES]), isNull(users.disabledAt)))
           .orderBy(asc(users.name)),
 
         // 3. Total par propriétaire, y compris les prospects sans ville. Le
