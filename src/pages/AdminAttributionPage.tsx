@@ -23,6 +23,7 @@ import {
 import {
   api,
   ApiError,
+  attributionTargets,
   invalidateApiCache,
   repLabel,
   type AttributionFilters,
@@ -641,10 +642,9 @@ export function AdminAttributionPage() {
     !(preset === 'city' && !city.trim())
     && !(preset === 'activity' && !activity.trim());
 
-  const activeAgents = useMemo(
-    () => roster.filter((user) => user.role === 'agent' && !user.disabledAt),
-    [roster],
-  );
+  // MP-1/MP-2 — les managers actifs sont des cibles d'attribution valides.
+  // L'admin reste exclu : il n'est pas un commercial.
+  const activeAgents = useMemo(() => attributionTargets(roster), [roster]);
   const selectedAgent = useMemo(
     () => activeAgents.find((agent) => String(agent.id) === target) ?? null,
     [activeAgents, target],
@@ -1253,8 +1253,8 @@ export function AdminAttributionPage() {
                 <EmptyState
                   variant="inline"
                   icon={UserX}
-                  title="Aucun agent actif"
-                  description="Activez un compte agent avant de lui confier des prospects."
+                  title="Aucun commercial actif"
+                  description="Activez un compte agent ou manager avant de lui confier des prospects."
                 />
               ) : (
                 <div className="space-y-2" role="radiogroup" aria-label="Commercial destinataire">

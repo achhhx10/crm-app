@@ -222,7 +222,11 @@ describe('contrat — une route privée est joignable', () => {
       const user = { role };
       if (route.admin) return canAccessAdmin(user);
       if (route.manager) return canAccessManager(user);
-      if (route.agentOnly) return canAccessAgent(user);
+      if (route.agentOnly) {
+        return canAccessAgent(user)
+          || (route.agentAllowAdmin === true && canAccessAdmin(user))
+          || (route.agentAllowManager === true && canAccessManager(user));
+      }
       if (route.coachingEditor) return canEditCoaching(user);
       return true;
     };
@@ -446,7 +450,14 @@ describe('contrat — titre d’écran et libellé de menu', () => {
     // matrice : toute divergence doit donc être listée ici, sinon elle est
     // silencieuse pour l’autre rôle.
     const KNOWN_DIVERGENCES: Readonly<Record<string, Record<string, string>>> = {
-      '/contacts': { agent: 'Mes prospects', admin: 'Prospects' },
+      // MP-2 : le manager voit le même écran sous « Prospects », mais son
+      // onglet par défaut reste « Mes prospects » (portefeuille personnel).
+      '/contacts': { agent: 'Mes prospects', manager: 'Prospects', admin: 'Prospects' },
+      // Le groupe de prospection du manager nomme l'accueil « Aujourd'hui »,
+      // alors que l'agent et l'admin lisent « Ma journée » sur le même écran.
+      '/today': { agent: 'Ma journée', manager: 'Aujourd’hui', admin: 'Ma journée' },
+      // Même écran de cockpit, libellé orienté action côté manager.
+      '/phoning': { agent: 'Prospection', manager: 'Appeler' },
     };
 
     const byPath = new Map<string, Map<string, string>>();
@@ -799,11 +810,17 @@ describe('contrat — gardes de routes', () => {
     for (const routePath of agentOnly) {
       const route = routesByPath.get(routePath);
       expect(canAccessAgent({ role: 'agent' }), `${routePath} : l’agent doit passer`).toBe(true);
-      expect(canAccessAgent({ role: 'manager' }), `${routePath} : un manager ne doit jamais passer`).toBe(
-        false,
-      );
-      // C6 : seul /phoning ouvre explicitement le cockpit à l'admin. Toute
+      // MP-2 : seul /phoning ouvre explicitement le cockpit au manager. Toute
       // autre route agentOnly (dont /training) garde le refus.
+      expect(
+        canAccessAgent({ role: 'manager' }),
+        `${routePath} : canAccessAgent reste strict, même pour un manager`,
+      ).toBe(false);
+      expect(
+        route?.agentAllowManager === true,
+        `${routePath} : seul /phoning doit porter agentAllowManager`,
+      ).toBe(routePath === '/phoning');
+      // C6 : seul /phoning ouvre explicitement le cockpit à l'admin.
       expect(
         route?.agentAllowAdmin === true,
         `${routePath} : seul /phoning doit porter agentAllowAdmin`,
@@ -880,7 +897,11 @@ describe('contrat — gardes de routes', () => {
     expect(
       routesIndexSource,
       'AgentRoute doit recevoir allowAdmin={route.agentAllowAdmin}',
-    ).toContain('<AgentRoute allowAdmin={route.agentAllowAdmin}>');
+    ).toContain('allowAdmin={route.agentAllowAdmin}');
+    expect(
+      routesIndexSource,
+      'AgentRoute doit recevoir allowManager={route.agentAllowManager}',
+    ).toContain('allowManager={route.agentAllowManager}');
     expect(
       routesIndexSource,
       'la route joker « * » doit rester SOUS PrivateRoute (404 authentifiée, jamais publique)',

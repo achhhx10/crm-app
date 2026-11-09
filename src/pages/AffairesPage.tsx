@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Check,
   ChevronDown,
@@ -24,7 +24,7 @@ import {
   type TeamUser,
 } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { MANAGER_HOME_PATH, canAccessAdmin, isManager } from '../lib/permissions';
+import { canAccessAdmin } from '../lib/permissions';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
 import { EmptyState } from '../components/ui/empty-state';
@@ -1247,7 +1247,6 @@ interface MoveSnapshot {
 export function AffairesPage() {
   const { user } = useAuth();
   const admin = canAccessAdmin(user);
-  const manager = isManager(user);
   const { toast } = useToast();
   const location = useLocation();
   const createPrefillHandled = useRef(false);
@@ -1386,9 +1385,8 @@ export function AffairesPage() {
   }, [statsParams]);
 
   useEffect(() => {
-    if (manager) return;
     void loadData();
-  }, [loadData, manager]);
+  }, [loadData]);
 
   useEffect(() => {
     if (!admin) return;
@@ -1732,11 +1730,9 @@ export function AffairesPage() {
 
   /* ---- Rendu ---- */
 
-  // Un manager n'a pas de périmètre commercial : il est renvoyé vers son
-  // espace, comme la garde des routes le fait pour les autres écrans scopés.
-  if (manager) {
-    return <Navigate to={MANAGER_HOME_PATH} replace />;
-  }
+  // MP-2 — un manager peut désormais tenir un portefeuille personnel et
+  // conclure ses propres affaires : l'API des deals applique déjà la portée
+  // « non-admin = ses deals ». Plus de redirection vers /manager ici.
 
   const hasData = deals.length > 0 || stats !== null;
   const viewState = affairesViewState(loading, hasData, loadError);

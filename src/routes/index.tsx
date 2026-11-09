@@ -66,7 +66,9 @@ export function AppRoutes() {
                 : route.manager
                   ? 'manager'
                   : route.agentOnly
-                    ? 'agent'
+                    ? route.agentAllowManager
+                      ? 'agent-manager'
+                      : 'agent'
                     : route.coachingEditor
                       ? 'coaching-editor'
                       : 'private'
@@ -78,7 +80,7 @@ export function AppRoutes() {
                 : route.manager
                   ? <ManagerRoute>{route.element}</ManagerRoute>
                   : route.agentOnly
-                    ? <AgentRoute allowAdmin={route.agentAllowAdmin}>{route.element}</AgentRoute>
+                    ? <AgentRoute allowAdmin={route.agentAllowAdmin} allowManager={route.agentAllowManager}>{route.element}</AgentRoute>
                     : route.coachingEditor
                       ? <CoachingEditorRoute>{route.element}</CoachingEditorRoute>
                       : route.element

@@ -11,8 +11,9 @@ import { FOCUS_RING } from '../ui/focus';
  * sidebar demande deux gestes (ouvrir, choisir) avant chaque écran. Cette
  * barre fixe donne les QUATRE destinations du quotidien en un seul tap.
  *
- * Elle est rendue par le shell (`Layout`) uniquement quand `canAccessAgent`
- * est vrai : un admin ou un manager ne la voit jamais, même s'il ouvre une
+ * Elle est rendue par le shell (`Layout`) pour un agent ET pour un manager :
+ * depuis MP-2, le manager prospecte un portefeuille personnel et utilise les
+ * mêmes quatre destinations. Un admin ne la voit jamais, même s'il ouvre une
  * route partagée (`/contacts`, `/affaires`).
  *
  * Contraintes tenues ici :

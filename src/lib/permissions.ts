@@ -120,20 +120,21 @@ export function canAccessWorkspace(user: RoleBearer | null | undefined): boolean
 /**
  * Destination d'un utilisateur qui demande l'écran des affaires.
  *
- * Admin et agent y entrent (l'API ne renvoie à un agent que SES affaires).
- * Un manager est renvoyé vers son espace : il n'a pas de périmètre commercial
- * propre, et l'écran afficherait un portefeuille vide sans explication.
+ * Admin, agent et manager y entrent : depuis MP-1, le manager peut tenir un
+ * portefeuille personnel et conclure ses propres affaires. L'API des deals
+ * applique déjà la portée « non-admin = ses deals », il n'y a donc pas de
+ * portefeuille vide à craindre pour lui.
  * Cette fonction est la SEULE décision de destination pour `/pipeline` et
  * `/deals`, afin qu'une redirection de signet ne puisse pas atterrir ailleurs.
  */
-export function affairesLandingForRole(role: string | null | undefined): string {
-  return normalizeRole(role) === 'manager' ? MANAGER_HOME_PATH : AFFAIRES_PATH;
+export function affairesLandingForRole(_role: string | null | undefined): string {
+  return AFFAIRES_PATH;
 }
 
-/** L'écran des affaires est ouvert à l'admin et aux agents, pas aux managers. */
+/** L'écran des affaires est ouvert à l'admin, aux agents et aux managers. */
 export function canAccessAffaires(user: RoleBearer | null | undefined): boolean {
   const role = roleOf(user);
-  return role === 'admin' || role === 'agent';
+  return role === 'admin' || role === 'agent' || role === 'manager';
 }
 
 /**
@@ -154,6 +155,7 @@ export type NavSection =
   | 'Piloter'
   | 'Équipe & formation'
   | 'Système'
+  | 'Prospection'
   | 'Agir'
   | 'Vendre'
   | 'Apprendre'
@@ -325,6 +327,19 @@ export const NAV_MATRIX: readonly NavEntry[] = [
   { key: 'agent-messages', role: 'agent', section: 'Équipe', to: '/chat', label: 'Messagerie' },
 
   // --- Manager : espace scopé, pas les réglages globaux. --------------------
+  // MP-2 — le manager « player-coach » prospecte son portefeuille personnel.
+  // Ce groupe reprend les quatre gestes du quotidien ; il ne remplace pas le
+  // groupe « Mon périmètre » (Mon équipe) ni la messagerie.
+  //
+  // Les clés d'icône sont PARTAGÉES avec l'agent (même écran, même pictogramme),
+  // comme `admin-prospection` l'est déjà entre agent et admin. `key` ne sert
+  // qu'à choisir l'icône dans la Sidebar : aucune collision d'affichage, les
+  // entrées d'un rôle restant uniques.
+  { key: 'agent-today', role: 'manager', section: 'Prospection', to: '/today', label: 'Aujourd’hui', end: true },
+  { key: 'agent-phoning', role: 'manager', section: 'Prospection', to: AGENT_PHONING_PATH, label: 'Appeler' },
+  { key: 'agent-contacts', role: 'manager', section: 'Prospection', to: '/contacts', label: 'Prospects' },
+  { key: 'admin-prospection', role: 'manager', section: 'Prospection', to: AFFAIRES_PATH, label: 'Ventes' },
+
   // `/coaching` n'est plus une entrée de menu : l'éditeur de revues reste
   // accessible par deep link et par l'onglet Coaching de `/manager`. Son
   // titre d'écran vit dans `NON_NAV_TITLES`.

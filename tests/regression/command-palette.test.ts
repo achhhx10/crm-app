@@ -180,15 +180,24 @@ describe('⌘K — permissions visibles par rôle', () => {
     expect(markup).not.toContain('Mes prospects');
   });
 
-  it('un manager reste dans son périmètre', () => {
+  it('un manager reste dans son périmètre, avec son groupe Prospection', () => {
     const markup = renderPalette('manager');
 
+    // MP-2 : six entrées manager, la palette en affiche au plus cinq.
+    expect(markup).toContain('Aujourd’hui');
+    expect(markup).toContain('Appeler');
+    expect(markup).toContain('Prospects');
+    expect(markup).toContain('Ventes');
     expect(markup).toContain('Mon équipe');
-    expect(markup).toContain('Messagerie');
     expect(markup).not.toContain('Pilotage');
-    expect(markup).not.toContain('Affaires');
-    expect(markup).not.toContain('Prospects');
-    expect(countOptions(markup)).toBe(2);
+    expect(markup).not.toContain('Attribution');
+    expect(countOptions(markup)).toBe(5);
+
+    // « Messagerie » reste bien dans la matrice manager, même si la fenêtre de
+    // cinq résultats de la palette ne la montre pas sans saisie.
+    const managerPages = buildPageItems('manager').map((page) => page.title);
+    expect(managerPages).toContain('Messagerie');
+    expect(managerPages).not.toContain('Pilotage');
   });
 
   it('les pages viennent toutes de NAV_MATRIX (pas de liste en dur)', () => {

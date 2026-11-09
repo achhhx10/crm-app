@@ -69,8 +69,9 @@ export function RateLimitBanner() {
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  // La barre mobile est un outil AGENT : admin et manager gardent le tiroir.
-  const { canAccessAgent } = useAuth();
+  // La barre mobile est un outil de PROSPECTION : agent et manager (qui tient
+  // désormais un portefeuille personnel) la voient ; l'admin garde le tiroir.
+  const { canAccessAgent, canAccessManager } = useAuth();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   // Desktop-only preference (icon rail vs full sidebar), shared by the Header
   // toggle, the Sidebar width and this content offset.
@@ -118,7 +119,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
             'p-gutter',
             // La barre fixe ne doit jamais recouvrir la fin du contenu sur
             // téléphone ; la gouttière reprend la main dès `md`.
-            canAccessAgent && 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-gutter',
+            (canAccessAgent || canAccessManager) && 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-gutter',
           )}
         >
           <AnimatePresence mode="wait" initial={false}>
@@ -136,9 +137,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
       </div>
       <CommandPalette open={searchOpen} onClose={closeSearch} />
       <SessionWarning />
-      {/* Un seul rendu, gardé par le rôle canonique : admin et manager ne
-          voient jamais la barre de l'espace agent. */}
-      {canAccessAgent && <MobileTabBar />}
+      {/* Un seul rendu, gardé par le rôle canonique : admin ne voit jamais la
+          barre ; agent ET manager la partagent (4 destinations communes). */}
+      {(canAccessAgent || canAccessManager) && <MobileTabBar />}
     </div>
   );
 }

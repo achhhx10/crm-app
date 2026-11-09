@@ -89,18 +89,20 @@ describe('rôles canoniques', () => {
     expect(canAccessWorkspace(null)).toBe(false);
   });
 
-  it('les affaires sont ouvertes à l’admin et aux agents, jamais au manager', () => {
+  it('les affaires sont ouvertes à l’admin, aux agents et aux managers', () => {
     expect(canAccessAffaires({ role: 'admin' })).toBe(true);
     expect(canAccessAffaires({ role: 'agent' })).toBe(true);
     expect(canAccessAffaires({ role: 'demarcheur' })).toBe(true);
-    expect(canAccessAffaires({ role: 'manager' })).toBe(false);
+    // MP-2 : le manager tient un portefeuille personnel, l'API des deals est
+    // déjà scopée « non-admin = ses deals ».
+    expect(canAccessAffaires({ role: 'manager' })).toBe(true);
     expect(canAccessAffaires(null)).toBe(false);
 
     // Redirections de signets : la décision de destination est unique.
     expect(AFFAIRES_PATH).toBe('/affaires');
     expect(affairesLandingForRole('admin')).toBe(AFFAIRES_PATH);
     expect(affairesLandingForRole('agent')).toBe(AFFAIRES_PATH);
-    expect(affairesLandingForRole('manager')).toBe('/manager');
+    expect(affairesLandingForRole('manager')).toBe(AFFAIRES_PATH);
   });
 
   it('les libellés sont Admin / Agent', () => {
@@ -267,11 +269,22 @@ describe('E0.3 — matrice de navigation par rôle', () => {
     }
   });
 
-  it('le manager voit uniquement son espace scopé', () => {
+  it('le manager voit son espace de prospection ET son espace scopé', () => {
+    // MP-2 : quatre gestes de prospection personnelle, puis l'équipe et la
+    // messagerie. L'ordre suit la journée, comme côté agent.
     expect(navigationForRole({ role: 'manager' }).map((entry) => entry.label)).toEqual([
+      'Aujourd’hui',
+      'Appeler',
+      'Prospects',
+      'Ventes',
       'Mon équipe',
       'Messagerie',
     ]);
+    expect(
+      navigationForRole({ role: 'manager' })
+        .filter((entry) => entry.section === 'Prospection')
+        .map((entry) => entry.to),
+    ).toEqual(['/today', '/phoning', '/contacts', '/affaires']);
   });
 
   it('la matrice contient les trois rôles canoniques', () => {
@@ -328,8 +341,9 @@ describe('VAGUE 3 — sections de la barre latérale', () => {
     ]);
   });
 
-  it('manager — deux sections, ordre du brief', () => {
+  it('manager — trois sections : prospection, périmètre, équipe', () => {
     expect(shapeOf('manager')).toEqual([
+      { section: 'Prospection', labels: ['Aujourd’hui', 'Appeler', 'Prospects', 'Ventes'] },
       { section: 'Mon périmètre', labels: ['Mon équipe'] },
       { section: 'Équipe', labels: ['Messagerie'] },
     ]);

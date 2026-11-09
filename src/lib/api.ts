@@ -807,7 +807,7 @@ export interface TeamUser {
   id: number;
   name: string;
   email: string;
-  /** Toujours canonique : `admin` ou `agent` (F0.2). */
+  /** Toujours canonique : `admin`, `agent` ou `manager` (F0.2/P10). */
   role: CanonicalRole;
   /** Équipe principale (`users.team_id`), null si non affecté. */
   teamId?: number | null;
@@ -1269,6 +1269,27 @@ export function isRepActive(rep: RepLike | null | undefined): boolean {
  */
 export function assignableReps<T extends RepLike>(reps: T[]): T[] {
   return reps.filter(isRepActive);
+}
+
+/**
+ * Rôles acceptés comme CIBLE d'une attribution de prospects.
+ *
+ * Miroir exact de `ATTRIBUTION_TARGET_ROLES` côté serveur (MP-1) : un agent
+ * actif ou un manager actif. Un admin n'est pas une cible commerciale, même
+ * s'il peut détenir des fiches historiques.
+ */
+export function isAttributionTarget(rep: {
+  role?: string | null;
+  disabledAt?: string | null;
+} | null | undefined): boolean {
+  return !!rep && !rep.disabledAt && (rep.role === 'agent' || rep.role === 'manager');
+}
+
+/** Destinataires proposés par les sélecteurs d'attribution (agents + managers). */
+export function attributionTargets<T extends { role?: string | null; disabledAt?: string | null }>(
+  reps: T[],
+): T[] {
+  return reps.filter(isAttributionTarget);
 }
 
 /**

@@ -1,12 +1,15 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
-  api, ApiError, assignableReps, currentUser, isAdminUser, ownerFilterFor, repLabel,
+  api, ApiError, assignableReps, attributionTargets, currentUser, isAdminUser, ownerFilterFor, repLabel,
   scopeSuffix, SHARED_QUEUE_FILTER_VALUE, SHARED_QUEUE_LABEL,
   PLAFOND_AFFECTATION,
   type AttributionFilters, type BulkAssignFilterPreview, type BulkAssignPreview,
-  type ContactMetrics, type ContactSavedView, type FiltreSite, type TeamUser,
+  type ContactMetrics, type ContactSavedView, type FiltreSite, type ManagerContactView, type TeamUser,
 } from '../lib/api';
+import { isManager } from '../lib/permissions';
+import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
+import { ScreenTabs } from '../components/ui/screen-tabs';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -34,7 +37,7 @@ import {
   Plus, Search, Edit, Eye, EyeOff, ChevronUp, ChevronDown, Download, Archive, ArrowUpDown, X,
   Globe, RotateCcw, Flame, Gem, RefreshCw, Ban, MapPinOff, Star,
   MapPin, Users, Check, CheckCircle2, ChevronLeft, ChevronRight, AlertTriangle, Loader2,
-  ShieldAlert, Hash, Undo2, SlidersHorizontal,
+  ShieldAlert, ShieldCheck, Hash, Undo2, SlidersHorizontal,
   Bookmark, Save, Trash2, Upload, Phone,
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
@@ -1841,6 +1844,200 @@ export function ProspectsListErrorBanner({
   );
 }
 
+/** Onglets de l'écran Prospects — deep-linkés comme les autres écrans. */
+export const CONTACTS_TABS = PAGE_TABS.contacts;
+export type ContactsTab = TabOf<'contacts'>;
+
+const CONTACTS_TAB_ITEMS: Array<{
+  id: ContactsTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'prospects', label: 'Mes prospects', icon: Users },
+  { id: 'equipe', label: 'Équipe', icon: ShieldCheck },
+];
+
+/**
+ * VUE ÉQUIPE DU MANAGER — LECTURE SEULE.
+ *
+ * Elle ne rend AUCUNE action d'écriture : ni édition, ni masquage, ni
+ * attribution. Les données viennent exclusivement de `GET /api/manager/contacts`
+ * (scope département + pays, portefeuilles des agents uniquement). Un manager
+ * qui veut agir sur SES fiches reste sur l'onglet « Mes prospects ».
+ */
+export function ManagerTeamProspectsView({
+  contacts,
+  loading = false,
+  error = null,
+  search = '',
+  onSearchChange,
+  onRetry,
+}: {
+  contacts: ManagerContactView[];
+  loading?: boolean;
+  error?: string | null;
+  search?: string;
+  onSearchChange?: (value: string) => void;
+  onRetry?: () => void;
+}) {
+  const needle = search.trim().toLowerCase();
+  const visible = needle
+    ? contacts.filter((contact) =>
+      contact.businessName.toLowerCase().includes(needle)
+      || (contact.city ?? '').toLowerCase().includes(needle)
+      || (contact.phone ?? '').toLowerCase().includes(needle)
+      || (contact.agentName ?? '').toLowerCase().includes(needle))
+    : contacts;
+
+  return (
+    <div className="space-y-3" data-testid="manager-team-prospects" data-readonly="true">
+      <div
+        role="status"
+        data-testid="manager-team-readonly"
+        className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3"
+      >
+        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Vue équipe — lecture seule</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">
+            Vous consultez les portefeuilles des agents de votre périmètre. Aucune édition,
+            aucun masquage et aucune attribution ne sont possibles depuis cet onglet.
+            Pour travailler vos propres fiches, ouvrez « Mes prospects ».
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1 sm:min-w-[240px]">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <Input
+            placeholder="Rechercher un prospect, une ville, un commercial…"
+            aria-label="Rechercher dans le portefeuille de l’équipe"
+            value={search}
+            onChange={(event) => onSearchChange?.(event.target.value)}
+            className="pl-9"
+          />
+        </div>
+        {onRetry && (
+          <Button type="button" size="sm" variant="outline" onClick={onRetry} loading={loading}>
+            <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" /> Actualiser
+          </Button>
+        )}
+        <span className="text-xs text-muted-foreground">
+          {visible.length.toLocaleString('fr-CH')} prospect{visible.length > 1 ? 's' : ''}
+        </span>
+      </div>
+
+      {error && contacts.length > 0 && (
+        <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+          Actualisation impossible : {error}. Les lignes affichées sont les dernières reçues.
+        </p>
+      )}
+
+      {error && contacts.length === 0 ? (
+        <ErrorState
+          title="Impossible de charger les prospects de l’équipe"
+          description={error}
+          onRetry={onRetry}
+        />
+      ) : loading && contacts.length === 0 ? (
+        <div className="space-y-2">
+          <Skeleton variant="row" />
+          <Skeleton variant="row" />
+          <Skeleton variant="row" />
+        </div>
+      ) : visible.length === 0 ? (
+        <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+          Aucun prospect dans le périmètre de votre équipe.
+        </p>
+      ) : (
+        <Card>
+          <CardContent className="p-0">
+            <Table
+              caption="Prospects de l’équipe — lecture seule."
+              className="min-w-[720px] text-sm"
+            >
+              <TableHeader>
+                <TableRow className="border-b">
+                  <TableHead className="px-3 text-left font-medium text-muted-foreground">Prospect</TableHead>
+                  <TableHead className="px-3 text-left font-medium text-muted-foreground">Ville</TableHead>
+                  <TableHead className="px-3 text-left font-medium text-muted-foreground">{ÉTAPE}</TableHead>
+                  <TableHead className="px-3 text-left font-medium text-muted-foreground">Commercial</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map((contact) => (
+                  <TableRow key={contact.id}>
+                    <TableCell className="px-3 py-[var(--cell-py)]">
+                      <span className="font-medium">{contact.businessName}</span>
+                      <p className="text-xs text-muted-foreground">{contact.phone ?? 'Sans téléphone'}</p>
+                    </TableCell>
+                    <TableCell className="px-3 py-[var(--cell-py)]">
+                      {contact.city ?? '—'} · {contact.country}
+                    </TableCell>
+                    <TableCell className="px-3 py-[var(--cell-py)]">
+                      <StageBadge stage={contact.stage} />
+                    </TableCell>
+                    <TableCell className="px-3 py-[var(--cell-py)]">
+                      {contact.agentName ?? '—'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {contacts.length >= 200 && (
+        <p className="text-xs text-muted-foreground">
+          Fenêtre limitée aux 200 prospects les plus récents. Affinez la recherche pour
+          retrouver une fiche plus ancienne.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Conteneur : charge le scope équipe du manager à l'ouverture de l'onglet. */
+export function ManagerTeamProspects() {
+  const [contacts, setContacts] = useState<ManagerContactView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await api.manager.contacts({ limit: 200 });
+      setContacts(result.contacts ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Chargement des prospects de l’équipe impossible');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <ManagerTeamProspectsView
+      contacts={contacts}
+      loading={loading}
+      error={error}
+      search={search}
+      onSearchChange={setSearch}
+      onRetry={() => { void load(); }}
+    />
+  );
+}
+
 export function ContactsPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -1850,6 +2047,14 @@ export function ContactsPage() {
   const [total, setTotal] = useState(0);
   // Filters live in the URL so Back, refresh and sharing a link all behave.
   const [searchParams, setSearchParams] = useSearchParams();
+  // MP-2 — le manager « player-coach » a deux lectures du même écran :
+  // « Mes prospects » (son portefeuille, actions normales) et « Équipe »
+  // (lecture seule via /manager/contacts). Les autres rôles gardent l'écran
+  // historique, sans onglets.
+  const isManagerRole = isManager(currentUser());
+  const tab: ContactsTab = readTab('contacts', searchParams);
+  const selectTab = (next: ContactsTab) =>
+    setSearchParams((prev) => withTab('contacts', prev, next));
 
   const patch = useCallback((changes: Record<string, string | null>) => {
     setSearchParams(prev => {
@@ -1993,13 +2198,10 @@ export function ContactsPage() {
   const activeTeam = useMemo(() => assignableReps(team), [team]);
   const disabledTeamCount = team.length - activeTeam.length;
 
-  // Le serveur n'accepte comme cible qu'un AGENT ACTIF (jamais un admin, jamais
-  // un compte désactivé). Le sélecteur applique donc la même règle que la page
-  // d'attribution : rôle `agent` ET `disabledAt` absent.
-  const assignableAgents = useMemo(
-    () => team.filter((member) => member.role === 'agent' && !member.disabledAt),
-    [team],
-  );
+  // Le serveur accepte comme cible un AGENT ou un MANAGER actif (jamais un
+  // admin, jamais un compte désactivé). Le sélecteur applique la même règle que
+  // la page d'attribution via `attributionTargets()` (source unique côté client).
+  const assignableAgents = useMemo(() => attributionTargets(team), [team]);
 
   // Traduction des filtres VISIBLES vers le vocabulaire fermé de l'API
   // d'affectation par filtres. Les critères non repris sont nommés à l'écran.
@@ -2158,6 +2360,10 @@ export function ContactsPage() {
       if (calledFilter === 'never') params.excludeCalled = 'true';
       else if (calledFilter === 'already') params.called = 'only';
       if (assigneeFilter !== 'all') params.assignedTo = assigneeFilter;
+      // MP-2 — « Mes prospects » est TOUJOURS le portefeuille personnel du
+      // manager. Le serveur applique déjà cette portée ; le paramètre explicite
+      // rend le contrat lisible dans l'URL réseau et évite toute dérive future.
+      if (isManagerRole) params.assignedTo = 'me';
       if (reachFilter !== 'all') params.reach = reachFilter;
       if (hasReviewsFilter !== 'all') params.hasReviews = hasReviewsFilter;
       if (minReviews) params.minReviews = minReviews;
@@ -2716,6 +2922,28 @@ export function ContactsPage() {
     }, { replace: true });
   }, [setSearchParams, defaultReach]);
 
+  // Vue ÉQUIPE du manager : un écran séparé, volontairement dépourvu de
+  // filtres d'écriture, de sélection et d'actions. Le retour à « Mes
+  // prospects » conserve l'onglet et les filtres dans l'URL.
+  if (isManagerRole && tab === 'equipe') {
+    return (
+      <div className="space-y-4">
+        <PageHeader
+          title="Prospects"
+          subtitle="Vue équipe — lecture seule : les portefeuilles de vos commerciaux, sans édition ni attribution."
+        />
+        <ScreenTabs
+          idPrefix="contacts"
+          ariaLabel="Périmètre des prospects"
+          tabs={CONTACTS_TAB_ITEMS}
+          value={tab}
+          onChange={selectTab}
+        />
+        <ManagerTeamProspects />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -2768,6 +2996,18 @@ export function ContactsPage() {
           )
         }
       />
+
+      {/* MP-2 — deux périmètres pour le manager. L'onglet est un deep link
+          (`?tab=equipe`) : F5, Retour et partage conservent la vue. */}
+      {isManagerRole && (
+        <ScreenTabs
+          idPrefix="contacts"
+          ariaLabel="Périmètre des prospects"
+          tabs={CONTACTS_TAB_ITEMS}
+          value={tab}
+          onChange={selectTab}
+        />
+      )}
 
       {/* Barre de contrôle : trois filtres visibles maximum (recherche, vue, étape). */}
       <div className="flex flex-col gap-2">

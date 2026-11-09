@@ -103,11 +103,19 @@ describe('E0.3 — cohérence matrice / routes', () => {
     }
   });
 
-  it('le cockpit agent est marqué agentOnly, avec l’exception admin C6', () => {
+  it('le cockpit agent est marqué agentOnly, avec les exceptions admin C6 et manager MP-2', () => {
     const phoning = allRoutes.find((route) => route.path === '/phoning');
     expect(phoning?.agentOnly).toBe(true);
     expect(phoning?.agentAllowAdmin).toBe(true);
+    // MP-2 — le manager prospecte son portefeuille personnel depuis le cockpit.
+    expect(phoning?.agentAllowManager).toBe(true);
     expect(phoning?.admin).toBeFalsy();
+    expect(phoning?.manager).toBeFalsy();
+
+    // L'académie reste strictement agent : aucune exception ne fuit.
+    const training = allRoutes.find((route) => route.path === '/training');
+    expect(training?.agentAllowManager).toBeFalsy();
+    expect(training?.agentAllowAdmin).toBeFalsy();
   });
 
   it('l’académie de formation est un espace agent', () => {

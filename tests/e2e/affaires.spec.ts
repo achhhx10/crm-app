@@ -181,11 +181,13 @@ describe('P4 — navigation et vocabulaire', () => {
 });
 
 describe('P4 — redirections de signets', () => {
-  it('role-aware : admin et agent → /affaires, manager → son espace', () => {
+  it('role-aware : admin, agent et manager → /affaires', () => {
     expect(affairesLandingForRole('admin')).toBe('/affaires');
     expect(affairesLandingForRole('agent')).toBe('/affaires');
     expect(affairesLandingForRole('demarcheur')).toBe('/affaires');
-    expect(affairesLandingForRole('manager')).toBe('/manager');
+    // MP-2 — le manager tient un portefeuille personnel : /affaires lui rend
+    // SES deals, l'API étant déjà scopée « non-admin = ses deals ».
+    expect(affairesLandingForRole('manager')).toBe('/affaires');
   });
 
   it('/pipeline et /deals ne montent plus une page, seulement la redirection', () => {

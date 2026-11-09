@@ -19,6 +19,9 @@ export const PAGE_TABS = {
   manager: ['equipe', 'prospects', 'coaching'],
   coaching: ['calls', 'reviews'],
   users: ['comptes', 'equipes', 'candidats'],
+  // MP-2 — le manager voit deux périmètres sur /contacts ; l'agent et l'admin
+  // n'utilisent que le premier. Le défaut reste « mes prospects ».
+  contacts: ['prospects', 'equipe'],
 } as const satisfies Record<string, readonly string[]>;
 
 export type PageTabKey = keyof typeof PAGE_TABS;

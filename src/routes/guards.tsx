@@ -164,14 +164,21 @@ export function CoachingEditorRoute({ children }: { children?: React.ReactNode }
  * pour qu'il puisse tester et superviser la file avec les mêmes actions qu'un
  * agent. La garde n'est pas retirée : elle accepte deux rôles pour cette seule
  * route. `/training` (également `agentOnly`) reste strictement agent.
+ *
+ * MP-2 — `allowManager` : le manager « player-coach » prospecte son
+ * portefeuille personnel depuis `/phoning`. Même principe : une exception
+ * explicite, portée par la route, jamais un élargissement de `canAccessAgent`.
  */
 export function AgentRoute({
   children,
   allowAdmin = false,
+  allowManager = false,
 }: {
   children?: React.ReactNode;
   /** Cockpit de phoning : l'admin entre aussi (test/supervision, C6). */
   allowAdmin?: boolean;
+  /** Cockpit de phoning : le manager entre aussi (portefeuille personnel). */
+  allowManager?: boolean;
 }) {
   const { status, user } = useAuth();
   const location = useLocation();
@@ -188,7 +195,10 @@ export function AgentRoute({
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  const allowed = canAccessAgent(user) || (allowAdmin && canAccessAdmin(user));
+  const allowed =
+    canAccessAgent(user)
+    || (allowAdmin && canAccessAdmin(user))
+    || (allowManager && canAccessManager(user));
   if (!allowed) {
     return (
       <Navigate

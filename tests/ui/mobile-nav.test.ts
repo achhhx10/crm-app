@@ -71,22 +71,27 @@ describe('F2 — barre de navigation mobile agent', () => {
     expect(anchor).toContain('href="/contacts"');
   });
 
-  it('chaque destination est une entrée réelle de la matrice agent', () => {
-    const agentPaths = new Set(
-      navigationForRole({ role: 'agent' }).map((entry) => entry.to.split('?')[0]),
-    );
-    for (const tab of MOBILE_AGENT_TABS) {
-      expect(agentPaths.has(tab.to), `${tab.to} absent de la matrice agent`).toBe(true);
+  it('chaque destination est une entrée réelle des matrices agent ET manager', () => {
+    for (const role of ['agent', 'manager'] as const) {
+      const paths = new Set(
+        navigationForRole({ role }).map((entry) => entry.to.split('?')[0]),
+      );
+      for (const tab of MOBILE_AGENT_TABS) {
+        expect(paths.has(tab.to), `${tab.to} absent de la matrice ${role}`).toBe(true);
+      }
     }
   });
 
-  it('le shell ne la monte que pour un agent', () => {
+  it('le shell la monte pour un agent ET un manager, jamais pour un admin', () => {
     const layout = readFileSync(
       resolve(process.cwd(), 'src/components/layout/Layout.tsx'),
       'utf8',
     );
-    expect(layout).toContain('const { canAccessAgent } = useAuth();');
-    expect(layout).toContain('{canAccessAgent && <MobileTabBar />}');
+    expect(layout).toContain('const { canAccessAgent, canAccessManager } = useAuth();');
+    expect(layout).toContain('(canAccessAgent || canAccessManager) && <MobileTabBar />');
+    // L'admin est exclu par construction : canAccessAgent et canAccessManager
+    // sont tous deux faux pour lui.
+    expect(layout).not.toContain('canAccessAdmin && <MobileTabBar />');
     expect(layout).toContain('useAuth');
   });
 });

@@ -14,8 +14,14 @@ const AgentWorkspacePage = lazyRetry(() =>
 );
 
 export const routes: AppRoute[] = [
-  // `agentOnly` + `agentAllowAdmin` : la garde AgentRoute reste en place, mais
-  // accepte aussi l'admin pour que le cockpit de phoning serve au test et à la
-  // supervision (C6). `/training` reste, lui, strictement agent.
-  { path: '/phoning', element: <AgentWorkspacePage />, agentOnly: true, agentAllowAdmin: true },
+  // `agentOnly` + `agentAllowAdmin` + `agentAllowManager` : la garde AgentRoute
+  // reste en place, mais accepte l'admin (test/supervision, C6) et le manager
+  // (portefeuille personnel, MP-1/MP-2). `/training` reste strictement agent.
+  {
+    path: '/phoning',
+    element: <AgentWorkspacePage />,
+    agentOnly: true,
+    agentAllowAdmin: true,
+    agentAllowManager: true,
+  },
 ];
