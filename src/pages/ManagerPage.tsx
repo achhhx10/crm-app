@@ -103,11 +103,17 @@ export function certificationBadgeState(
   return 'blocked';
 }
 
-/** Libellé du périmètre réel, sans masquer le cas « pays entier ». */
+/** Libellé du périmètre réel, sans masquer « pays entier » ni « tous les pays ». */
 export function scopeLabel(scope: Pick<ManagerScopeView, 'scopeMode' | 'departmentName' | 'country'>): string {
-  return scope.scopeMode === 'country'
-    ? `Pays entier — ${scope.country} (tous départements)`
-    : `${scope.departmentName ?? 'Département non renseigné'} · ${scope.country}`;
+  if (scope.scopeMode === 'country') {
+    return scope.country
+      ? `Pays entier — ${scope.country} (tous départements)`
+      : 'Tous les pays (tous départements)';
+  }
+  if (scope.country === null) {
+    return `Tous les pays — ${scope.departmentName ?? 'Département non renseigné'}`;
+  }
+  return `${scope.departmentName ?? 'Département non renseigné'} · ${scope.country}`;
 }
 
 export function formatCallDuration(seconds: number | null | undefined): string {
@@ -899,7 +905,7 @@ export function ManagerScopeBanner({
 }: {
   scope: Pick<ManagerScopeView, 'scopeMode' | 'scopeWarning' | 'country'>;
 }) {
-  if (scope.scopeMode !== 'country') return null;
+  if (!scope.scopeWarning) return null;
   return (
     <div
       role="status"
@@ -908,11 +914,10 @@ export function ManagerScopeBanner({
     >
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
       <div>
-        <p className="font-medium">Périmètre : pays entier</p>
-        <p>
-          {scope.scopeWarning
-            ?? `Aucun département : le périmètre couvre TOUS les départements de ${scope.country}.`}
+        <p className="font-medium">
+          {scope.scopeMode === 'country' ? 'Périmètre : pays entier' : 'Périmètre : tous les pays'}
         </p>
+        <p>{scope.scopeWarning}</p>
       </div>
     </div>
   );

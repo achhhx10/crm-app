@@ -5673,7 +5673,8 @@ export interface ManagerAgentView {
 }
 
 export interface ManagerOverview {
-  scope: { departmentId: number | null; departmentName: string | null; country: string; agentCount: number };
+  /** `country: null` = manager « tous les pays » (périmètre borné par le département). */
+  scope: { departmentId: number | null; departmentName: string | null; country: string | null; agentCount: number };
   agents: ManagerAgentView[];
   activeSessions: Array<{
     id: number;

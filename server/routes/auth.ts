@@ -155,8 +155,16 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
     // Rôles canoniques : admin, manager, agent. `demarcheur` reste un alias
     // d'entrée stocké `agent`.
     const userRole = role === 'admin' ? 'admin' : role === 'manager' ? 'manager' : 'agent';
-    const normalizedCountry = country === undefined || country === null || country === '' ? 'CH' : String(country);
-    if (!['CH', 'FR', 'DE'].includes(normalizedCountry)) {
+    // Décision propriétaire : un manager SANS pays couvre TOUS les pays (null).
+    // Son périmètre reste borné par le département. Pour tous les autres rôles,
+    // l'absence de pays conserve le comportement historique (défaut CH).
+    const countryProvided = country !== undefined && country !== null && country !== '';
+    const normalizedCountry: string | null = countryProvided
+      ? String(country)
+      : userRole === 'manager'
+        ? null
+        : 'CH';
+    if (normalizedCountry !== null && !['CH', 'FR', 'DE'].includes(normalizedCountry)) {
       res.status(400).json({ error: 'Pays invalide (CH, FR ou DE)' });
       return;
     }
@@ -174,20 +182,14 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       }
       resolvedDepartmentId = wanted;
     }
-    if (userRole === 'manager' && (country === undefined || country === null || country === '')) {
-      res.status(400).json({ error: 'Un manager doit avoir un pays de périmètre explicite (CH, FR ou DE)' });
-      return;
-    }
-    // V1-D — Un manager sans département n'est PAS créé silencieusement : son
-    // périmètre serait alors « tout le pays », ce qui ouvre bien plus de
-    // comptes que ce que l'admin croit accorder. On refuse avec un message qui
-    // nomme la conséquence réelle, et l'UI bloque la soumission en amont.
+    // Le département reste OBLIGATOIRE pour un manager : c'est lui qui borne
+    // le périmètre quand `country` vaut NULL (« tous les pays »). Sans
+    // département ET sans pays, le manager verrait tous les comptes de tous
+    // les pays — ce n'est jamais ce que l'admin croit accorder en silence.
     if (userRole === 'manager' && resolvedDepartmentId === null) {
       res.status(400).json({
         error:
-          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUT LE PAYS (' +
-          normalizedCountry +
-          ') : choisissez un département.',
+          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUS LES PAYS : choisissez un département.',
       });
       return;
     }
@@ -1156,15 +1158,6 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       }
     }
 
-    if (country !== undefined) {
-      const normalizedCountry = country === null || country === '' ? null : String(country);
-      if (normalizedCountry === null || !['CH', 'FR', 'DE'].includes(normalizedCountry)) {
-        res.status(400).json({ error: 'Pays invalide (CH, FR ou DE)' });
-        return;
-      }
-      patch.country = normalizedCountry;
-    }
-
     if (role !== undefined) {
       // F0.2 — canonique admin/agent ; « demarcheur » reste un alias d'entrée
       // pour le front actuel, il n'est jamais réécrit en base.
@@ -1208,11 +1201,6 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       patch.password = await hashPassword(password);
     }
 
-    if (Object.keys(patch).length === 0) {
-      res.status(400).json({ error: 'Aucune modification fournie' });
-      return;
-    }
-
     // V1-D — Le scope manager ne doit jamais devenir « tout le pays » par
     // accident d'édition. On bloque les deux chemins qui l'ouvriraient :
     // promotion en manager sans département, et retrait du département d'un
@@ -1224,7 +1212,7 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
     if (patch.role === 'manager' && target.role !== 'manager' && nextDepartmentId === null) {
       res.status(400).json({
         error:
-          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUT LE PAYS : choisissez un département.',
+          'Un manager doit avoir un département de périmètre. Sans département, son périmètre serait TOUS LES PAYS : choisissez un département.',
       });
       return;
     }
@@ -1236,16 +1224,46 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
     ) {
       res.status(400).json({
         error:
-          'Un manager doit conserver un département de périmètre : le retirer étendrait son accès à TOUT LE PAYS.',
+          'Un manager doit conserver un département de périmètre : le retirer étendrait son accès à TOUS LES PAYS.',
       });
       return;
     }
-    if (patch.role === 'manager' && target.role !== 'manager') {
-      const nextCountry = patch.country !== undefined ? patch.country : target.country;
-      if (!nextCountry || !['CH', 'FR', 'DE'].includes(nextCountry)) {
-        res.status(400).json({ error: 'Un manager doit avoir un pays de périmètre explicite (CH, FR ou DE)' });
+    // Décision propriétaire — un manager peut couvrir TOUS les pays :
+    // `country = null` est valide tant qu'un département borne son périmètre.
+    // Pour un agent/admin, le pays reste obligatoire (comportement inchangé).
+    if (country !== undefined) {
+      const normalizedCountry = country === null || country === '' ? null : String(country);
+      if (normalizedCountry !== null && !['CH', 'FR', 'DE'].includes(normalizedCountry)) {
+        res.status(400).json({ error: 'Pays invalide (CH, FR ou DE)' });
         return;
       }
+      if (normalizedCountry === null) {
+        if (nextRole !== 'manager') {
+          res.status(400).json({ error: 'Un pays est requis pour un compte agent ou admin (CH, FR ou DE)' });
+          return;
+        }
+        if (nextDepartmentId === null) {
+          res.status(400).json({
+            error:
+              'Un manager doit avoir un département de périmètre : choisissez un département avant de passer à « Tous les pays ».',
+          });
+          return;
+        }
+      }
+      patch.country = normalizedCountry;
+    }
+
+    // Une rétrogradation manager → agent ne doit pas laisser un agent sans
+    // pays : NULL n'a de sens que pour le rôle manager (tous les pays).
+    const nextCountry = patch.country !== undefined ? patch.country : target.country;
+    if (nextRole !== 'manager' && nextCountry === null) {
+      res.status(400).json({ error: 'Un pays est requis pour un compte agent ou admin (CH, FR ou DE)' });
+      return;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      res.status(400).json({ error: 'Aucune modification fournie' });
+      return;
     }
 
     // Une rétrogradation d'admin passe par la MÊME transaction verrouillée que la

@@ -172,6 +172,25 @@ describe('ManagerPage — périmètre visible', () => {
       country: 'FR',
     })).toContain('Pays entier');
   });
+
+  it('nomme le périmètre « tous les pays » borné par le département', () => {
+    expect(scopeLabel({
+      scopeMode: 'department',
+      departmentName: 'Ventes International',
+      country: null,
+    })).toBe('Tous les pays — Ventes International');
+
+    const html = render(createElement(ManagerScopeBanner, {
+      scope: {
+        scopeMode: 'department',
+        scopeWarning: 'Tous les pays : le périmètre couvre chaque pays, limité au département « Ventes International ».',
+        country: null,
+      },
+    }));
+    expect(html).toContain('manager-scope-warning');
+    expect(html).toContain('Périmètre : tous les pays');
+    expect(html).toContain('limité au département');
+  });
 });
 
 describe('ManagerPage — revue de coaching', () => {

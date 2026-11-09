@@ -66,8 +66,15 @@ export const users = pgTable('users', {
   teamId: integer('team_id').references((): AnyPgColumn => teams.id, { onDelete: 'set null' }),
   /** Département (P10) : scope manager et rattachement agent. */
   departmentId: integer('department_id').references((): AnyPgColumn => departments.id, { onDelete: 'set null' }),
-  /** Pays du compte : CH, FR ou DE (P01). */
-  country: text('country').default('CH').notNull(),
+  /**
+   * Pays du compte : CH, FR ou DE (P01).
+   *
+   * NULL est réservé aux managers « tous les pays » (décision propriétaire) :
+   * leur périmètre reste borné par `department_id`, jamais par le pays. Un
+   * agent conserve toujours un pays explicite (défaut CH) — la validation
+   * applicative ne lui permet pas NULL.
+   */
+  country: text('country').default('CH'),
   // DÉACTIVATION, jamais de suppression physique.
   //
   // `users` est la racine de presque tout l'historique du CRM : la supprimer

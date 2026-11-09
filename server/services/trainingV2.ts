@@ -3913,7 +3913,7 @@ export interface TrainingV2ManagerAgent {
 }
 
 export async function getManagerTrainingAgents(managerId: number): Promise<{
-  scope: { departmentId: number | null; departmentName: string | null; country: string; agentCount: number };
+  scope: { departmentId: number | null; departmentName: string | null; country: string | null; agentCount: number };
   agents: TrainingV2ManagerAgent[];
 }> {
   const scope = await getManagerScope(managerId);

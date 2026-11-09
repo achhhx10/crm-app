@@ -457,6 +457,25 @@ function CanonicalRoleBadge({ role }: { role: string | null | undefined }) {
   );
 }
 
+const COUNTRY_LABELS: Record<string, string> = {
+  CH: 'Suisse',
+  FR: 'France',
+  DE: 'Allemagne',
+};
+
+/**
+ * Pays affiché dans la liste des comptes. Un manager sans pays est le cas
+ * « Tous les pays » ; un agent garde toujours un pays (défaut CH à la
+ * création), donc l'absence de pays n'est jamais présentée comme un choix
+ * pour lui.
+ */
+export function userCountryLabel(user: Pick<TeamUser, 'role' | 'country'>): string {
+  if (!user.country) {
+    return normalizeRole(user.role) === 'manager' ? 'Tous les pays' : '—';
+  }
+  return COUNTRY_LABELS[user.country] ?? user.country;
+}
+
 /**
  * AVERTISSEMENT DE PÉRIMÈTRE MANAGER — BLOQUANT.
  *
@@ -489,8 +508,11 @@ export function ManagerScopeNotice({
         Périmètre manager incomplet — {action} bloquée
       </p>
       <p className="mt-1 text-muted-foreground">
-        Sans département, ce manager verrait <strong>TOUS les départements de {country || 'son pays'}</strong>,
-        pas seulement son équipe. Choisissez un département pour définir son périmètre réel.
+        Sans département, ce manager verrait{' '}
+        <strong>
+          {country ? `TOUS les départements de ${country}` : 'TOUS les départements de TOUS les pays'}
+        </strong>
+        , pas seulement son équipe. Choisissez un département pour définir son périmètre réel.
       </p>
     </div>
   );
@@ -657,7 +679,9 @@ function formFromUser(user: TeamUser): FormState {
     password: '',
     teamId: user.teamId ? String(user.teamId) : '',
     departmentId: user.departmentId ? String(user.departmentId) : '',
-    country: user.country ?? 'CH',
+    // Un manager sans pays est le cas « Tous les pays » (null côté serveur) ;
+    // un agent conserve son pays (défaut CH si la donnée manque).
+    country: user.country ?? (normalizeRole(user.role) === 'manager' ? '' : 'CH'),
     canClose: user.canClose === true,
   };
 }
@@ -1001,7 +1025,7 @@ export function UsersPage() {
     // envoyer une requête dont on connaît déjà le verdict.
     if (form.role === 'manager' && !form.departmentId) {
       setFormError(
-        'Un manager doit avoir un département : sans lui, son périmètre serait tout le pays.',
+        'Un manager doit avoir un département : sans lui, son périmètre couvrirait tous les pays.',
       );
       return;
     }
@@ -1013,7 +1037,9 @@ export function UsersPage() {
         role: form.role,
         teamId: form.teamId ? Number(form.teamId) : null,
         departmentId: form.departmentId ? Number(form.departmentId) : null,
-        country: form.country,
+        // Manager : valeur vide = « Tous les pays » (null). Agent : pays
+        // explicite, défaut CH — comportement inchangé.
+        country: form.role === 'manager' ? (form.country || null) : (form.country || 'CH'),
       });
       setShowForm(false);
       setForm(EMPTY_FORM);
@@ -1056,7 +1082,7 @@ export function UsersPage() {
       password?: string;
       teamId: number | null;
       departmentId: number | null;
-      country: string;
+      country: string | null;
       canClose: boolean;
     } = {
       name: editForm.name,
@@ -1064,13 +1090,15 @@ export function UsersPage() {
       role: editForm.role,
       teamId: editForm.teamId ? Number(editForm.teamId) : null,
       departmentId: editForm.departmentId ? Number(editForm.departmentId) : null,
-      country: editForm.country,
+      // Manager : valeur vide = « Tous les pays » (null). Agent : pays
+      // explicite, défaut CH — comportement inchangé.
+      country: editForm.role === 'manager' ? (editForm.country || null) : (editForm.country || 'CH'),
       canClose: editForm.canClose,
     };
     if (editForm.password) payload.password = editForm.password;
     if (editWouldWidenManagerScope) {
       setEditError(
-        'Un manager doit avoir un département : sans lui, son périmètre serait tout le pays.',
+        'Un manager doit avoir un département : sans lui, son périmètre couvrirait tous les pays.',
       );
       return;
     }
@@ -1634,7 +1662,7 @@ export function UsersPage() {
               <Card aria-busy={refreshing}>
                 <CardContent className="p-0">
                   <Table
-                    caption="Comptes utilisateurs, avec rôle, équipe, dernier accès et état du compte."
+                    caption="Comptes utilisateurs, avec rôle, équipe, pays, dernier accès et état du compte."
                     density="compact"
                     className="text-sm"
                   >
@@ -1644,6 +1672,7 @@ export function UsersPage() {
                         <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Email</TableHead>
                         <UsersSortHeader label="Rôle" field="role" sort={sort} dir={dir} onSort={toggleSort} />
                         <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Équipe</TableHead>
+                        <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Pays</TableHead>
                         <UsersSortHeader label="Dernier accès" field="lastAccess" sort={sort} dir={dir} onSort={toggleSort} />
                         <TableHead className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</TableHead>
                         <TableHead className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</TableHead>
@@ -1687,6 +1716,9 @@ export function UsersPage() {
                               {teamName ?? <span className="text-muted-foreground/60">Aucune</span>}
                             </TableCell>
                             <TableCell className="px-4 py-3 whitespace-nowrap text-muted-foreground">
+                              {userCountryLabel(u)}
+                            </TableCell>
+                            <TableCell className="px-4 py-3 whitespace-nowrap text-muted-foreground">
                               {u.lastAccessAt
                                 ? formatDateTime(u.lastAccessAt)
                                 : <span className="text-muted-foreground/60">—</span>}
@@ -1723,7 +1755,7 @@ export function UsersPage() {
                       })}
                       {users.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={7}>
+                          <TableCell colSpan={8}>
                             {refreshing || loading || searchPending ? (
                               <p className="py-8 text-center text-muted-foreground">Recherche…</p>
                             ) : (
@@ -1832,6 +1864,7 @@ export function UsersPage() {
                 onChange={e => setForm({ ...form, country: e.target.value })}
                 className="mt-1"
               >
+                {form.role === 'manager' && <option value="">Tous les pays</option>}
                 <option value="CH">Suisse</option>
                 <option value="FR">France</option>
                 <option value="DE">Allemagne</option>
@@ -1972,6 +2005,7 @@ export function UsersPage() {
             <div>
               <label className="text-sm font-medium">Pays</label>
               <Select value={editForm.country} onChange={e => setEditForm({ ...editForm, country: e.target.value })} className="mt-1">
+                {editForm.role === 'manager' && <option value="">Tous les pays</option>}
                 <option value="CH">Suisse</option>
                 <option value="FR">France</option>
                 <option value="DE">Allemagne</option>

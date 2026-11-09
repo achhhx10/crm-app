@@ -67,7 +67,7 @@ async function insertUser(
   email: string,
   role: string,
   departmentId: number | null,
-  country: string,
+  country: string | null,
 ): Promise<number> {
   const [row] = await db
     .insert(schema.users)
@@ -381,7 +381,7 @@ describe('V1-D — création manager, scope explicite et audit des rôles', () =
     });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/département/i);
-    expect(res.body.error).toMatch(/TOUT LE PAYS/);
+    expect(res.body.error).toMatch(/TOUS LES PAYS/);
   });
 
   it('crée un manager avec département et pays, puis les relit', async () => {
@@ -412,7 +412,7 @@ describe('V1-D — création manager, scope explicite et audit des rôles', () =
     const res = await auth(request(app).put(`/api/auth/users/${agentId}`), adminToken)
       .send({ role: 'manager' });
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/TOUT LE PAYS/);
+    expect(res.body.error).toMatch(/TOUS LES PAYS/);
 
     const [row] = await db.select().from(schema.users).where(eq(schema.users.id, agentId));
     expect(row.role).toBe('agent');
@@ -429,12 +429,20 @@ describe('V1-D — création manager, scope explicite et audit des rôles', () =
     const [after] = await db.select().from(schema.users).where(eq(schema.users.id, manager.id));
     expect(after.departmentId).toBe(salesChId);
 
-    // Retirer le pays ferait retomber le service sur CH par défaut : la
-    // validation générique le refuse déjà, on le fige ici.
+    // MGR-1 — `country: null` n'est plus une erreur pour un manager : c'est
+    // le périmètre « tous les pays », borné par le département qui reste
+    // obligatoire. On le vérifie ici puis on restaure CH pour les tests
+    // suivants, qui attendent un manager CH.
     const noCountry = await auth(request(app).put(`/api/auth/users/${manager.id}`), adminToken)
       .send({ country: null });
-    expect(noCountry.status).toBe(400);
-    expect(noCountry.body.error).toMatch(/pays invalide/i);
+    expect(noCountry.status, JSON.stringify(noCountry.body)).toBe(200);
+    const [afterClear] = await db.select().from(schema.users).where(eq(schema.users.id, manager.id));
+    expect(afterClear.country).toBeNull();
+    expect(afterClear.departmentId).toBe(salesChId);
+
+    const restore = await auth(request(app).put(`/api/auth/users/${manager.id}`), adminToken)
+      .send({ country: 'CH' });
+    expect(restore.status, JSON.stringify(restore.body)).toBe(200);
   });
 
   it('audite promotion, changement et révocation de rôle avec avant/après et acteur', async () => {
@@ -492,6 +500,161 @@ describe('V1-D — création manager, scope explicite et audit des rôles', () =
       country: 'FR',
     });
     expect(fr.body.scope.scopeWarning).toMatch(/TOUS les départements de FR/);
+  });
+});
+
+/**
+ * MGR-1 — DÉCISION PROPRIÉTAIRE : UN MANAGER COUVRE TOUS LES PAYS.
+ *
+ * Le département reste la borne OBLIGATOIRE ; `country = NULL` signifie
+ * « tous les pays » et ne filtre plus les agents par pays. Un agent, lui,
+ * garde son pays (défaut CH) : son comportement ne change pas.
+ */
+describe('MGR-1 — manager tous les pays, périmètre département', () => {
+  let interDepartmentId = 0;
+  let agentInterChId = 0;
+  let agentInterFrId = 0;
+  let contactInterChId = 0;
+  let contactInterFrId = 0;
+  let contactHorsId = 0;
+  let managerAllId = 0;
+  let managerAllToken = '';
+
+  beforeAll(async () => {
+    const [dept] = await db.insert(schema.departments)
+      .values({ name: 'Ventes International' })
+      .returning();
+    interDepartmentId = dept.id;
+
+    agentInterChId = await insertUser('Agent Inter CH', 'agent-inter-ch@test.ch', 'agent', interDepartmentId, 'CH');
+    agentInterFrId = await insertUser('Agent Inter FR', 'agent-inter-fr@test.ch', 'agent', interDepartmentId, 'FR');
+
+    // Même pays CH mais AUTRE département : doit rester hors périmètre.
+    const [contactHors] = await db.insert(schema.contacts).values({
+      businessName: 'Client Hors Département',
+      city: 'Lausanne',
+      country: 'CH',
+      assignedTo: agentSalesChId,
+    }).returning();
+    contactHorsId = contactHors.id;
+
+    const [contactCh] = await db.insert(schema.contacts).values({
+      businessName: 'Client Inter CH',
+      city: 'Genève',
+      country: 'CH',
+      assignedTo: agentInterChId,
+    }).returning();
+    const [contactFr] = await db.insert(schema.contacts).values({
+      businessName: 'Client Inter FR',
+      city: 'Lyon',
+      country: 'FR',
+      assignedTo: agentInterFrId,
+    }).returning();
+    contactInterChId = contactCh.id;
+    contactInterFrId = contactFr.id;
+
+    // Création SANS pays : c'est le cas « tous les pays ». Le département,
+    // lui, est fourni et reste obligatoire.
+    const created = await auth(request(app).post('/api/auth/register'), adminToken).send({
+      name: 'Manager Tous Pays',
+      email: 'manager-all@test.ch',
+      password: PASSWORD,
+      role: 'manager',
+      departmentId: interDepartmentId,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect(created.body).toMatchObject({
+      role: 'manager',
+      departmentId: interDepartmentId,
+      country: null,
+    });
+    managerAllId = created.body.id;
+    managerAllToken = await login('manager-all@test.ch');
+  });
+
+  it('liste le manager sans pays comme « Tous les pays »', async () => {
+    const list = await auth(request(app).get('/api/auth/users'), adminToken);
+    expect(list.status).toBe(200);
+    const row = list.body.find((user: any) => user.email === 'manager-all@test.ch');
+    expect(row).toMatchObject({
+      id: managerAllId,
+      role: 'manager',
+      departmentId: interDepartmentId,
+      country: null,
+    });
+  });
+
+  it('ne filtre QUE par département : agents CH et FR du département, pas les autres', async () => {
+    const res = await auth(request(app).get('/api/manager/overview'), managerAllToken);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.scope).toMatchObject({
+      departmentId: interDepartmentId,
+      departmentName: 'Ventes International',
+      country: null,
+      scopeMode: 'department',
+      agentCount: 2,
+    });
+    expect(res.body.scope.scopeWarning).toMatch(/tous les pays/i);
+    expect(res.body.agents.map((agent: any) => agent.email).sort()).toEqual([
+      'agent-inter-ch@test.ch',
+      'agent-inter-fr@test.ch',
+    ]);
+    expect(res.body.agents.map((agent: any) => agent.email))
+      .not.toContain('agent-sales-ch@test.ch');
+  });
+
+  it('voit les prospects CH et FR du département, jamais ceux d’un autre département', async () => {
+    const contacts = await auth(request(app).get('/api/manager/contacts'), managerAllToken);
+    expect(contacts.status, JSON.stringify(contacts.body)).toBe(200);
+    const ids = contacts.body.contacts.map((contact: any) => contact.id).sort((a: number, b: number) => a - b);
+    expect(ids).toEqual([contactInterChId, contactInterFrId].sort((a, b) => a - b));
+    expect(ids).not.toContain(contactHorsId);
+  });
+
+  it('réassigne dans le département et refuse un agent hors département', async () => {
+    // FR → CH dans le MÊME département : autorisé malgré le changement de pays.
+    const inside = await auth(
+      request(app).post(`/api/manager/contacts/${contactInterFrId}/assign`),
+      managerAllToken,
+    ).send({ toUserId: agentInterChId });
+    expect(inside.status, JSON.stringify(inside.body)).toBe(200);
+    expect(inside.body.toUserId).toBe(agentInterChId);
+
+    const outside = await auth(
+      request(app).post(`/api/manager/contacts/${contactInterChId}/assign`),
+      managerAllToken,
+    ).send({ toUserId: agentSupportChId });
+    expect(outside.status).toBe(403);
+    expect(outside.body.code).toBe('target_out_of_scope');
+
+    const certifyOutside = await auth(
+      request(app).post(`/api/manager/agents/${agentSupportChId}/certification`),
+      managerAllToken,
+    ).send({ action: 'grant', capabilities: ['call'] });
+    expect(certifyOutside.status).toBe(403);
+    expect(certifyOutside.body.code).toBe('agent_out_of_scope');
+  });
+
+  it('agent inchangé : sans pays il retombe sur CH, et country null lui est refusé', async () => {
+    const created = await auth(request(app).post('/api/auth/register'), adminToken).send({
+      name: 'Agent Sans Pays',
+      email: 'agent-sans-pays@test.ch',
+      password: PASSWORD,
+      role: 'agent',
+      departmentId: interDepartmentId,
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect(created.body.country).toBe('CH');
+
+    const cleared = await auth(
+      request(app).put(`/api/auth/users/${created.body.id}`),
+      adminToken,
+    ).send({ country: null });
+    expect(cleared.status).toBe(400);
+    expect(cleared.body.error).toMatch(/pays est requis/i);
+
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, created.body.id));
+    expect(row.country).toBe('CH');
   });
 });
 

@@ -31,13 +31,16 @@ import { getProspectingSessionStats, STALE_SESSION_HOURS } from './prospectingSe
 /**
  * ESPACE MANAGER (D15/P10).
  *
- * Un manager est scopé par département ET pays. Quand les deux sont renseignés,
- * le périmètre est l'INTERSECTION (ex. département « Ventes » en CH) ; quand
- * seul le pays est renseigné, le périmètre est TOUT LE PAYS. Ce dernier cas est
- * un choix explicite, jamais un défaut silencieux : la création/édition refuse
- * un manager sans département (server/routes/auth.ts) et l'API le signale par
- * `scopeMode: 'country'` + `scopeWarning` pour que l'écran l'affiche. Aucun
- * scope vide n'ouvre l'ensemble : le pays est obligatoire.
+ * Un manager est scopé par département et, s'il est renseigné, par pays.
+ *   - département + pays : INTERSECTION (ex. département « Ventes » en CH) ;
+ *   - département + pays NULL : le département dans TOUS les pays (décision
+ *     propriétaire) — c'est le cas « Tous les pays » de l'écran Comptes ;
+ *   - pays seul (managers historiques sans département) : TOUT LE PAYS.
+ *
+ * Le département reste la borne obligatoire de tout NOUVEAU manager
+ * (server/routes/auth.ts) : `country = NULL` n'est jamais un défaut
+ * silencieux, seulement un choix explicite. L'API expose `scopeMode` et
+ * `scopeWarning` pour que l'écran nomme le périmètre réel.
  *
  * Le manager peut :
  *   - voir les agents de son périmètre et leur certification ;
@@ -64,8 +67,13 @@ export interface ManagerScope {
   managerId: number;
   departmentId: number | null;
   departmentName: string | null;
-  country: string;
-  /** `country` = tous les départements du pays ; `department` = un seul. */
+  /** NULL = tous les pays (uniquement possible avec un département). */
+  country: string | null;
+  /**
+   * `department` = un département (dans son pays, ou tous les pays si
+   * `country` est NULL) ; `country` = tous les départements d'un pays
+   * (managers historiques sans département).
+   */
   scopeMode: 'department' | 'country';
   /** Phrase prête à afficher quand le périmètre dépasse un département. */
   scopeWarning: string | null;
@@ -79,23 +87,33 @@ interface ManagerContext extends ManagerScope {
     email: string;
     teamId: number | null;
     departmentId: number | null;
-    country: string;
+    country: string | null;
     disabledAt: Date | null;
   }>;
 }
 
 /**
  * Décrit le périmètre réel sans le masquer : un manager sans département est
- * explicitement « tout le pays », pas un département par défaut.
+ * explicitement « tout le pays », et un manager sans pays est explicitement
+ * « tous les pays » — jamais un département ou un pays par défaut.
  */
 function describeScope(
   departmentId: number | null,
-  country: string,
+  departmentName: string | null,
+  country: string | null,
 ): { scopeMode: 'department' | 'country'; scopeWarning: string | null } {
   if (departmentId === null) {
     return {
       scopeMode: 'country',
-      scopeWarning: `Aucun département : le périmètre couvre TOUS les départements de ${country}.`,
+      scopeWarning: country === null
+        ? 'Aucun département ni pays : le périmètre couvre TOUS les départements de TOUS les pays.'
+        : `Aucun département : le périmètre couvre TOUS les départements de ${country}.`,
+    };
+  }
+  if (country === null) {
+    return {
+      scopeMode: 'department',
+      scopeWarning: `Tous les pays : le périmètre couvre chaque pays, limité au département « ${departmentName ?? 'non renseigné'} ».`,
     };
   }
   return { scopeMode: 'department', scopeWarning: null };
@@ -152,8 +170,12 @@ async function getManagerContext(managerId: number): Promise<ManagerContext> {
     managerId,
     departmentId: manager.departmentId ?? null,
     departmentName: manager.departmentName ?? null,
-    country: manager.country ?? 'CH',
-    ...describeScope(manager.departmentId ?? null, manager.country ?? 'CH'),
+    country: manager.country ?? null,
+    ...describeScope(
+      manager.departmentId ?? null,
+      manager.departmentName ?? null,
+      manager.country ?? null,
+    ),
     agentIds: agentRows.map((row) => row.id),
     agentRows,
   };
@@ -204,7 +226,7 @@ export interface ManagerOverview {
   scope: {
     departmentId: number | null;
     departmentName: string | null;
-    country: string;
+    country: string | null;
     scopeMode: 'department' | 'country';
     scopeWarning: string | null;
     agentCount: number;
@@ -226,7 +248,7 @@ export async function getManagerOverview(managerId: number): Promise<ManagerOver
       email: row.email,
       departmentId: row.departmentId,
       departmentName: context.departmentName,
-      country: row.country,
+      country: row.country ?? 'CH',
       teamId: row.teamId,
       certified: status?.certified === true,
       fullyCertified: status?.fullyCertified === true,

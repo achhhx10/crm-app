@@ -6,6 +6,7 @@ import {
   ManagerScopeNotice,
   UsersLoadFailure,
   departmentDeleteDescription,
+  userCountryLabel,
   usersLoadErrorMessage,
   usersViewState,
 } from '../../src/pages/UsersPage';
@@ -98,6 +99,15 @@ describe('V1-D — confirmation de suppression d’un département', () => {
     expect(text).toContain('Support FR');
     expect(text).toContain('irréversible');
     expect(text).toContain('périmètre de manager');
+  });
+});
+
+describe('MGR-1 — pays affiché dans la liste des comptes', () => {
+  it('affiche « Tous les pays » pour un manager sans pays, jamais pour un agent', () => {
+    expect(userCountryLabel({ role: 'manager', country: null })).toBe('Tous les pays');
+    expect(userCountryLabel({ role: 'manager', country: 'CH' })).toBe('Suisse');
+    expect(userCountryLabel({ role: 'agent', country: null })).toBe('—');
+    expect(userCountryLabel({ role: 'agent', country: 'FR' })).toBe('France');
   });
 });
 
