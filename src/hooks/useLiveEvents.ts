@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, API_BASE, type LiveEvent } from '../lib/api';
 
 /** Événements éphémères du chat (Lot 3) : jamais persistés, jamais rejoués. */
@@ -18,11 +18,208 @@ export interface EphemeralLiveEvent {
  */
 const EPHEMERAL_KEEP = 50;
 
+// ---------------------------------------------------------------------------
+// Hub SSE — UN SEUL EventSource par onglet
+// ---------------------------------------------------------------------------
+//
+// Avant ce hub, chaque consommateur ouvrait sa propre connexion :
+// `NotificationBell` pour les notifications, puis chaque instance de
+// `useLiveEvents` (fil d'activité, chat, cockpit admin). Sur une page avec la
+// cloche du Header + le fil « En direct », cela faisait DEUX EventSource par
+// onglet, soit 40 connexions pour 10 agents × 2 onglets — et 120 listeners sur
+// le bus serveur (3 par connexion). Le hub ci-dessous possède la connexion
+// unique de l'onglet et multiplexe les événements vers les abonnés.
+//
+// Il gère aussi ce qui était dupliqué dans chaque flux :
+//   - obtention du jeton court (`POST /api/auth/stream-token`), une seule fois ;
+//   - renouvellement AVANT expiration du jeton, sinon EventSource se
+//     reconnecterait avec un jeton périmé et boucle sur des 401 ;
+//   - quota serveur (429) : aucune tentative pendant la fenêtre, reprise
+//     unique ensuite ;
+//   - remplacement d'une connexion définitivement fermée par le navigateur.
+//
+// Les hooks conservent leur repli polling : `onConnected(false)` l'active,
+// `onConnected(true)` l'arrête. Le protocole SSE côté serveur est inchangé.
+
+export type LiveStreamEventName = 'activity' | 'notification' | 'chat.typing' | 'chat.read';
+
+const LIVE_STREAM_EVENTS: readonly LiveStreamEventName[] = [
+  'activity',
+  'notification',
+  // Chat Lot 3 — signaux éphémères, sans `id:` SSE (aucun rejeu).
+  'chat.typing',
+  'chat.read',
+];
+
+type LiveStreamHandler = (event: MessageEvent) => void;
+
+export interface LiveStreamSubscription {
+  events?: Partial<Record<LiveStreamEventName, LiveStreamHandler>>;
+  /** Appelé à chaque changement d'état ; `false` ⇒ activer le repli polling. */
+  onConnected?: (connected: boolean) => void;
+}
+
+const streamHandlers: Record<LiveStreamEventName, Set<LiveStreamHandler>> = {
+  activity: new Set(),
+  notification: new Set(),
+  'chat.typing': new Set(),
+  'chat.read': new Set(),
+};
+const connectionHandlers = new Set<(connected: boolean) => void>();
+
+let streamSource: EventSource | null = null;
+let streamConsumers = 0;
+let streamOpen = false;
+let streamOpening = false;
+let streamRenewal: ReturnType<typeof setTimeout> | undefined;
+let streamRetry: ReturnType<typeof setTimeout> | undefined;
+
+function notifyConnection(connected: boolean): void {
+  streamOpen = connected;
+  for (const handler of connectionHandlers) {
+    try {
+      handler(connected);
+    } catch {
+      /* un abonné qui lève ne coupe pas le flux des autres */
+    }
+  }
+}
+
+function dispatchStreamEvent(name: LiveStreamEventName, event: Event): void {
+  for (const handler of streamHandlers[name]) {
+    try {
+      handler(event as MessageEvent);
+    } catch {
+      /* charge utile illisible : ignorée sans casser le flux */
+    }
+  }
+}
+
+function retryDelayMs(): number {
+  if (api.isRateLimited()) {
+    return Math.max(5_000, api.rateLimitRemainingSeconds() * 1_000 + 1_000);
+  }
+  // Échec réseau/token : nouvel essai espacé, jamais en boucle immédiate.
+  return 15_000;
+}
+
+function scheduleStreamRetry(): void {
+  if (streamConsumers === 0 || streamRetry) return;
+  streamRetry = setTimeout(() => {
+    streamRetry = undefined;
+    void openLiveStream();
+  }, retryDelayMs());
+}
+
+function clearRetry(): void {
+  if (streamRetry) {
+    clearTimeout(streamRetry);
+    streamRetry = undefined;
+  }
+}
+
+function closeStreamSource(): void {
+  if (streamRenewal) {
+    clearTimeout(streamRenewal);
+    streamRenewal = undefined;
+  }
+  const src = streamSource;
+  streamSource = null;
+  streamOpen = false;
+  src?.close();
+}
+
+async function openLiveStream(): Promise<void> {
+  if (streamOpening || streamSource || streamConsumers === 0) return;
+  if (typeof EventSource === 'undefined') {
+    // Environnement sans EventSource (SSR, test sans DOM) : repli polling.
+    notifyConnection(false);
+    return;
+  }
+  if (api.isRateLimited()) {
+    notifyConnection(false);
+    scheduleStreamRetry();
+    return;
+  }
+  streamOpening = true;
+  try {
+    const { token, expiresIn } = await api.streamToken();
+    // Tous les abonnés ont pu se démonter pendant l'attente du jeton.
+    if (streamConsumers === 0) return;
+    const src = new EventSource(`${API_BASE.replace(/\/$/, '')}/stream?t=${encodeURIComponent(token)}`);
+    streamSource = src;
+    clearRetry(); // une connexion fraîche remplace tout nouvel essai programmé
+    for (const name of LIVE_STREAM_EVENTS) {
+      src.addEventListener(name, (event) => dispatchStreamEvent(name, event));
+    }
+    src.onopen = () => notifyConnection(true);
+    src.onerror = () => {
+      // EventSource retente normalement tout seul : on signale seulement la
+      // coupure pour que les hooks basculent en polling. S'il a définitivement
+      // abandonné (401/CORS), on remplace la connexion après un délai.
+      notifyConnection(false);
+      if (src.readyState === 2 /* CLOSED */ && streamSource === src) {
+        closeStreamSource();
+        scheduleStreamRetry();
+      }
+    };
+    // Renouvellement proactif : le TTL du jeton est court, une reconnexion
+    // native après expiration partirait sur un 401.
+    streamRenewal = setTimeout(() => {
+      closeStreamSource();
+      void openLiveStream();
+    }, Math.max(30_000, (expiresIn - 120) * 1000));
+  } catch {
+    notifyConnection(false);
+    scheduleStreamRetry();
+  } finally {
+    streamOpening = false;
+  }
+}
+
+/**
+ * Abonne un consommateur au flux SSE partagé de l'onglet. Retourne la fonction
+ * de désabonnement ; la connexion n'est fermée qu'au départ du dernier
+ * consommateur.
+ */
+export function subscribeLiveStream(subscription: LiveStreamSubscription): () => void {
+  streamConsumers += 1;
+  const entries = Object.entries(subscription.events ?? {}) as Array<
+    [LiveStreamEventName, LiveStreamHandler | undefined]
+  >;
+  for (const [name, handler] of entries) {
+    if (handler) streamHandlers[name].add(handler);
+  }
+  if (subscription.onConnected) {
+    connectionHandlers.add(subscription.onConnected);
+    // Abonné tardif : lui donner l'état courant, sans annoncer `false` pour ne
+    // pas déclencher un polling inutile pendant la connexion initiale.
+    if (streamOpen) subscription.onConnected(true);
+  }
+  void openLiveStream();
+
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    for (const [name, handler] of entries) {
+      if (handler) streamHandlers[name].delete(handler);
+    }
+    if (subscription.onConnected) connectionHandlers.delete(subscription.onConnected);
+    streamConsumers = Math.max(0, streamConsumers - 1);
+    if (streamConsumers === 0) {
+      clearRetry();
+      closeStreamSource();
+    }
+  };
+}
+
 /**
  * Flux d'activité temps réel (cahier des charges §7, P0).
  *
- * - Source primaire : SSE /api/stream avec jeton court (renouvelé avant
- *   expiration, EventSource ne.refresh pas ses en-têtes).
+ * - Source primaire : le flux SSE partagé (`subscribeLiveStream`), avec jeton
+ *   court renouvelé avant expiration. Une seule connexion par onglet, même si
+ *   plusieurs composants montent ce hook.
  * - Repli : /api/activity en polling 15 s quand le flux ne tient pas
  *   (proxy, mobile, onglet réveillé tard).
  * - Les événements sont dédupliqués par id : SSE + polling peuvent se croiser.
@@ -35,11 +232,9 @@ export function useLiveEvents(keep = 30) {
   const [ephemeral, setEphemeral] = useState<EphemeralLiveEvent[]>([]);
   const [connected, setConnected] = useState(false);
   const [ready, setReady] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
 
   useEffect(() => {
     let stopped = false;
-    let renewal: ReturnType<typeof setTimeout> | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     let cursor = 0;
 
@@ -73,16 +268,6 @@ export function useLiveEvents(keep = 30) {
       }
     };
 
-    // Chargement initial (derniers événements) + reprise de coupure.
-    api
-      .activity({ limit: keep })
-      .then((res) => {
-        if (stopped) return;
-        push(res.events || []);
-        setReady(true);
-      })
-      .catch(() => setReady(true));
-
     const stopPolling = () => {
       if (poll) clearInterval(poll);
       poll = undefined;
@@ -108,73 +293,42 @@ export function useLiveEvents(keep = 30) {
       }, 15_000);
     };
 
-    const open = async () => {
-      if (stopped) return;
-      // Pas de jeton de flux pendant la pause : le POST serait refusé et
-      // relancerait un cycle de reconnexion inutile. On reprend le flux à la
-      // fin de la fenêtre (une seule tentative, pas de boucle).
-      if (api.isRateLimited()) {
-        setConnected(false);
-        startPolling();
-        renewal = setTimeout(() => {
-          void open();
-        }, Math.max(5_000, api.rateLimitRemainingSeconds() * 1_000 + 1_000));
-        return;
-      }
-      try {
-        const { token, expiresIn } = await api.streamToken();
-        if (stopped) return;
-        stopPolling();
-        const src = new EventSource(`${API_BASE.replace(/\/$/, '')}/stream?t=${encodeURIComponent(token)}`);
-        esRef.current = src;
-        src.addEventListener('activity', (ev) => {
+    const off = subscribeLiveStream({
+      events: {
+        activity: (ev) => {
+          if (stopped) return;
           try {
             const parsed = JSON.parse((ev as MessageEvent).data) as LiveEvent;
             push([parsed]);
-            setConnected(true);
           } catch {
             /* charge utile illisible : ignorée sans casser le flux */
           }
-        });
-        // Lot 3 — signal de frappe et accusé de lecture. Ces événements n'ont
-        // volontairement pas d'`id:` SSE : aucun rejeu, aucun impact sur cursor.
-        src.addEventListener('chat.typing', pushEphemeral('chat.typing'));
-        src.addEventListener('chat.read', pushEphemeral('chat.read'));
-        src.onopen = () => setConnected(true);
-        src.onerror = () => {
-          // EventSource retente tout seul : on bascule seulement le badge et
-          // on arme le polling si le flux ne remonte pas.
-          setConnected(false);
-          startPolling();
-        };
-        // Renouvellement proactif du jeton (10 min de TTL) : on ferme et rouvre
-        // avant expiration, sinon la reconnexion automatique échouerait en 401.
-        renewal = setTimeout(() => {
-          src.close();
-          esRef.current = null;
-          open();
-        }, Math.max(30_000, (expiresIn - 120) * 1000));
-      } catch {
-        setConnected(false);
-        startPolling();
-        // Jeton de flux refusé par le quota : on retentera UNE fois à la fin
-        // de la fenêtre, jamais en boucle immédiate.
-        if (!stopped && api.isRateLimited()) {
-          renewal = setTimeout(() => {
-            void open();
-          }, Math.max(5_000, api.rateLimitRemainingSeconds() * 1_000 + 1_000));
-        }
-      }
-    };
+        },
+        'chat.typing': pushEphemeral('chat.typing'),
+        'chat.read': pushEphemeral('chat.read'),
+      },
+      onConnected: (isConnected) => {
+        if (stopped) return;
+        setConnected(isConnected);
+        if (isConnected) stopPolling();
+        else startPolling();
+      },
+    });
 
-    open();
+    // Chargement initial (derniers événements) + reprise de coupure.
+    api
+      .activity({ limit: keep })
+      .then((res) => {
+        if (stopped) return;
+        push(res.events || []);
+        setReady(true);
+      })
+      .catch(() => setReady(true));
 
     return () => {
       stopped = true;
-      if (renewal) clearTimeout(renewal);
+      off();
       stopPolling();
-      esRef.current?.close();
-      esRef.current = null;
     };
   }, [keep]);
 

@@ -14,6 +14,17 @@ import {
   runLoadTest,
   summarizeResults,
 } from '../../scripts/load-test.mjs';
+import {
+  PG_CONNECTION_TIMEOUT_MS,
+  PG_IDLE_TIMEOUT_MS,
+  PG_POOL_MAX,
+  PG_STATEMENT_TIMEOUT_MS,
+  SSE_AGENTS_TARGET,
+  SSE_BUS_MAX_LISTENERS,
+  SSE_LISTENERS_PER_CONNECTION,
+  SSE_TABS_PER_AGENT,
+  pgPoolOptions,
+} from '../../server/config/capacity.js';
 
 /**
  * Les helpers du script de charge sont purs et testés ici : le CLI lui-même
@@ -211,5 +222,51 @@ describe('load-test — statistiques', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(12);
     expect(summary).toMatchObject({ requests: 12, ok: true, statusCounts: { 200: 12 } });
     expect(maxInFlight).toBeLessThanOrEqual(3);
+  });
+});
+
+/**
+ * Ces tests figent le dimensionnement de capacité sans ouvrir de connexion :
+ * `server/config/capacity.ts` est volontairement pur (aucun import de `pg` ni
+ * de `server/db`), donc la suite Vitest n'a pas besoin de DATABASE_URL.
+ */
+describe('capacité — pool PostgreSQL et bus SSE', () => {
+  it('dimensionne le pool pour dix agents sans attente ni requête infinie', () => {
+    // Au moins deux slots par agent (requête métier + polling/worker).
+    expect(PG_POOL_MAX).toBeGreaterThanOrEqual(SSE_AGENTS_TARGET * 2);
+    // Une saturation doit rendre la main, pas pendre la requête HTTP.
+    expect(PG_CONNECTION_TIMEOUT_MS).toBe(5_000);
+    expect(PG_CONNECTION_TIMEOUT_MS).toBeLessThan(PG_STATEMENT_TIMEOUT_MS);
+    // Une requête folle est annulée avant de monopoliser un slot.
+    expect(PG_STATEMENT_TIMEOUT_MS).toBe(15_000);
+    expect(PG_STATEMENT_TIMEOUT_MS).toBeLessThan(PG_IDLE_TIMEOUT_MS);
+    // Les connexions inactives sont rendues au serveur.
+    expect(PG_IDLE_TIMEOUT_MS).toBe(30_000);
+  });
+
+  it('exporte les options réellement passées à new Pool()', () => {
+    // Même fabrique que server/db/index.ts : le test couvre la config de prod.
+    expect(pgPoolOptions('postgres://user:pass@db:5432/crm')).toEqual({
+      connectionString: 'postgres://user:pass@db:5432/crm',
+      max: 20,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      statement_timeout: 15_000,
+      application_name: 'crm-app',
+    });
+  });
+
+  it('couvre le pire cas SSE de dix agents deux onglets', () => {
+    // Modèle historique : 2 EventSource par onglet (cloche + activité/chat).
+    const legacyListeners =
+      SSE_AGENTS_TARGET * SSE_TABS_PER_AGENT * 2 * SSE_LISTENERS_PER_CONNECTION;
+    expect(legacyListeners).toBe(120);
+    expect(SSE_BUS_MAX_LISTENERS).toBeGreaterThanOrEqual(legacyListeners * 2);
+
+    // Après mutualisation : 1 EventSource par onglet, 3 listeners par connexion.
+    const consolidatedListeners =
+      SSE_AGENTS_TARGET * SSE_TABS_PER_AGENT * SSE_LISTENERS_PER_CONNECTION;
+    expect(consolidatedListeners).toBe(60);
+    expect(SSE_BUS_MAX_LISTENERS).toBeGreaterThan(consolidatedListeners);
   });
 });

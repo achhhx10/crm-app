@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import * as schema from './schema.js';
 import { runMigrations } from './migrations/runner.js';
 import { applyTrainingContent } from '../services/trainingContent.js';
+import { pgPoolOptions } from '../config/capacity.js';
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -10,7 +11,17 @@ if (!connectionString) {
   process.exit(1);
 }
 
-export const pool = new Pool({ connectionString, max: 10 });
+/**
+ * Pool applicatif dimensionné pour le pilote (1–3 agents) puis 10 agents sur
+ * une instance unique. Voir server/config/capacity.ts pour le calcul.
+ *
+ * `connectionTimeoutMillis` évite qu'une requête attende un slot libre sans
+ * borne (saturation → 503 rapide plutôt que blocage). `statement_timeout` est
+ * un GUC PostgreSQL appliqué à chaque nouvelle connexion : une requête qui
+ * dérape est annulée et rend son slot au lieu de monopoliser le pool.
+ * `idleTimeoutMillis` referme les connexions inactives après 30 s.
+ */
+export const pool = new Pool(pgPoolOptions(connectionString));
 pool.on('error', (err) => {
   console.error('PG pool error:', err);
 });

@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, CheckCheck } from 'lucide-react';
-import { api, API_BASE } from '../lib/api';
+import { api } from '../lib/api';
+import { subscribeLiveStream } from '../hooks/useLiveEvents';
 
 /**
  * Badge + tiroir de notifications (cahier des charges §5, P3).
  * - recharge au retour sur l'onglet (visibilitychange) et toutes les 60 s ;
- * - écoute aussi le flux SSE pour l immediat (le même EventSource est
- *   mutualisé : on n'ouvre pas une seconde connexion).
+ * - écoute aussi le flux SSE pour l'immédiat. La connexion est celle du hub
+ *   partagé (`subscribeLiveStream`, voir useLiveEvents) : un seul EventSource
+ *   par onglet, mutualisé avec le fil d'activité et le chat. Le polling 60 s
+ *   reste le filet de sécurité si le flux est coupé.
  */
 
 export interface NotificationRow {
@@ -19,46 +22,6 @@ export interface NotificationRow {
   link: string | null;
   readAt: string | null;
   createdAt: string;
-}
-
-let sse: EventSource | null = null;
-let sseToken = '';
-const listeners = new Set<(n: NotificationRow) => void>();
-
-function ensureStream(onNotif: (n: NotificationRow) => void) {
-  if (typeof EventSource === 'undefined') return () => {};
-  if (sse && sse.readyState !== 2 /* CLOSED */) {
-    // Réutilise le flux existant : une seule connexion SSE par onglet.
-    const local = (ev: Event) => {
-      try { onNotif(JSON.parse((ev as MessageEvent).data)); } catch { /* charge utile illisible */ }
-    };
-    sse.addEventListener('notification', local);
-    return () => sse?.removeEventListener('notification', local);
-  }
-  let cancelled = false;
-  const open = async () => {
-    if (cancelled) return;
-    try {
-      const { token, expiresIn } = await api.streamToken();
-      if (cancelled) return;
-      sseToken = token;
-      const src = new EventSource(`${API_BASE.replace(/\/$/, '')}/stream?t=${encodeURIComponent(token)}`);
-      sse = src;
-      src.addEventListener('notification', (ev) => {
-        try { onNotif(JSON.parse((ev as MessageEvent).data)); } catch { /* ignore */ }
-      });
-      setTimeout(() => {
-        if (cancelled) return;
-        src.close();
-        sse = null;
-        open();
-      }, Math.max(30_000, (expiresIn - 120) * 1000));
-    } catch {
-      /* pas de flux : le polling 60 s couvre */
-    }
-  };
-  void open();
-  return () => { cancelled = true; };
 }
 
 export function useNotifications() {
@@ -78,10 +41,19 @@ export function useNotifications() {
 
   useEffect(() => {
     void load();
-    const off = ensureStream((n) => {
-      // Le SSE peut être en avance sur le polling : on Incrémente localement.
-      setRows((prev) => [{ ...n, readAt: null }, ...prev.filter((r) => r.id !== n.id)].slice(0, 50));
-      setUnread((u) => u + 1);
+    const off = subscribeLiveStream({
+      events: {
+        notification: (ev) => {
+          try {
+            const n = JSON.parse((ev as MessageEvent).data) as NotificationRow;
+            // Le SSE peut être en avance sur le polling : on incrémente localement.
+            setRows((prev) => [{ ...n, readAt: null }, ...prev.filter((r) => r.id !== n.id)].slice(0, 50));
+            setUnread((u) => u + 1);
+          } catch {
+            /* charge utile illisible : ignorée */
+          }
+        },
+      },
     });
     const onVisible = () => { if (document.visibilityState === 'visible') void load(); };
     document.addEventListener('visibilitychange', onVisible);

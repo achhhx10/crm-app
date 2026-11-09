@@ -5,6 +5,7 @@ import { db } from '../db/index.js';
 import { activityEvents, contacts, notifications, users } from '../db/schema.js';
 import { eq, inArray } from 'drizzle-orm';
 import type { AuthRequest } from '../middleware/auth.js';
+import { SSE_BUS_MAX_LISTENERS } from '../config/capacity.js';
 
 /**
  * Socle événementiel (cahier des charges §7).
@@ -128,7 +129,17 @@ function toActivityEvent(row: ActivityEventRow, actorName: string | null): Activ
 }
 
 const bus = new EventEmitter();
-bus.setMaxListeners(64);
+/**
+ * Le MÊME EventEmitter porte trois flux (`activity`, `notification`,
+ * `ephemeral`) et chaque connexion SSE y abonne un listener par flux. À
+ * 10 agents × 2 onglets × 2 EventSource (modèle historique) cela fait
+ * 120 listeners : la limite précédente de 64 produisait un
+ * MaxListenersExceededWarning dès ~21 connexions. 256 couvre ce pire cas avec
+ * une marge ×2 (reconnexions qui se chevauchent, cockpit admin, tests) — voir
+ * server/config/capacity.ts. La valeur n'est qu'un garde-fou de diagnostic,
+ * jamais une limite fonctionnelle.
+ */
+bus.setMaxListeners(SSE_BUS_MAX_LISTENERS);
 
 /** Abonne un consommateur (la route SSE) ; retourne la fonction de désabonnement. */
 export function onActivityEvent(listener: (e: ActivityEvent) => void): () => void {
@@ -546,7 +557,7 @@ const instanceId = randomUUID();
 let mode: BusMode = 'memoire';
 let initialised = false;
 let stopped = false;
-/** Client LISTEN dédié — JAMAIS pris dans le pool applicatif (pool max 10). */
+/** Client LISTEN dédié — JAMAIS pris dans le pool applicatif (voir server/config/capacity.ts). */
 let listener: Client | null = null;
 let listening = false;
 let reconnectTimer: NodeJS.Timeout | null = null;

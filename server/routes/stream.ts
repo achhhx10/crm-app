@@ -83,9 +83,6 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
 
     // Compteur d'exploitation : incrémenté SEULEMENT une fois les en-têtes SSE
     // acceptés (une réponse 401/500 ne compte pas comme connexion ouverte).
-    // Le booléen local garantit un unique décrément même si `close` puis
-    // `error` se déclenchent tous les deux ; le module plancher à zéro couvre
-    // le cas résiduel d'un double appel. Aucun changement du protocole SSE.
     incrementSseConnection();
     let sseMetricsReleased = false;
     const releaseSseMetrics = () => {
@@ -93,8 +90,54 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
       sseMetricsReleased = true;
       decrementSseConnection();
     };
-    req.once('close', releaseSseMetrics);
-    req.once('error', releaseSseMetrics);
+
+    /**
+     * Nettoyage unique, armé AVANT le premier `await` (le rejeu SQL ci-dessous).
+     *
+     * Pourquoi : si le client raccroche PENDANT ce `await`, `close` est émis
+     * avant que les abonnements du bus ne soient posés. Un `req.on('close')`
+     * installé après l'await ne se déclencherait plus jamais : les trois
+     * listeners (`activity`, `notification`, `ephemeral`) resteraient attachés
+     * au bus pour toute la vie du process — une fuite proportionnelle aux
+     * déconnexions, qui finit par saturer `setMaxListeners`. Le drapeau
+     * `closed` + `register()` couvrent aussi cette course.
+     *
+     * Le compteur SSE est libéré même si `close` puis `error` se succèdent
+     * (booléen local + plancher à zéro du module). Aucun changement du
+     * protocole SSE.
+     */
+    let closed = false;
+    let ping: ReturnType<typeof setInterval> | null = null;
+    const cleanups: Array<() => void> = [];
+    const cleanup = () => {
+      closed = true;
+      releaseSseMetrics();
+      while (cleanups.length > 0) {
+        const off = cleanups.pop();
+        try {
+          off?.();
+        } catch {
+          /* un désabonnement ne doit jamais empêcher les autres */
+        }
+      }
+      if (ping) {
+        clearInterval(ping);
+        ping = null;
+      }
+    };
+    const register = (off: () => void) => {
+      // Le client a raccroché pendant le rejeu : on se désabonne aussitôt.
+      if (closed) {
+        off();
+        return;
+      }
+      cleanups.push(off);
+    };
+    req.once('close', cleanup);
+    req.once('aborted', cleanup);
+    // `res` couvre aussi une fermeture initiée par le serveur (backpressure).
+    res.once('close', cleanup);
+    res.once('error', cleanup);
 
     res.write('retry: 3000\n\n');
 
@@ -105,6 +148,7 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
     const lastId = Number(req.headers['last-event-id'] as string || (req.query as any).cursor || 0) || 0;
 
     const send = (e: StreamDiscriminator) => {
+      if (closed || res.writableEnded) return;
       res.write(`id: ${e.id}\nevent: activity\ndata: ${JSON.stringify(e)}\n\n`);
     };
 
@@ -120,34 +164,37 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
         .where(and(...conditions))
         .orderBy(asc(activityEvents.id))
         .limit(50);
+      // Déconnecté pendant la requête : inutile d'écrire ou de s'abonner.
+      if (closed) return;
       missed.forEach((r) => send(serialize(r)));
     } else {
       res.write(`event: ready\ndata: {"cursor":0}\n\n`);
     }
 
-    const off = onActivityEvent((e) => {
+    register(onActivityEvent((e) => {
+      if (closed) return;
       if (!isAdmin && !visibleToUser(e, userId)) return;
       send(e as StreamDiscriminator);
       // Backpressure : client trop lent (buffer > 1 Mo) → coupure propre.
       if (res.writableLength > 1_000_000) {
-        off();
+        cleanup();
         res.end();
       }
-    });
+    }));
 
     // Notifications in-app : routées vers le SEUL destinataire.
-    const offNotif = onNotification((n) => {
-      if (n.userId !== userId) return;
+    register(onNotification((n) => {
+      if (closed || n.userId !== userId) return;
       res.write(`event: notification\ndata: ${JSON.stringify(n)}\n\n`);
-    });
+    }));
 
     // Événements éphémères du chat (frappe, accusés de lecture). AUCUN `id:`
     // n'est écrit : ils ne participent ni à Last-Event-ID ni au rejeu. Le
     // filtre est STRICT pour tout le monde, admins compris — on n'utilise
     // volontairement PAS `isAdmin` ici, contrairement aux événements persistés
     // où l'admin a un droit de supervision. `visibleUserIds` fait foi.
-    const offEphemeral = onEphemeral((e) => {
-      if (!e.visibleUserIds.includes(userId)) return;
+    register(onEphemeral((e) => {
+      if (closed || !e.visibleUserIds.includes(userId)) return;
       const data = {
         kind: e.kind,
         actorUserId: e.actorUserId,
@@ -155,18 +202,16 @@ router.get('/stream', async (req: AuthRequest, res: Response) => {
         createdAt: e.createdAt,
       };
       res.write(`event: ${e.kind}\ndata: ${JSON.stringify(data)}\n\n`);
-    });
+    }));
 
-    const ping = setInterval(() => {
+    // Heartbeat 25 s : Railway ferme une réponse HTTP inactive après ~60 s et
+    // impose une durée maximale de 15 min par requête. Un `: ping` toutes les
+    // 25 s garde la connexion vivante et déclenche la détection des sockets
+    // mortes bien avant ces limites, sans changer le protocole SSE.
+    ping = setInterval(() => {
+      if (closed || res.writableEnded) return;
       res.write(': ping\n\n');
     }, SECONDS_BETWEEN_PINGS * 1000);
-
-    req.on('close', () => {
-      off();
-      offNotif();
-      offEphemeral();
-      clearInterval(ping);
-    });
   } catch (error: any) {
     console.error('Stream SSE error:', error?.message ?? error);
     if (!res.headersSent) res.status(500).json({ error: 'Erreur serveur' });
