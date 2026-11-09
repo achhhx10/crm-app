@@ -219,7 +219,7 @@ projet Pages. Chaque push sur `main` déclenche `npm run build` puis publie
 `dist/`. Réglages du projet :
 
 - build command `npm run build`, output `dist`, root `/` ;
-- `VITE_API_URL=https://crm-app-production-9a59.up.railway.app/api` en
+- `VITE_API_URL=https://crm-app-production-f268.up.railway.app/api` en
   production **et** en preview ;
 - `PUPPETEER_SKIP_DOWNLOAD=true` (évite ~200 Mo de Chromium au build).
 

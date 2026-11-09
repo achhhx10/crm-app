@@ -27,7 +27,7 @@
  */
 import { createHmac } from 'node:crypto';
 
-const API = (process.env.API_URL || 'https://crm-app-production-9a59.up.railway.app/api').replace(/\/$/, '');
+const API = (process.env.API_URL || 'https://crm-app-production-f268.up.railway.app/api').replace(/\/$/, '');
 
 let token = process.env.CRM_TOKEN || '';
 let role = '';

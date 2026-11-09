@@ -19,9 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 const APP = process.env.APP_URL || 'http://localhost:5173';
-// On the Vercel front there is no /api proxy: in-page fetches must target the
-// Railway API directly (same origin the app itself uses cross-origin).
-const IN_PAGE_API = (process.env.IN_PAGE_API_URL || (APP.startsWith('http://localhost') ? '/api' : 'https://crm-app-production-9a59.up.railway.app/api')).replace(/\/$/, '');
+// On the static front (Cloudflare Pages/Vercel) there is no /api proxy:
+// in-page fetches must target the Railway API directly (same origin the app
+// itself uses cross-origin).
+const IN_PAGE_API = (process.env.IN_PAGE_API_URL || (APP.startsWith('http://localhost') ? '/api' : 'https://crm-app-production-f268.up.railway.app/api')).replace(/\/$/, '');
 const [email, password] = [process.env.CRM_EMAIL, process.env.CRM_PASSWORD];
 /**
  * Chrome portable : plus de chemin absolu codé en dur. Résolution dans l'ordre

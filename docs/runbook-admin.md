@@ -640,7 +640,7 @@ Variables communes :
 
 | Variable | Défaut |
 | --- | --- |
-| `API_URL` | `http://localhost:3001/api` — **sauf `smoke.mjs`, qui pointe par défaut sur la PRODUCTION** `https://crm-app-production-9a59.up.railway.app/api` |
+| `API_URL` | `http://localhost:3001/api` — **sauf `smoke.mjs`, qui pointe par défaut sur la PRODUCTION** `https://crm-app-production-f268.up.railway.app/api` |
 | `CRM_EMAIL` / `CRM_PASSWORD` | `admin@crm.com` / `admin123` |
 | `CRM_REP_EMAIL` / `CRM_REP_PASSWORD` | `alice@crm.com` / `alice123` |
 | `DEV_SEED_TOKEN` / `DEV_TOKEN` | `dev-token` (uniquement `verify-history`) |
