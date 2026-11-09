@@ -6,6 +6,7 @@ import { loadMigrations } from '../db/migrations/runner.js';
 import { eventBusStatus } from '../utils/events.js';
 import { chatMaintenanceStatus, queueWorkerStatus } from '../workers/index.js';
 import { healthProbeLimiter } from '../middleware/rateLimit.js';
+import { readOpsHttpCheck, type HttpOpsCheck } from '../middleware/requestLogger.js';
 
 /**
  * Sondes de santé — publiques par construction.
@@ -638,6 +639,13 @@ export interface OpsHealthSnapshot {
     outbox: OpsOutboxCheck | null;
     backup: OpsBackupCheck | null;
     s3: OpsS3Check;
+    /**
+     * Compteurs HTTP en mémoire depuis le boot (mono-instance). `http.ok` est
+     * faux dès qu'un 5xx a été émis dans la fenêtre d'observation : c'est le
+     * signal « voir les erreurs avant les agents », indépendant de Sentry.
+     * Ce check ne modifie pas le statut global de la route (additif).
+     */
+    http: HttpOpsCheck;
   };
 }
 
@@ -709,7 +717,15 @@ router.get('/health/ops', healthProbeLimiter, async (req, res) => {
     version: SERVICE_VERSION,
     uptime: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
-    checks: { db: dbCheck, migrations, workers, outbox, backup, s3 },
+    checks: {
+      db: dbCheck,
+      migrations,
+      workers,
+      outbox,
+      backup,
+      s3,
+      http: readOpsHttpCheck(),
+    },
   };
 
   res.status(critical ? 503 : 200).json(payload);

@@ -62,6 +62,7 @@ import {
 import { initEventBus, stopEventBus } from './utils/events.js';
 import { globalLimiter, loginLimiter } from './middleware/rateLimit.js';
 import { globalApiAuth } from './middleware/globalAuth.js';
+import { hashClientIp, structuredRequestLogger } from './middleware/requestLogger.js';
 import { dbReady, pool } from './db/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +96,13 @@ export function createApp(): express.Express {
   // proxy's address, so each client gets its own 300/15 min quota. Never set
   // this to `true`: a client could forge X-Forwarded-For and rotate its quota.
   app.set('trust proxy', 1);
+
+  // Logs structurés + compteurs HTTP. Monté EN PREMIER (après `trust proxy`)
+  // pour que TOUTE requête — y compris les 401/404/500 produits plus bas — soit
+  // comptée, reçoive un `X-Request-Id`, et apparaisse dans `/api/health/ops`.
+  // Le `userId` est lu au `finish`, donc après l'authentification : aucun ordre
+  // de montage particulier n'est requis pour l'obtenir.
+  app.use(structuredRequestLogger);
 
   // Security headers — F0.2 : la CSP était explicitement désactivée. Elle est
   // maintenant active. `dist/` est servi par cette même app : la politique vaut
@@ -177,9 +185,24 @@ function redactSensitiveQuery(url: string): string {
 }
 
 morgan.token('url-redacted', (req) => redactSensitiveQuery((req as express.Request).originalUrl || req.url || ''));
-app.use(morgan(
-  ':remote-addr - :remote-user [:date[clf]] ":method :url-redacted HTTP/:http-version" :status :res[content-length] - :response-time ms',
-));
+// L'IP brute est une donnée personnelle : même en développement, morgan
+// n'écrit que l'empreinte SHA-256 tronquée, identique à celle des logs JSON.
+morgan.token('remote-addr-hashed', (req) => hashClientIp((req as express.Request).ip) ?? '-');
+
+// En production, la ligne JSON structurée est la SEULE source de logs par
+// requête : garder morgan en plus doublerait le volume et rendrait la
+// corrélation ambiguë. On ne l'active donc qu'en développement explicite
+// (`npm run dev:server`), jamais quand NODE_ENV est absent : Railway ne
+// garantit pas cette variable, et un déploiement sans NODE_ENV ne doit pas
+// produire deux lignes par requête.
+const plainHttpLogs =
+  process.env.NODE_ENV === 'development'
+  || process.env.npm_lifecycle_event === 'dev:server';
+if (plainHttpLogs) {
+  app.use(morgan(
+    ':remote-addr-hashed - :remote-user [:date[clf]] ":method :url-redacted HTTP/:http-version" :status :res[content-length] - :response-time ms',
+  ));
+}
 
 // CORS
 //
@@ -212,7 +235,15 @@ app.use(cors({
   // X-Queue-Reason : explique un 204 de `/queue/next` (quota, distribution
   // manuelle, file vide). Sans exposition CORS, le front Vercel ne pouvait pas
   // lire l'en-tête depuis l'API Railway et affichait toujours « file vide ».
-  exposedHeaders: ['Content-Disposition', 'X-Import-Errors-Truncated', 'X-Queue-Reason', 'Retry-After'],
+  // X-Request-Id : identifiant de corrélation posé par les logs structurés,
+  // lisible par le front pour le joindre à un signalement d'incident.
+  exposedHeaders: [
+    'Content-Disposition',
+    'X-Import-Errors-Truncated',
+    'X-Queue-Reason',
+    'Retry-After',
+    'X-Request-Id',
+  ],
 }));
 
 // Rate limiting — quotas, clés et messages sont définis dans

@@ -7,6 +7,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import healthRoutes, { isOpsBackupConfigured } from '../../server/routes/health.js';
+import {
+  recordHttpRequest,
+  resetHttpMetricsForTests,
+} from '../../server/middleware/requestLogger.js';
 
 /**
  * `GET /api/health/ops` — diagnostic protégé par `OPS_HEALTH_TOKEN`.
@@ -587,5 +591,91 @@ describe('confidentialité de /api/health/ops', () => {
     const forbiddenKey =
       /^(?:database_?url|dsn|password|token|access_?token|secret|file_?path|stack|stack_?trace|body|body_?html|email)$/i;
     expect(keysOf(res.body).filter((key) => forbiddenKey.test(key))).toEqual([]);
+  });
+});
+
+describe('compteur HTTP de /api/health/ops', () => {
+  beforeEach(() => {
+    resetHttpMetricsForTests();
+    workerState.running = true;
+    configureBackup();
+  });
+
+  afterEach(() => {
+    resetHttpMetricsForTests();
+  });
+
+  it('expose checks.http avec total, 5xx et dernier incident', async () => {
+    recordHttpRequest({
+      method: 'POST',
+      path: '/api/contacts/42?token=super-secret-query',
+      status: 500,
+      requestId: 'req-ops-1',
+      at: Date.now(),
+    });
+    recordHttpRequest({
+      method: 'GET',
+      path: '/api/ok',
+      status: 200,
+      requestId: 'req-ops-2',
+      at: Date.now(),
+    });
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    // `checks.http` est purement additif : il ne dégrade pas le statut global.
+    expect(res.body.status).toBe('ok');
+    expect(res.body.checks.http).toEqual({
+      ok: false,
+      totalRequests: 2,
+      errors5xx: 1,
+      last5xxAt: expect.any(String),
+      last5xxPath: '/api/contacts/42',
+    });
+    expect(Number.isNaN(Date.parse(res.body.checks.http.last5xxAt))).toBe(false);
+    // La query string (jeton éventuel) n'est jamais recopiée dans le diagnostic.
+    expect(JSON.stringify(res.body)).not.toContain('super-secret-query');
+  });
+
+  it('repasse checks.http.ok à true quand le dernier 5xx est hors fenêtre', async () => {
+    recordHttpRequest({
+      method: 'GET',
+      path: '/api/boom',
+      status: 503,
+      requestId: 'req-ops-old',
+      at: Date.now() - 16 * 60_000,
+    });
+
+    const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+    expect(res.status).toBe(200);
+    expect(res.body.checks.http).toMatchObject({
+      ok: true,
+      errors5xx: 1,
+      last5xxPath: '/api/boom',
+    });
+  });
+
+  it('respecte OPS_HTTP_5XX_WINDOW_MIN', async () => {
+    const previous = process.env.OPS_HTTP_5XX_WINDOW_MIN;
+    process.env.OPS_HTTP_5XX_WINDOW_MIN = '1';
+    try {
+      recordHttpRequest({
+        method: 'GET',
+        path: '/api/boom',
+        status: 500,
+        requestId: 'req-ops-window',
+        at: Date.now() - 2 * 60_000,
+      });
+
+      const res = await ops({ Authorization: `Bearer ${TOKEN}` });
+
+      expect(res.status).toBe(200);
+      expect(res.body.checks.http).toMatchObject({ ok: true, errors5xx: 1 });
+    } finally {
+      if (previous === undefined) delete process.env.OPS_HTTP_5XX_WINDOW_MIN;
+      else process.env.OPS_HTTP_5XX_WINDOW_MIN = previous;
+    }
   });
 });
