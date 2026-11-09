@@ -494,3 +494,184 @@ describe('V1-D — création manager, scope explicite et audit des rôles', () =
     expect(fr.body.scope.scopeWarning).toMatch(/TOUS les départements de FR/);
   });
 });
+
+/**
+ * R1 — UNE SEULE VÉRITÉ POUR LES MEMBRES D'ÉQUIPE.
+ *
+ * `team_members` alimente la liste ET le compteur « N membre(s) » ;
+ * `users.team_id` est l'équipe principale dénormalisée. Ces tests figent la
+ * régression constatée : une affectation depuis la fiche du compte laissait
+ * `team_members` vide, d'où « 0 membre(s) » alors qu'un agent était affecté.
+ */
+describe('R1 — synchronisation membres d’équipe (team_members + users.team_id)', () => {
+  async function createTeam(name: string): Promise<number> {
+    const res = await auth(request(app).post('/api/auth/teams'), adminToken).send({ name });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    return res.body.id as number;
+  }
+
+  async function teamsList(): Promise<any[]> {
+    const res = await auth(request(app).get('/api/auth/teams'), adminToken);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body;
+  }
+
+  async function membershipsOf(userId: number) {
+    return db.select().from(schema.teamMembers).where(eq(schema.teamMembers.userId, userId));
+  }
+
+  async function userRow(userId: number) {
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, userId));
+    return row;
+  }
+
+  it('ajoute le membre dans les DEUX sources, et le compteur suit (idempotent)', async () => {
+    const teamId = await createTeam('R1 — Équipe ajout');
+    const userId = await insertUser('Agent R1 ajout', 'agent-r1-ajout@test.ch', 'agent', null, 'CH');
+
+    const added = await auth(
+      request(app).post(`/api/auth/teams/${teamId}/members`),
+      adminToken,
+    ).send({ userId, roleInTeam: 'agent' });
+    expect(added.status, JSON.stringify(added.body)).toBe(201);
+
+    // Les deux sources portent l'appartenance.
+    expect((await userRow(userId)).teamId).toBe(teamId);
+    expect(await membershipsOf(userId)).toEqual([
+      expect.objectContaining({ teamId, userId, roleInTeam: 'agent' }),
+    ]);
+
+    // Le compteur de l'écran EST la liste `team_members`.
+    let team = (await teamsList()).find((item) => item.id === teamId);
+    expect(team.members).toHaveLength(1);
+    expect(team.members[0]).toMatchObject({
+      userId,
+      teamId,
+      roleInTeam: 'agent',
+      name: 'Agent R1 ajout',
+      email: 'agent-r1-ajout@test.ch',
+    });
+
+    // Rejouer l'ajout ne duplique rien et ne casse pas les deux sources.
+    const again = await auth(
+      request(app).post(`/api/auth/teams/${teamId}/members`),
+      adminToken,
+    ).send({ userId, roleInTeam: 'admin' });
+    expect(again.status).toBe(201);
+    expect(await membershipsOf(userId)).toHaveLength(1);
+    expect((await userRow(userId)).teamId).toBe(teamId);
+
+    team = (await teamsList()).find((item) => item.id === teamId);
+    expect(team.members).toHaveLength(1);
+    expect(team.members[0].roleInTeam).toBe('admin');
+  });
+
+  it('retire le membre des DEUX sources, et le compteur suit (idempotent)', async () => {
+    const teamId = await createTeam('R1 — Équipe retrait');
+    const userId = await insertUser('Agent R1 retrait', 'agent-r1-retrait@test.ch', 'agent', null, 'CH');
+
+    const added = await auth(
+      request(app).post(`/api/auth/teams/${teamId}/members`),
+      adminToken,
+    ).send({ userId });
+    expect(added.status).toBe(201);
+    expect((await userRow(userId)).teamId).toBe(teamId);
+
+    const removed = await auth(
+      request(app).delete(`/api/auth/teams/${teamId}/members/${userId}`),
+      adminToken,
+    );
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(removed.body.removed).toBe(true);
+
+    expect((await userRow(userId)).teamId).toBeNull();
+    expect(await membershipsOf(userId)).toEqual([]);
+    const team = (await teamsList()).find((item) => item.id === teamId);
+    expect(team.members).toHaveLength(0);
+
+    // Rejouer le retrait est un no-op réussi : l'état demandé est déjà atteint.
+    const again = await auth(
+      request(app).delete(`/api/auth/teams/${teamId}/members/${userId}`),
+      adminToken,
+    );
+    expect(again.status).toBe(200);
+    expect(again.body.removed).toBe(false);
+    expect((await userRow(userId)).teamId).toBeNull();
+    expect(await membershipsOf(userId)).toEqual([]);
+  });
+
+  it('affecter une équipe depuis la fiche crée la ligne team_members (cause du « 0 membre(s) »)', async () => {
+    const firstTeamId = await createTeam('R1 — Fiche A');
+    const secondTeamId = await createTeam('R1 — Fiche B');
+    const userId = await insertUser('Agent R1 fiche', 'agent-r1-fiche@test.ch', 'agent', null, 'CH');
+
+    // C'est exactement le chemin emprunté par le formulaire de compte.
+    const assigned = await auth(
+      request(app).put(`/api/auth/users/${userId}`),
+      adminToken,
+    ).send({ teamId: firstTeamId });
+    expect(assigned.status, JSON.stringify(assigned.body)).toBe(200);
+    expect(assigned.body.teamId).toBe(firstTeamId);
+
+    let team = (await teamsList()).find((item) => item.id === firstTeamId);
+    expect(team.members).toHaveLength(1);
+    expect(team.members[0].userId).toBe(userId);
+    expect(await membershipsOf(userId)).toEqual([
+      expect.objectContaining({ teamId: firstTeamId, userId }),
+    ]);
+
+    // Déplacer l'équipe principale déplace l'unique appartenance : l'ancienne
+    // équipe ne doit pas garder un membre fantôme.
+    const moved = await auth(
+      request(app).put(`/api/auth/users/${userId}`),
+      adminToken,
+    ).send({ teamId: secondTeamId });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+
+    team = (await teamsList()).find((item) => item.id === firstTeamId);
+    expect(team.members).toHaveLength(0);
+    team = (await teamsList()).find((item) => item.id === secondTeamId);
+    expect(team.members).toHaveLength(1);
+    expect(await membershipsOf(userId)).toEqual([
+      expect.objectContaining({ teamId: secondTeamId, userId }),
+    ]);
+    expect((await userRow(userId)).teamId).toBe(secondTeamId);
+
+    // Retirer l'équipe principale depuis la fiche retire aussi l'appartenance.
+    const unassigned = await auth(
+      request(app).put(`/api/auth/users/${userId}`),
+      adminToken,
+    ).send({ teamId: null });
+    expect(unassigned.status, JSON.stringify(unassigned.body)).toBe(200);
+    expect((await userRow(userId)).teamId).toBeNull();
+    expect(await membershipsOf(userId)).toEqual([]);
+    team = (await teamsList()).find((item) => item.id === secondTeamId);
+    expect(team.members).toHaveLength(0);
+  });
+
+  it('isole l’administration des équipes : un manager ne peut ni lire ni écrire', async () => {
+    const teamId = await createTeam('R1 — Équipe isolée');
+    const userId = await insertUser('Agent R1 isolé', 'agent-r1-isole@test.ch', 'agent', null, 'CH');
+
+    const list = await auth(request(app).get('/api/auth/teams'));
+    expect(list.status).toBe(403);
+    expect(list.body.error).toBe('Accès interdit');
+
+    const create = await auth(request(app).post('/api/auth/teams'))
+      .send({ name: 'R1 — Interdit' });
+    expect(create.status).toBe(403);
+
+    const add = await auth(request(app).post(`/api/auth/teams/${teamId}/members`))
+      .send({ userId });
+    expect(add.status).toBe(403);
+
+    const remove = await auth(
+      request(app).delete(`/api/auth/teams/${teamId}/members/${userId}`),
+    );
+    expect(remove.status).toBe(403);
+
+    // Rien n'a bougé côté données.
+    expect((await userRow(userId)).teamId).toBeNull();
+    expect(await membershipsOf(userId)).toEqual([]);
+  });
+});

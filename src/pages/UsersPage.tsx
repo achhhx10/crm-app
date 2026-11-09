@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, userFacingErrorMessage, type Team, type TeamUser } from '../lib/api';
+import { api, userFacingErrorMessage, type Team, type TeamMember, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
 import { formatDate, formatDateTime } from '../lib/utils';
@@ -43,7 +43,10 @@ import {
   Search,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   ArrowUpDown,
+  UserMinus,
+  UserPlus,
 } from 'lucide-react';
 
 /**
@@ -747,6 +750,15 @@ export function UsersPage() {
   const [renamingTeamId, setRenamingTeamId] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [teamDeleteTarget, setTeamDeleteTarget] = useState<Team | null>(null);
+  /**
+   * Panneau membres déplié. Le compteur affiché et la liste rendue viennent
+   * tous deux de `team.members` (donc de `team_members` côté serveur) : ils ne
+   * peuvent pas se contredire.
+   */
+  const [expandedTeamId, setExpandedTeamId] = useState<number | null>(null);
+  const [memberDraft, setMemberDraft] = useState<Record<number, string>>({});
+  const [memberBusy, setMemberBusy] = useState(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
 
   /**
    * La recherche est débouncée : taper « ali » ne doit pas envoyer une requête
@@ -863,6 +875,49 @@ export function UsersPage() {
       await fetchTeams();
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  /**
+   * Ajout/retrait d'un membre DEPUIS l'onglet Équipes.
+   *
+   * Le serveur écrit `team_members` et `users.team_id` dans une transaction ;
+   * on recharge ensuite équipes ET comptes pour que le compteur « N membre(s) »
+   * et la colonne « Équipe » reflètent immédiatement la même vérité, sans
+   * rechargement de page.
+   */
+  const handleAddTeamMember = async (team: Team) => {
+    const raw = memberDraft[team.id];
+    const userId = Number(raw);
+    if (!raw || !Number.isInteger(userId) || userId <= 0) return;
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      await api.auth.addTeamMember(team.id, userId);
+      setMemberDraft((previous) => ({ ...previous, [team.id]: '' }));
+      await Promise.all([fetchTeams(), refreshUsers()]);
+      toast(`Membre ajouté à « ${team.name} »`, 'success');
+    } catch (err: any) {
+      setMemberError(err?.message || "Ajout du membre impossible");
+    } finally {
+      setMemberBusy(false);
+    }
+  };
+
+  const handleRemoveTeamMember = async (team: Team, member: TeamMember) => {
+    setMemberBusy(true);
+    setMemberError(null);
+    try {
+      await api.auth.removeTeamMember(team.id, member.userId);
+      await Promise.all([fetchTeams(), refreshUsers()]);
+      toast(
+        `${member.name || member.email || `Compte #${member.userId}`} retiré de « ${team.name} »`,
+        'success',
+      );
+    } catch (err: any) {
+      setMemberError(err?.message || 'Retrait du membre impossible');
+    } finally {
+      setMemberBusy(false);
     }
   };
 
@@ -1296,51 +1351,140 @@ export function UsersPage() {
                 <h2 className="text-base font-medium">Équipes</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Une équipe regroupe des agents. L’affectation principale d’un compte se règle
-                  dans sa fiche, colonne « Équipe ».
+                  dans sa fiche, colonne « Équipe » ; dépliez une équipe pour voir, ajouter ou
+                  retirer ses membres.
                 </p>
               </div>
 
               <div className="max-h-80 divide-y overflow-auto rounded-md border">
-                {teams.map((team) => (
-                  <div key={team.id} className="flex items-center gap-2 px-3 py-2">
-                    {renamingTeamId === team.id ? (
-                      <>
-                        <Input
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          className="h-8"
-                          aria-label={`Nouveau nom de l'équipe ${team.name}`}
-                          autoFocus
-                        />
-                        <Button type="button" size="icon" className="h-11 w-11 shrink-0" title="Enregistrer"
-                          disabled={teamBusy || !renameValue.trim()} onClick={() => saveTeamRename(team)}>
-                          <Check className="h-3 w-3" />
-                        </Button>
-                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0" title="Annuler"
-                          onClick={() => setRenamingTeamId(null)}>
-                          <X className="h-3 w-3" />
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        <span className="flex-1 truncate text-sm font-medium">{team.name}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {team.members?.length ?? 0} membre(s)
-                        </span>
-                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
-                          title={`Renommer l'équipe ${team.name}`}
-                          onClick={() => { setRenamingTeamId(team.id); setRenameValue(team.name); setTeamError(null); }}>
-                          <Pencil className="h-3 w-3" />
-                        </Button>
-                        <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
-                          title={`Supprimer l'équipe ${team.name}`}
-                          onClick={() => setTeamDeleteTarget(team)}>
-                          <Trash2 className="h-3 w-3 text-destructive" />
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                ))}
+                {teams.map((team) => {
+                  const members = team.members ?? [];
+                  const memberIds = new Set(members.map((member) => member.userId));
+                  const assignable = candidateUsers.filter(
+                    (candidate) => !candidate.disabledAt && !memberIds.has(candidate.id),
+                  );
+                  const isExpanded = expandedTeamId === team.id;
+                  return (
+                    <div key={team.id} className="px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        {renamingTeamId === team.id ? (
+                          <>
+                            <Input
+                              value={renameValue}
+                              onChange={(e) => setRenameValue(e.target.value)}
+                              className="h-8"
+                              aria-label={`Nouveau nom de l'équipe ${team.name}`}
+                              autoFocus
+                            />
+                            <Button type="button" size="icon" className="h-11 w-11 shrink-0" title="Enregistrer"
+                              disabled={teamBusy || !renameValue.trim()} onClick={() => saveTeamRename(team)}>
+                              <Check className="h-3 w-3" />
+                            </Button>
+                            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0" title="Annuler"
+                              onClick={() => setRenamingTeamId(null)}>
+                              <X className="h-3 w-3" />
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
+                              title={isExpanded ? `Masquer les membres de ${team.name}` : `Afficher les membres de ${team.name}`}
+                              aria-expanded={isExpanded}
+                              onClick={() => {
+                                setMemberError(null);
+                                setExpandedTeamId(isExpanded ? null : team.id);
+                              }}>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                                aria-hidden="true"
+                              />
+                            </Button>
+                            <span className="flex-1 truncate text-sm font-medium">{team.name}</span>
+                            {/* Compteur et liste lisent la même source (`team.members`
+                                = `team_members`) : ils ne peuvent pas diverger. */}
+                            <span className="text-xs text-muted-foreground">
+                              {members.length} membre(s)
+                            </span>
+                            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
+                              title={`Renommer l'équipe ${team.name}`}
+                              onClick={() => { setRenamingTeamId(team.id); setRenameValue(team.name); setTeamError(null); }}>
+                              <Pencil className="h-3 w-3" />
+                            </Button>
+                            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 shrink-0"
+                              title={`Supprimer l'équipe ${team.name}`}
+                              onClick={() => setTeamDeleteTarget(team)}>
+                              <Trash2 className="h-3 w-3 text-destructive" />
+                            </Button>
+                          </>
+                        )}
+                      </div>
+
+                      {isExpanded && renamingTeamId !== team.id && (
+                        <div className="mt-2 space-y-2 border-l pl-8">
+                          {members.length === 0 ? (
+                            <p className="text-xs text-muted-foreground">Aucun membre.</p>
+                          ) : (
+                            <ul className="space-y-1">
+                              {members.map((member) => (
+                                <li key={member.userId} className="flex items-center gap-2 text-sm">
+                                  <User className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                  <span className="min-w-0 flex-1 truncate">
+                                    {member.name || member.email || `Compte #${member.userId}`}
+                                  </span>
+                                  <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                    {member.roleInTeam === 'admin' ? 'Admin équipe' : 'Agent'}
+                                  </Badge>
+                                  <Button type="button" size="icon" variant="ghost"
+                                    className="h-11 w-11 shrink-0"
+                                    title={`Retirer ${member.name || member.email || `le compte #${member.userId}`} de ${team.name}`}
+                                    disabled={memberBusy}
+                                    onClick={() => void handleRemoveTeamMember(team, member)}>
+                                    <UserMinus className="h-3.5 w-3.5 text-destructive" />
+                                  </Button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {assignable.length > 0 ? (
+                            <div className="flex items-center gap-2">
+                              <Select
+                                aria-label={`Compte à ajouter à l'équipe ${team.name}`}
+                                value={memberDraft[team.id] ?? ''}
+                                onChange={(event) => setMemberDraft((previous) => ({
+                                  ...previous,
+                                  [team.id]: event.target.value,
+                                }))}
+                                className="h-8"
+                                disabled={memberBusy}
+                              >
+                                <option value="">Ajouter un membre…</option>
+                                {assignable.map((candidate) => (
+                                  <option key={candidate.id} value={candidate.id}>
+                                    {candidate.name} ({candidate.email})
+                                  </option>
+                                ))}
+                              </Select>
+                              <Button type="button" size="sm" className="h-8 shrink-0"
+                                disabled={memberBusy || !memberDraft[team.id]}
+                                onClick={() => void handleAddTeamMember(team)}>
+                                <UserPlus className="h-3.5 w-3.5 mr-1" /> Ajouter
+                              </Button>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Tous les comptes actifs sont déjà membres.
+                            </p>
+                          )}
+
+                          {memberError && (
+                            <p role="alert" className="text-xs text-destructive">{memberError}</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
                 {teams.length === 0 && (
                   <p className="px-3 py-6 text-center text-sm text-muted-foreground">Aucune équipe</p>
                 )}

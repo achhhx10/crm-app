@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 48 migrations : un run complet prend ~50-55 s sur une base neuve.
+// PGlite + 49 migrations : un run complet prend ~50-55 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -581,13 +581,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0045_password_reset',
       '0046_ops_backup_runs',
       '0047_assignment_batches',
+      '0048_team_members_backfill',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(48);
+    expect(count.rows[0].count).toBe(49);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(48).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(49).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -617,6 +618,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0045_password_reset',
       '0046_ops_backup_runs',
       '0047_assignment_batches',
+      '0048_team_members_backfill',
     ]);
   });
 
@@ -649,7 +651,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -685,7 +687,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -2925,5 +2927,74 @@ describe('Auth forte, exploitation et attribution — fondations (0044 à 0047)'
       [assignment.id],
     );
     expect(orphaned.rows[0].batch_id).toBeNull();
+  });
+});
+
+describe('Membres d’équipe — backfill 0048', { timeout: MIGRATION_TIMEOUT }, () => {
+  it('insère les appartenances manquantes sans écraser ni supprimer aucune ligne', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    const migration = (await loadMigrations()).find(
+      (item) => item.version === '0048_team_members_backfill',
+    );
+    expect(migration).toBeDefined();
+
+    const [teamA] = (
+      await db.query<{ id: number }>("INSERT INTO teams (name) VALUES ('Backfill A') RETURNING id")
+    ).rows;
+    const [teamB] = (
+      await db.query<{ id: number }>("INSERT INTO teams (name) VALUES ('Backfill B') RETURNING id")
+    ).rows;
+    const [userA] = (
+      await db.query<{ id: number }>(
+        "INSERT INTO users (name, email, password, team_id) VALUES ('Backfill A', 'backfill-a@test.ch', 'x', $1) RETURNING id",
+        [teamA.id],
+      )
+    ).rows;
+    const [userB] = (
+      await db.query<{ id: number }>(
+        "INSERT INTO users (name, email, password, team_id) VALUES ('Backfill B', 'backfill-b@test.ch', 'x', $1) RETURNING id",
+        [teamB.id],
+      )
+    ).rows;
+    const [userNone] = (
+      await db.query<{ id: number }>(
+        "INSERT INTO users (name, email, password, team_id) VALUES ('Sans équipe', 'backfill-none@test.ch', 'x', NULL) RETURNING id",
+      )
+    ).rows;
+
+    // B a déjà une appartenance avec un rôle explicite : le backfill ne doit
+    // pas l'écraser. A est aussi membre secondaire de B : cette ligne doit
+    // survivre (on ne supprime rien).
+    await db.query(
+      "INSERT INTO team_members (team_id, user_id, role_in_team) VALUES ($1, $2, 'admin'), ($1, $3, 'agent')",
+      [teamB.id, userB.id, userA.id],
+    );
+
+    await db.exec?.(migration!.sql);
+
+    const rows = await db.query<{ team_id: number; user_id: number; role_in_team: string }>(
+      'SELECT team_id, user_id, role_in_team FROM team_members ORDER BY team_id, user_id',
+    );
+    expect(rows.rows).toEqual([
+      { team_id: teamA.id, user_id: userA.id, role_in_team: 'agent' },
+      { team_id: teamB.id, user_id: userA.id, role_in_team: 'agent' },
+      { team_id: teamB.id, user_id: userB.id, role_in_team: 'admin' },
+    ]);
+
+    // Le compte sans équipe n'est pas inventé.
+    const invented = await db.query<{ count: number }>(
+      'SELECT COUNT(*)::int AS count FROM team_members WHERE user_id = $1',
+      [userNone.id],
+    );
+    expect(invented.rows[0].count).toBe(0);
+
+    // Rejouer la migration est idempotent : mêmes lignes, mêmes rôles.
+    await db.exec?.(migration!.sql);
+    const replayed = await db.query<{ team_id: number; user_id: number; role_in_team: string }>(
+      'SELECT team_id, user_id, role_in_team FROM team_members ORDER BY team_id, user_id',
+    );
+    expect(replayed.rows).toEqual(rows.rows);
   });
 });

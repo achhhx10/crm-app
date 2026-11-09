@@ -1255,11 +1255,29 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
     // disparu entre-temps : il vient d'être lu).
     const rows = await db.transaction(async (tx) => {
       if (lastAdminGuard && (await lockActiveAdminCount(tx)) <= 1) return [];
-      return tx.update(users).set(patch).where(eq(users.id, id))
+      const updatedRows = await tx.update(users).set(patch).where(eq(users.id, id))
         .returning({
           id: users.id, name: users.name, email: users.email, role: users.role, teamId: users.teamId,
           canClose: users.canClose,
         });
+      if (updatedRows.length === 0) return updatedRows;
+
+      // R1 — `users.team_id` (équipe principale, lue par la fiche) et
+      // `team_members` (liste + compteur de l'onglet Équipes) doivent rester
+      // cohérents. C'est l'écriture qui manquait : affecter une équipe depuis
+      // la fiche ne créait aucune ligne `team_members`, d'où « 0 membre(s) ».
+      // On migre l'appartenance principale : l'ancienne ligne est retirée et
+      // la nouvelle posée dans la même transaction. `ensureTeamMembership`
+      // répare aussi une ligne manquante quand l'équipe ne change pas.
+      if (patch.teamId !== undefined) {
+        if (target.teamId !== null && target.teamId !== patch.teamId) {
+          await deleteTeamMembership(tx, target.teamId, id);
+        }
+        if (patch.teamId !== null) {
+          await ensureTeamMembership(tx, patch.teamId, id);
+        }
+      }
+      return updatedRows;
     });
     const [updated] = rows;
 
@@ -1312,7 +1330,39 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
 // principale, utilisée par la couche de politiques ; `team_members` garde la
 // liste complète. Toutes ces routes sont admin-only : un agent ne peut ni
 // créer, ni renommer, ni supprimer une équipe, ni s'y ajouter lui-même.
+//
+// SOURCE UNIQUE POUR L'ÉCRAN : la liste et le compteur « N membre(s) » lisent
+// tous deux `team_members`. `users.team_id` n'est qu'un raccourci dénormalisé
+// pour l'équipe PRINCIPALE. Toute route qui change l'un doit donc écrire
+// l'autre dans la MÊME transaction — sinon la fiche du compte affiche une
+// équipe alors que l'onglet Équipes affiche « 0 membre(s) » (régression R1).
 // ---------------------------------------------------------------------------
+
+/**
+ * Ajoute une appartenance d'équipe sans jamais écraser un rôle existant.
+ * Idempotent : rejouer l'ajout ne crée pas de doublon (clé primaire composite).
+ */
+async function ensureTeamMembership(
+  tx: DbTx,
+  teamId: number,
+  userId: number,
+  roleInTeam: 'admin' | 'agent' = 'agent',
+): Promise<void> {
+  await tx.insert(teamMembers)
+    .values({ teamId, userId, roleInTeam })
+    .onConflictDoNothing({ target: [teamMembers.teamId, teamMembers.userId] });
+}
+
+/**
+ * Retire une appartenance précise. Idempotent : renvoie `false` si la ligne
+ * était déjà absente, sans erreur — l'état demandé est déjà atteint.
+ */
+async function deleteTeamMembership(tx: DbTx, teamId: number, userId: number): Promise<boolean> {
+  const removed = await tx.delete(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+    .returning({ userId: teamMembers.userId });
+  return removed.length > 0;
+}
 
 // ---------------------------------------------------------------------------
 // DÉPARTEMENTS (P10)
@@ -1564,20 +1614,26 @@ router.post('/teams/:id/members', authMiddleware, requireAdmin, async (req: Auth
       return;
     }
 
-    const [member] = await db.insert(teamMembers)
-      .values({ teamId, userId, roleInTeam: requestedRole })
-      .onConflictDoUpdate({
-        target: [teamMembers.teamId, teamMembers.userId],
-        set: { roleInTeam: requestedRole },
-      })
-      .returning();
+    const member = await db.transaction(async (tx) => {
+      const [row] = await tx.insert(teamMembers)
+        .values({ teamId, userId, roleInTeam: requestedRole })
+        .onConflictDoUpdate({
+          target: [teamMembers.teamId, teamMembers.userId],
+          set: { roleInTeam: requestedRole },
+        })
+        .returning();
 
-    // Première équipe = équipe principale ; on ne réécrit pas une appartenance
-    // principale déjà choisie (un utilisateur peut être membre de plusieurs
-    // équipes, `users.team_id` ne désigne que la principale).
-    if (user.teamId === null || user.teamId === undefined) {
-      await db.update(users).set({ teamId }).where(eq(users.id, userId));
-    }
+      // Équipe principale = première équipe seulement ; un utilisateur peut
+      // être membre de plusieurs équipes, `users.team_id` ne désigne que la
+      // principale. Le prédicat SQL `isNull` évite d'écraser une affectation
+      // posée en parallèle entre la lecture ci-dessus et cette transaction.
+      if (user.teamId === null || user.teamId === undefined) {
+        await tx.update(users)
+          .set({ teamId })
+          .where(and(eq(users.id, userId), isNull(users.teamId)));
+      }
+      return row;
+    });
 
     await audit({
       entity: 'team_members', entityId: teamId, action: 'add_member',
@@ -1600,25 +1656,38 @@ router.delete('/teams/:id/members/:userId', authMiddleware, requireAdmin, async 
       return;
     }
 
-    const [removed] = await db.delete(teamMembers)
-      .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
-      .returning();
-    if (!removed) {
-      res.status(404).json({ error: 'Membre non trouvé' });
+    const [team] = await db.select({ id: teams.id }).from(teams).where(eq(teams.id, teamId));
+    if (!team) {
+      res.status(404).json({ error: 'Équipe non trouvée' });
+      return;
+    }
+    const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
+    if (!user) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
       return;
     }
 
-    // Si c'était l'équipe principale, la personne redevient non affectée.
-    await db.update(users)
-      .set({ teamId: null })
-      .where(and(eq(users.id, userId), eq(users.teamId, teamId)));
-
-    await audit({
-      entity: 'team_members', entityId: teamId, action: 'remove_member',
-      actorUserId: req.user!.userId, before: { teamId, userId },
+    // R1 — Retrait des DEUX sources dans une seule transaction. La suppression
+    // de la ligne `team_members` fait foi pour la liste/compteur ; si cette
+    // équipe était aussi l'équipe principale (`users.team_id`), on la remet à
+    // NULL. Idempotent : rejouer le DELETE renvoie un succès et laisse l'état
+    // inchangé (aucune 404 de course, aucun doublon d'audit).
+    const { removed } = await db.transaction(async (tx) => {
+      const deleted = await deleteTeamMembership(tx, teamId, userId);
+      await tx.update(users)
+        .set({ teamId: null })
+        .where(and(eq(users.id, userId), eq(users.teamId, teamId)));
+      return { removed: deleted };
     });
 
-    res.json({ success: true, teamId, userId });
+    if (removed) {
+      await audit({
+        entity: 'team_members', entityId: teamId, action: 'remove_member',
+        actorUserId: req.user!.userId, before: { teamId, userId },
+      });
+    }
+
+    res.json({ success: true, teamId, userId, removed });
   } catch (error) {
     console.error('Remove team member error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
