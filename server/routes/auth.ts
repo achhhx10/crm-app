@@ -73,6 +73,30 @@ function accountSnapshot(user: {
 }
 
 /**
+ * État SENSIBLE d'un compte, tel qu'il doit apparaître dans `audit_log`.
+ *
+ * Volontairement limité aux quatre champs de gouvernance : rôle, état
+ * d'activation, équipe et département. Ni nom, ni email, ni mot de passe, ni
+ * hash ne doivent entrer dans la trace : le journal sert à répondre à « qui a
+ * changé les droits de qui, et quand ? », pas à recopier la fiche du compte.
+ * Le booléen `disabled` est plus lisible qu'une date brute, et il est stable
+ * entre la désactivation (date posée) et la réactivation (date effacée).
+ */
+function sensitiveUserAuditState(user: {
+  role: string;
+  disabledAt: Date | null;
+  teamId?: number | null;
+  departmentId?: number | null;
+}) {
+  return {
+    role: user.role,
+    disabled: user.disabledAt !== null && user.disabledAt !== undefined,
+    teamId: user.teamId ?? null,
+    departmentId: user.departmentId ?? null,
+  };
+}
+
+/**
  * Nombre d'administrateurs ACTIFS, lu SOUS VERROU de lignes.
  *
  * `FOR UPDATE` sur les lignes `role='admin' AND disabled_at IS NULL` : deux
@@ -202,7 +226,31 @@ router.post('/register', authMiddleware, requireRole('admin'), async (req: AuthR
       role: userRole,
       departmentId: resolvedDepartmentId,
       country: normalizedCountry,
-    }).returning({ id: users.id, name: users.name, email: users.email, role: users.role, departmentId: users.departmentId, country: users.country });
+    }).returning({
+      id: users.id, name: users.name, email: users.email, role: users.role,
+      teamId: users.teamId, departmentId: users.departmentId, country: users.country,
+    });
+
+    // A1 — toute création de compte laisse une trace. Sans elle, un admin
+    // pouvaient ouvrir des accès sans que le journal de conformité ne le
+    // montre : le journal ne connaissait que les changements et suppressions.
+    // `audit()` reste non bloquant (cf. utils/audit.ts) : une panne du journal
+    // ne doit pas annuler un compte déjà créé. Aucun secret ici — seulement les
+    // champs utiles au contrôle des droits.
+    await audit({
+      entity: 'user',
+      entityId: user.id,
+      action: 'create',
+      actorUserId: req.user!.userId,
+      before: null,
+      after: {
+        email: user.email,
+        role: user.role,
+        teamId: user.teamId ?? null,
+        departmentId: user.departmentId ?? null,
+        country: user.country ?? null,
+      },
+    });
 
     res.json(user);
   } catch (error) {
@@ -690,7 +738,7 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
 
   const target = (await db.select({
     id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
-    departmentId: users.departmentId, country: users.country,
+    teamId: users.teamId, departmentId: users.departmentId, country: users.country,
   }).from(users).where(eq(users.id, id)))[0];
 
   if (!target) {
@@ -728,7 +776,7 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
       .where(and(eq(users.id, id), isNull(users.disabledAt)))
       .returning({
         id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
-        departmentId: users.departmentId, country: users.country,
+        teamId: users.teamId, departmentId: users.departmentId, country: users.country,
       });
     return { lastAdmin: false as const, rows };
   });
@@ -749,8 +797,8 @@ async function handleDisable(req: AuthRequest, res: Response, id: number): Promi
     entityId: id,
     action: 'disable',
     actorUserId: actorId,
-    before: accountSnapshot(target),
-    after: accountSnapshot(disabled),
+    before: sensitiveUserAuditState(target),
+    after: sensitiveUserAuditState(disabled),
   });
 
   res.json({ success: true, disabled: true, user: accountSnapshot(disabled) });
@@ -772,7 +820,7 @@ async function handleEnable(req: AuthRequest, res: Response, id: number): Promis
 
   const target = (await db.select({
     id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
-    departmentId: users.departmentId, country: users.country,
+    teamId: users.teamId, departmentId: users.departmentId, country: users.country,
   }).from(users).where(eq(users.id, id)))[0];
 
   if (!target) {
@@ -790,7 +838,7 @@ async function handleEnable(req: AuthRequest, res: Response, id: number): Promis
     .where(and(eq(users.id, id), isNotNull(users.disabledAt)))
     .returning({
       id: users.id, name: users.name, email: users.email, role: users.role, disabledAt: users.disabledAt,
-      departmentId: users.departmentId, country: users.country,
+      teamId: users.teamId, departmentId: users.departmentId, country: users.country,
     });
 
   if (!reactivated) {
@@ -803,8 +851,8 @@ async function handleEnable(req: AuthRequest, res: Response, id: number): Promis
     entityId: id,
     action: 'enable',
     actorUserId: req.user!.userId,
-    before: accountSnapshot(target),
-    after: accountSnapshot(reactivated),
+    before: sensitiveUserAuditState(target),
+    after: sensitiveUserAuditState(reactivated),
   });
 
   res.json({ success: true, disabled: false, user: accountSnapshot(reactivated) });
@@ -1276,7 +1324,7 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       const updatedRows = await tx.update(users).set(patch).where(eq(users.id, id))
         .returning({
           id: users.id, name: users.name, email: users.email, role: users.role, teamId: users.teamId,
-          canClose: users.canClose,
+          departmentId: users.departmentId, disabledAt: users.disabledAt, canClose: users.canClose,
         });
       if (updatedRows.length === 0) return updatedRows;
 
@@ -1315,6 +1363,31 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
         before: { canClose: Boolean(target.canClose) },
         after: { canClose: Boolean(canClose) },
       });
+    }
+
+    // A1 — trace des changements SENSIBLES de la fiche compte : rôle, état
+    // d'activation, équipe et département. `role_change` ci-dessous reste le
+    // journal détaillé du rôle (contrat V1-D) ; cette ligne `update` donne en
+    // plus une vue uniforme « compte modifié » avec exactement les quatre
+    // champs de gouvernance, jamais le nom, l'email ou un secret. Aucune ligne
+    // n'est écrite quand seule une donnée non sensible (nom, email, pays,
+    // mot de passe) a changé.
+    if (updated) {
+      const beforeSensitive = sensitiveUserAuditState(target);
+      const afterSensitive = sensitiveUserAuditState(updated);
+      const sensitiveChanged = (
+        ['role', 'disabled', 'teamId', 'departmentId'] as const
+      ).some((field) => beforeSensitive[field] !== afterSensitive[field]);
+      if (sensitiveChanged) {
+        await audit({
+          entity: 'user',
+          entityId: id,
+          action: 'update',
+          actorUserId: req.user!.userId,
+          before: beforeSensitive,
+          after: afterSensitive,
+        });
+      }
     }
 
     // V1-D — Toute modification RÉELLE de `users.role` laisse une trace
