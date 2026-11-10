@@ -23,6 +23,7 @@ import {
   listSessions,
   startSession,
 } from '../services/calls.js';
+import { checkCallQuota } from '../services/queue.js';
 import { projectContact } from '../middleware/fieldPolicy.js';
 import { CALL_DISPOSITIONS } from '../db/schema.js';
 import { getFollowUpSummary } from '../services/followUps.js';
@@ -713,6 +714,45 @@ router.post('/', authMiddleware, trainingGateMiddleware(), validate(callSchema),
         answerReplay(res, hit, userId);
         return;
       }
+    }
+
+    // QUOTAS QUOTIDIENS HORS FILE.
+    //
+    // Le claim de file applique `daily_calls`/`daily_rdv` dans sa requête ;
+    // l'enregistrement direct, lui, ne passait par aucune porte. Un agent
+    // pouvait donc dépasser son plafond en saisissant ses appels à la main.
+    // Le contrôle est placé APRÈS le rejeu : un appel déjà écrit (même refusé
+    // par un précédent envoi réseau) n'est ni bloqué ni compté deux fois.
+    // L'admin est exempté dans `checkCallQuota`; un manager reste soumis à ses
+    // quotas s'il en a. On ne regarde PAS `maxConcurrent` : l'appel est déjà
+    // passé, on refuse seulement d'en enregistrer un de plus.
+    const quota = await checkCallQuota({
+      userId,
+      role: req.user!.role,
+      result,
+    });
+    if (!quota.allowed) {
+      // Course avec un rejeu identique : si l'appel a été écrit entre notre
+      // lecture de rejeu et le contrôle de quota, on renvoie la ligne
+      // existante (200) au lieu d'un refus trompeur.
+      if (clientRef) {
+        const hit = await findReplay(clientRef, userId);
+        if (hit) {
+          answerReplay(res, hit, userId);
+          return;
+        }
+      }
+      res.status(403).json({
+        error: quota.message,
+        code: quota.code,
+        quota: {
+          dailyCalls: quota.dailyCalls,
+          callsToday: quota.callsToday,
+          dailyRdv: quota.dailyRdv,
+          rdvToday: quota.rdvToday,
+        },
+      });
+      return;
     }
 
     const [call] = await db.insert(calls).values({

@@ -1156,19 +1156,40 @@ async function diagnoseClaimFailure(userId: number, target: ClaimTarget): Promis
   return (await diagnoseQuotaFailure(userId, campaignFilter)) ?? { ok: false, reason: 'no_items' };
 }
 
+/** Plafonds effectifs d'un agent et compteurs du jour civil Zurich. */
+export interface QuotaSnapshot {
+  limits: {
+    maxConcurrent: number | null;
+    dailyCalls: number | null;
+    dailyRdv: number | null;
+  };
+  usage: {
+    /** Claims actifs et non expirés (fenêtre de `/queue/mine`). */
+    activeClaims: number;
+    /** Appels enregistrés depuis minuit Europe/Zurich, TOUS résultats. */
+    callsToday: number;
+    /** Appels `rdv_obtenu` depuis minuit Europe/Zurich. */
+    rdvToday: number;
+  };
+}
+
 /**
- * Quota atteint, ou `null` si l'agent peut encore travailler.
+ * Lit les plafonds et l'usage du jour en UNE passe.
  *
- * Extrait de `diagnoseClaimFailure` pour être appelé AUSSI avant le
- * portefeuille : une file de campagne vide ne doit pas permettre de contourner
- * un plafond en puisant dans les contacts assignés.
+ * SOURCE UNIQUE DES QUOTAS : le claim de file, le portefeuille et
+ * l'enregistrement direct d'un appel (`POST /api/calls`) passent tous par
+ * cette lecture. Une copie locale de la règle ferait diverger les plafonds
+ * selon la porte d'entrée — le trou que ce helper existe pour fermer.
+ *
+ * La précédence campagne → global est la même que dans la requête de claim :
+ * une ligne `campaign_id = X` prime sur la ligne globale (`campaign_id IS
+ * NULL`). `campaignFilter = null` ne lit donc que le quota global, exactement
+ * comme le chemin portefeuille.
  */
-async function diagnoseQuotaFailure(
+export async function readQuotaSnapshot(
   userId: number,
-  campaignFilter: number | null,
-): Promise<ClaimFailure | null> {
-  // On résout le quota de campagne s'il existe, sinon le global (même
-  // précédence que la requête de claim).
+  campaignFilter: number | null = null,
+): Promise<QuotaSnapshot> {
   const [quota] = await executeRows<{
     max_concurrent: number | null;
     daily_calls: number | null;
@@ -1205,19 +1226,131 @@ async function diagnoseQuotaFailure(
     `,
   );
 
-  const maxConcurrent = quota?.max_concurrent ?? null;
-  if (maxConcurrent !== null && Number(counts?.active_claims ?? 0) >= Number(maxConcurrent)) {
+  return {
+    limits: {
+      maxConcurrent: quota?.max_concurrent ?? null,
+      dailyCalls: quota?.daily_calls ?? null,
+      dailyRdv: quota?.daily_rdv ?? null,
+    },
+    usage: {
+      activeClaims: Number(counts?.active_claims ?? 0),
+      callsToday: Number(counts?.calls_today ?? 0),
+      rdvToday: Number(counts?.rdv_today ?? 0),
+    },
+  };
+}
+
+/** Traduit un instantané de quota en refus de claim (`null` = autorisé). */
+function quotaClaimFailure(snapshot: QuotaSnapshot): ClaimFailure | null {
+  const { maxConcurrent, dailyCalls, dailyRdv } = snapshot.limits;
+  const { activeClaims, callsToday, rdvToday } = snapshot.usage;
+
+  if (maxConcurrent !== null && activeClaims >= maxConcurrent) {
     return { ok: false, reason: 'quota_concurrent' };
   }
-  const dailyCalls = quota?.daily_calls ?? null;
-  if (dailyCalls !== null && Number(counts?.calls_today ?? 0) >= Number(dailyCalls)) {
+  if (dailyCalls !== null && callsToday >= dailyCalls) {
     return { ok: false, reason: 'quota_daily_calls' };
   }
-  const dailyRdv = quota?.daily_rdv ?? null;
-  if (dailyRdv !== null && Number(counts?.rdv_today ?? 0) >= Number(dailyRdv)) {
+  if (dailyRdv !== null && rdvToday >= dailyRdv) {
     return { ok: false, reason: 'quota_daily_rdv' };
   }
   return null;
+}
+
+/**
+ * Quota atteint, ou `null` si l'agent peut encore travailler.
+ *
+ * Extrait de `diagnoseClaimFailure` pour être appelé AUSSI avant le
+ * portefeuille : une file de campagne vide ne doit pas permettre de contourner
+ * un plafond en puisant dans les contacts assignés.
+ */
+async function diagnoseQuotaFailure(
+  userId: number,
+  campaignFilter: number | null,
+): Promise<ClaimFailure | null> {
+  return quotaClaimFailure(await readQuotaSnapshot(userId, campaignFilter));
+}
+
+export type CallQuotaCode = 'quota_calls' | 'quota_rdv';
+
+export interface CallQuotaDecision {
+  allowed: boolean;
+  /** Code stable du refus, `null` si autorisé. */
+  code: CallQuotaCode | null;
+  /** Message lisible (français) pour l'agent. */
+  message: string | null;
+  dailyCalls: number | null;
+  callsToday: number;
+  dailyRdv: number | null;
+  rdvToday: number;
+}
+
+/**
+ * QUOTAS D'UN APPEL ENREGISTRÉ HORS FILE (`POST /api/calls`).
+ *
+ * Le claim de file applique déjà `dailyCalls`/`dailyRdv` dans son `WHERE` ;
+ * l'enregistrement direct, lui, ne passait par aucun contrôle. Cette fonction
+ * ferme cette porte avec la MÊME lecture que `readQuotaSnapshot` :
+ *
+ *   - admin : jamais bloqué (supervision) ;
+ *   - manager : soumis à ses quotas s'il en a, comme un agent ;
+ *   - agent : `dailyCalls` bloque tout nouvel appel, `dailyRdv` bloque en plus
+ *     un `rdv_obtenu` ;
+ *   - `maxConcurrent` n'est PAS regardé : l'appel est déjà passé, l'interrompre
+ *     n'aurait aucun sens. On refuse seulement d'en ENREGISTRER un de plus.
+ *
+ * `campaignId` est optionnel : la route directe ne transporte pas de campagne,
+ * donc elle lit le quota global. Les appelants qui connaissent la campagne
+ * peuvent transmettre l'identifiant pour appliquer la précédence de campagne.
+ */
+export async function checkCallQuota(input: {
+  userId: number;
+  role?: string | null;
+  result?: string | null;
+  campaignId?: number | null;
+}): Promise<CallQuotaDecision> {
+  const snapshot = isAdminRole(input.role)
+    ? {
+        limits: { maxConcurrent: null, dailyCalls: null, dailyRdv: null },
+        usage: { activeClaims: 0, callsToday: 0, rdvToday: 0 },
+      }
+    : await readQuotaSnapshot(input.userId, input.campaignId ?? null);
+
+  const { dailyCalls, dailyRdv } = snapshot.limits;
+  const { callsToday, rdvToday } = snapshot.usage;
+
+  if (dailyCalls !== null && callsToday >= dailyCalls) {
+    return {
+      allowed: false,
+      code: 'quota_calls',
+      message: `Quota quotidien d'appels atteint (${callsToday}/${dailyCalls}).`,
+      dailyCalls,
+      callsToday,
+      dailyRdv,
+      rdvToday,
+    };
+  }
+  if (input.result === 'rdv_obtenu' && dailyRdv !== null && rdvToday >= dailyRdv) {
+    return {
+      allowed: false,
+      code: 'quota_rdv',
+      message: `Quota quotidien de rendez-vous atteint (${rdvToday}/${dailyRdv}).`,
+      dailyCalls,
+      callsToday,
+      dailyRdv,
+      rdvToday,
+    };
+  }
+
+  return {
+    allowed: true,
+    code: null,
+    message: null,
+    dailyCalls,
+    callsToday,
+    dailyRdv,
+    rdvToday,
+  };
 }
 
 /**
