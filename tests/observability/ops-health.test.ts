@@ -111,8 +111,8 @@ let db: any;
 
 const savedEnv = new Map<string, string | undefined>();
 
-async function ops(headers: Record<string, string> = {}) {
-  return request(app).get('/api/health/ops').set(headers);
+async function ops(headers: Record<string, string> = {}, query = '') {
+  return request(app).get(`/api/health/ops${query}`).set(headers);
 }
 
 /** Toutes les clés d'un JSON, à toute profondeur. */
@@ -475,6 +475,87 @@ describe('diagnostic /api/health/ops', () => {
         ON CONFLICT (version) DO NOTHING
       `);
     }
+  });
+});
+
+describe('mode strict de /api/health/ops', () => {
+  it('répond 200 avec ?strict=1 quand le statut est ok', async () => {
+    workerState.running = true;
+    configureBackup();
+
+    for (const query of ['?strict=1', '?strict=true']) {
+      const res = await ops({ Authorization: `Bearer ${TOKEN}` }, query);
+      expect(res.status, query).toBe(200);
+      expect(res.body.status).toBe('ok');
+      expect(typeof res.body.version).toBe('string');
+      expect(res.body.checks.db.ok).toBe(true);
+    }
+  });
+
+  it('répond 503 avec ?strict=1 quand le statut est degraded, sans changer le corps', async () => {
+    // Workers arrêtés (app montée sans startServer) : dégradation non critique.
+    configureBackup();
+
+    const strict = await ops({ Authorization: `Bearer ${TOKEN}` }, '?strict=1');
+    expect(strict.status).toBe(503);
+    expect(strict.body.status).toBe('degraded');
+    expect(typeof strict.body.version).toBe('string');
+    expect(strict.body.checks).toBeDefined();
+
+    // Sans strict, le contrat historique reste 200 degraded.
+    const normal = await ops({ Authorization: `Bearer ${TOKEN}` });
+    expect(normal.status).toBe(200);
+    expect(normal.body.status).toBe('degraded');
+
+    // Mêmes champs à la racine et dans checks : seul le code HTTP change.
+    expect(Object.keys(strict.body).sort()).toEqual(Object.keys(normal.body).sort());
+    expect(strict.body.checks.workers.ok).toBe(false);
+    expect(normal.body.checks.workers.ok).toBe(false);
+    expect(strict.body.checks.backup.ok).toBe(true);
+  });
+
+  it('répond 503 dans les deux cas quand le statut est critical', async () => {
+    workerState.running = true;
+    dbState.blockDb = true;
+
+    const strict = await ops({ Authorization: `Bearer ${TOKEN}` }, '?strict=1');
+    expect(strict.status).toBe(503);
+    expect(strict.body.status).toBe('critical');
+    expect(strict.body.checks.db).toEqual({ ok: false, latencyMs: null });
+
+    const normal = await ops({ Authorization: `Bearer ${TOKEN}` });
+    expect(normal.status).toBe(503);
+    expect(normal.body.status).toBe('critical');
+  });
+
+  it('ignore les valeurs autres que 1/true (contrat historique conservé)', async () => {
+    configureBackup();
+
+    for (const query of ['?strict=0', '?strict=false', '?strict=', '?strict=yes']) {
+      const res = await ops({ Authorization: `Bearer ${TOKEN}` }, query);
+      expect(res.status, query).toBe(200);
+      expect(res.body.status).toBe('degraded');
+    }
+  });
+
+  it('exige toujours le jeton d’ops en mode strict', async () => {
+    dbState.blockDb = true;
+
+    for (const headers of [
+      {},
+      { Authorization: 'Bearer faux' },
+      { 'X-Ops-Token': 'faux' },
+    ]) {
+      const res = await ops(headers, '?strict=1');
+      expect(res.status, JSON.stringify(headers)).toBe(401);
+      expect(res.body).toEqual({ error: 'unauthorized' });
+      expect(res.body.checks).toBeUndefined();
+    }
+
+    delete process.env.OPS_HEALTH_TOKEN;
+    const missing = await ops({ Authorization: `Bearer ${TOKEN}` }, '?strict=1');
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({ error: 'not_found' });
   });
 });
 

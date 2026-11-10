@@ -42,6 +42,13 @@ dans les logs de proxy et l'historique des navigateurs.
 | **200** | `ok` | base, migrations, workers, outbox, sauvegarde configurée et S3 (si configuré) sont sains |
 | **200** | `degraded` | l'API sert toujours, mais un contrôle non bloquant est en défaut |
 | **503** | `critical` | la base est injoignable, une migration est en attente/inconnue, ou la sauvegarde hors site est **configurée** mais absente/périmée |
+| **503** | `degraded` | uniquement avec `?strict=1` (ou `?strict=true`) : le même corps est renvoyé, mais le code HTTP signale la dégradation |
+
+Le paramètre **`strict`** est optionnel et ne change jamais le corps de la
+réponse : `?strict=1` rend **503** dès que `status` n'est pas `ok` (`degraded`
+comme `critical`). Sans lui, le contrat historique est conservé (`degraded`
+= 200). Il sert aux monitors qui ne savent vérifier que le code HTTP, notamment
+le plan gratuit de Better Stack.
 
 Un **503** n'est pas forcément un arrêt du process : c'est un état
 d'exploitation qui exige une intervention. Better Stack doit alerter dessus.
@@ -239,6 +246,9 @@ transport attendu en production.
    - `X-Ops-Token: <valeur de OPS_HEALTH_TOKEN>` (recommandé), ou
    - `Authorization: Bearer <valeur de OPS_HEALTH_TOKEN>`.
 8. Statut attendu : **200**.
+9. Pour alerter aussi sur `degraded` en plan gratuit, ajouter `?strict=1` à
+   l'URL (voir §3.2) : le statut attendu reste 200, mais tout `degraded`
+   devient 503.
 
 Ne jamais placer le jeton dans l'URL. Better Stack l'envoie côté serveur à
 chaque probe ; il n'apparaît pas dans la status page.
@@ -247,12 +257,17 @@ chaque probe ; il n'apparaît pas dans la status page.
 
 Un monitor qui n'accepte que `200` **n'alerte pas** sur `degraded` : les
 workers arrêtés, l'outbox bloquée et la sonde S3 restent visibles mais ne
-pagent pas. Deux stratégies :
+pagent pas. Trois stratégies :
 
-- **Pager uniquement sur critique** : garder « statut attendu 200 ». C'est le
-  réglage recommandé si l'astreinte ne doit être réveillée que pour une base
-  ou une sauvegarde indisponible.
-- **Pager aussi sur dégradé** : ajouter une assertion de corps
+- **Mode strict de l'endpoint (recommandé, compatible plan gratuit)** :
+  surveiller `https://<api-prod>/api/health/ops?strict=1` avec un statut
+  attendu **200**. Tout `degraded` devient **503** et déclenche l'alerte, sans
+  modifier le comportement par défaut de la route ni exiger une assertion de
+  corps.
+- **Pager uniquement sur critique** : garder « statut attendu 200 » sur
+  `/api/health/ops` sans `strict`. C'est le réglage recommandé si l'astreinte
+  ne doit être réveillée que pour une base ou une sauvegarde indisponible.
+- **Assertion de corps** (plans payants) : ajouter une assertion
   `"status":"ok"` (Better Stack → réponse attendue / keyword). Un `degraded`
   déclenche alors l'alerte. À réserver aux équipes qui peuvent traiter un
   worker arrêté en heures ouvrées.
@@ -348,6 +363,7 @@ monitor et le heartbeat.
 | 200 `degraded` workers | Process démarré sans `startServer()` (tests/maintenance), timer arrêté, crash partiel. Vérifier `running` et `lastRunAt` |
 | 200 `degraded` outbox | `failed > 0`, aucun transport e-mail (`emailTransport: null`), ou `oldestPendingSeconds > 900`. Vérifier `BREVO_API_KEY` (prioritaire), puis `SMTP_HOST`, les logs `worker outbox`, les rebonds |
 | 200 `degraded` S3 | Variables `OPS_BACKUP_S3_*` incomplètes, endpoint/bucket injoignable, permission HEAD insuffisante (`ListBucket` ou `GetObject` selon `PROBE_KEY`) |
+| 503 `degraded` avec `?strict=1` | Mode strict actif : un des contrôles non bloquants ci-dessus est en défaut. Lire `status` et `checks` dans le corps pour identifier le contrôle (workers, outbox, S3, sauvegarde non configurée) |
 
 Commandes utiles (lecture seule) :
 
@@ -402,7 +418,9 @@ npx vitest run tests/observability/ops-health.test.ts tests/observability/health
 La suite `ops-health` couvre : 404 sans jeton configuré, 401 sans toucher la
 base, 200 `ok` (sauvegarde configurée et fraîche), 200 `degraded` (sauvegarde
 non configurée / workers / outbox / S3), 503 `critical` (base, migration en
-attente, sauvegarde configurée mais absente ou > 26 h), la détection du
-transport e-mail (SMTP seul, Brevo seul, les deux — Brevo prioritaire —,
-aucun), les alias `OPS_BACKUP_S3_*` et l'absence de fuite (DSN, jeton, secrets
-SMTP/Brevo/S3 et clé de chiffrement, corps d'e-mail, chemin, pile d'erreur).
+attente, sauvegarde configurée mais absente ou > 26 h), le mode `?strict=1`
+(200 si `ok`, 503 si `degraded` ou `critical`, authentification toujours
+requise), la détection du transport e-mail (SMTP seul, Brevo seul, les deux —
+Brevo prioritaire —, aucun), les alias `OPS_BACKUP_S3_*` et l'absence de fuite
+(DSN, jeton, secrets SMTP/Brevo/S3 et clé de chiffrement, corps d'e-mail,
+chemin, pile d'erreur).

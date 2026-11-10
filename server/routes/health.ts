@@ -28,6 +28,9 @@ import { readOpsHttpCheck, type HttpOpsCheck } from '../middleware/requestLogger
  *     `OPS_HEALTH_TOKEN` (en-tête `Authorization: Bearer` ou `X-Ops-Token`).
  *     La route répond 404 tant que le jeton n'est pas configuré : un
  *     déploiement sans secret ne publie pas accidentellement son état interne.
+ *     Avec `?strict=1` (ou `?strict=true`), tout statut différent de `ok`
+ *     (`degraded` inclus) rend 503 : les plans Better Stack qui ne surveillent
+ *     que le code HTTP peuvent ainsi alerter sur une dégradation.
  *     Voir `docs/observability.md` pour le contrat et le monitorage.
  *
  * Pourquoi `degraded` n'est pas 503 quand les workers sont arrêtés : les tests
@@ -206,6 +209,22 @@ export function constantTimeTokenEquals(provided: string, expected: string): boo
   const providedDigest = createHash('sha256').update(provided, 'utf8').digest();
   const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
   return timingSafeEqual(providedDigest, expectedDigest);
+}
+
+/**
+ * Interprète le paramètre `?strict=`. Seules les valeurs `1` et `true`
+ * (casse et espaces ignorés) activent le mode strict ; toute autre valeur
+ * (`0`, `false`, chaîne vide, absence) conserve le comportement historique.
+ * Un paramètre répété est strict dès qu'au moins une valeur l'active : en cas
+ * d'ambiguïté, on préfère alerter plutôt que masquer une dégradation.
+ */
+export function readOpsStrictFlag(value: unknown): boolean {
+  const values = Array.isArray(value) ? value : [value];
+  return values.some((candidate) => {
+    if (typeof candidate !== 'string') return false;
+    const normalized = candidate.trim().toLowerCase();
+    return normalized === '1' || normalized === 'true';
+  });
 }
 
 function firstHeader(value: string | string[] | undefined): string | null {
@@ -668,6 +687,13 @@ export interface OpsHealthSnapshot {
  *     configurée mais en échec ;
  *   - **200 ok** : tout le reste.
  *
+ * Mode strict : `?strict=1` ou `?strict=true` force **503** dès que le statut
+ * n'est pas `ok` (donc `degraded` comme `critical`), avec exactement le même
+ * corps JSON. Sans ce paramètre, la sémantique historique est conservée
+ * (`degraded` = 200). Ce mode existe parce que le plan gratuit de Better Stack
+ * ne vérifie que le code HTTP, pas le corps : `?strict=1` permet d'alerter sur
+ * une dégradation sans changer le contrat par défaut.
+ *
  * Aucun DSN, jeton, nom de bucket, endpoint, chemin, corps d'e-mail, erreur de
  * worker ou donnée prospect n'est renvoyé.
  */
@@ -711,6 +737,11 @@ router.get('/health/ops', healthProbeLimiter, async (req, res) => {
   const degraded =
     backupDegraded || !workers.ok || !outbox?.ok || (s3.configured && s3.ok !== true);
   const status: OpsHealthStatus = critical ? 'critical' : degraded ? 'degraded' : 'ok';
+  // En mode strict, seule la santé complète mérite un 200 : c'est le contrat
+  // que peut surveiller un plan Better Stack limité au code HTTP. Sans
+  // `strict`, `degraded` reste 200 pour ne pas confondre tâche de fond arrêtée
+  // et API incapable de servir (tests d'intégration, workers non démarrés).
+  const strict = readOpsStrictFlag(req.query.strict);
 
   const payload: OpsHealthSnapshot = {
     status,
@@ -728,7 +759,7 @@ router.get('/health/ops', healthProbeLimiter, async (req, res) => {
     },
   };
 
-  res.status(critical ? 503 : 200).json(payload);
+  res.status(critical || (strict && status !== 'ok') ? 503 : 200).json(payload);
 });
 
 export default router;
