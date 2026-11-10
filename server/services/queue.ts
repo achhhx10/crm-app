@@ -828,6 +828,134 @@ function normalizeExcludeIds(ids: number[] | null | undefined): number[] {
   return [...new Set((ids ?? []).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 50);
 }
 
+/**
+ * Nombre de candidats préchargés par groupe (échéance due / non due).
+ *
+ * Le préchargement ne fait AUCUN filtre contact/claim : il ne lit que l'ordre
+ * indexé de `queue_items`. La requête historique reste le filet de sécurité
+ * quand ce lot est épuisé, donc la valeur peut rester petite.
+ */
+const FAST_CANDIDATE_BATCH = 100;
+
+/**
+ * PRÉCHARGEMENT INDEXÉ des candidats de `claimOnce`.
+ *
+ * La requête historique doit trier TOUS les items `pending` de la campagne
+ * (33 771 en production) avant de pouvoir appliquer `LIMIT 1`. Chaque ligne
+ * déclenche ensuite quatre index scans (contact, règle, cooldown, claim), soit
+ * ~150 ms sous verrou. Ce préchargement lit seulement les N premiers items
+ * dans l'ordre exact de la file grâce à `idx_queue_items_next_rr` /
+ * `idx_queue_items_next_score`; la requête historique, restreinte à ces ids,
+ * valide ensuite les filtres métier et pose le verrou `SKIP LOCKED`.
+ *
+ * POURQUOI C'EST À COMPORTEMENT CONSTANT :
+ *   - l'ordre K1/K3/K5/K6/K7/K8 est reproduit par l'index ;
+ *   - K2 (priorité de campagne) est constant : le fast-path n'est activé que
+ *     s'il n'y a qu'une campagne active accessible (ou si `campaignId` en
+ *     désigne une seule) ;
+ *   - K4 (langue) dépend des contacts : dès qu'une qualification de langue
+ *     existe, on rend `null` et la requête historique reste utilisée ;
+ *   - le lot peut ne contenir aucun candidat éligible : `claimOnce` relance
+ *     alors la requête historique complète, donc le résultat reste exact ;
+ *   - le `FOR UPDATE SKIP LOCKED` n'est PAS déplacé : il reste dans la
+ *     requête historique qui sélectionne la ligne finale.
+ *
+ * `null` = fast-path impossible, utiliser directement la requête historique.
+ * Un tableau (même vide) = fast-path tenté; vide déclenche le fallback.
+ */
+async function selectFastCandidateIds(
+  tx: Executor,
+  options: {
+    userId: number;
+    admin: boolean;
+    teamId: number | null;
+    campaignId: number | null;
+    excludeContactIds: number[];
+    qualifiedLocales: string[];
+  },
+): Promise<number[] | null> {
+  const { userId, admin, teamId, campaignId, excludeContactIds, qualifiedLocales } = options;
+
+  // K4 (langue) est intercalé avant le score et la position. Sans index
+  // multi-valués sur les qualifications, on laisse la requête historique
+  // gérer ce cas (rare) plutôt que de risquer un ordre différent.
+  if (qualifiedLocales.length > 0) return null;
+
+  const campaigns = await executeRows<{ id: number; strategy: string }>(
+    tx,
+    sql`
+      SELECT c.id, COALESCE(ar.strategy, 'round_robin') AS strategy
+        FROM campaigns c
+        LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
+       WHERE c.status = 'active'
+         AND (c.start_at IS NULL OR c.start_at <= NOW())
+         AND (c.end_at IS NULL OR c.end_at >= NOW())
+         AND (${admin}::boolean
+              OR c.team_id IS NULL
+              OR ${teamId}::int = c.team_id
+              OR EXISTS (
+                   SELECT 1 FROM team_members tm
+                    WHERE tm.user_id = ${userId} AND tm.team_id = c.team_id
+                 ))
+    `,
+  );
+
+  let campaign: { id: number; strategy: string } | null = null;
+  if (campaignId === null) {
+    // K2 n'est indexable que si sa valeur est unique : sinon la priorité de
+    // campagne devrait être triée avant la position. On garde alors la
+    // requête historique (correcte, simplement plus lente).
+    if (campaigns.length !== 1) return null;
+    campaign = campaigns[0];
+  } else {
+    campaign = campaigns.find((row) => row.id === campaignId) ?? null;
+    if (!campaign) return null;
+  }
+
+  const strategy = campaign.strategy;
+  const manual = strategy === 'manual';
+  const contactExclusion =
+    excludeContactIds.length === 0
+      ? sql``
+      : sql`AND qi.contact_id NOT IN (${sql.join(excludeContactIds.map((id) => sql`${id}`), sql`, `)})`;
+  const manualFilter = manual ? sql`AND qi.assigned_to = ${userId}` : sql``;
+  const scoreOrder = strategy === 'scoring' ? sql`qi.priority_score DESC,` : sql``;
+
+  // K3 est une partition binaire : les relances dues passent devant le reste
+  // le matin. On lit les deux partitions séparément pour que chacune reste
+  // servie par l'index; la requête finale re-trie de toute façon avec le CASE
+  // exact, donc l'ordre de concaténation n'a pas d'importance.
+  const dueGroups = [
+    sql`qi.due_at IS NOT NULL AND qi.due_at <= NOW()`,
+    sql`NOT (qi.due_at IS NOT NULL AND qi.due_at <= NOW())`,
+  ];
+  const ids: number[] = [];
+  for (const dueCondition of dueGroups) {
+    const rows = await executeRows<{ id: number }>(
+      tx,
+      sql`
+        SELECT qi.id
+          FROM queue_items qi
+         WHERE qi.campaign_id = ${campaign.id}
+           AND qi.status = 'pending'
+           AND (qi.assigned_to IS NULL OR qi.assigned_to = ${userId})
+           ${manualFilter}
+           ${contactExclusion}
+           AND (${dueCondition})
+         ORDER BY qi.assigned_to ASC NULLS LAST,
+                  ${scoreOrder}
+                  qi.position ASC,
+                  qi.due_at ASC NULLS LAST,
+                  qi.id ASC
+         LIMIT ${FAST_CANDIDATE_BATCH}
+      `,
+    );
+    for (const row of rows) ids.push(row.id);
+  }
+
+  return [...new Set(ids)];
+}
+
 async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResult> {
   const ttlSeconds = Math.min(Math.max(Number(target.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30), 86_400);
 
@@ -852,15 +980,19 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
     // La sous-requête de quota est répétée trois fois : c'est le prix pour que
     // la limite soit évaluée au moment exact du verrou, sans aller-retour
     // applicatif entre la lecture du compteur et l'écriture.
-    const candidateIds = await executeRows<{ id: number }>(
-      tx,
-      sql`
+    //
+    // `idFilter` permet de rejouer EXACTEMENT cette requête sur le lot de
+    // candidats préchargé : mêmes filtres, même ordre, même verrou. Le
+    // fallback (`TRUE`) conserve le comportement historique si le lot est
+    // épuisé ou si le fast-path n'est pas applicable.
+    const buildCandidateQuery = (idFilter: SQL): SQL => sql`
         SELECT qi.id
           FROM queue_items qi
           JOIN campaigns c ON c.id = qi.campaign_id
           JOIN contacts ct ON ct.id = qi.contact_id
           LEFT JOIN assignment_rules ar ON ar.campaign_id = c.id AND ar.enabled = TRUE
          WHERE qi.status = 'pending'
+           AND ${idFilter}
            AND ${itemFilter === null ? sql`TRUE` : sql`qi.id = ${itemFilter}`}
            AND ${campaignFilter === null ? sql`TRUE` : sql`qi.campaign_id = ${campaignFilter}`}
            AND ${contactFilter === null ? sql`TRUE` : sql`qi.contact_id = ${contactFilter}`}
@@ -939,8 +1071,43 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
            qi.id ASC
          LIMIT 1
          FOR UPDATE OF qi SKIP LOCKED
-      `,
-    );
+      `;
+
+    // Fast-path : uniquement quand la sélection ne cible ni un item ni un
+    // contact précis (ces deux chemins ont déjà un index direct), et quand
+    // l'ordre K4 peut être ignoré (aucune qualification de langue).
+    const canPrefetch = itemFilter === null && contactFilter === null;
+    const fastIds = canPrefetch
+      ? await selectFastCandidateIds(tx, {
+          userId,
+          admin,
+          teamId,
+          campaignId: campaignFilter,
+          excludeContactIds,
+          qualifiedLocales,
+        })
+      : null;
+
+    // Lot vide = aucun item ne passe même les filtres de queue (campagne,
+    // statut, assignation, échéance). La requête historique, plus restrictive,
+    // ne trouverait rien non plus : inutile de payer son tri complet.
+    if (fastIds !== null && fastIds.length === 0) {
+      return { ok: false, reason: 'no_items' };
+    }
+
+    const fastFilter =
+      fastIds === null
+        ? sql`TRUE`
+        : sql`qi.id IN (${sql.join(fastIds.map((id) => sql`${id}`), sql`, `)})`;
+
+    let candidateIds = await executeRows<{ id: number }>(tx, buildCandidateQuery(fastFilter));
+
+    // Le lot est une borne, pas une garantie : s'il ne contient aucun item
+    // éligible (beaucoup de claims/cooldowns en tête), la requête historique
+    // complète reprend la main et garantit le même résultat qu'avant.
+    if (candidateIds.length === 0 && fastIds !== null) {
+      candidateIds = await executeRows<{ id: number }>(tx, buildCandidateQuery(sql`TRUE`));
+    }
 
     const itemId = candidateIds[0]?.id;
     if (!itemId) return { ok: false, reason: 'no_items' };

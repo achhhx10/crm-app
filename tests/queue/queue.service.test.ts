@@ -501,6 +501,78 @@ describe('P1.1 — stratégie scoring', () => {
   });
 });
 
+describe('P1 — fast-path de sélection indexée', () => {
+  it('ignore les candidats inéligibles en tête de lot sans changer l’ordre', async () => {
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Fast Path',
+      status: 'active',
+      createdBy: adminId,
+    });
+    const agent = await insertUser('Agent Fast Path', 'agent');
+
+    const dnc = await insertContact('Fast DNC', { dnc: 1 });
+    const archived = await insertContact('Fast Archivé', { archivedAt: new Date() });
+    const eligible = await insertContact('Fast Éligible');
+
+    // Le préchargement indexé voit les trois (il ne filtre que queue_items);
+    // la requête historique, restreinte au lot, doit écarter DNC/archivé et
+    // retenir la fiche éligible — même position plus grande.
+    await db.insert(schema.queueItems).values([
+      { campaignId: campaign.campaign.id, contactId: dnc, status: 'pending', position: 0 },
+      { campaignId: campaign.campaign.id, contactId: archived, status: 'pending', position: 1 },
+      { campaignId: campaign.campaign.id, contactId: eligible, status: 'pending', position: 2 },
+    ]);
+
+    const result = await queue.claimNext(agent, { campaignId: campaign.campaign.id });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.contact.id).toBe(eligible);
+  });
+
+  it('retombe sur la requête historique quand tout le lot préchargé est inéligible', async () => {
+    const campaign = await queue.createCampaign({
+      name: 'Campagne Fast Path Fallback',
+      status: 'active',
+      createdBy: adminId,
+    });
+    const agent = await insertUser('Agent Fast Path Fallback', 'agent');
+
+    // FAST_CANDIDATE_BATCH = 100 : 101 contacts DNC occupent tout le lot. La
+    // fiche éligible est en position 999, hors lot : seul le fallback complet
+    // peut la trouver. Sans lui, le service répondrait `no_items` à tort.
+    const blockedContacts = await db
+      .insert(schema.contacts)
+      .values(
+        Array.from({ length: 101 }, (_, index) => ({
+          businessName: `Fast DNC ${index}`,
+          city: 'Lausanne',
+          activity: 'menuiserie',
+          source: 'google_maps',
+          googleRating: 4,
+          googleReviews: 10,
+          dnc: 1,
+        })),
+      )
+      .returning({ id: schema.contacts.id });
+    const eligible = await insertContact('Fast Fallback Éligible');
+
+    await db.insert(schema.queueItems).values([
+      ...blockedContacts.map((contact, position) => ({
+        campaignId: campaign.campaign.id,
+        contactId: contact.id,
+        status: 'pending',
+        position,
+      })),
+      { campaignId: campaign.campaign.id, contactId: eligible, status: 'pending', position: 999 },
+    ]);
+
+    const result = await queue.claimNext(agent, { campaignId: campaign.campaign.id });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.contact.id).toBe(eligible);
+  });
+});
+
 describe('P1.1 — quotas quotidiens', () => {
   it('bloque un agent qui a atteint son quota d’appels du jour, puis se débloque', async () => {
     const campaign = await queue.createCampaign({ name: 'Campagne Daily', status: 'active', createdBy: adminId });

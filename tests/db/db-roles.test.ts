@@ -333,11 +333,11 @@ describe('verify-db-roles — évaluations pures', () => {
     });
   });
 
-  it('lit les 50 migrations réelles dans l’ordre du runner', async () => {
+  it('lit les 51 migrations réelles dans l’ordre du runner', async () => {
     const versions = await loadMigrationVersions();
-    expect(versions).toHaveLength(50);
+    expect(versions).toHaveLength(51);
     expect(versions[0]).toBe('0000_baseline');
-    expect(versions.at(-1)).toBe('0049_manager_all_countries');
+    expect(versions.at(-1)).toBe('0050_queue_next_indexes');
   });
 });
 
