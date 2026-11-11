@@ -21,7 +21,12 @@ import {
 import { emitEvent, notify, type EventKind } from '../utils/events.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 import { assignContactOwner, reserveQueueItemForAgent } from './ownership.js';
-import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
+import {
+  acquireContactAggregateLocksInTx,
+  lockAgentQuotaInTx,
+  lockContactAggregates,
+  tryAcquireContactAggregateLocksInTx,
+} from './aggregateLock.js';
 import {
   QUEUE_ITEM_STATES,
   allowedQueueItemEvents,
@@ -1001,6 +1006,14 @@ function normalizeExcludeIds(ids: number[] | null | undefined): number[] {
 const FAST_CANDIDATE_BATCH = 100;
 
 /**
+ * Nombre de candidats distincts essayés par `claimOnce` avant de rendre la
+ * main. Chaque candidat dont le prospect est déjà verrouillé par une autre
+ * transaction est sauté SANS attendre (verrou consultatif non bloquant) ; la
+ * borne évite qu'un `/next` pathologique parcoure toute la file.
+ */
+const CLAIM_CANDIDATE_ATTEMPTS = 10;
+
+/**
  * PRÉCHARGEMENT INDEXÉ des candidats de `claimOnce`.
  *
  * La requête historique doit trier TOUS les items `pending` de la campagne
@@ -1020,8 +1033,10 @@ const FAST_CANDIDATE_BATCH = 100;
  *     existe, on rend `null` et la requête historique reste utilisée ;
  *   - le lot peut ne contenir aucun candidat éligible : `claimOnce` relance
  *     alors la requête historique complète, donc le résultat reste exact ;
- *   - le `FOR UPDATE SKIP LOCKED` n'est PAS déplacé : il reste dans la
- *     requête historique qui sélectionne la ligne finale.
+ *   - le `FOR UPDATE SKIP LOCKED` reste dans la requête historique, qui sert
+ *     désormais de SÉLECTIONNEUR : il saute la ligne tenue par un autre
+ *     écrivain et rend directement la suivante, au lieu de resélectionner le
+ *     même candidat et de finir en 204.
  *
  * `null` = fast-path impossible, utiliser directement la requête historique.
  * Un tableau (même vide) = fast-path tenté; vide déclenche le fallback.
@@ -1135,6 +1150,17 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
     const itemFilter = target.itemId ?? null;
     const contactFilter = target.contactId ?? null;
     const excludeContactIds = normalizeExcludeIds(target.excludeContactIds);
+
+    // QUOTAS — SÉRIALISATION PAR AGENT AVANT TOUTE LECTURE.
+    //
+    // `maxConcurrent` et `dailyRdv` sont des read-check-write : deux claims du
+    // même agent sous READ COMMITTED peuvent lire le même compteur sous la
+    // limite puis l'écrire ensemble. Le verrou 43 est pris ICI, avant la
+    // requête de sélection qui contient les sous-requêtes de quota, et avant
+    // tout verrou de prospect (42). L'ordre global 43 -> 42 est le même dans
+    // startSession, endSession et l'enregistrement direct d'appel.
+    await lockAgentQuotaInTx(tx, userId);
+
     const qualifiedLocales = await loadQualifiedLocales(userId, tx);
     const languageMatchSql = qualifiedLocales.length === 0
       ? sql`FALSE`
@@ -1261,44 +1287,68 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
         ? sql`TRUE`
         : sql`qi.id IN (${sql.join(fastIds.map((id) => sql`${id}`), sql`, `)})`;
 
-    // SÉLECTION EN DEUX TEMPS — le verrou d'agrégat doit précéder tout verrou
-    // de ligne. On lit d'abord le meilleur candidat SANS verrou pour connaître
-    // son prospect, on prend `pg_advisory_xact_lock(42, contact_id)`, puis on
-    // rejoue la MÊME requête verrouillée sur cet item. Si un pair l'a pris
-    // entre-temps, `SKIP LOCKED` ne renvoie rien et on réessaie le candidat
-    // suivant (borné : le prochain `/next` reprendra le travail).
-    const findCandidate = async (): Promise<{ id: number; contact_id: number } | undefined> => {
-      let rows = await executeRows<{ id: number; contact_id: number }>(
-        tx,
-        buildCandidateQuery(fastFilter, { forUpdate: false }),
-      );
-      // Le lot est une borne, pas une garantie : s'il ne contient aucun item
-      // éligible (beaucoup de claims/cooldowns en tête), la requête historique
-      // complète reprend la main et garantit le même résultat qu'avant.
-      if (rows.length === 0 && fastIds !== null) {
-        rows = await executeRows<{ id: number; contact_id: number }>(
-          tx,
-          buildCandidateQuery(sql`TRUE`, { forUpdate: false }),
-        );
-      }
-      return rows[0];
-    };
-
+    // SÉLECTION SOUS VERROU, PUIS VERROU D'AGRÉGAT NON BLOQUANT.
+    //
+    // On ne pré-sélectionne plus le meilleur candidat SANS verrou pour le
+    // relire ensuite : si un écrivain non consultatif tenait cette ligne sans
+    // changer son statut, `SKIP LOCKED` ne renvoyait rien, la boucle
+    // resélectionnait le MÊME item et `/next` répondait 204 alors que
+    // d'autres fiches étaient disponibles.
+    //
+    // La requête verrouillée est maintenant le SÉLECTIONNEUR : `SKIP LOCKED`
+    // saute la ligne tenue et renvoie directement la suivante dans l'ordre de
+    // priorité. Le lot préchargé reste une borne (rejouée sur les ids), avec
+    // repli sur la requête historique complète s'il est épuisé.
+    //
+    // Le verrou d'agrégat prospect (42) est pris APRÈS le verrou de ligne,
+    // volontairement : il est NON BLOQUANT (`pg_try_advisory_xact_lock`). En
+    // cas de conflit on saute le candidat sans attendre, donc aucun cycle
+    // d'attente n'est possible avec les chemins qui prennent 42 puis les
+    // lignes. Un seul verrou 42 peut être tenu par transaction de claim : un
+    // refus n'en laisse aucun derrière lui.
+    const attemptedItemIds: number[] = [];
+    let usedFullFallback = fastIds === null;
     let itemId: number | null = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const candidate = await findCandidate();
-      if (!candidate) return { ok: false, reason: 'no_items' };
-      await acquireContactAggregateLocksInTx(tx, candidate.contact_id);
-      const [locked] = await executeRows<{ id: number }>(
+
+    let attempts = 0;
+    while (attempts < CLAIM_CANDIDATE_ATTEMPTS) {
+      const exclusion = attemptedItemIds.length === 0
+        ? sql``
+        : sql` AND qi.id NOT IN (${sql.join(attemptedItemIds.map((id) => sql`${id}`), sql`, `)})`;
+      const baseFilter = fastIds !== null && !usedFullFallback ? fastFilter : sql`TRUE`;
+      const rows = await executeRows<{ id: number; contact_id: number }>(
         tx,
-        buildCandidateQuery(sql`qi.id = ${candidate.id}`),
+        buildCandidateQuery(sql`${baseFilter}${exclusion}`),
       );
-      if (locked) {
-        itemId = locked.id;
+
+      if (rows.length === 0) {
+        if (fastIds !== null && !usedFullFallback) {
+          // Le lot préchargé ne contient plus de candidat libre : la requête
+          // historique complète est le filet de sécurité exact. Ce repli ne
+          // consomme pas une tentative de candidat.
+          usedFullFallback = true;
+          continue;
+        }
         break;
       }
+
+      attempts += 1;
+      const candidate = rows[0];
+      if (await tryAcquireContactAggregateLocksInTx(tx, candidate.contact_id)) {
+        itemId = candidate.id;
+        break;
+      }
+      // Prospect occupé par une autre transaction : on saute CE candidat sans
+      // attendre et sans prendre un second verrou 42.
+      attemptedItemIds.push(candidate.id);
     }
-    if (itemId === null) return { ok: false, reason: 'not_available' };
+
+    if (itemId === null) {
+      return {
+        ok: false,
+        reason: attemptedItemIds.length > 0 ? 'not_available' : 'no_items',
+      };
+    }
 
     // Item verrouillé. On lit le contact dans la même transaction pour décider
     // de l'ownership AVANT de le déplacer.
@@ -1711,6 +1761,46 @@ export async function checkCallQuota(input: {
       }
     : await readQuotaSnapshot(input.userId, input.campaignId ?? null);
 
+  return decideCallQuota(snapshot, input.result);
+}
+
+/**
+ * Même décision, mais DANS la transaction de l'enregistrement.
+ *
+ * Le verrou 43 est pris avant la lecture : deux `POST /api/calls` simultanés
+ * du même agent ne peuvent plus lire le même compteur sous la limite puis
+ * insérer deux appels. Il doit être appelé avant l'INSERT, dans la même
+ * transaction — un verrou relâché au COMMIT avant l'écriture ne protégerait
+ * rien.
+ */
+export async function checkCallQuotaInTx(
+  tx: Executor,
+  input: {
+    userId: number;
+    role?: string | null;
+    result?: string | null;
+    campaignId?: number | null;
+  },
+): Promise<CallQuotaDecision> {
+  if (isAdminRole(input.role)) {
+    return decideCallQuota(
+      {
+        limits: { maxConcurrent: null, dailyCalls: null, dailyRdv: null },
+        usage: { activeClaims: 0, callsToday: 0, rdvToday: 0 },
+      },
+      input.result,
+    );
+  }
+  await lockAgentQuotaInTx(tx, input.userId);
+  const snapshot = await readQuotaSnapshotInTx(tx, input.userId, input.campaignId ?? null);
+  return decideCallQuota(snapshot, input.result);
+}
+
+/** Traduit un instantané de quota d'appel en décision (aucune lecture). */
+function decideCallQuota(
+  snapshot: QuotaSnapshot,
+  result: string | null | undefined,
+): CallQuotaDecision {
   const { dailyCalls, dailyRdv } = snapshot.limits;
   const { callsToday, rdvToday } = snapshot.usage;
 
@@ -1725,7 +1815,7 @@ export async function checkCallQuota(input: {
       rdvToday,
     };
   }
-  if (input.result === 'rdv_obtenu' && dailyRdv !== null && rdvToday >= dailyRdv) {
+  if (result === 'rdv_obtenu' && dailyRdv !== null && rdvToday >= dailyRdv) {
     return {
       allowed: false,
       code: 'quota_rdv',
@@ -2446,12 +2536,20 @@ export async function applyQueueItemTransitionInTx(
     };
   }
 
-  // LIBÉRATION / SKIP PENDANT UN APPEL : refus explicite. L'ancien code
-  // fermait la session sans écrire `calls` ; le rapport de l'agent était perdu
-  // et son `/end` suivant répondait `session_already_ended`. Seul un admin
+  // LIBÉRATION / SKIP / COMPLÉTION PENDANT UN APPEL : refus explicite. L'ancien
+  // code fermait la session sans écrire `calls` ; le rapport de l'agent était
+  // perdu et son `/end` suivant répondait `session_already_ended`. Seul un admin
   // explicite (`force: true`) peut clore la session — et il écrit alors le
   // compte rendu factuel avant de libérer la fiche.
-  if ((input.event === 'release' || input.event === 'skip') && input.force !== true) {
+  //
+  // La COMPLÉTION est incluse : `POST /queue/:id/complete` ne doit pas libérer
+  // le claim pendant que la session est encore `in_call`. Sans cette garde,
+  // une réaffectation suivante trouvait `claim = null` et répondait 200 alors
+  // que l'appel était toujours vivant.
+  if (
+    (input.event === 'release' || input.event === 'skip' || input.event === 'complete')
+    && input.force !== true
+  ) {
     const [activeSession] = await executeRows<{ id: number }>(
       tx,
       sql`SELECT id FROM call_sessions
@@ -3779,9 +3877,15 @@ export async function distributeCampaign(
   const assignedByAgent = new Map<number, number>();
   if (assignments.length > 0) {
     await db.transaction(async (tx) => {
+      // VERROU D'AGRÉGAT UNE SEULE FOIS, AVANT LES INSERTS.
+      //
+      // `lockContactAggregates` déduplique et trie les prospects. Deux
+      // distributions qui se chevauchent prennent donc toujours les mêmes
+      // verrous dans le même ordre (C1 puis C2), jamais C2 puis C1 : c'est ce
+      // qui interdit le cycle de deadlock entre deux campagnes.
+      await lockContactAggregates(tx, assignments.map((assignment) => assignment.contactId));
+
       for (const assignment of assignments) {
-        // Verrou d'agrégat du prospect AVANT la réservation item + contact.
-        await acquireContactAggregateLocksInTx(tx, assignment.contactId);
         // Item + contact dans la MÊME transaction. `reserveQueueItemForAgent`
         // refuse un item déjà réservé entre-temps et annule la réservation si
         // le contact vient d'être affecté à quelqu'un d'autre. Une distribution
@@ -3871,38 +3975,46 @@ export async function reassignItem(
     if (!item) throw new QueueError(404, 'item_not_found', 'Item de file introuvable');
 
     const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
-    if (claim && claim.user_id !== targetUserId) {
-      const activeStatus = item.status === 'claimed' || item.status === 'in_progress';
-      // Un appel actif est protégé quel que soit le statut de l'item (même un
-      // item terminé par un autre chemin peut encore avoir une session qui
-      // porte la conversation à enregistrer).
-      const [activeSession] = await executeRows<{ id: number }>(
-        tx,
-        sql`SELECT id FROM call_sessions
-             WHERE queue_item_id = ${itemId}
-               AND state IN ('dialing', 'in_call')
-             ORDER BY id
-             LIMIT 1
-             FOR UPDATE`,
+    const activeStatus = item.status === 'claimed' || item.status === 'in_progress';
+
+    // GARDE DE SESSION VIVANTE — HORS DU BLOC CLAIM.
+    //
+    // L'ancien garde était imbriqué dans `if (claim && claim.user_id !==
+    // targetUserId)`. Si `POST /queue/:id/complete` avait libéré le claim
+    // pendant que la session était encore `in_call`, `claim` valait null : la
+    // réaffectation répondait 200 et la session restait vivante, sans claim
+    // ni propriétaire cohérent. Toute réaffectation (même vers le même agent)
+    // refuse maintenant tant qu'une session `dialing`/`in_call` existe, sauf
+    // `force` explicite.
+    const [activeSession] = await executeRows<{ id: number }>(
+      tx,
+      sql`SELECT id FROM call_sessions
+           WHERE queue_item_id = ${itemId}
+             AND state IN ('dialing', 'in_call')
+           ORDER BY id
+           LIMIT 1
+           FOR UPDATE`,
+    );
+    if (activeSession && options.force !== true) {
+      // Refus AVANT toute mutation : la session, son claim et le rapport
+      // de l'agent restent intacts. L'admin peut réaffecter avec `force`.
+      throw new QueueError(
+        409,
+        'active_call',
+        'Un appel est en cours sur cette fiche. Terminez-le ou annulez-le, ou réaffectez avec force pour clore l’appel et enregistrer son compte rendu.',
+        { current: item.status as QueueItemState, sessionId: activeSession.id },
       );
-      if (activeSession && options.force !== true) {
-        // Refus AVANT toute mutation : la session, son claim et le rapport
-        // de l'agent restent intacts. L'admin peut réaffecter avec `force`.
-        throw new QueueError(
-          409,
-          'active_call',
-          'Un appel est en cours sur cette fiche. Terminez-le ou annulez-le, ou réaffectez avec force pour clore l’appel et enregistrer son compte rendu.',
-          { current: item.status as QueueItemState, sessionId: activeSession.id },
-        );
-      }
-      if (activeSession) {
-        // FORCE : le compte rendu est écrit AVANT la libération, dans la
-        // même transaction, puis la session est close. Aucun travail perdu.
-        await closeActiveSessionsForItemInTx(tx, itemId, 'reassigned', actorId, {
-          recordCall: 'always',
-          note: `Réaffectation forcée par l’administration (#${actorId}) : compte rendu clos automatiquement.`,
-        });
-      }
+    }
+    if (activeSession) {
+      // FORCE : le compte rendu est écrit AVANT la libération, dans la
+      // même transaction, puis la session est close. Aucun travail perdu.
+      await closeActiveSessionsForItemInTx(tx, itemId, 'reassigned', actorId, {
+        recordCall: 'always',
+        note: `Réaffectation forcée par l’administration (#${actorId}) : compte rendu clos automatiquement.`,
+      });
+    }
+
+    if (claim && claim.user_id !== targetUserId) {
       if (activeStatus) {
         // Passage par l'EXÉCUTEUR : libération du claim, fermeture atomique
         // d'une session active, journal + audit. `skipContactRestore` évite
@@ -3949,6 +4061,29 @@ export async function reassignItem(
           before: { status: item.status, claimId: claim.id },
           after: { status: item.status, releaseReason: 'reassigned', targetUserId },
         });
+      }
+    } else if (!claim && activeStatus) {
+      // Claim absent sur un item encore `claimed`/`in_progress` : état hérité
+      // de l'ancienne course `complete` (claim libéré, session vivante) ou
+      // donnée incohérente. Après la fermeture forcée de la session, on rend
+      // la fiche à la file avant de la réaffecter — elle ne doit pas rester
+      // `claimed` sans claim, ce qui la rendrait inréclamable.
+      const released = await applyQueueItemTransitionInTx(tx, {
+        itemId,
+        event: 'release',
+        userId: actorId,
+        system: true,
+        reason: 'reassigned',
+        skipContactRestore: targetUserId !== null,
+        force: true,
+      });
+      if (!released.ok) {
+        throw new QueueError(
+          409,
+          released.code ?? 'invalid_transition',
+          'La fiche ne peut pas être réaffectée dans son état actuel.',
+          { current: released.current ?? null, allowedEvents: released.allowedEvents ?? [] },
+        );
       }
     }
 

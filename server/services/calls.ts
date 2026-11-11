@@ -22,7 +22,7 @@ import {
   recordSessionCallInTx,
   releaseQueueItemInTx,
 } from './queue.js';
-import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
+import { acquireContactAggregateLocksInTx, lockAgentQuotaInTx } from './aggregateLock.js';
 import { emitEvent, notify, CALL_RESULT_LABELS } from '../utils/events.js';
 import { canWriteContact, CONTACT_WRITE_REFUSALS, type ScopedUser } from '../utils/ownership.js';
 import {
@@ -471,6 +471,11 @@ export async function startSession(
         if (!begun.ok) return { error: begun };
         claimId = begun.claimId ?? null;
       } else if (!isAdminActor(actor)) {
+        // QUOTAS — VERROU PAR AGENT AVANT LECTURE + INSERTION.
+        // Sans lui, deux appels directs simultanés lisent le même compteur
+        // sous la limite et la dépassent ensemble (READ COMMITTED). 43 puis
+        // 42 : aucun verrou prospect n'est pris sur ce chemin.
+        await lockAgentQuotaInTx(tx, actor.userId);
         // Quotas appliqués ICI, dans la transaction : une lecture préalable
         // laisserait une course entre le compteur et l'insertion.
         const quota = await readQuotaSnapshotInTx(tx, actor.userId, campaignId);
@@ -999,6 +1004,23 @@ export async function endSession(
   const config = resolveCadenceConfig();
 
   const outcome = await db.transaction(async (tx) => {
+    // QUOTA RDV — VERROU AGENT AVANT TOUT VERROU PROSPECT.
+    //
+    // `lockSessionForUpdateInTx` prend 42 (agrégat prospect), puis l'item et
+    // le claim. Le quota `dailyRdv` est un read-check-write : il doit être
+    // sérialisé par agent. L'ordre global est 43 puis 42 — prendre 43 ici,
+    // avant `lockSessionForUpdateInTx`, évite le cycle avec un claim qui
+    // tiendrait 42 et attendrait 43.
+    if (disposition === 'rdv_obtenu' && !(input.admin ?? isAdminActor(actor))) {
+      const [quotaOwner] = await tx
+        .select({ userId: callSessions.userId })
+        .from(callSessions)
+        .where(eq(callSessions.id, sessionId))
+        .limit(1);
+      if (!quotaOwner) throw new CallError(404, 'session_not_found', 'Session introuvable');
+      await lockAgentQuotaInTx(tx, quotaOwner.userId ?? actor.userId);
+    }
+
     const session = await lockSessionForUpdateInTx(tx, sessionId);
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
     assertSessionOwner(actor, session);

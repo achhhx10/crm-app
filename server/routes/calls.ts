@@ -24,7 +24,7 @@ import {
   startSession,
 } from '../services/calls.js';
 import { CALL_MACHINE_MANIFEST } from '../domain/call.machine.js';
-import { checkCallQuota } from '../services/queue.js';
+import { checkCallQuotaInTx } from '../services/queue.js';
 import { projectContact } from '../middleware/fieldPolicy.js';
 import { CALL_DISPOSITIONS } from '../db/schema.js';
 import { getFollowUpSummary } from '../services/followUps.js';
@@ -750,15 +750,55 @@ router.post('/', authMiddleware, trainingGateMiddleware(), validate(callSchema),
     // pouvait donc dépasser son plafond en saisissant ses appels à la main.
     // Le contrôle est placé APRÈS le rejeu : un appel déjà écrit (même refusé
     // par un précédent envoi réseau) n'est ni bloqué ni compté deux fois.
-    // L'admin est exempté dans `checkCallQuota`; un manager reste soumis à ses
-    // quotas s'il en a. On ne regarde PAS `maxConcurrent` : l'appel est déjà
-    // passé, on refuse seulement d'en enregistrer un de plus.
-    const quota = await checkCallQuota({
-      userId,
-      role: req.user!.role,
-      result,
+    // L'admin est exempté dans `checkCallQuotaInTx`; un manager reste soumis à
+    // ses quotas s'il en a. On ne regarde PAS `maxConcurrent` : l'appel est
+    // déjà passé, on refuse seulement d'en enregistrer un de plus.
+    //
+    // ATOMICITÉ : le verrou 43, la lecture du compteur et l'INSERT partagent
+    // LA MÊME transaction. Sinon deux POST simultanés lisaient le compteur
+    // avant que l'un des deux n'écrive, et les deux passaient sous la limite.
+    const created = await db.transaction(async (tx) => {
+      const quota = await checkCallQuotaInTx(tx, {
+        userId,
+        role: req.user!.role,
+        result,
+      });
+      if (!quota.allowed) return { refused: quota, call: null };
+
+      const [call] = await tx.insert(calls).values({
+        clientRef,
+        contactId: Number(contactId),
+        userId,
+        duration: duration || null,
+        result,
+        objection: objection || null,
+        notes: notes || null,
+        nextStep: nextStep || null,
+        // A bare "2026-03-04" must land at 09:00 local, not midnight UTC, so that
+        // "due today" matches all day instead of only the first seconds.
+        nextStepAt: nextStepAt ? new Date(`${nextStepAt}T09:00:00`) : null,
+      })
+        // Idempotence hors-ligne : deux rejeux du même clientRef partent en même
+        // temps au retour du réseau (deux onglets, la synchro + un envoi manuel).
+        // Un « SELECT puis INSERT » laisse une fenêtre entre les deux : les deux
+        // passent le SELECT, le second INSERT viole l'index unique (PG 23505),
+        // tombe dans le catch et répond 500 — et la file le reprogramme en boucle
+        // (src/lib/offlineQueue.ts). ON CONFLICT DO NOTHING confie l'arbitrage à
+        // l'index unique lui-même : atomique, sans fenêtre. Le perdant récupère
+        // zéro ligne de RETURNING et relit l'appel déjà écrit.
+        //
+        // Le `where` est obligatoire : idx_calls_client_ref est un index PARTIEL
+        // (`WHERE client_ref IS NOT NULL`), et PostgreSQL n'infère jamais un index
+        // partiel sans son prédicat — sans ce WHERE, chaque INSERT échouerait en
+        // 42P10 « there is no unique or exclusion constraint matching ».
+        .onConflictDoNothing({ target: calls.clientRef, where: sql`${calls.clientRef} is not null` })
+        .returning();
+
+      return { refused: null, call: call ?? null };
     });
-    if (!quota.allowed) {
+
+    if (created.refused) {
+      const quota = created.refused;
       // Course avec un rejeu identique : si l'appel a été écrit entre notre
       // lecture de rejeu et le contrôle de quota, on renvoie la ligne
       // existante (200) au lieu d'un refus trompeur.
@@ -782,35 +822,7 @@ router.post('/', authMiddleware, trainingGateMiddleware(), validate(callSchema),
       return;
     }
 
-    const [call] = await db.insert(calls).values({
-      clientRef,
-      contactId: Number(contactId),
-      userId,
-      duration: duration || null,
-      result,
-      objection: objection || null,
-      notes: notes || null,
-      nextStep: nextStep || null,
-      // A bare "2026-03-04" must land at 09:00 local, not midnight UTC, so that
-      // "due today" matches all day instead of only the first seconds.
-      nextStepAt: nextStepAt ? new Date(`${nextStepAt}T09:00:00`) : null,
-    })
-      // Idempotence hors-ligne : deux rejeux du même clientRef partent en même
-      // temps au retour du réseau (deux onglets, la synchro + un envoi manuel).
-      // Un « SELECT puis INSERT » laisse une fenêtre entre les deux : les deux
-      // passent le SELECT, le second INSERT viole l'index unique (PG 23505),
-      // tombe dans le catch et répond 500 — et la file le reprogramme en boucle
-      // (src/lib/offlineQueue.ts). ON CONFLICT DO NOTHING confie l'arbitrage à
-      // l'index unique lui-même : atomique, sans fenêtre. Le perdant récupère
-      // zéro ligne de RETURNING et relit l'appel déjà écrit.
-      //
-      // Le `where` est obligatoire : idx_calls_client_ref est un index PARTIEL
-      // (`WHERE client_ref IS NOT NULL`), et PostgreSQL n'infère jamais un index
-      // partiel sans son prédicat — sans ce WHERE, chaque INSERT échouerait en
-      // 42P10 « there is no unique or exclusion constraint matching ».
-      .onConflictDoNothing({ target: calls.clientRef, where: sql`${calls.clientRef} is not null` })
-      .returning();
-
+    const call = created.call;
     if (!call) {
       // Course perdue : l'index a absorbé le doublon, on répond 200 avec la
       // ligne gagnante — même chemin, même corps de réponse qu'un rejeu

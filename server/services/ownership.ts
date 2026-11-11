@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { contacts, queueItems } from '../db/schema.js';
+import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
 import {
   moveDealsToContactOwner,
   recordContactAssignments,
@@ -77,6 +78,13 @@ export async function assignContactOwner(
     throw new Error('assignContactOwner : toUserId invalide');
   }
 
+  // Verrou d'agrégat AVANT le verrou de ligne. `assignContactOwner` est appelé
+  // par le claim (qui tient déjà 42, réentrant), la réaffectation et les
+  // affectations en masse : dans TOUS les cas l'ordre 42 -> ligne de contact
+  // est le même, donc une mise à jour de contact ne peut plus tenir la ligne
+  // pendant qu'un claim attend le même prospect.
+  await acquireContactAggregateLocksInTx(database, input.contactId);
+
   const [current] = await database
     .select({ id: contacts.id, assignedTo: contacts.assignedTo })
     .from(contacts)
@@ -141,6 +149,12 @@ export async function syncQueueReservationsForContacts(
   const ids = [...new Set(contactIds.filter((id) => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return 0;
 
+  // Le sync touche `queue_items` APRÈS que l'appelant a éventuellement
+  // verrouillé les contacts. Reprendre 42 ici (trié, réentrant) garantit que
+  // même un appelant qui aurait oublié le verrou ne peut pas créer le cycle
+  // « contact puis item » / « item puis contact » avec un claim.
+  await acquireContactAggregateLocksInTx(database, ids);
+
   const updated = await database
     .update(queueItems)
     .set({ assignedTo: ownerId, updatedAt: new Date() })
@@ -197,6 +211,11 @@ export async function reserveQueueItemForAgent(
   database: OwnershipDatabase,
   input: ReserveQueueItemInput,
 ): Promise<AssignContactOwnerResult | null> {
+  // Verrou d'agrégat AVANT l'UPDATE d'item. L'appelant (distribution) le
+  // prend déjà pour tout le lot ; ce second appel est réentrant et protège
+  // tout futur appelant isolé.
+  await acquireContactAggregateLocksInTx(database, input.contactId);
+
   const reserved = await database
     .update(queueItems)
     .set({ assignedTo: input.userId, updatedAt: new Date() })

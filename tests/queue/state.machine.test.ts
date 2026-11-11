@@ -812,11 +812,20 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
     await connectSession(agentAUser(), started.session.id);
 
     // La fiche est terminée par un autre chemin pendant que la session vit.
-    const other = await completeItem(agentA, item.id, {
-      outcome: 'refus',
-      idempotencyKey: 'autre-chemin-key',
-    });
-    expect(other.ok, JSON.stringify(other)).toBe(true);
+    // On ne passe plus par `completeItem` : depuis le durcissement SM3, une
+    // complétion avec session vivante est refusée en 409 `active_call` (le
+    // claim ne doit pas être libéré sous l'appel). On simule donc la
+    // complétion externe au niveau des lignes, comme un chemin système.
+    await db.execute(
+      sql`UPDATE queue_items
+             SET status = 'done', last_outcome = 'refus', updated_at = NOW()
+           WHERE id = ${item.id}`,
+    );
+    await db.execute(
+      sql`UPDATE queue_claims
+             SET released_at = NOW(), release_reason = 'completed'
+           WHERE queue_item_id = ${item.id} AND released_at IS NULL`,
+    );
 
     const ended = await endSession(agentAUser(), started.session.id, {
       disposition: 'refus',
@@ -1083,6 +1092,64 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
       .where(eq(schema.queueItems.id, cancelItem.id));
     expect(cancelItemAfter.status).toBe('claimed');
     expect(cancelItemAfter.assignedTo).toBe(agentB);
+  });
+
+  it('session vivante : complete puis reassign refusés active_call, session/claim/item intacts', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claim = await newClaim(item.id, agentA);
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+
+    // 1. La complétion ne doit PAS libérer le claim sous une session vivante.
+    const completed = await completeItem(agentA, item.id, { outcome: 'refus' });
+    expect(completed.ok).toBe(false);
+    if (!completed.ok) {
+      expect(completed.code).toBe('active_call');
+      expect(completed.sessionId).toBe(started.session.id);
+    }
+
+    // 2. La réaffectation doit refuser MÊME SI le claim avait disparu : le
+    //    garde est hors du bloc `if (claim)`, précisément le trou d'origine.
+    await expect(
+      reassignItem(item.id, agentB, adminId),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'active_call',
+      details: { sessionId: started.session.id },
+    });
+
+    // 3. Aucune mutation : session vivante, claim actif, item à son agent.
+    const [session] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(session.state).toBe('dialing');
+    const [claimAfter] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim.id));
+    expect(claimAfter.releasedAt).toBeNull();
+    const [itemAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(itemAfter.status).toBe('in_progress');
+    expect(itemAfter.assignedTo).toBe(agentA);
+    expect(
+      await db.select().from(schema.calls).where(eq(schema.calls.queueItemId, item.id)),
+    ).toHaveLength(0);
+
+    // 4. Le chemin normal reste possible : /end termine la session ET la fiche.
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'pas_decroche',
+    });
+    expect(ended.callRecorded).toBe(true);
+    expect(ended.queueCompleted).toBe(true);
+    const [done] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(done.status).toBe('done');
   });
 
   it('release pendant un appel : 409 active_call sans toucher au rapport ; force admin écrit l’appel', async () => {

@@ -13,6 +13,7 @@ import { audit } from '../utils/audit.js';
 import { emitEvent } from '../utils/events.js';
 import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGENT_ROLES } from '../utils/ownership.js';
 import { syncQueueReservationsForContacts } from '../services/ownership.js';
+import { acquireContactAggregateLocksInTx } from '../services/aggregateLock.js';
 import {
   applyCityAlias,
   cityAliasKey,
@@ -2330,6 +2331,8 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
       // les lignes touchées), mais l'écriture restait partielle en cas d'échec
       // de l'historique ou des deals. Ici, tout ou rien.
       const { moved } = await db.transaction(async (tx) => {
+        // Verrou d'agrégat de TOUT le lot, trié, avant les lignes de contact.
+        await acquireContactAggregateLocksInTx(tx, numericIds);
         // AVANT l'écriture : l'assignation réelle de chaque prospect visé. Sans
         // cette lecture, `before` ne contiendrait que la nouvelle valeur et la
         // trace ne prouverait pas QUI avait le prospect — or c'est précisément
@@ -2524,6 +2527,11 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
             .limit(tailleLot);
           if (lot.length === 0) break;
           curseur = lot[lot.length - 1].id;
+
+          // Verrou d'agrégat AVANT l'UPDATE (les lignes sont acquises par
+          // l'UPDATE, pas par le SELECT). Lot trié par id, donc ordre stable
+          // entre deux affectations de villes concurrentes.
+          await acquireContactAggregateLocksInTx(tx, lot.map((r: any) => r.id));
 
           const touches = await tx.update(contacts)
             .set({ assignedTo: ownerId, updatedAt: maintenant })
@@ -3213,6 +3221,21 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
         reassignWorked,
       );
 
+      // PRÉ-SÉLECTION SANS VERROU pour connaître les prospects AVANT de
+      // verrouiller leurs lignes. On prend ensuite 42 (trié) pour tout le lot,
+      // puis seulement le `FOR UPDATE`. Sans cela, la route tenait les lignes
+      // de contact puis attendait les items dans le sync, face à un claim qui
+      // tient l'item et attend le contact.
+      const preSelection = await tx
+        .select({ id: contacts.id })
+        .from(contacts)
+        .where(perimetre)
+        .orderBy(asc(contacts.id))
+        .limit(PLAFOND_AFFECTATION_FILTRE + 1);
+      if (preSelection.length <= PLAFOND_AFFECTATION_FILTRE) {
+        await acquireContactAggregateLocksInTx(tx, preSelection.map((row: any) => row.id));
+      }
+
       // `FOR UPDATE` fige l'ensemble entre la lecture et l'écriture : deux
       // applications concurrentes ne peuvent pas se voler leurs lignes.
       // Le `+ 1` permet de détecter une croissance au-delà du plafond sans
@@ -3469,6 +3492,9 @@ router.post('/bulk-assign/:batchId/undo', authMiddleware, requireRole('admin'), 
           .where(eq(contactAssignmentBatches.id, batchId));
         return { batchId, restored: 0, skipped: 0, restaures: [] as Array<{ ligne: any; mouvement: (typeof mouvements)[number] }> };
       }
+
+      // Verrou d'agrégat de tout le lot, trié, avant les lignes de contact.
+      await acquireContactAggregateLocksInTx(tx, ids);
 
       const lignes = await tx
         .select()
@@ -4015,6 +4041,13 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     // écrit par la première et journalise un mouvement juste (A→B puis B→C,
     // jamais A→C sur une lecture périmée).
     const outcome = await db.transaction(async (tx) => {
+      // VERROU D'AGRÉGAT AVANT LA LIGNE. Le claim verrouille l'item puis le
+      // contact ; sans cette clé consultative commune, une mise à jour de
+      // contact tenait la ligne puis attendait l'item pendant qu'un claim
+      // faisait l'inverse. 42 est pris ici avant `FOR UPDATE`, et de nouveau
+      // (réentrant) par `syncQueueReservationsForContacts`.
+      await acquireContactAggregateLocksInTx(tx, id);
+
       const [before] = await tx
         .select()
         .from(contacts)
