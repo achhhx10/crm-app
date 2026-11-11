@@ -101,8 +101,8 @@ export const callSessions = pgTable(
     userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
     queueItemId: integer('queue_item_id').references(() => queueItems.id, { onDelete: 'set null' }),
     campaignId: integer('campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
-    /** idle | dialing | in_call | wrap_up | ended */
-    state: text('state').default('idle').notNull(),
+    /** dialing | in_call | ended (états serveur écrits — 0056). */
+    state: text('state').default('dialing').notNull(),
     startedAt: timestamp('started_at'),
     connectedAt: timestamp('connected_at'),
     endedAt: timestamp('ended_at'),
@@ -115,6 +115,16 @@ export const callSessions = pgTable(
     nextStepAt: timestamp('next_step_at'),
     /** Idempotence start/end ET clé du compte rendu historique `calls`. */
     clientRef: text('client_ref'),
+    /**
+     * Échéance de la session active (0056). Posée en SQL (`NOW() + TTL`) pour
+     * que seule l'horloge de la base décide. NULL sur l'historique.
+     */
+    expiresAt: timestamp('expires_at'),
+    /**
+     * Pourquoi la session est terminée : `completed` (compte rendu), `cancelled`
+     * (annulation) ou `expired` (balayage). NULL sur l'historique.
+     */
+    endedReason: text('ended_reason'),
     /** Posé par le worker de cadence : ne jamais reprogrammer deux fois. */
     retryScheduledAt: timestamp('retry_scheduled_at'),
     /** Posé par le worker de cadence : ne jamais alerter deux fois. */
@@ -134,14 +144,53 @@ export const callSessions = pgTable(
     started: index('idx_call_sessions_started').on(table.startedAt),
     /** Lecture du worker : relances dues et SLA, sans balayer l'historique. */
     due: index('idx_call_sessions_due').on(table.state, table.nextStepAt),
+    /** Balayage des sessions actives expirées (0056). */
+    expiry: index('idx_call_sessions_expiry').on(table.expiresAt),
     clientRef: uniqueIndex('call_sessions_client_ref_uq')
       .on(table.clientRef)
       .where(sql`client_ref IS NOT NULL`),
   }),
 );
 
+/**
+ * JOURNAL DES TRANSITIONS D'UNE SESSION (0056).
+ *
+ * Même contrat que `queue_item_transitions` : append-only, une ligne par
+ * transition réelle, clé d'idempotence optionnelle. La table est la preuve
+ * auditable du cycle `dialing → in_call → ended` (et des sorties `cancel` /
+ * `expire`), indépendamment de l'état courant de la session.
+ */
+export const callSessionTransitions = pgTable(
+  'call_session_transitions',
+  {
+    id: serial('id').primaryKey(),
+    callSessionId: integer('call_session_id')
+      .notNull()
+      .references(() => callSessions.id, { onDelete: 'cascade' }),
+    fromState: text('from_state').notNull(),
+    toState: text('to_state').notNull(),
+    event: text('event').notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    reason: text('reason'),
+    idempotencyKey: text('idempotency_key'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => ({
+    session: index('idx_call_session_transitions_session').on(
+      table.callSessionId,
+      table.createdAt,
+      table.id,
+    ),
+    actor: index('idx_call_session_transitions_actor').on(table.actorUserId, table.createdAt),
+    idempotency: uniqueIndex('call_session_transitions_idempotency_uq')
+      .on(table.idempotencyKey)
+      .where(sql`idempotency_key IS NOT NULL`),
+  }),
+);
+
 export type Call = typeof calls.$inferSelect;
 export type CallSession = typeof callSessions.$inferSelect;
+export type CallSessionTransition = typeof callSessionTransitions.$inferSelect;
 
 // P2 — rendez-vous (distincts d'une relance : heure + lieu + mode).
 export const meetings = pgTable('meetings', {

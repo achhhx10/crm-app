@@ -83,9 +83,10 @@ export const campaigns = pgTable('campaigns', {
 /**
  * Un prospect à appeler dans une campagne.
  *
- * `UNIQUE (campaign_id, contact_id)` (index partiel en base) empêche le même
- * prospect d'entrer deux fois dans la même campagne — y compris lors d'un
- * double-clic admin ou d'un import rejoué.
+ * `UNIQUE (campaign_id, contact_id)` PARTIEL (états actifs) empêche le même
+ * prospect d'avoir deux travaux en cours dans la même campagne — y compris lors
+ * d'un double-clic admin ou d'un import rejoué. Les items terminés restent en
+ * historique et une relance crée un NOUVEL item (SM3).
  *
  * `assigned_to` est une RÉSERVATION (distribution), pas encore une prise en
  * charge : l'agent la voit en premier dans `/next`, mais le verrou réel est la
@@ -120,7 +121,9 @@ export const queueItems = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => ({
-    campaignContact: uniqueIndex('queue_items_campaign_contact_uq').on(table.campaignId, table.contactId),
+    campaignContact: uniqueIndex('queue_items_campaign_contact_uq')
+      .on(table.campaignId, table.contactId)
+      .where(sql`status IN ('pending', 'claimed', 'in_progress')`),
     campaignStatus: index('idx_queue_items_campaign_status').on(
       table.campaignId,
       table.status,
@@ -229,8 +232,45 @@ export const assignmentRules = pgTable(
   }),
 );
 
+/**
+ * JOURNAL DES TRANSITIONS D'UN ITEM DE FILE (0056).
+ *
+ * Append-only, une ligne par transition RÉELLE (jamais une ligne identité).
+ * `idempotency_key` absorbe le rejeu d'une complétion/libération : la clé est
+ * unique quand elle existe, NULL sinon (transitions historiques ou manuelles
+ * sans clé).
+ *
+ * `claim_id` rattache la transition au claim concerné quand il y en a un. Il
+ * est `SET NULL` si le claim disparaît, la transition restant prouvable.
+ */
+export const queueItemTransitions = pgTable(
+  'queue_item_transitions',
+  {
+    id: serial('id').primaryKey(),
+    queueItemId: integer('queue_item_id')
+      .notNull()
+      .references(() => queueItems.id, { onDelete: 'cascade' }),
+    fromStatus: text('from_status').notNull(),
+    toStatus: text('to_status').notNull(),
+    event: text('event').notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    claimId: integer('claim_id').references(() => queueClaims.id, { onDelete: 'set null' }),
+    reason: text('reason'),
+    idempotencyKey: text('idempotency_key'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => ({
+    item: index('idx_queue_item_transitions_item').on(table.queueItemId, table.createdAt, table.id),
+    actor: index('idx_queue_item_transitions_actor').on(table.actorUserId, table.createdAt),
+    idempotency: uniqueIndex('queue_item_transitions_idempotency_uq')
+      .on(table.idempotencyKey)
+      .where(sql`idempotency_key IS NOT NULL`),
+  }),
+);
+
 export type Campaign = typeof campaigns.$inferSelect;
 export type QueueItem = typeof queueItems.$inferSelect;
 export type QueueClaim = typeof queueClaims.$inferSelect;
+export type QueueItemTransition = typeof queueItemTransitions.$inferSelect;
 export type AgentQuota = typeof agentQuotas.$inferSelect;
 export type AssignmentRule = typeof assignmentRules.$inferSelect;

@@ -31,7 +31,9 @@ import {
   upsertQuota,
   type ClaimResult,
   type ContactFilters,
+  type ItemActionResult,
 } from '../services/queue.js';
+import { QUEUE_MACHINE_MANIFEST } from '../domain/queue.machine.js';
 import { authMiddleware, requireAdmin, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { isManagerUser } from '../middleware/policy.js';
 import { trainingGateMiddleware, checkTrainingGate } from '../middleware/trainingGate.js';
@@ -77,7 +79,15 @@ const isPortfolioOnlyManager = (req: AuthRequest): boolean => isManagerUser(req.
 
 function sendError(res: Response, error: unknown): void {
   if (error instanceof QueueError) {
-    res.status(error.status).json({ error: error.message, code: error.code });
+    res.status(error.status).json({
+      error: error.message,
+      code: error.code,
+      ...(error.details.current !== undefined ? { current: error.details.current } : {}),
+      ...(error.details.allowedEvents !== undefined
+        ? { allowedEvents: [...error.details.allowedEvents] }
+        : {}),
+      ...(error.details.recovery !== undefined ? { recovery: error.details.recovery } : {}),
+    });
     return;
   }
   console.error('[queue] erreur inattendue:', error);
@@ -173,18 +183,36 @@ function sendClaim(req: AuthRequest, res: Response, result: ClaimResult): void {
   res.status(204).set('X-Queue-Reason', result.reason).end();
 }
 
-function sendItemFailure(res: Response, reason: string | undefined): void {
+function sendItemFailure(
+  res: Response,
+  result: Pick<ItemActionResult, 'reason' | 'code' | 'current' | 'allowedEvents'>,
+): void {
+  const reason = result.reason;
+  const body = {
+    error:
+      reason === 'not_available'
+        ? 'Cette fiche n’est plus disponible'
+        : reason === 'not_found'
+          ? 'Fiche introuvable'
+          : 'Action impossible sur cette fiche',
+    reason,
+    ...(result.code ? { code: result.code } : {}),
+    ...(result.current !== undefined ? { current: result.current } : {}),
+    ...(result.allowedEvents !== undefined
+      ? { allowedEvents: [...result.allowedEvents] }
+      : {}),
+  };
   if (reason === 'not_available') {
-    res.status(409).json({ error: 'Cette fiche n’est plus disponible', reason });
+    res.status(409).json(body);
     return;
   }
   if (reason === 'quota_concurrent' || reason === 'quota_daily_calls' || reason === 'quota_daily_rdv') {
-    res.status(409).json({ error: 'Quota atteint', reason });
+    res.status(409).json(body);
     return;
   }
   // not_found / not_owned : même réponse pour ne pas révéler l'existence d'une
   // fiche appartenant à un pair.
-  res.status(404).json({ error: 'Fiche introuvable', reason: reason ?? 'not_found' });
+  res.status(404).json(body);
 }
 
 // ---------------------------------------------------------------------------
@@ -484,6 +512,15 @@ router.get(
   }),
 );
 
+router.get(
+  '/machine',
+  handle(async (_req, res) => {
+    // Contrat JSON-safe : l'UI dérive ses boutons de CETTE table, pas d'une
+    // copie locale des états. `manualEvents` exclut toujours `expire`.
+    res.json({ machine: QUEUE_MACHINE_MANIFEST });
+  }),
+);
+
 /**
  * Prise en charge d'une fiche réservée (lien direct, distribution manuelle).
  *
@@ -502,12 +539,29 @@ router.post(
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
     const result = await claimItem(req.user!.userId, id, {});
     if (!result.ok && result.reason !== 'disabled') {
-      sendItemFailure(res, result.reason);
+      sendItemFailure(res, result);
       return;
     }
     sendClaim(req, res, result);
   }),
 );
+
+/** Options communes des transitions d'item (corps facultatif). */
+function queueActionOptions(req: AuthRequest): {
+  expectedFrom?: (typeof QUEUE_ITEM_STATUSES)[number];
+  idempotencyKey?: string | null;
+} {
+  const body = (req.body ?? {}) as { expectedFrom?: unknown; idempotencyKey?: unknown };
+  const expectedFrom =
+    typeof body.expectedFrom === 'string' && QUEUE_ITEM_STATUSES.includes(body.expectedFrom as never)
+      ? (body.expectedFrom as (typeof QUEUE_ITEM_STATUSES)[number])
+      : undefined;
+  const idempotencyKey =
+    typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+      ? body.idempotencyKey.trim().slice(0, 128)
+      : null;
+  return { expectedFrom, idempotencyKey };
+}
 
 /** Libère la fiche : elle redevient disponible pour les autres agents. */
 router.post(
@@ -515,9 +569,13 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
-    const result = await releaseItem(req.user!.userId, id, { admin: isAdmin(req) });
+    const options = queueActionOptions(req);
+    const result = await releaseItem(req.user!.userId, id, {
+      admin: isAdmin(req),
+      expectedFrom: options.expectedFrom,
+    });
     if (!result.ok) {
-      sendItemFailure(res, result.reason);
+      sendItemFailure(res, result);
       return;
     }
     res.json({ ok: true, item: result.item });
@@ -530,9 +588,13 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
-    const result = await skipItem(req.user!.userId, id, { admin: isAdmin(req) });
+    const options = queueActionOptions(req);
+    const result = await skipItem(req.user!.userId, id, {
+      admin: isAdmin(req),
+      expectedFrom: options.expectedFrom,
+    });
     if (!result.ok) {
-      sendItemFailure(res, result.reason);
+      sendItemFailure(res, result);
       return;
     }
     res.json({ ok: true, item: result.item });
@@ -547,7 +609,7 @@ router.post(
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
     const result = await undoSkippedItem(req.user!.userId, id);
     if (!result.ok) {
-      sendItemFailure(res, result.reason);
+      sendItemFailure(res, result);
       return;
     }
     res.json({ ok: true, item: result.item });
@@ -557,6 +619,13 @@ router.post(
 const completeSchema = z.object({
   /** Résultat de l'appel, repris dans queue_items.last_outcome. */
   outcome: z.string().max(120).optional().nullable(),
+  /** État attendu : protège d'une complétion sur une fiche reprise. */
+  expectedFrom: z.enum(QUEUE_ITEM_STATUSES).optional(),
+  /**
+   * Idempotence explicite. Un rejeu avec la MÊME clé répond 200 ; une autre
+   * clé sur un item déjà terminé répond 409 `idempotency_conflict`.
+   */
+  idempotencyKey: z.string().max(128).optional().nullable(),
 });
 
 /**
@@ -579,16 +648,27 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
-    const body = req.body as { outcome?: string | null };
+    const body = req.body as {
+      outcome?: string | null;
+      expectedFrom?: (typeof QUEUE_ITEM_STATUSES)[number];
+      idempotencyKey?: string | null;
+    };
     const result = await completeItem(req.user!.userId, id, {
       outcome: body.outcome ?? null,
       admin: isAdmin(req),
+      expectedFrom: body.expectedFrom,
+      idempotencyKey: body.idempotencyKey ?? null,
     });
     if (!result.ok) {
-      sendItemFailure(res, result.reason);
+      sendItemFailure(res, result);
       return;
     }
-    res.json({ ok: true, item: result.item, alreadyCompleted: Boolean(result.alreadyCompleted) });
+    res.json({
+      ok: true,
+      item: result.item,
+      alreadyCompleted: Boolean(result.alreadyCompleted),
+      replayed: Boolean(result.replayed),
+    });
   }),
 );
 

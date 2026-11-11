@@ -1,5 +1,5 @@
 import { PGlite } from '@electric-sql/pglite';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -101,13 +101,21 @@ async function insertQueueItem(contactId: number, overrides: Record<string, unkn
 }
 
 async function claimItem(queueItemId: number, userId = agentA): Promise<void> {
-  await db.insert(schema.queueClaims).values({
+  const [row] = await db.insert(schema.queueClaims).values({
     queueItemId,
     userId,
     claimedAt: new Date(),
     expiresAt: new Date(Date.now() + 15 * 60_000),
     contactReassigned: false,
-  });
+  }).returning();
+  // Bornes posées par l'horloge BASE : PGlite relit un TIMESTAMP sans fuseau
+  // dans le fuseau du process, ce qui ferait paraître le claim expiré.
+  await db.execute(
+    sql`UPDATE queue_claims
+           SET claimed_at = NOW() - INTERVAL '5 seconds',
+               expires_at = NOW() + INTERVAL '15 minutes'
+         WHERE id = ${row.id}`,
+  );
 }
 
 async function notificationsFor(kind: string): Promise<any[]> {

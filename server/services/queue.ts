@@ -3,11 +3,13 @@ import { db } from '../db/index.js';
 import {
   agentQuotas,
   assignmentRules,
+  callSessions,
   calls,
   campaigns,
   contacts,
   queueClaims,
   queueItems,
+  queueItemTransitions,
   trainingLanguageQualifications,
   users,
   type AgentQuota,
@@ -19,6 +21,20 @@ import {
 import { emitEvent, notify, type EventKind } from '../utils/events.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 import { assignContactOwner, reserveQueueItemForAgent } from './ownership.js';
+import {
+  QUEUE_ITEM_STATES,
+  allowedQueueItemEvents,
+  findQueueItemTransition,
+  isTerminalQueueItemState,
+  type QueueItemEvent,
+  type QueueItemState,
+} from '../domain/queue.machine.js';
+import {
+  appendCallSessionTransition,
+  appendQueueItemTransition,
+  auditQueueItemEvent,
+} from './stateJournal.js';
+import type { CallSessionState } from '../domain/call.machine.js';
 
 /**
  * FILE DE TRAVAIL SERVEUR (P1.1)
@@ -49,11 +65,11 @@ import { assignContactOwner, reserveQueueItemForAgent } from './ownership.js';
  * campagne prime sur le quota global (`campaign_id IS NULL`). NULL = illimité.
  */
 
-export const QUEUE_ITEM_STATUSES = ['pending', 'claimed', 'in_progress', 'done', 'skipped'] as const;
+export const QUEUE_ITEM_STATUSES = QUEUE_ITEM_STATES;
 export const CAMPAIGN_STATUSES = ['draft', 'active', 'paused', 'closed'] as const;
 export const ASSIGNMENT_STRATEGIES = ['round_robin', 'scoring', 'manual'] as const;
 
-export type QueueItemStatus = (typeof QUEUE_ITEM_STATUSES)[number];
+export type QueueItemStatus = QueueItemState;
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 export type AssignmentStrategy = (typeof ASSIGNMENT_STRATEGIES)[number];
 
@@ -62,12 +78,21 @@ export const DEFAULT_CLAIM_TTL_SECONDS = 900;
 /** Plafond "aucune limite" passé aux sous-requêtes SQL (jamais atteignable). */
 const UNLIMITED = 2_000_000_000;
 
+/** Détails structurés d'un refus : l'UI peut resynchroniser son état. */
+export interface StateErrorDetails {
+  current?: string | null;
+  allowedEvents?: readonly string[];
+  /** Action de reprise suggérée (`claim`, `resume`…). */
+  recovery?: string | null;
+}
+
 /** Erreur métier avec statut HTTP : les routes la traduisent sans deviner. */
 export class QueueError extends Error {
   constructor(
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly details: StateErrorDetails = {},
   ) {
     super(message);
     this.name = 'QueueError';
@@ -753,6 +778,11 @@ export interface ClaimFailure {
   ok: false;
   reason: ClaimFailureReason;
   detail?: string;
+  /** Code machine stable (souvent identique à `reason`). */
+  code?: string;
+  /** État courant de l'item, pour que l'UI se resynchronise. */
+  current?: QueueItemState | null;
+  allowedEvents?: readonly QueueItemEvent[];
 }
 
 export type ClaimResult = ClaimSuccess | ClaimFailure;
@@ -1181,6 +1211,18 @@ async function claimOnce(userId: number, target: ClaimTarget): Promise<ClaimResu
       .where(eq(queueClaims.id, insertedClaim.id))
       .limit(1);
 
+    // Journal + audit DANS la même transaction que le claim : la preuve de la
+    // transition ne peut pas manquer alors que l'item est déjà `claimed`.
+    await appendQueueItemTransition(tx, {
+      itemId,
+      from: 'pending',
+      to: 'claimed',
+      event: 'claim',
+      actorUserId: userId,
+      claimId: claim.id,
+      reason: 'queue_claim',
+    });
+
     const [contact] = await tx.select().from(contacts).where(eq(contacts.id, before.contact_id)).limit(1);
     const [campaign] = await tx.select().from(campaigns).where(eq(campaigns.id, before.campaign_id)).limit(1);
 
@@ -1242,7 +1284,16 @@ async function diagnoseClaimFailure(userId: number, target: ClaimTarget): Promis
             FROM queue_items WHERE id = ${itemFilter}`,
     );
     if (!item) return { ok: false, reason: 'not_found' };
-    if (item.status !== 'pending') return { ok: false, reason: 'not_available' };
+    if (item.status !== 'pending') {
+      const current = item.status as QueueItemState;
+      return {
+        ok: false,
+        reason: 'not_available',
+        code: 'invalid_transition',
+        current,
+        allowedEvents: allowedQueueItemEvents(current),
+      };
+    }
     const strategy = await getCampaignStrategy(item.campaign_id);
     if (strategy === 'manual' && item.assigned_to !== userId) return { ok: false, reason: 'not_found' };
     return { ok: false, reason: 'not_found' };
@@ -1832,6 +1883,10 @@ interface ActiveClaimRow {
   queue_item_id: number;
   user_id: number | null;
   contact_reassigned: boolean;
+  /** Échéance du claim, lue dans la même transaction. */
+  expires_at?: Date | string | null;
+  /** Vrai si `expires_at <= NOW()` au moment du verrou. */
+  expired?: boolean;
 }
 
 async function findActiveClaim(
@@ -1842,11 +1897,13 @@ async function findActiveClaim(
   const [row] = await executeRows<ActiveClaimRow>(
     tx,
     options.forUpdate
-      ? sql`SELECT id, queue_item_id, user_id, contact_reassigned
+      ? sql`SELECT id, queue_item_id, user_id, contact_reassigned, expires_at,
+                   (expires_at <= NOW()) AS expired
               FROM queue_claims
              WHERE queue_item_id = ${itemId} AND released_at IS NULL
              FOR UPDATE`
-      : sql`SELECT id, queue_item_id, user_id, contact_reassigned
+      : sql`SELECT id, queue_item_id, user_id, contact_reassigned, expires_at,
+                   (expires_at <= NOW()) AS expired
               FROM queue_claims
              WHERE queue_item_id = ${itemId} AND released_at IS NULL`,
   );
@@ -1887,43 +1944,469 @@ export interface ItemActionResult {
   ok: boolean;
   item?: QueueItem;
   reason?: ClaimFailureReason;
+  /** Code machine stable (`claim_expired`, `invalid_transition`…). */
+  code?: string;
+  current?: QueueItemState | null;
+  allowedEvents?: readonly QueueItemEvent[];
 }
 
-/** Libération volontaire : la fiche redevient disponible pour les autres. */
-export async function releaseItem(userId: number, itemId: number, options: { admin?: boolean } = {}): Promise<ItemActionResult> {
-  const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
-    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
-    if (!item) return { ok: false, reason: 'not_found' };
+interface QueueTransitionOutcome extends ItemActionResult {
+  transition?: unknown;
+  replayed?: boolean;
+  alreadyCompleted?: boolean;
+}
 
-    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
-    const admin = Boolean(options.admin);
-    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+function sqlTrue(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 't' || value === 'true';
+}
 
-    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
-    if (item.status === 'done' || item.status === 'skipped') return { ok: false, reason: 'not_available' };
+async function claimIsExpired(
+  tx: Executor,
+  item: QueueItem,
+  claim: ActiveClaimRow | null,
+): Promise<boolean> {
+  if (claim) return sqlTrue(claim.expired);
+  if (item.claimExpiresAt === null || item.claimExpiresAt === undefined) return false;
+  const [row] = await executeRows<{ expired: unknown }>(
+    tx,
+    sql`SELECT (claim_expires_at IS NOT NULL AND claim_expires_at <= NOW()) AS expired
+          FROM queue_items WHERE id = ${item.id}`,
+  );
+  return sqlTrue(row?.expired);
+}
 
+function invalidQueueTransition(
+  item: QueueItem,
+  event: QueueItemEvent,
+): QueueTransitionOutcome {
+  const current = item.status as QueueItemState;
+  return {
+    ok: false,
+    reason: 'not_available',
+    code: 'invalid_transition',
+    current,
+    allowedEvents: allowedQueueItemEvents(current),
+    item,
+  };
+}
+
+/**
+ * LE TRANSITIONNEUR UNIQUE de `queue_items`.
+ *
+ * Toutes les écritures de statut (hors claim initial, exécuté par `claimOnce`
+ * avec ses quotas) passent ici : in_progress, release, expire, complete, skip.
+ * Il verrouille l'item, vérifie l'ownership, refuse un claim expiré (en le
+ * relâchant), applique la mise à jour puis écrit journal + audit DANS LA MÊME
+ * TRANSACTION.
+ */
+export async function applyQueueItemTransitionInTx(
+  tx: any,
+  input: {
+    itemId: number;
+    event: QueueItemEvent;
+    userId: number | null;
+    expectedFrom?: QueueItemState | null;
+    idempotencyKey?: string | null;
+    outcome?: string | null;
+    admin?: boolean;
+    reason?: string | null;
+    ttlSeconds?: number;
+    /** Réservé au balayage : pas de contrôle d'ownership. */
+    system?: boolean;
+  },
+): Promise<QueueTransitionOutcome> {
+  if (input.event === 'claim') {
+    // Le claim exige la sélection/quota atomique de `claimOnce` ; il ne doit
+    // jamais être fabriqué ici sans ligne `queue_claims`.
+    return { ok: false, reason: 'not_available', code: 'invalid_transition', current: 'pending' };
+  }
+  const [item] = await tx
+    .select()
+    .from(queueItems)
+    .where(eq(queueItems.id, input.itemId))
+    .for('update');
+  if (!item) return { ok: false, reason: 'not_found' };
+
+  const claim = await findActiveClaim(tx, input.itemId, { forUpdate: true });
+  const current = item.status as QueueItemState;
+  const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+  const admin = Boolean(input.admin) || input.system === true;
+
+  if (!admin && ownerId !== input.userId) {
+    return { ok: false, reason: 'not_found' };
+  }
+
+  // Une complétion DÉJÀ faite est le seul cas idempotent sans transition.
+  if (input.event === 'complete' && current === 'done') {
+    if (input.idempotencyKey) {
+      const [existing] = await tx
+        .select()
+        .from(queueItemTransitions)
+        .where(eq(queueItemTransitions.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (existing && existing.queueItemId === input.itemId && existing.event === 'complete') {
+        return { ok: true, item, alreadyCompleted: true, replayed: true, transition: existing };
+      }
+      return {
+        ok: false,
+        reason: 'not_available',
+        code: 'idempotency_conflict',
+        current,
+        allowedEvents: [],
+        item,
+      };
+    }
+    return { ok: true, item, alreadyCompleted: true, replayed: true };
+  }
+
+  if (input.expectedFrom && current !== input.expectedFrom) {
+    return {
+      ok: false,
+      reason: 'not_available',
+      code: 'stale_state',
+      current,
+      allowedEvents: allowedQueueItemEvents(current),
+      item,
+    };
+  }
+
+  if (input.idempotencyKey) {
+    const [existing] = await tx
+      .select()
+      .from(queueItemTransitions)
+      .where(eq(queueItemTransitions.idempotencyKey, input.idempotencyKey))
+      .limit(1);
+    if (existing) {
+      if (existing.queueItemId === input.itemId && existing.event === input.event) {
+        return { ok: true, item, alreadyCompleted: input.event === 'complete', replayed: true };
+      }
+      return {
+        ok: false,
+        reason: 'not_available',
+        code: 'idempotency_conflict',
+        current,
+        allowedEvents: [],
+        item,
+      };
+    }
+  }
+
+  // Start/complete après l'échéance : refus explicite 409 et RELÂCHEMENT du
+  // claim dans la même transaction. Sans ce relâchement, l'agent ne pourrait
+  // ni terminer ni reprendre la fiche avant le prochain tick du worker.
+  if ((input.event === 'start' || input.event === 'complete')
+      && current !== 'pending'
+      && (await claimIsExpired(tx, item, claim))) {
     if (claim) {
       await tx
         .update(queueClaims)
-        .set({ releasedAt: new Date(), releaseReason: 'released' })
+        .set({ releasedAt: new Date(), releaseReason: 'expired' })
         .where(eq(queueClaims.id, claim.id));
     }
-    const [updated] = await tx
+    const [released] = await tx
       .update(queueItems)
       .set({
         status: 'pending',
         assignedTo: null,
         claimedAt: null,
         claimExpiresAt: null,
+        lastOutcome: 'expired',
         updatedAt: new Date(),
       })
-      .where(eq(queueItems.id, itemId))
+      .where(eq(queueItems.id, input.itemId))
       .returning();
+    await restoreContactOwnership(
+      tx,
+      item.contactId,
+      claim?.user_id ?? null,
+      Boolean(claim?.contact_reassigned),
+      input.userId ?? 0,
+      'queue_expired',
+    );
+    await appendQueueItemTransition(tx, {
+      itemId: input.itemId,
+      from: current,
+      to: 'pending',
+      event: 'expire',
+      actorUserId: input.userId,
+      claimId: claim?.id ?? null,
+      reason: 'claim_expired',
+    });
+    return {
+      ok: false,
+      reason: 'not_available',
+      code: 'claim_expired',
+      current: 'pending',
+      allowedEvents: ['claim'],
+      item: released,
+    };
+  }
 
-    await restoreContactOwnership(tx, item.contactId, claim?.user_id ?? null, Boolean(claim?.contact_reassigned), userId, 'queue_release');
+  const definition = findQueueItemTransition(current, input.event);
+  if (!definition) return invalidQueueTransition(item, input.event);
 
-    return { ok: true, item: updated };
+  const ttlSeconds = Math.min(
+    Math.max(Number(input.ttlSeconds ?? DEFAULT_CLAIM_TTL_SECONDS), 30),
+    86_400,
+  );
+  const patch: Record<string, unknown> = {
+    status: definition.to,
+    updatedAt: new Date(),
+  };
+
+  if (input.event === 'start') {
+    patch.claimExpiresAt = sql`GREATEST(COALESCE(claim_expires_at, NOW()), NOW() + (${ttlSeconds} * INTERVAL '1 second'))`;
+    if (claim) {
+      await executeRows(
+        tx,
+        sql`UPDATE queue_claims
+               SET expires_at = GREATEST(expires_at, NOW() + (${ttlSeconds} * INTERVAL '1 second'))
+             WHERE id = ${claim.id} AND released_at IS NULL`,
+      );
+    }
+  }
+
+  if (input.event === 'release') {
+    patch.assignedTo = null;
+    patch.claimedAt = null;
+    patch.claimExpiresAt = null;
+    patch.lastOutcome = input.reason ?? item.lastOutcome;
+  }
+
+  if (input.event === 'skip') {
+    patch.assignedTo = null;
+    patch.claimedAt = null;
+    patch.claimExpiresAt = null;
+    patch.lastOutcome = 'skipped';
+  }
+
+  if (input.event === 'complete') {
+    patch.assignedTo = claim?.user_id ?? item.assignedTo ?? input.userId;
+    patch.claimedAt = null;
+    patch.claimExpiresAt = null;
+    patch.lastOutcome = input.outcome?.trim() || item.lastOutcome || 'done';
+  }
+
+  if (input.event === 'expire') {
+    patch.assignedTo = null;
+    patch.claimedAt = null;
+    patch.claimExpiresAt = null;
+    patch.lastOutcome = input.reason ?? 'expired';
+  }
+
+  const [updated] = await tx
+    .update(queueItems)
+    .set(patch)
+    .where(eq(queueItems.id, input.itemId))
+    .returning();
+
+  let releaseReason: 'completed' | 'released' | 'skipped' | 'expired' | null = null;
+  if (input.event === 'complete') releaseReason = 'completed';
+  else if (input.event === 'release') releaseReason = 'released';
+  else if (input.event === 'skip') releaseReason = 'skipped';
+  else if (input.event === 'expire') releaseReason = 'expired';
+
+  if (claim && releaseReason) {
+    await tx
+      .update(queueClaims)
+      .set({ releasedAt: new Date(), releaseReason })
+      .where(eq(queueClaims.id, claim.id));
+  }
+
+  if (definition.effects.includes('restore_contact_ownership')) {
+    await restoreContactOwnership(
+      tx,
+      item.contactId,
+      claim?.user_id ?? null,
+      Boolean(claim?.contact_reassigned),
+      input.userId ?? 0,
+      input.event === 'skip' ? 'queue_skip' : input.event === 'expire' ? 'queue_expired' : 'queue_release',
+    );
+  }
+
+  const journal = await appendQueueItemTransition(tx, {
+    itemId: input.itemId,
+    from: current,
+    to: definition.to,
+    event: input.event,
+    actorUserId: input.userId,
+    claimId: claim?.id ?? null,
+    reason: input.reason ?? null,
+    idempotencyKey: input.idempotencyKey ?? null,
+    after: input.event === 'complete' ? { outcome: updated.lastOutcome } : undefined,
   });
+
+  return {
+    ok: true,
+    item: updated,
+    transition: journal.row,
+    replayed: journal.replayed,
+  };
+}
+
+/** Passe l'item de `claimed` à `in_progress` au démarrage d'une session. */
+export async function beginQueueItemSessionInTx(
+  tx: any,
+  input: {
+    itemId: number;
+    userId: number;
+    admin?: boolean;
+    ttlSeconds?: number;
+  },
+): Promise<QueueTransitionOutcome> {
+  const [item] = await tx
+    .select()
+    .from(queueItems)
+    .where(eq(queueItems.id, input.itemId))
+    .for('update');
+  if (!item) return { ok: false, reason: 'not_found' };
+
+  const current = item.status as QueueItemState;
+  const claim = await findActiveClaim(tx, input.itemId, { forUpdate: true });
+  const ownerId = claim?.user_id ?? item.assignedTo ?? null;
+  if (!input.admin && ownerId !== input.userId) return { ok: false, reason: 'not_found' };
+
+  if (isTerminalQueueItemState(current)) {
+    return {
+      ok: false,
+      reason: 'not_available',
+      code: 'queue_item_unavailable',
+      current,
+      allowedEvents: [],
+      item,
+    };
+  }
+  if (current === 'pending') {
+    return {
+      ok: false,
+      reason: 'not_available',
+      code: 'queue_item_not_claimed',
+      current,
+      allowedEvents: ['claim'],
+      item,
+    };
+  }
+  if (current === 'in_progress') {
+    const [active] = await tx
+      .select({ id: callSessions.id })
+      .from(callSessions)
+      .where(
+        and(
+          eq(callSessions.queueItemId, input.itemId),
+          inArray(callSessions.state, ['dialing', 'in_call']),
+        ),
+      )
+      .limit(1);
+    if (active) {
+      return {
+        ok: false,
+        reason: 'not_available',
+        code: 'session_active',
+        current,
+        allowedEvents: [],
+        item,
+      };
+    }
+    // Démarrage rejoué : la session active éventuelle est arbitrée par l'index
+    // unique `call_sessions_one_active_per_item`. Un claim expiré, lui, doit
+    // être relâché même dans cet état (sinon on rappellerait sur une fiche que
+    // le balayage peut rendre à un pair à tout moment).
+    if (await claimIsExpired(tx, item, claim)) {
+      return applyQueueItemTransitionInTx(tx, {
+        itemId: input.itemId,
+        event: 'expire',
+        userId: null,
+        system: true,
+        reason: 'claim_expired',
+      }).then((expired) => ({
+        ok: false,
+        reason: 'not_available' as const,
+        code: 'claim_expired',
+        current: 'pending' as const,
+        allowedEvents: ['claim'] as const,
+        item: expired.item,
+      }));
+    }
+    return { ok: true, item };
+  }
+
+  return applyQueueItemTransitionInTx(tx, {
+    itemId: input.itemId,
+    event: 'start',
+    userId: input.userId,
+    admin: input.admin,
+    ttlSeconds: input.ttlSeconds,
+    expectedFrom: 'claimed',
+  });
+}
+
+/** Complète un item dans la transaction de l'appelant (fin de session). */
+export async function completeQueueItemInTx(
+  tx: any,
+  input: {
+    userId: number;
+    itemId: number;
+    outcome?: string | null;
+    admin?: boolean;
+    idempotencyKey?: string | null;
+    expectedFrom?: QueueItemState | null;
+  },
+): Promise<QueueTransitionOutcome> {
+  return applyQueueItemTransitionInTx(tx, {
+    itemId: input.itemId,
+    event: 'complete',
+    userId: input.userId,
+    outcome: input.outcome ?? null,
+    admin: input.admin,
+    idempotencyKey: input.idempotencyKey ?? null,
+    expectedFrom: input.expectedFrom,
+  });
+}
+
+/** Libère un item dans la transaction de l'appelant (annulation de session). */
+export async function releaseQueueItemInTx(
+  tx: any,
+  input: { userId: number; itemId: number; admin?: boolean; reason?: string | null },
+): Promise<QueueTransitionOutcome> {
+  return applyQueueItemTransitionInTx(tx, {
+    itemId: input.itemId,
+    event: 'release',
+    userId: input.userId,
+    admin: input.admin,
+    reason: input.reason ?? null,
+  });
+}
+
+/** Expire un item (balayage système). */
+export async function expireQueueItemInTx(
+  tx: any,
+  input: { itemId: number; actorId?: number | null; reason?: string | null },
+): Promise<QueueTransitionOutcome> {
+  return applyQueueItemTransitionInTx(tx, {
+    itemId: input.itemId,
+    event: 'expire',
+    userId: input.actorId ?? null,
+    system: true,
+    reason: input.reason ?? 'expired',
+  });
+}
+
+/** Libération volontaire : la fiche redevient disponible pour les autres. */
+export async function releaseItem(
+  userId: number,
+  itemId: number,
+  options: { admin?: boolean; expectedFrom?: QueueItemState; reason?: string | null } = {},
+): Promise<ItemActionResult> {
+  const result = await db.transaction((tx) =>
+    applyQueueItemTransitionInTx(tx, {
+      itemId,
+      event: 'release',
+      userId,
+      admin: options.admin,
+      expectedFrom: options.expectedFrom,
+      reason: options.reason ?? null,
+    }),
+  );
 
   if (result.ok && result.item) {
     await emitQueueEvent('queue.released', {
@@ -1941,39 +2424,21 @@ export async function releaseItem(userId: number, itemId: number, options: { adm
 }
 
 /** Skip : la fiche ne revient pas dans la file de cette campagne. */
-export async function skipItem(userId: number, itemId: number, options: { admin?: boolean } = {}): Promise<ItemActionResult> {
-  const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
-    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
-    if (!item) return { ok: false, reason: 'not_found' };
-
-    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
-    const admin = Boolean(options.admin);
-    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
-    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
-    if (item.status === 'done' || item.status === 'skipped') return { ok: false, reason: 'not_available' };
-
-    if (claim) {
-      await tx
-        .update(queueClaims)
-        .set({ releasedAt: new Date(), releaseReason: 'skipped' })
-        .where(eq(queueClaims.id, claim.id));
-    }
-    const [updated] = await tx
-      .update(queueItems)
-      .set({
-        status: 'skipped',
-        assignedTo: null,
-        claimedAt: null,
-        claimExpiresAt: null,
-        lastOutcome: 'skipped',
-        updatedAt: new Date(),
-      })
-      .where(eq(queueItems.id, itemId))
-      .returning();
-
-    await restoreContactOwnership(tx, item.contactId, claim?.user_id ?? null, Boolean(claim?.contact_reassigned), userId, 'queue_skip');
-    return { ok: true, item: updated };
-  });
+export async function skipItem(
+  userId: number,
+  itemId: number,
+  options: { admin?: boolean; expectedFrom?: QueueItemState; reason?: string | null } = {},
+): Promise<ItemActionResult> {
+  const result = await db.transaction((tx) =>
+    applyQueueItemTransitionInTx(tx, {
+      itemId,
+      event: 'skip',
+      userId,
+      admin: options.admin,
+      expectedFrom: options.expectedFrom,
+      reason: options.reason ?? null,
+    }),
+  );
 
   if (result.ok && result.item) {
     await emitQueueEvent('queue.released', {
@@ -1993,16 +2458,24 @@ export async function skipItem(userId: number, itemId: number, options: { admin?
 /**
  * ANNULE UN SKIP RÉCENT — protection contre le passage accidentel.
  *
- * Autorisé uniquement à l'agent qui vient de passer la fiche, via le claim
- * libéré `skipped`, dans une fenêtre courte. L'item redevient `pending` et
- * réservé à cet agent pour que le prochain `/next` le ressert en priorité.
- * Une fiche reprise entre-temps par un pair n'est jamais volée.
+ * Depuis SM3, `skipped` est TERMINAL : on ne réécrit jamais l'item. L'undo
+ * CRÉE un nouvel item `pending` (même campagne/contact), réservé à l'agent,
+ * dans la fenêtre de 60 s et seulement si aucun travail n'a repris la fiche.
+ * L'ancien item reste `skipped` comme preuve de l'action initiale.
  */
 export async function undoSkippedItem(userId: number, itemId: number): Promise<ItemActionResult> {
   const result = await db.transaction(async (tx): Promise<ItemActionResult> => {
     const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
     if (!item) return { ok: false, reason: 'not_found' };
-    if (item.status !== 'skipped') return { ok: false, reason: 'not_available' };
+    if (item.status !== 'skipped') {
+      return {
+        ok: false,
+        reason: 'not_available',
+        code: 'invalid_transition',
+        current: item.status as QueueItemState,
+        allowedEvents: [],
+      };
+    }
 
     const since = new Date(Date.now() - 60_000);
     const [claim] = await tx
@@ -2033,30 +2506,56 @@ export async function undoSkippedItem(userId: number, itemId: number): Promise<I
       .limit(1);
     if (active) return { ok: false, reason: 'not_available' };
 
-    const [updated] = await tx
-      .update(queueItems)
-      .set({
-        status: 'pending',
-        assignedTo: userId,
-        claimedAt: null,
-        claimExpiresAt: null,
-        lastOutcome: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(queueItems.id, itemId))
-      .returning();
-    return { ok: true, item: updated };
+    const [maxRow] = await executeRows<{ max_position: number | null }>(
+      tx,
+      sql`SELECT COALESCE(MAX(position), 0) AS max_position
+            FROM queue_items WHERE campaign_id = ${item.campaignId}`,
+    );
+
+    try {
+      const [created] = await tx
+        .insert(queueItems)
+        .values({
+          campaignId: item.campaignId,
+          contactId: item.contactId,
+          assignedTo: userId,
+          status: 'pending',
+          priorityScore: item.priorityScore,
+          position: Number(maxRow?.max_position ?? 0) + 1,
+          attempts: item.attempts,
+          dueAt: item.dueAt,
+          lastOutcome: null,
+          updatedAt: new Date(),
+        })
+        .returning();
+
+      await auditQueueItemEvent(tx, {
+        itemId: created.id,
+        action: 'undo_skip',
+        actorUserId: userId,
+        before: { previousItemId: item.id, previousStatus: 'skipped' },
+        after: { status: 'pending', assignedTo: userId },
+      });
+
+      return { ok: true, item: created };
+    } catch (error) {
+      if ((error as { code?: string })?.code === '23505') {
+        return { ok: false, reason: 'not_available' };
+      }
+      throw error;
+    }
   });
 
   if (result.ok && result.item) {
     await emitQueueEvent('queue.released', {
-      summary: `File : skip annulé sur la fiche ${result.item.id} par l'agent #${userId}`,
+      summary: `File : skip annulé, nouvel item ${result.item.id} pour l'agent #${userId}`,
       contactId: result.item.contactId,
       payload: {
         queueItemId: result.item.id,
         campaignId: result.item.campaignId,
         userId,
         reason: 'undo_skip',
+        previousItemId: itemId,
       },
     });
   }
@@ -2066,60 +2565,47 @@ export async function undoSkippedItem(userId: number, itemId: number): Promise<I
 export interface CompleteOptions {
   outcome?: string | null;
   admin?: boolean;
+  expectedFrom?: QueueItemState;
+  /** Idempotence de la complétion : même clé = même transition. */
+  idempotencyKey?: string | null;
 }
 
 export interface CompleteResult extends ItemActionResult {
   alreadyCompleted?: boolean;
+  replayed?: boolean;
 }
 
 /**
  * CONTRAT P1.2 — `POST /api/queue/:id/complete`
  *
  * Appelée après l'enregistrement de l'appel (ou depuis la fiche prospect).
- * - `outcome` : résultat libre, recopié dans `queue_items.last_outcome` ;
- * - idempotent : rejouer la complétion d'un item déjà `done` répond ok ;
+ * - `outcome` : résultat de l'appel, recopié dans `queue_items.last_outcome` ;
+ * - idempotent : rejouer la complétion d'un item déjà `done` répond ok. Avec
+ *   une `idempotencyKey`, seule la MÊME clé est un rejeu ; une autre clé est un
+ *   conflit 409 `idempotency_conflict` ;
+ * - un claim expiré REFUSE la complétion (409 `claim_expired`) et relâche la
+ *   fiche : l'agent ne peut pas « terminer » un travail qu'un pair a pu
+ *   reprendre entre-temps. La reprise passe par `claim`.
  * - ne retire PAS le contact à l'agent : un travail terminé reste son
- *   portefeuille (c'est l'inverse d'un release) ;
- * - un claim expiré entre-temps n'empêche pas la complétion : l'item est
- *   encore `assigned_to` l'agent, qui a bien travaillé la fiche.
+ *   portefeuille (c'est l'inverse d'un release).
  */
-export async function completeItem(userId: number, itemId: number, options: CompleteOptions = {}): Promise<CompleteResult> {
+export async function completeItem(
+  userId: number,
+  itemId: number,
+  options: CompleteOptions = {},
+): Promise<CompleteResult> {
   const outcome = options.outcome?.trim() || null;
 
-  const result = await db.transaction(async (tx): Promise<CompleteResult> => {
-    const [item] = await tx.select().from(queueItems).where(eq(queueItems.id, itemId)).for('update');
-    if (!item) return { ok: false, reason: 'not_found' };
-
-    const claim = await findActiveClaim(tx, itemId, { forUpdate: true });
-    const admin = Boolean(options.admin);
-    const ownerId = claim?.user_id ?? item.assignedTo ?? null;
-
-    if (!admin && ownerId !== userId) return { ok: false, reason: 'not_found' };
-    if (item.status === 'done') return { ok: true, item, alreadyCompleted: true };
-    if (item.status === 'skipped') return { ok: false, reason: 'not_available' };
-
-    if (claim) {
-      await tx
-        .update(queueClaims)
-        .set({ releasedAt: new Date(), releaseReason: 'completed' })
-        .where(eq(queueClaims.id, claim.id));
-    }
-
-    const [updated] = await tx
-      .update(queueItems)
-      .set({
-        status: 'done',
-        assignedTo: claim?.user_id ?? item.assignedTo ?? userId,
-        claimedAt: null,
-        claimExpiresAt: null,
-        lastOutcome: outcome ?? item.lastOutcome ?? 'done',
-        updatedAt: new Date(),
-      })
-      .where(eq(queueItems.id, itemId))
-      .returning();
-
-    return { ok: true, item: updated };
-  });
+  const result = await db.transaction((tx) =>
+    completeQueueItemInTx(tx, {
+      userId,
+      itemId,
+      outcome,
+      admin: options.admin,
+      expectedFrom: options.expectedFrom,
+      idempotencyKey: options.idempotencyKey ?? null,
+    }),
+  );
 
   if (result.ok && result.item && !result.alreadyCompleted) {
     await emitQueueEvent('queue.completed', {
@@ -2143,79 +2629,230 @@ export async function completeItem(userId: number, itemId: number, options: Comp
 export interface ExpiryResult {
   expiredClaims: number;
   releasedItems: number;
+  /** Sessions actives clôturées par le balayage (claim lié ou non). */
+  expiredSessions: number;
   items: Array<{ itemId: number; contactId: number; campaignId: number; userId: number | null }>;
+  sessions: Array<{ sessionId: number; contactId: number; userId: number | null; queueItemId: number | null }>;
+}
+
+interface StaleSessionRow {
+  id: number;
+  state: string;
+  contact_id: number;
+  user_id: number | null;
+  queue_item_id: number | null;
+  campaign_id: number | null;
+  started_at: Date | string | null;
+  connected_at: Date | string | null;
+}
+
+/** Clôt une session active par expiration, journal + audit dans la transaction. */
+async function expireSessionInTx(
+  tx: any,
+  session: StaleSessionRow,
+  actorId: number | null,
+): Promise<StaleSessionRow | null> {
+  const [updated] = await tx
+    .update(callSessions)
+    .set({
+      state: 'ended',
+      endedAt: new Date(),
+      endedReason: 'expired',
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(callSessions.id, session.id),
+        inArray(callSessions.state, ['dialing', 'in_call']),
+      ),
+    )
+    .returning();
+  if (!updated) return null;
+
+  // Durée factuelle : la même règle que `computeDurationSeconds`, sans importer
+  // le service des appels (le balayage ne doit pas créer de cycle de modules).
+  const endedAt = new Date();
+  const connectedAt = session.connected_at ? new Date(session.connected_at) : null;
+  const durationSeconds =
+    connectedAt && Number.isFinite(connectedAt.getTime())
+      ? Math.max(0, Math.floor((endedAt.getTime() - connectedAt.getTime()) / 1_000))
+      : 0;
+
+  const [withDuration] = await tx
+    .update(callSessions)
+    .set({ durationSeconds, endedAt, updatedAt: endedAt })
+    .where(eq(callSessions.id, session.id))
+    .returning();
+
+  await appendCallSessionTransition(tx, {
+    sessionId: session.id,
+    from: session.state as CallSessionState,
+    to: 'ended',
+    event: 'expire',
+    actorUserId: actorId,
+    reason: 'expired',
+    after: { durationSeconds, endedReason: 'expired' },
+  });
+
+  return {
+    ...session,
+    state: 'ended',
+    connected_at: withDuration?.connectedAt ?? session.connected_at,
+    started_at: withDuration?.startedAt ?? session.started_at,
+  };
 }
 
 /**
- * Rend à la file tout claim dont `expires_at` est dépassé.
+ * UN SEUL BALAYAGE POUR LES DEUX AGREGATS.
  *
- * Une seule requête pour identifier/libérer les claims (batch de 500, pour ne
- * pas bloquer une transaction sur une file géante), puis remise à `pending` des
- * items concernés. Un item déjà `done`/`skipped` n'est jamais réouvert : seul
- * un item encore `claimed`/`in_progress` revient dans la file.
+ * 1. Claims expirés : les sessions actives liées sont d'abord clôturées, puis
+ *    l'item est relâché (`pending`) et le claim libéré (`expired`).
+ * 2. Sessions actives dont `expires_at` est dépassé : clôturées, fiche rendue
+ *    au `pending` si elle était encore en travail.
+ * 3. Items `claimed`/`in_progress` orphelins (claim expiré déjà relâché ou
+ *    absent) : rendus au `pending` sans double release.
+ *
+ * `NOW()` (horloge base) décide de l'expiration. `now` ne sert qu'aux clés de
+ * déduplication des événements. Chaque transition réelle écrit journal + audit.
  */
 export async function expireStaleClaims(now: Date = new Date()): Promise<ExpiryResult> {
   const expired = await db.transaction(async (tx) => {
-    // `NOW()` et non `now` : l'horloge de la base est la seule qui décide si un
-    // claim est expiré. Le paramètre ne sert qu'à la clé d'idempotence de
-    // l'événement (rejeu d'un même tick).
+    const released: ExpiryResult['items'] = [];
+    const sessionsExpired: ExpiryResult['sessions'] = [];
+    let expiredClaims = 0;
+
     const claims = await executeRows<ActiveClaimRow>(
       tx,
       sql`
-        WITH stale AS (
-          SELECT id
-            FROM queue_claims
-           WHERE released_at IS NULL AND expires_at <= NOW()
-           ORDER BY expires_at
-           LIMIT 500
-           FOR UPDATE SKIP LOCKED
-        )
-        UPDATE queue_claims qc
-           SET released_at = NOW(), release_reason = 'expired'
-          FROM stale
-         WHERE qc.id = stale.id
-        RETURNING qc.id, qc.queue_item_id, qc.user_id, qc.contact_reassigned
+        SELECT id, queue_item_id, user_id, contact_reassigned, expires_at,
+               (expires_at <= NOW()) AS expired
+          FROM queue_claims
+         WHERE released_at IS NULL AND expires_at <= NOW()
+         ORDER BY expires_at
+         LIMIT 500
+         FOR UPDATE SKIP LOCKED
       `,
     );
+    expiredClaims = claims.length;
 
-    const released: ExpiryResult['items'] = [];
     for (const claim of claims) {
-      const [item] = await tx
-        .update(queueItems)
-        .set({
-          status: 'pending',
-          assignedTo: null,
-          claimedAt: null,
-          claimExpiresAt: null,
-          lastOutcome: 'expired',
-          updatedAt: sql`NOW()` as unknown as Date,
-        })
-        .where(
-          and(
-            eq(queueItems.id, claim.queue_item_id),
-            inArray(queueItems.status, ['claimed', 'in_progress']),
-          ),
-        )
-        .returning();
+      // Une session encore active sur la fiche ne doit pas survivre à son
+      // claim : on la clôture AVANT de rendre la fiche à la file.
+      const activeSessions = await executeRows<StaleSessionRow>(
+        tx,
+        sql`SELECT id, state, contact_id, user_id, queue_item_id, campaign_id,
+                   started_at, connected_at
+              FROM call_sessions
+             WHERE queue_item_id = ${claim.queue_item_id}
+               AND state IN ('dialing', 'in_call')
+             FOR UPDATE`,
+      );
+      for (const session of activeSessions) {
+        const ended = await expireSessionInTx(tx, session, claim.user_id);
+        if (ended) {
+          sessionsExpired.push({
+            sessionId: ended.id,
+            contactId: ended.contact_id,
+            userId: ended.user_id,
+            queueItemId: ended.queue_item_id,
+          });
+        }
+      }
 
-      if (item) {
+      const itemResult = await expireQueueItemInTx(tx, {
+        itemId: claim.queue_item_id,
+        actorId: claim.user_id,
+        reason: 'expired',
+      });
+      if (itemResult.ok && itemResult.item) {
         released.push({
-          itemId: item.id,
-          contactId: item.contactId,
-          campaignId: item.campaignId,
+          itemId: itemResult.item.id,
+          contactId: itemResult.item.contactId,
+          campaignId: itemResult.item.campaignId,
           userId: claim.user_id,
         });
-        await restoreContactOwnership(
-          tx,
-          item.contactId,
-          claim.user_id,
-          Boolean(claim.contact_reassigned),
-          claim.user_id ?? 0,
-          'queue_expired',
-        );
       }
     }
-    return { claimCount: claims.length, released };
+
+    // Sessions actives expirées qui n'ont pas déjà été vues via un claim.
+    const staleSessions = await executeRows<StaleSessionRow>(
+      tx,
+      sql`SELECT id, state, contact_id, user_id, queue_item_id, campaign_id,
+                 started_at, connected_at
+            FROM call_sessions
+           WHERE state IN ('dialing', 'in_call')
+             AND expires_at IS NOT NULL
+             AND expires_at <= NOW()
+           ORDER BY expires_at
+           LIMIT 500
+           FOR UPDATE SKIP LOCKED`,
+    );
+
+    for (const session of staleSessions) {
+      const ended = await expireSessionInTx(tx, session, session.user_id);
+      if (!ended) continue;
+      sessionsExpired.push({
+        sessionId: ended.id,
+        contactId: ended.contact_id,
+        userId: ended.user_id,
+        queueItemId: ended.queue_item_id,
+      });
+
+      if (ended.queue_item_id !== null) {
+        const itemResult = await expireQueueItemInTx(tx, {
+          itemId: ended.queue_item_id,
+          actorId: ended.user_id,
+          reason: 'session_expired',
+        });
+        if (itemResult.ok && itemResult.item) {
+          released.push({
+            itemId: itemResult.item.id,
+            contactId: itemResult.item.contactId,
+            campaignId: itemResult.item.campaignId,
+            userId: ended.user_id,
+          });
+        }
+      }
+    }
+
+    // Items orphelins : statut de travail mais aucun claim actif (legacy,
+    // claim supprimé, course). On ne rouvre jamais un item terminé.
+    const orphanItems = await executeRows<{ id: number }>(
+      tx,
+      sql`SELECT qi.id
+            FROM queue_items qi
+           WHERE qi.status IN ('claimed', 'in_progress')
+             AND qi.claim_expires_at IS NOT NULL
+             AND qi.claim_expires_at <= NOW()
+             AND NOT EXISTS (
+                   SELECT 1 FROM queue_claims qc
+                    WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+                 )
+           ORDER BY qi.claim_expires_at
+           LIMIT 500
+           FOR UPDATE SKIP LOCKED`,
+    );
+    for (const orphan of orphanItems) {
+      const itemResult = await expireQueueItemInTx(tx, {
+        itemId: orphan.id,
+        actorId: null,
+        reason: 'expired',
+      });
+      if (itemResult.ok && itemResult.item) {
+        released.push({
+          itemId: itemResult.item.id,
+          contactId: itemResult.item.contactId,
+          campaignId: itemResult.item.campaignId,
+          userId: null,
+        });
+      }
+    }
+
+    return {
+      claimCount: expiredClaims,
+      released,
+      sessionsExpired,
+    };
   });
 
   for (const item of expired.released) {
@@ -2232,10 +2869,27 @@ export async function expireStaleClaims(now: Date = new Date()): Promise<ExpiryR
     });
   }
 
+  for (const session of expired.sessionsExpired) {
+    await emitEvent({
+      kind: 'call.completed',
+      contactIds: [session.contactId],
+      summary: `Session d’appel #${session.sessionId} expirée`,
+      payload: {
+        sessionId: session.sessionId,
+        queueItemId: session.queueItemId,
+        expired: true,
+        endedReason: 'expired',
+      },
+      dedupeKey: `call.session_expired:${session.sessionId}`,
+    });
+  }
+
   return {
     expiredClaims: expired.claimCount,
     releasedItems: expired.released.length,
+    expiredSessions: expired.sessionsExpired.length,
     items: expired.released,
+    sessions: expired.sessionsExpired,
   };
 }
 
@@ -2510,6 +3164,18 @@ export async function reassignItem(itemId: number, targetUserId: number | null, 
         .update(queueItems)
         .set({ status: 'pending', claimedAt: null, claimExpiresAt: null })
         .where(eq(queueItems.id, itemId));
+
+      if (item.status === 'claimed' || item.status === 'in_progress') {
+        await appendQueueItemTransition(tx, {
+          itemId,
+          from: item.status,
+          to: 'pending',
+          event: 'release',
+          actorUserId: actorId,
+          claimId: claim.id,
+          reason: 'reassigned',
+        });
+      }
     }
 
     if (targetUserId !== null) {

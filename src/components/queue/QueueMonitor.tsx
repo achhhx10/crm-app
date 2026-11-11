@@ -16,6 +16,7 @@ import {
   type TeamUser,
 } from '../../lib/api';
 import { FICHE_EN_COURS, FICHES_EN_COURS } from '../../lib/vocabulary';
+import { allowedQueueItemEvents } from '../../lib/queueMachine';
 import { ProgressBar, QueueItemStatusBadge, StatTile } from './queue-ui';
 
 const REFRESH_MS = 15_000;
@@ -288,14 +289,18 @@ export function QueueMonitor({ campaignId, stats, agents, onReorder, onRefresh, 
                       </Select>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setReleaseTarget({ item, contact })}
-                      >
-                        Libérer
-                      </Button>
+                      {allowedQueueItemEvents(item.status).includes('release') ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setReleaseTarget({ item, contact })}
+                        >
+                          Libérer
+                        </Button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}

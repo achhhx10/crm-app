@@ -23,6 +23,7 @@ import {
   listSessions,
   startSession,
 } from '../services/calls.js';
+import { CALL_MACHINE_MANIFEST } from '../domain/call.machine.js';
 import { checkCallQuota } from '../services/queue.js';
 import { projectContact } from '../middleware/fieldPolicy.js';
 import { CALL_DISPOSITIONS } from '../db/schema.js';
@@ -120,7 +121,15 @@ async function sessionContactFor(
 
 function sendCallError(res: Response, error: unknown): void {
   if (error instanceof CallError) {
-    res.status(error.status).json({ error: error.message, code: error.code });
+    res.status(error.status).json({
+      error: error.message,
+      code: error.code,
+      ...(error.details.current !== undefined ? { current: error.details.current } : {}),
+      ...(error.details.allowedEvents !== undefined
+        ? { allowedEvents: [...error.details.allowedEvents] }
+        : {}),
+      ...(error.details.recovery !== undefined ? { recovery: error.details.recovery } : {}),
+    });
     return;
   }
   console.error('[calls] erreur session inattendue:', error);
@@ -293,6 +302,14 @@ router.get(
 );
 
 router.get(
+  '/sessions/machine',
+  authMiddleware,
+  handleSession(async (_req, res) => {
+    res.json({ machine: CALL_MACHINE_MANIFEST });
+  }),
+);
+
+router.get(
   '/sessions/:id',
   authMiddleware,
   handleSession(async (req, res) => {
@@ -302,7 +319,7 @@ router.get(
   }),
 );
 
-// `CALL_SESSION_STATES` (service) reste la référence d'affichage côté clients ;
+// `CALL_SESSION_STATES` (domaine) reste la référence d'affichage côté clients ;
 // aucune décision de route ne s'appuie sur une copie locale de la liste.
 
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {

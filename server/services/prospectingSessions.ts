@@ -94,7 +94,7 @@ export async function getOpenProspectingSession(
     .where(
       and(
         eq(callSessions.userId, userId),
-        inArray(callSessions.state, ['dialing', 'in_call', 'wrap_up']),
+        inArray(callSessions.state, ['dialing', 'in_call']),
       ),
     )
     .limit(1);

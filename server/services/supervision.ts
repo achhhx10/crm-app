@@ -205,7 +205,7 @@ export async function getTeamLive(now: Date = new Date()): Promise<TeamLiveSnaps
             SELECT s.*
               FROM call_sessions s
              WHERE s.user_id = u.id
-               AND s.state IN ('dialing', 'in_call', 'wrap_up')
+               AND s.state IN ('dialing', 'in_call')
              ORDER BY COALESCE(s.connected_at, s.started_at, s.created_at) DESC, s.id DESC
              LIMIT 1
           ) cs ON TRUE

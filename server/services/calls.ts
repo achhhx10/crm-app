@@ -1,4 +1,4 @@
-import { and, count, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   CALL_DISPOSITIONS,
@@ -14,9 +14,22 @@ import {
   type CallDisposition,
   type CallSession,
 } from '../db/schema.js';
-import { completeItem, releaseItem } from './queue.js';
+import {
+  beginQueueItemSessionInTx,
+  completeQueueItemInTx,
+  expireQueueItemInTx,
+  releaseQueueItemInTx,
+} from './queue.js';
 import { emitEvent, notify, CALL_RESULT_LABELS } from '../utils/events.js';
 import { canWriteContact, CONTACT_WRITE_REFUSALS, type ScopedUser } from '../utils/ownership.js';
+import {
+  CALL_SESSION_STATES,
+  type CallSessionState,
+} from '../domain/call.machine.js';
+import { appendCallSessionTransition, auditQueueItemEvent } from './stateJournal.js';
+
+export { CALL_SESSION_STATES };
+export type { CallSessionState };
 
 /**
  * SESSIONS D'APPEL (P1.2)
@@ -35,10 +48,13 @@ import { canWriteContact, CONTACT_WRITE_REFUSALS, type ScopedUser } from '../uti
  *    deuxième session ni deuxième appel.
  *
  * Les transitions sont explicites et refusées en 409 :
- *   dialing → in_call → wrap_up → ended
- *      └──────────────┴──────────→ ended
- *   idle → dialing | ended (cancel)
+ *   dialing → in_call → ended
+ *      └──────────┴──────────→ ended
  *   ended → (terminal)
+ *
+ * `wrap_up` n'est PAS un état serveur : c'est un panneau local du poste. La
+ * session reste `in_call` pendant la saisie du compte rendu, ce qui évite une
+ * session fantôme si l'onglet est fermé.
  */
 
 export class CallError extends Error {
@@ -46,19 +62,30 @@ export class CallError extends Error {
     public readonly status: number,
     public readonly code: string,
     message: string,
+    public readonly details: {
+      current?: string | null;
+      allowedEvents?: readonly string[];
+      recovery?: string | null;
+    } = {},
   ) {
     super(message);
     this.name = 'CallError';
   }
 }
 
-export const CALL_SESSION_STATES = ['idle', 'dialing', 'in_call', 'wrap_up', 'ended'] as const;
-export type CallSessionState = (typeof CALL_SESSION_STATES)[number];
+/** TTL par défaut d'une session active : 2 h (surchargeable par env). */
+export const DEFAULT_SESSION_TTL_SECONDS = 7_200;
+
+export function resolveSessionTtlSeconds(overrides: { ttlSeconds?: number } = {}): number {
+  const raw = overrides.ttlSeconds ?? Number(process.env.CALL_SESSION_TTL_SECONDS ?? DEFAULT_SESSION_TTL_SECONDS);
+  if (!Number.isFinite(raw)) return DEFAULT_SESSION_TTL_SECONDS;
+  return Math.min(86_400, Math.max(60, Math.trunc(raw)));
+}
 
 /** États depuis lesquels un compte rendu (`/end`) est accepté. */
-const ENDABLE_STATES: CallSessionState[] = ['dialing', 'in_call', 'wrap_up'];
+const ENDABLE_STATES: readonly CallSessionState[] = ['dialing', 'in_call'];
 /** États depuis lesquels une annulation (`/cancel`) est acceptée. */
-const CANCELABLE_STATES: CallSessionState[] = ['idle', 'dialing', 'in_call', 'wrap_up'];
+const CANCELABLE_STATES: readonly CallSessionState[] = ['dialing', 'in_call'];
 
 export function isCallDisposition(value: unknown): value is CallDisposition {
   return typeof value === 'string' && (CALL_DISPOSITIONS as readonly string[]).includes(value);
@@ -291,6 +318,8 @@ export interface StartSessionInput {
   queueItemId?: number | null;
   campaignId?: number | null;
   clientRef?: string | null;
+  /** TTL de la session active (tests / déploiement durci). */
+  ttlSeconds?: number;
   now?: Date;
 }
 
@@ -327,6 +356,14 @@ export async function startSession(
       if (existing.userId !== null && existing.userId !== actor.userId && !isAdminActor(actor)) {
         throw new CallError(409, 'client_ref_conflict', 'clientRef déjà utilisé par un autre commercial');
       }
+      if (existing.state === 'ended' && existing.endedReason === 'expired') {
+        throw new CallError(
+          409,
+          'session_expired',
+          'Cette session d’appel a expiré : la fiche a été rendue à la file. Reprenez-la pour rappeler.',
+          { current: 'ended', allowedEvents: [], recovery: 'resume' },
+        );
+      }
       const contact = await loadContact(existing.contactId);
       return {
         session: existing,
@@ -344,7 +381,10 @@ export async function startSession(
       throw new CallError(400, 'contact_mismatch', 'contactId ne correspond pas à la fiche de file');
     }
     if (queueItem.status === 'done' || queueItem.status === 'skipped') {
-      throw new CallError(409, 'queue_item_unavailable', 'Cette fiche est déjà terminée ou passée');
+      throw new CallError(409, 'queue_item_unavailable', 'Cette fiche est déjà terminée ou passée', {
+        current: queueItem.status,
+        allowedEvents: [],
+      });
     }
     if (!isAdminActor(actor)) {
       const claimOwner = await activeClaimOwner(queueItem.id);
@@ -379,21 +419,76 @@ export async function startSession(
     if (!campaign) throw new CallError(404, 'campaign_not_found', 'Campagne introuvable');
   }
 
+  const ttlSeconds = resolveSessionTtlSeconds({ ttlSeconds: input.ttlSeconds });
   let session: CallSession;
   try {
-    [session] = await db
-      .insert(callSessions)
-      .values({
-        contactId,
-        userId: actor.userId,
-        queueItemId: queueItem?.id ?? null,
-        campaignId,
-        state: 'dialing',
-        startedAt: now,
-        clientRef,
-        updatedAt: now,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      // La fiche passe `claimed → in_progress` DANS la transaction qui crée la
+      // session. Si l'insertion échoue (session active concurrente), la
+      // transition est annulée avec elle : aucun état `in_progress` orphelin.
+      if (queueItem) {
+        const begun = await beginQueueItemSessionInTx(tx, {
+          itemId: queueItem.id,
+          userId: actor.userId,
+          admin: isAdminActor(actor),
+          ttlSeconds,
+        });
+        if (!begun.ok) return { error: begun };
+      }
+
+      const [row] = await tx
+        .insert(callSessions)
+        .values({
+          contactId,
+          userId: actor.userId,
+          queueItemId: queueItem?.id ?? null,
+          campaignId,
+          state: 'dialing',
+          startedAt: now,
+          expiresAt: sql`NOW() + (${ttlSeconds} * INTERVAL '1 second')` as unknown as Date,
+          clientRef,
+          updatedAt: now,
+        })
+        .returning();
+      return { session: row };
+    });
+
+    if ('error' in created) {
+      const failure = created.error!;
+      if (failure.code === 'claim_expired') {
+        throw new CallError(
+          409,
+          'claim_expired',
+          'Votre réservation a expiré : la fiche est revenue dans la file. Réclamez-la pour reprendre.',
+          {
+            current: failure.current ?? 'pending',
+            allowedEvents: failure.allowedEvents ?? ['claim'],
+            recovery: 'claim',
+          },
+        );
+      }
+      if (failure.code === 'queue_item_not_claimed') {
+        throw new CallError(
+          403,
+          'queue_item_not_claimed',
+          'Réclamez cette fiche avant de démarrer l’appel',
+          { current: failure.current ?? 'pending', allowedEvents: ['claim'], recovery: 'claim' },
+        );
+      }
+      if (failure.reason === 'not_found') {
+        throw new CallError(404, 'queue_item_not_found', 'Fiche de file introuvable');
+      }
+      throw new CallError(
+        409,
+        failure.code ?? 'invalid_transition',
+        'Cette fiche ne peut pas être travaillée dans son état actuel.',
+        {
+          current: failure.current ?? null,
+          allowedEvents: failure.allowedEvents ?? [],
+        },
+      );
+    }
+    session = created.session;
   } catch (error) {
     const code = (error as { code?: string })?.code;
     if (code === '23505') {
@@ -409,7 +504,12 @@ export async function startSession(
           return { session: existing, contact, replayed: true };
         }
       }
-      throw new CallError(409, 'session_active', 'Une session est déjà en cours sur ce prospect');
+      throw new CallError(
+        409,
+        'session_active',
+        'Une session d’appel est déjà en cours (sur ce prospect, cette fiche ou cet agent).',
+        { current: 'dialing', allowedEvents: [] },
+      );
     }
     throw error;
   }
@@ -437,6 +537,8 @@ export async function startSession(
 export interface SessionActionResult {
   session: CallSession;
   replayed: boolean;
+  /** Interne : la session a été expirée par l'appel, un 409 suit. */
+  expired?: boolean;
 }
 
 async function loadSession(sessionId: number, forUpdate = false): Promise<CallSession | null> {
@@ -452,6 +554,67 @@ function assertSessionOwner(actor: ScopedUser, session: CallSession): void {
   }
 }
 
+/** Vrai si `expires_at <= NOW()` (horloge base, pas l'horloge du process). */
+async function sessionExpiredNow(executor: { execute: (query: SQL) => Promise<unknown> }, sessionId: number): Promise<boolean> {
+  const rows = await executeRows<{ expired: unknown }>(
+    executor,
+    sql`SELECT (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired
+          FROM call_sessions WHERE id = ${sessionId}`,
+  );
+  const value = rows[0]?.expired;
+  return value === true || value === 1 || value === '1' || value === 't' || value === 'true';
+}
+
+/**
+ * Clôt une session active par expiration et rend la fiche à la file.
+ * Utilisé par `/connect`, `/end` et `/cancel` quand `expires_at` est dépassé,
+ * pour que le refus 409 laisse TOUJOURS un état cohérent derrière lui.
+ */
+async function expireSessionInTx(
+  tx: any,
+  session: CallSession,
+  endedAt: Date,
+  actorUserId: number | null = session.userId,
+): Promise<CallSession | null> {
+  const [updated] = await tx
+    .update(callSessions)
+    .set({
+      state: 'ended',
+      endedAt,
+      durationSeconds: computeDurationSeconds(session.connectedAt, endedAt),
+      endedReason: 'expired',
+      updatedAt: endedAt,
+    })
+    .where(
+      and(
+        eq(callSessions.id, session.id),
+        inArray(callSessions.state, ['dialing', 'in_call']),
+      ),
+    )
+    .returning();
+  if (!updated) return null;
+
+  await appendCallSessionTransition(tx, {
+    sessionId: session.id,
+    from: session.state as CallSessionState,
+    to: 'ended',
+    event: 'expire',
+    actorUserId: session.userId,
+    reason: 'expired',
+    after: { durationSeconds: updated.durationSeconds, endedReason: 'expired' },
+  });
+
+  if (session.queueItemId !== null) {
+    await expireQueueItemInTx(tx, {
+      itemId: session.queueItemId,
+      actorId: session.userId,
+      reason: 'session_expired',
+    });
+  }
+
+  return updated;
+}
+
 export async function connectSession(
   actor: ScopedUser,
   sessionId: number,
@@ -459,7 +622,7 @@ export async function connectSession(
 ): Promise<SessionActionResult> {
   const now = options.now ?? new Date();
 
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     const [session] = await tx
       .select()
       .from(callSessions)
@@ -472,6 +635,11 @@ export async function connectSession(
     // de recevoir un 404 : la ligne était déjà passée en `in_call`.
     assertSessionOwner(actor, session);
 
+    if (await sessionExpiredNow(tx, sessionId)) {
+      const expired = await expireSessionInTx(tx, session, now, actor.userId);
+      return { session: expired ?? session, replayed: false, expired: true };
+    }
+
     if (session.state === 'in_call') {
       return { session, replayed: true };
     }
@@ -480,6 +648,7 @@ export async function connectSession(
         409,
         'invalid_transition',
         `Transition invalide : ${session.state} → in_call`,
+        { current: session.state, allowedEvents: [], recovery: 'resume' },
       );
     }
 
@@ -495,8 +664,27 @@ export async function connectSession(
       .where(eq(callSessions.id, sessionId))
       .returning();
 
+    await appendCallSessionTransition(tx, {
+      sessionId,
+      from: 'dialing',
+      to: 'in_call',
+      event: 'connect',
+      actorUserId: actor.userId,
+      after: { connectedAt: updated.connectedAt },
+    });
+
     return { session: updated, replayed: false };
   });
+
+  if (result.expired) {
+    throw new CallError(
+      409,
+      'session_expired',
+      'Cette session d’appel a expiré. La fiche a été rendue à la file : reprenez-la pour rappeler.',
+      { current: 'ended', allowedEvents: [], recovery: 'resume' },
+    );
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -668,7 +856,20 @@ export async function endSession(
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
     assertSessionOwner(actor, session);
 
+    if (session.state !== 'ended' && await sessionExpiredNow(tx, sessionId)) {
+      const expired = await expireSessionInTx(tx, session, now, actor.userId);
+      return { expired: true as const, session: expired ?? session };
+    }
+
     if (session.state === 'ended') {
+      if (session.endedReason === 'expired') {
+        throw new CallError(
+          409,
+          'session_expired',
+          'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré.',
+          { current: 'ended', allowedEvents: [], recovery: 'resume' },
+        );
+      }
       const ref = session.clientRef ?? `session:${session.id}`;
       const [existing] = await tx.select().from(calls).where(eq(calls.clientRef, ref)).limit(1);
       if (!existing) {
@@ -749,6 +950,7 @@ export async function endSession(
       .set({
         state: 'ended',
         endedAt,
+        endedReason: 'completed',
         durationSeconds,
         disposition,
         objection: emptyToNull(input.objection) ?? session.objection,
@@ -805,33 +1007,60 @@ export async function endSession(
       }
     }
 
+    // COMPLÉTION DE FILE DANS LA MÊME TRANSACTION que le compte rendu.
+    // Le contrat précédent complétait APRÈS le commit (best-effort), ce qui
+    // pouvait laisser un appel enregistré et une fiche `in_progress` pour
+    // toujours. Ici les deux écritures réussissent ou échouent ensemble.
+    let queueCompleted = false;
+    if (session.queueItemId !== null) {
+      const completion = await completeQueueItemInTx(tx, {
+        userId: session.userId ?? actor.userId,
+        itemId: session.queueItemId,
+        outcome: disposition,
+        admin: input.admin ?? isAdminActor(actor),
+        idempotencyKey: `call:${callRef}`,
+      });
+      queueCompleted = completion.ok;
+      if (!completion.ok) {
+        console.warn(
+          `[calls] session #${session.id} : complétion de file #${session.queueItemId} refusée (${completion.code ?? completion.reason ?? 'inconnu'})`,
+        );
+      }
+    }
+
+    await appendCallSessionTransition(tx, {
+      sessionId: session.id,
+      from: session.state as CallSessionState,
+      to: 'ended',
+      event: 'end',
+      actorUserId: actor.userId,
+      reason: disposition,
+      idempotencyKey: `session-end:${session.id}`,
+      after: {
+        durationSeconds,
+        disposition,
+        queueItemId: session.queueItemId,
+        queueCompleted,
+      },
+    });
+
     return {
       session: updated,
       call,
       attemptNo,
       retryAt: retryAt && !maxedOut ? retryAt : null,
       replayed: false,
+      queueCompleted,
     };
   });
 
-  // La file est complétée APRÈS le commit : le compte rendu est la vérité
-  // métier, la libération de la fiche est un effet secondaire réparable.
-  let queueCompleted = false;
-  if (outcome.session.queueItemId !== null) {
-    try {
-      const completion = await completeItem(actor.userId, outcome.session.queueItemId, {
-        outcome: disposition,
-        admin: input.admin ?? isAdminActor(actor),
-      });
-      queueCompleted = completion.ok;
-      if (!completion.ok) {
-        console.warn(
-          `[calls] session #${outcome.session.id} : complétion de file #${outcome.session.queueItemId} refusée (${completion.reason ?? 'inconnu'})`,
-        );
-      }
-    } catch (error) {
-      console.error('[calls] complétion de file impossible (non bloquant):', error);
-    }
+  if ('expired' in outcome) {
+    throw new CallError(
+      409,
+      'session_expired',
+      'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré et la fiche a été rendue à la file.',
+      { current: 'ended', allowedEvents: [], recovery: 'resume' },
+    );
   }
 
   if (!outcome.replayed) {
@@ -847,14 +1076,14 @@ export async function endSession(
         nextStep: outcome.session.nextStep,
         nextStepAt: outcome.session.nextStepAt,
         queueItemId: outcome.session.queueItemId,
-        queueCompleted,
+        queueCompleted: outcome.queueCompleted,
         attemptNo: outcome.attemptNo,
       },
       dedupeKey: `call.completed:${outcome.session.id}`,
     });
   }
 
-  return { ...outcome, queueCompleted };
+  return outcome as EndSessionResult;
 }
 
 // ---------------------------------------------------------------------------
@@ -883,12 +1112,18 @@ export async function cancelSession(
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
     assertSessionOwner(actor, session);
 
+    if (session.state !== 'ended' && await sessionExpiredNow(tx, sessionId)) {
+      const expired = await expireSessionInTx(tx, session, now, actor.userId);
+      return { session: expired ?? session, replayed: false, expired: true };
+    }
+
     if (session.state === 'ended') return { session, replayed: true };
     if (!CANCELABLE_STATES.includes(session.state as CallSessionState)) {
       throw new CallError(
         409,
         'invalid_transition',
         `Transition invalide : ${session.state} → ended (annulation)`,
+        { current: session.state, allowedEvents: [], recovery: 'resume' },
       );
     }
 
@@ -897,6 +1132,7 @@ export async function cancelSession(
       .set({
         state: 'ended',
         endedAt: now,
+        endedReason: 'cancelled',
         durationSeconds: computeDurationSeconds(session.connectedAt, now),
         notes: reason ? (session.notes ? `${session.notes}\n${reason}` : reason) : session.notes,
         updatedAt: now,
@@ -904,17 +1140,36 @@ export async function cancelSession(
       .where(eq(callSessions.id, session.id))
       .returning();
 
+    if (session.queueItemId !== null) {
+      await releaseQueueItemInTx(tx, {
+        userId: session.userId ?? actor.userId,
+        itemId: session.queueItemId,
+        admin: isAdminActor(actor),
+        reason: 'cancelled',
+      });
+    }
+
+    await appendCallSessionTransition(tx, {
+      sessionId: session.id,
+      from: session.state as CallSessionState,
+      to: 'ended',
+      event: 'cancel',
+      actorUserId: actor.userId,
+      reason: reason ?? 'cancelled',
+      idempotencyKey: `session-cancel:${session.id}`,
+      after: { endedReason: 'cancelled', queueItemId: session.queueItemId },
+    });
+
     return { session: updated, replayed: false };
   });
 
-  if (!result.replayed && result.session.queueItemId !== null) {
-    try {
-      await releaseItem(actor.userId, result.session.queueItemId, {
-        admin: isAdminActor(actor),
-      });
-    } catch (error) {
-      console.error('[calls] libération de file à l’annulation impossible (non bloquant):', error);
-    }
+  if (result.expired) {
+    throw new CallError(
+      409,
+      'session_expired',
+      'Cette session d’appel a expiré : elle a été clôturée et la fiche rendue à la file.',
+      { current: 'ended', allowedEvents: [], recovery: 'resume' },
+    );
   }
 
   return result;
@@ -1136,20 +1391,53 @@ export async function runCadenceScan(
           .returning({ id: callSessions.id });
         if (!marked) return false;
 
-        const [item] = await tx
-          .update(queueItems)
-          .set({
-            status: 'pending',
+        // `done` est TERMINAL (SM3) : on ne rouvre jamais l'item. La relance
+        // crée un NOUVEL item `pending` pour la même campagne/contact. L'index
+        // unique partiel de 0056 (états actifs) autorise cette succession.
+        const [source] = await tx
+          .select()
+          .from(queueItems)
+          .where(and(eq(queueItems.id, candidate.queueItemId), eq(queueItems.status, 'done')))
+          .for('update');
+        if (!source) return false;
+
+        const [maxRow] = await tx
+          .select({ maxPosition: sql<number | null>`MAX(${queueItems.position})` })
+          .from(queueItems)
+          .where(eq(queueItems.campaignId, source.campaignId));
+
+        const [created] = await tx
+          .insert(queueItems)
+          .values({
+            campaignId: source.campaignId,
+            contactId: source.contactId,
             assignedTo: candidate.userId,
+            status: 'pending',
+            priorityScore: source.priorityScore,
+            position: Number(maxRow?.maxPosition ?? 0) + 1,
+            attempts: source.attempts,
             dueAt: now,
-            claimedAt: null,
-            claimExpiresAt: null,
             lastOutcome: candidate.disposition,
             updatedAt: now,
           })
-          .where(and(eq(queueItems.id, candidate.queueItemId), eq(queueItems.status, 'done')))
+          .onConflictDoNothing()
           .returning({ id: queueItems.id });
-        return Boolean(item);
+
+        if (!created) return false;
+
+        await auditQueueItemEvent(tx, {
+          itemId: created.id,
+          action: 'retry_created',
+          actorUserId: candidate.userId,
+          before: { previousItemId: source.id, previousStatus: 'done' },
+          after: {
+            status: 'pending',
+            disposition: candidate.disposition,
+            sessionId: candidate.sessionId,
+          },
+        });
+
+        return true;
       });
 
       if (!claimed) continue;

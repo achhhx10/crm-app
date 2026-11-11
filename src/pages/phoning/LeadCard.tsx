@@ -25,13 +25,14 @@ import { DncBadge, StageBadge } from '../../components/ui/status-badges';
 import { formatDateTime } from '../../lib/utils';
 import { PROSPECT } from '../../lib/vocabulary';
 import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
+import { allowedQueueItemEvents } from '../../lib/queueMachine';
 import { dispositionMeta } from './dispositions';
 import type { CallPhase } from '../../hooks/useCallSession';
 import { ContactEnrichmentPanel } from './ContactEnrichmentPanel';
 
 export interface CockpitLead {
   /** Sous-ensemble utile au poste : une fiche reprise n'a pas tout le payload admin. */
-  item: Pick<QueueItem, 'id' | 'campaignId' | 'contactId' | 'attempts' | 'lastOutcome'>;
+  item: Pick<QueueItem, 'id' | 'campaignId' | 'contactId' | 'attempts' | 'lastOutcome' | 'status' | 'claimExpiresAt'>;
   contact: AgentCallContact;
   campaign: Pick<QueueCampaignBase, 'id' | 'name'>;
   /**
@@ -67,9 +68,12 @@ interface LeadCardProps {
   callPhase: CallPhase;
   busy: boolean;
   online: boolean;
+  /** Le claim affiché est dépassé : on propose « Réclamer », pas « Appeler ». */
+  claimExpired?: boolean;
   onStart: () => void;
   onSkip: () => void;
   onRelease: () => void;
+  onRecoverClaim?: () => void;
   /** Remonte la nouvelle coordonnée principale après promotion. */
   onPrimaryChange?: (kind: 'phone' | 'email', value: string) => void;
   /** Nombre estimé de fiches encore disponibles après celle-ci. */
@@ -83,7 +87,19 @@ interface LeadCardProps {
  * pas de source, pas de valeur d'affaire : l'agent n'en a pas besoin pour
  * appeler, et le serveur ne les envoie pas.
  */
-export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRelease, onPrimaryChange, queueRemaining = null }: LeadCardProps) {
+export function LeadCard({
+  lead,
+  callPhase,
+  busy,
+  online,
+  claimExpired = false,
+  onStart,
+  onSkip,
+  onRelease,
+  onRecoverClaim,
+  onPrimaryChange,
+  queueRemaining = null,
+}: LeadCardProps) {
   const navigate = useNavigate();
   const { contact, item, campaign, reasoning } = lead;
   const dnc = isDnc(contact);
@@ -94,13 +110,17 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
   const lastOutcome = dispositionMeta(item.lastOutcome)?.label ?? item.lastOutcome ?? null;
   // `item.id = 0` signale une fiche de portefeuille (aucun item/claim réel).
   const queueBacked = item.id > 0;
+  // Les actions sont DÉRIVÉES du manifeste : jamais un bouton qui mènera à 409.
+  const itemEvents = queueBacked ? allowedQueueItemEvents(item.status) : [];
+  const canSkip = itemEvents.includes('skip');
+  const canRelease = itemEvents.includes('release');
   const secondaryActions: ContextMenuItem[] = [
     {
       id: 'skip',
       label: queueBacked ? 'Passer la fiche' : 'Prospect suivant',
       icon: <SkipForward className="h-4 w-4" />,
       shortcut: 'S',
-      disabled: !online || busy || callActive,
+      disabled: !online || busy || callActive || (queueBacked && !canSkip),
       onSelect: onSkip,
     },
     ...(queueBacked
@@ -110,7 +130,7 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
             label: 'Libérer la fiche',
             icon: <Undo2 className="h-4 w-4" />,
             shortcut: 'R',
-            disabled: !online || busy || callActive,
+            disabled: !online || busy || callActive || !canRelease,
             onSelect: onRelease,
           } satisfies ContextMenuItem,
         ]
@@ -256,34 +276,56 @@ export function LeadCard({ lead, callPhase, busy, online, onStart, onSkip, onRel
             d'appeler sans chrono ou de démarrer sans composer. Sur mobile, le
             même geste vit dans la barre collée en bas de l'écran. */}
         <div className="hidden md:block">
-          <Button
-            type="button"
-            size="lg"
-            className="min-h-[48px] w-full gap-2 px-6 text-base sm:w-auto sm:min-w-64"
-            onClick={onStart}
-            disabled={disabled}
-            data-testid="lead-call"
-            title={
-              !online
-                ? 'Hors ligne — écriture désactivée'
-                : dnc
-                  ? 'Ce prospect a demandé à ne plus être appelé'
-                  : !phoneHref
-                    ? 'Aucun numéro composable'
-                    : 'Démarre la session puis compose le numéro'
-            }
-          >
-            <Phone className="h-5 w-5" />
-            {callActive
-              ? 'Appel en cours'
-              : phoneHref
-                ? `Appeler · ${contact.phone}`
-                : 'Numéro absent'}
-          </Button>
-          {!callActive && phoneHref && !dnc && online && (
-            <p className="mt-1.5 text-xs text-muted-foreground">
-              Démarre le chrono puis ouvre le composeur téléphonique.
-            </p>
+          {claimExpired && !callActive ? (
+            <div className="space-y-2">
+              <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
+                <Undo2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>Votre réservation a expiré. La fiche est revenue dans la file : réclamez-la pour rappeler.</p>
+              </div>
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                className="min-h-[48px] w-full gap-2 px-6 text-base sm:w-auto sm:min-w-64"
+                onClick={onRecoverClaim}
+                disabled={!online || busy}
+                data-testid="lead-recover-claim"
+              >
+                <Undo2 className="h-5 w-5" /> Réclamer la fiche
+              </Button>
+            </div>
+          ) : (
+            <>
+              <Button
+                type="button"
+                size="lg"
+                className="min-h-[48px] w-full gap-2 px-6 text-base sm:w-auto sm:min-w-64"
+                onClick={onStart}
+                disabled={disabled}
+                data-testid="lead-call"
+                title={
+                  !online
+                    ? 'Hors ligne — écriture désactivée'
+                    : dnc
+                      ? 'Ce prospect a demandé à ne plus être appelé'
+                      : !phoneHref
+                        ? 'Aucun numéro composable'
+                        : 'Démarre la session puis compose le numéro'
+                }
+              >
+                <Phone className="h-5 w-5" />
+                {callActive
+                  ? 'Appel en cours'
+                  : phoneHref
+                    ? `Appeler · ${contact.phone}`
+                    : 'Numéro absent'}
+              </Button>
+              {!callActive && phoneHref && !dnc && online && (
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  Démarre le chrono puis ouvre le composeur téléphonique.
+                </p>
+              )}
+            </>
           )}
         </div>
 

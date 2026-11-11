@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
@@ -142,6 +142,15 @@ async function claimItem(queueItemId: number, userId = agentId) {
       contactReassigned: false,
     })
     .returning();
+  // PGlite relit un TIMESTAMP sans fuseau dans le fuseau du process : une Date
+  // JS « maintenant + 15 min » peut paraître expirée face à `NOW()`. Les bornes
+  // réelles sont donc posées par l'horloge de la BASE, comme en production.
+  await db.execute(
+    sql`UPDATE queue_claims
+           SET claimed_at = NOW() - INTERVAL '5 seconds',
+               expires_at = NOW() + INTERVAL '15 minutes'
+         WHERE id = ${row.id}`,
+  );
   return row;
 }
 
@@ -250,11 +259,6 @@ describe('P1.2 sessions — lifecycle', () => {
       status: 409,
       code: 'invalid_transition',
     });
-
-    const idle = await insertRawSession({ contactId: contactBasic, state: 'idle' });
-    await expect(
-      endSession(agent(), idle.id, { disposition: 'refus' }),
-    ).rejects.toMatchObject({ status: 409, code: 'invalid_transition' });
   });
 
   it('interdit de piloter la session d’un pair mais laisse l’admin le faire', async () => {
@@ -395,10 +399,14 @@ describe('P1.2 sessions — idempotence client_ref', () => {
 
   it('refuse un client_ref déjà utilisé par un autre commercial', async () => {
     const clientRef = 'foreign-ref-42';
-    await startSession(agent(), { contactId: contactBasic, clientRef });
+    const owned = await startSession(agent(), { contactId: contactBasic, clientRef });
     await expect(
       startSession(other(), { contactId: contactBasic, clientRef }),
     ).rejects.toMatchObject({ status: 409, code: 'client_ref_conflict' });
+    // SM3 : une seule session active par agent. On clôt celle du test pour ne
+    // pas bloquer les scénarios suivants (l'ancienne absence de contrainte
+    // laissait cette session orpheline sans conséquence).
+    await cancelSession(agent(), owned.session.id, { reason: 'fin de test' });
   });
 });
 
@@ -465,10 +473,23 @@ describe('P1.2 cadence — reprogrammation et garde-fous', () => {
     expect(first.requeued).toBeGreaterThanOrEqual(1);
     expect(first.items.some((entry) => entry.sessionId === started.session.id)).toBe(true);
 
+    // `done` est TERMINAL : l'ancien item reste `done` comme preuve du premier
+    // appel. La relance est un NOUVEL item `pending` pour le même prospect.
     const [after] = await db.select().from(schema.queueItems).where(eq(schema.queueItems.id, itemId));
-    expect(after.status).toBe('pending');
-    expect(after.lastOutcome).toBe('pas_decroche');
-    expect(after.assignedTo).toBe(agentId);
+    expect(after.status).toBe('done');
+    const [retryItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(
+        and(
+          eq(schema.queueItems.campaignId, campaignId),
+          eq(schema.queueItems.contactId, contactCadenceNoAnswer),
+          eq(schema.queueItems.status, 'pending'),
+        ),
+      );
+    expect(retryItem).toBeTruthy();
+    expect(retryItem.assignedTo).toBe(agentId);
+    expect(retryItem.lastOutcome).toBe('pas_decroche');
 
     const [session] = await db
       .select()

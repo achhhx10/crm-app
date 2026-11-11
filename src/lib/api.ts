@@ -2716,7 +2716,7 @@ export const CALL_DISPOSITIONS = [
 
 export type CallDisposition = (typeof CALL_DISPOSITIONS)[number];
 
-export type CallSessionState = 'idle' | 'dialing' | 'in_call' | 'wrap_up' | 'ended';
+export type CallSessionState = 'dialing' | 'in_call' | 'ended';
 
 /** Ligne `call_sessions` telle que renvoyée par l'API. */
 export interface CallSessionRow {
@@ -2739,6 +2739,10 @@ export interface CallSessionRow {
   nextStep: string | null;
   nextStepAt: string | null;
   clientRef: string | null;
+  /** Échéance serveur de la session active (0056). */
+  expiresAt: string | null;
+  /** `completed` | `cancelled` | `expired`. */
+  endedReason: string | null;
   retryScheduledAt: string | null;
   slaBreachedAt: string | null;
   createdAt: string;

@@ -17,6 +17,7 @@ import {
   ShieldAlert,
   Target,
   TimerReset,
+  Undo2,
   UserRound,
   WifiOff,
 } from 'lucide-react';
@@ -47,6 +48,8 @@ import {
 } from '../../lib/api';
 import { useCallSession, type CallPhase } from '../../hooks/useCallSession';
 import { POSTE_APPEL, PROSPECT, RESULTAT_APPEL } from '../../lib/vocabulary';
+import { allowedEventsForPhase, callPhaseToServerState, callSessionErrorMessage } from '../../lib/callMachine';
+import { queueErrorMessage, queueRecoveryFor } from '../../lib/queueMachine';
 import { KpiStrip } from './KpiStrip';
 import { TargetProgressCard } from './TargetProgressCard';
 import { LeadCard, Kbd, telHref, type CockpitLead } from './LeadCard';
@@ -86,7 +89,7 @@ import { resolveShortcut, type CockpitPhase, type KeyTargetLike } from './keyboa
  */
 type LeadStatus = 'loading' | 'ready' | 'empty' | 'error' | 'forbidden' | 'training';
 
-const ACTIVE_STATES = new Set(['dialing', 'in_call', 'wrap_up']);
+const ACTIVE_STATES = new Set(['dialing', 'in_call']);
 
 /** Panneaux du poste sur mobile : un seul visible à la fois. */
 type WorkspacePanel = 'prospect' | 'script' | 'result';
@@ -271,6 +274,13 @@ export function AgentWorkspacePage() {
   const [lead, setLead] = useState<CockpitLead | null>(null);
   const [leadStatus, setLeadStatus] = useState<LeadStatus>('loading');
   const [leadError, setLeadError] = useState<string | null>(null);
+  /**
+   * Reprise après expiration : `claim` = la réservation est tombée, l'agent
+   * doit réclamer ; `session` = la session serveur est close et la fiche rendue.
+   */
+  const [recovery, setRecovery] = useState<{ kind: 'claim' | 'session'; message: string } | null>(null);
+  /** Horloge légère pour ne pas afficher « Appeler » sur un claim déjà expiré. */
+  const [clock, setClock] = useState(() => Date.now());
   const [notice, setNotice] = useState<string | null>(null);
   /**
    * Auto-skip : une fiche sans numéro composable ou en opposition ne doit pas
@@ -291,7 +301,7 @@ export function AgentWorkspacePage() {
   // au lieu de clignoter vers le squelette.
   const [nextLoading, setNextLoading] = useState(false);
   const [mine, setMine] = useState<AgentClaim[]>([]);
-  const [pendingAction, setPendingAction] = useState<'skip' | 'release' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'skip' | 'release' | 'recover' | null>(null);
   const [releaseConfirmOpen, setReleaseConfirmOpen] = useState(false);
   const [undoSkip, setUndoSkip] = useState<{ lead: CockpitLead; itemId: number } | null>(null);
   const undoSkipTimer = useRef<number | null>(null);
@@ -464,6 +474,8 @@ export function AgentWorkspacePage() {
                   contactId: options.contactId,
                   attempts: 0,
                   lastOutcome: null,
+                  status: 'in_progress',
+                  claimExpiresAt: null,
                 },
                 contact: toAgentContact(raw),
                 campaign: { id: 0, name: 'Mon portefeuille' },
@@ -779,6 +791,8 @@ export function AgentWorkspacePage() {
           contactId: active.contactId,
           attempts: 0,
           lastOutcome: null,
+          status: 'in_progress',
+          claimExpiresAt: null,
         },
         contact: toAgentContact(raw),
         campaign: { id: active.campaignId ?? 0, name: 'Appel en cours' },
@@ -829,6 +843,11 @@ export function AgentWorkspacePage() {
   useEffect(() => {
     currentLeadRef.current = lead;
   }, [lead]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const goOnline = () => setOnline(true);
@@ -987,7 +1006,15 @@ export function AgentWorkspacePage() {
       campaignId: lead.campaign.id > 0 ? lead.campaign.id : null,
     });
     if (!result.ok) {
-      toast(result.error ?? 'Démarrage impossible.', 'error');
+      if (result.code === 'claim_expired' || result.code === 'queue_item_not_claimed') {
+        setRecovery({
+          kind: 'claim',
+          message: queueErrorMessage(result, lead.contact.businessName),
+        });
+        setLeadError(null);
+      } else {
+        toast(result.error ?? 'Démarrage impossible.', 'error');
+      }
       // Le gate peut avoir changé entre-temps (certification révoquée,
       // expiration). Le poste bascule alors en LECTURE SEULE « Formation
       // requise » au lieu d'afficher une erreur qui fait croire à une panne.
@@ -1051,6 +1078,17 @@ export function AgentWorkspacePage() {
    */
   const handleCall = useCallback(async () => {
     if (!lead) return;
+    if (
+      lead.item.id > 0
+      && lead.item.claimExpiresAt
+      && new Date(lead.item.claimExpiresAt).getTime() <= Date.now()
+    ) {
+      setRecovery({
+        kind: 'claim',
+        message: queueErrorMessage({ code: 'claim_expired' }, lead.contact.businessName),
+      });
+      return;
+    }
     if (trainingBlock) {
       toast('Formation requise : le poste d’appel est fermé tant que la N1 n’est pas validée.', 'error');
       return;
@@ -1110,8 +1148,15 @@ export function AgentWorkspacePage() {
       return;
     }
     const result = await connect();
-    if (!result.ok) toast(result.error ?? 'Décrochage impossible.', 'error');
-  }, [online, connect, toast]);
+    if (!result.ok) {
+      if (result.code === 'session_expired') {
+        setRecovery({ kind: 'session', message: callSessionErrorMessage(result) });
+        resetCall();
+      } else {
+        toast(result.error ?? 'Décrochage impossible.', 'error');
+      }
+    }
+  }, [online, connect, resetCall, toast]);
 
   const handleWrapUp = useCallback(() => {
     if (!beginWrapUp()) {
@@ -1154,6 +1199,14 @@ export function AgentWorkspacePage() {
       const payload = toEndPayload(draft);
       const result = await endCall(payload);
       if (!result.ok) {
+        if (result.code === 'session_expired' || result.code === 'session_already_ended') {
+          setRecovery({ kind: 'session', message: callSessionErrorMessage(result) });
+          setDraft(EMPTY_DRAFT);
+          resetCall();
+          setLeadStatus('loading');
+          await loadNext();
+          return;
+        }
         toast(result.error ?? 'Enregistrement impossible.', 'error');
         return;
       }
@@ -1167,13 +1220,24 @@ export function AgentWorkspacePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [online, draft, endCall, resetCall, refreshAfterCall, toast]);
+  }, [online, draft, endCall, resetCall, loadNext, refreshAfterCall, toast]);
 
   /* ------------------------------------------------------------------ *
    * File
    * ------------------------------------------------------------------ */
 
   const interactionBusy = callBusy || submitting || pendingAction !== null;
+
+  /** Claim dépassé côté client : on propose « Réclamer », jamais « Appeler ». */
+  const claimExpired = Boolean(
+    lead
+    && lead.item.id > 0
+    && lead.item.claimExpiresAt
+    && new Date(lead.item.claimExpiresAt).getTime() <= clock,
+  );
+  const sessionExpired = Boolean(
+    call.session?.expiresAt && new Date(call.session.expiresAt).getTime() <= clock,
+  );
 
   const showUndoSkip = useCallback((snapshot: CockpitLead, itemId: number) => {
     if (undoSkipTimer.current) window.clearTimeout(undoSkipTimer.current);
@@ -1209,7 +1273,11 @@ export function AgentWorkspacePage() {
       toast('Fiche passée. Annulation possible pendant 10 s.', 'info');
       await loadNext();
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      if (queueRecoveryFor(error) === 'claim') {
+        setRecovery({ kind: 'claim', message: queueErrorMessage(error, lead.contact.businessName) });
+      } else {
+        toast(queueErrorMessage(error, lead.contact.businessName), 'error');
+      }
     } finally {
       setPendingAction(null);
     }
@@ -1308,7 +1376,7 @@ export function AgentWorkspacePage() {
       setNotice('Fiche libérée. Elle est de nouveau disponible pour la file.');
       void loadMine();
     } catch (error) {
-      toast(errorMessage(error), 'error');
+      toast(queueErrorMessage(error, lead.contact.businessName), 'error');
     } finally {
       setPendingAction(null);
     }
@@ -1320,6 +1388,40 @@ export function AgentWorkspacePage() {
     setLeadError(null);
     setNotice(null);
   }, [commitLead]);
+
+  /**
+   * Reprise après expiration. La fiche a été rendue à la file par le serveur
+   * (claim ou session expirés) : on la RÉCLAME explicitement, on ne réutilise
+   * jamais l'ancien claim. Si elle a été prise entre-temps, `/next?contactId`
+   * applique les règles d'accès normales.
+   */
+  const handleRecover = useCallback(async () => {
+    if (!lead || pendingAction !== null) return;
+    const previous = lead;
+    setPendingAction('recover');
+    setRecovery(null);
+    clearCallError();
+    try {
+      if (previous.item.id > 0) {
+        try {
+          const claim = await api.queue.claim(previous.item.id);
+          commitLead(toLead(claim), true);
+          setLeadStatus('ready');
+          setNotice(null);
+          toast('Fiche réclamée. Vous pouvez rappeler.', 'success');
+          return;
+        } catch {
+          // La fiche a pu être reprise : le chemin `/next` décide sans forcer.
+        }
+      }
+      await loadNext({ contactId: previous.contact.id, skipHistory: true });
+      toast('Fiche rechargée depuis la file.', 'info');
+    } catch (error) {
+      toast(errorMessage(error), 'error');
+    } finally {
+      setPendingAction(null);
+    }
+  }, [lead, pendingAction, clearCallError, commitLead, loadNext, toast]);
 
   /* ------------------------------------------------------------------ *
    * Panneau de compte rendu
@@ -1487,7 +1589,15 @@ export function AgentWorkspacePage() {
     !mobilePhoneHref ||
     (lead ? autoSkipReason(lead.contact) !== null : true);
   let mobileAction: MobilePrimaryAction;
-  if (callPhase === 'starting') {
+  if (!callActive && claimExpired && lead) {
+    mobileAction = {
+      label: 'Réclamer la fiche',
+      icon: Undo2,
+      onClick: () => void handleRecover(),
+      disabled: !online || pendingAction !== null,
+      variant: 'outline',
+    };
+  } else if (callPhase === 'starting') {
     mobileAction = {
       label: 'Démarrage…',
       icon: Loader2,
@@ -1601,6 +1711,29 @@ export function AgentWorkspacePage() {
         </div>
       )}
 
+      {recovery && lead && (
+        <div className="flex flex-wrap items-start gap-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+          <p className="min-w-0 flex-1">{recovery.message}</p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void handleRecover()}
+            disabled={!online || pendingAction !== null}
+          >
+            {recovery.kind === 'claim' ? 'Réclamer la fiche' : 'Reprendre la fiche'}
+          </Button>
+          <button
+            type="button"
+            className="min-h-11 rounded-md px-2 text-xs font-medium underline-offset-2 hover:underline"
+            onClick={() => setRecovery(null)}
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {callErrorStatus === 403 && (
         <p className="text-xs text-muted-foreground">
           Vérifiez que votre compte est bien un compte commercial actif.
@@ -1658,6 +1791,7 @@ export function AgentWorkspacePage() {
               anomaly={anomaly}
               busy={interactionBusy}
               online={online}
+              expired={sessionExpired}
               onConnect={() => void handleConnect()}
               onWrapUp={handleWrapUp}
               onCancel={() => setCancelConfirmOpen(true)}
@@ -1723,9 +1857,11 @@ export function AgentWorkspacePage() {
               // plus un préalable : « Appeler » la démarre au premier clic.
               busy={interactionBusy || Boolean(trainingBlock)}
               online={online}
+              claimExpired={claimExpired}
               onStart={() => void handleCall()}
               onSkip={() => void skipLead()}
               onRelease={requestRelease}
+              onRecoverClaim={() => void handleRecover()}
               onPrimaryChange={handlePrimaryChange}
               queueRemaining={queueRemaining}
             />
@@ -2036,6 +2172,7 @@ function CallTimerBar({
   anomaly,
   busy,
   online,
+  expired = false,
   onConnect,
   onWrapUp,
   onCancel,
@@ -2045,10 +2182,15 @@ function CallTimerBar({
   anomaly: boolean;
   busy: boolean;
   online: boolean;
+  expired?: boolean;
   onConnect: () => void;
   onWrapUp: () => void;
   onCancel: () => void;
 }) {
+  // Actions DÉRIVÉES du manifeste serveur. `wrap_up` reste une phase locale
+  // (panneau de saisie) : côté serveur la session est `in_call`.
+  const allowed = new Set(allowedEventsForPhase(phase, phase !== 'dialing'));
+  const serverState = callPhaseToServerState(phase, phase !== 'dialing');
   return (
     <Card className="border-primary/30 bg-primary/5">
       <CardContent className="flex flex-wrap items-center gap-4 p-4">
@@ -2067,24 +2209,32 @@ function CallTimerBar({
           </div>
         </div>
 
-        {anomaly && (
+        {anomaly && !expired && (
           <Badge variant="destructive" className="gap-1">
             <TimerReset className="h-3 w-3" /> Plus de 2 h
           </Badge>
         )}
 
+        {expired && (
+          <Badge variant="destructive" className="gap-1">
+            <AlertCircle className="h-3 w-3" /> Session expirée — reprenez la fiche
+          </Badge>
+        )}
+
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {phase === 'dialing' && (
+          {!expired && serverState === 'dialing' && allowed.has('connect') && (
             <>
               <Button type="button" variant="success" onClick={onConnect} disabled={busy || !online}>
                 <PhoneCall className="h-4 w-4" /> Décroché
               </Button>
-              <Button type="button" variant="outline" onClick={onCancel} disabled={busy || !online}>
-                Annuler
-              </Button>
+              {allowed.has('cancel') && (
+                <Button type="button" variant="outline" onClick={onCancel} disabled={busy || !online}>
+                  Annuler
+                </Button>
+              )}
             </>
           )}
-          {phase === 'in_call' && (
+          {!expired && phase === 'in_call' && allowed.has('end') && (
             <Button type="button" variant="default" onClick={onWrapUp} disabled={busy || !online}>
               <CheckCircle2 className="h-4 w-4" /> Terminer l’appel
             </Button>

@@ -268,7 +268,7 @@ router.get(
             .where(
               and(
                 eq(callSessions.userId, id),
-                inArray(callSessions.state, ['dialing', 'in_call', 'wrap_up']),
+                inArray(callSessions.state, ['dialing', 'in_call']),
               ),
             )
             .orderBy(desc(callSessions.startedAt), desc(callSessions.id))

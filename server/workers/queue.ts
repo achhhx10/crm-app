@@ -68,6 +68,9 @@ export async function runQueueMaintenance(
         `[queue] ${result.expiredClaims} claim(s) expiré(s), ${result.releasedItems} fiche(s) remise(s) en file`,
       );
     }
+    if (result.expiredSessions > 0) {
+      logger(`[queue] ${result.expiredSessions} session(s) d’appel expirée(s), fiche(s) rendue(s)`);
+    }
     if (releasedCooldowns > 0) {
       logger(`[queue] ${releasedCooldowns} cooldown(s) candidat expiré(s), prospect(s) rendu(s) au pool`);
     }

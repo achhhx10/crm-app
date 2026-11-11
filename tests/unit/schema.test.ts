@@ -52,7 +52,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 89 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres) via schema.ts', () => {
+  it('conserve les 91 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres + journaux SM3) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -70,6 +70,7 @@ describe('schéma modulaire', () => {
         'brief_acks',
         'briefs',
         'call_sessions',
+        'call_session_transitions',
         'call_reviews',
         'calls',
         'candidate_tests',
@@ -113,6 +114,7 @@ describe('schéma modulaire', () => {
         'production_transitions',
         'prospecting_sessions',
         'queue_claims',
+        'queue_item_transitions',
         'recruitment_candidates',
         'recruitment_tokens',
         'queue_items',
@@ -369,7 +371,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(89);
+    expect(seen.size).toBe(91);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -678,11 +680,11 @@ describe('schéma modulaire', () => {
     expect(retentionIndex?.config.where).toBeDefined();
 
     // Le Lot 4c ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (89 depuis 0047).
+    // migrations antérieures (91 depuis 0056).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(89);
+    expect(names).toHaveLength(91);
   });
 
   it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
@@ -722,11 +724,11 @@ describe('schéma modulaire', () => {
     expect(storageKeyIndex?.config.where).toBeDefined();
 
     // Le Lot 4d ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (89 depuis 0047).
+    // migrations antérieures (91 depuis 0056).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(89);
+    expect(names).toHaveLength(91);
   });
 
   it('expose l’authentification forte et le journal des sauvegardes (0044–0046)', () => {

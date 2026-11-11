@@ -1,0 +1,678 @@
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as schema from '../../server/db/schema/index.js';
+import { runMigrations } from '../../server/db/migrations/runner.js';
+import {
+  QUEUE_MACHINE_MANIFEST,
+  allowedQueueItemEvents,
+  findQueueItemTransition,
+  isTerminalQueueItemState,
+} from '../../server/domain/queue.machine.js';
+import {
+  CALL_MACHINE_MANIFEST,
+  allowedCallSessionEvents,
+  findCallSessionTransition,
+} from '../../server/domain/call.machine.js';
+import {
+  claimItem,
+  claimNext,
+  completeItem,
+  expireStaleClaims,
+  releaseItem,
+  skipItem,
+  undoSkippedItem,
+} from '../../server/services/queue.js';
+import {
+  CallError,
+  cancelSession,
+  connectSession,
+  endSession,
+  startSession,
+} from '../../server/services/calls.js';
+import { allowedEventsForPhase } from '../../src/lib/callMachine.js';
+
+/**
+ * SM3 — preuves exécutables des machines à états de la file et des sessions.
+ *
+ * PGlite est mono-connexion : les scénarios de concurrence sont prouvés par
+ * les index uniques partiels (second claim / seconde session refusés) et par
+ * les transitions conditionnelles, exactement comme en production.
+ */
+
+const state = vi.hoisted(() => ({ db: undefined as any }));
+
+vi.mock('../../server/db/index.js', () => {
+  const lazyDb: any = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        const real = state.db;
+        if (!real) throw new Error('test database not initialised');
+        const value = (real as any)[prop];
+        return typeof value === 'function' ? value.bind(real) : value;
+      },
+    },
+  );
+  return {
+    db: lazyDb,
+    dbReady: Promise.resolve(),
+    pool: { end: vi.fn(), on: vi.fn(), query: vi.fn(), connect: vi.fn() },
+    default: lazyDb,
+  };
+});
+
+let pg: PGlite;
+let db: any;
+
+let adminId = 0;
+let agentA = 0;
+let agentB = 0;
+let managerId = 0;
+let campaignId = 0;
+let contactSeq = 0;
+
+const agentAUser = () => ({ userId: agentA, role: 'agent' });
+const agentBUser = () => ({ userId: agentB, role: 'agent' });
+const adminUser = () => ({ userId: adminId, role: 'admin' });
+
+async function insertUser(name: string, role: string): Promise<number> {
+  const [row] = await db
+    .insert(schema.users)
+    .values({
+      name,
+      email: `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now()}@sm3.test`,
+      password: 'not-used-in-sm3-tests',
+      role,
+    })
+    .returning();
+  return row.id as number;
+}
+
+async function newContact(overrides: Record<string, unknown> = {}): Promise<number> {
+  contactSeq += 1;
+  const [row] = await db
+    .insert(schema.contacts)
+    .values({
+      businessName: `SM3 Prospect ${contactSeq}`,
+      city: 'Lausanne',
+      activity: 'menuiserie',
+      source: 'google_maps',
+      phone: `+4121${String(100_000 + contactSeq)}`,
+      ...overrides,
+    })
+    .returning();
+  return row.id as number;
+}
+
+async function newItem(
+  contactId: number,
+  overrides: Record<string, unknown> = {},
+): Promise<any> {
+  const [row] = await db
+    .insert(schema.queueItems)
+    .values({
+      campaignId,
+      contactId,
+      status: 'pending',
+      updatedAt: new Date(),
+      ...overrides,
+    })
+    .returning();
+  return row;
+}
+
+/** Claim posé par l'horloge BASE (évite le décalage TIMESTAMP de PGlite). */
+async function newClaim(
+  itemId: number,
+  userId: number,
+  options: { expired?: boolean; contactReassigned?: boolean } = {},
+): Promise<any> {
+  const expired = options.expired === true;
+  await db.execute(
+    expired
+      ? sql`INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at, contact_reassigned)
+             VALUES (${itemId}, ${userId}, NOW() - INTERVAL '20 minutes', NOW() - INTERVAL '5 minutes', ${options.contactReassigned ?? false})`
+      : sql`INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at, contact_reassigned)
+             VALUES (${itemId}, ${userId}, NOW() - INTERVAL '5 seconds', NOW() + INTERVAL '15 minutes', ${options.contactReassigned ?? false})`,
+  );
+  const [row] = await db
+    .select()
+    .from(schema.queueClaims)
+    .where(eq(schema.queueClaims.queueItemId, itemId))
+    .orderBy(desc(schema.queueClaims.id))
+    .limit(1);
+  if (expired) {
+    await db.execute(
+      sql`UPDATE queue_items SET claim_expires_at = NOW() - INTERVAL '5 minutes' WHERE id = ${itemId}`,
+    );
+  }
+  return row;
+}
+
+async function journalRows(table: 'queue' | 'calls', id: number): Promise<any[]> {
+  if (table === 'queue') {
+    return db
+      .select()
+      .from(schema.queueItemTransitions)
+      .where(eq(schema.queueItemTransitions.queueItemId, id))
+      .orderBy(schema.queueItemTransitions.id);
+  }
+  return db
+    .select()
+    .from(schema.callSessionTransitions)
+    .where(eq(schema.callSessionTransitions.callSessionId, id))
+    .orderBy(schema.callSessionTransitions.id);
+}
+
+beforeAll(async () => {
+  pg = new PGlite();
+  await pg.waitReady;
+  await runMigrations(
+    {
+      query: (sqlText: string, params?: readonly unknown[]) =>
+        pg.query(sqlText, params === undefined ? undefined : [...params]) as never,
+      exec: (sqlText: string) => pg.exec(sqlText),
+    },
+    { lock: false },
+  );
+
+  db = drizzle(pg, { schema });
+  state.db = db;
+
+  adminId = await insertUser('Admin SM3', 'admin');
+  agentA = await insertUser('Agent SM3 A', 'agent');
+  agentB = await insertUser('Agent SM3 B', 'agent');
+  managerId = await insertUser('Manager SM3', 'manager');
+
+  const [campaign] = await db
+    .insert(schema.campaigns)
+    .values({ name: 'Campagne SM3', status: 'active', updatedAt: new Date() })
+    .returning();
+  campaignId = campaign.id;
+});
+
+afterAll(async () => {
+  await pg?.close();
+});
+
+beforeEach(async () => {
+  // Isole chaque scénario. Les cascades nettoient les journaux d'agrégat.
+  await db.execute(sql`DELETE FROM call_sessions`);
+  await db.execute(sql`DELETE FROM queue_claims`);
+  await db.execute(sql`DELETE FROM queue_items`);
+  await db.execute(sql`DELETE FROM audit_log`);
+});
+
+describe('SM3 — manifestes JSON-safe', () => {
+  it('la file expose cinq états, deux terminaux et des événements dérivables', () => {
+    expect(QUEUE_MACHINE_MANIFEST.entity).toBe('queue_item');
+    expect(QUEUE_MACHINE_MANIFEST.states.map((state) => state.id)).toEqual([
+      'pending',
+      'claimed',
+      'in_progress',
+      'done',
+      'skipped',
+    ]);
+    expect(QUEUE_MACHINE_MANIFEST.terminalStates).toEqual(['done', 'skipped']);
+    expect(QUEUE_MACHINE_MANIFEST.manualEvents.pending).toEqual(['claim']);
+    expect(QUEUE_MACHINE_MANIFEST.manualEvents.claimed).toEqual([
+      'start',
+      'release',
+      'complete',
+      'skip',
+    ]);
+    expect(QUEUE_MACHINE_MANIFEST.manualEvents.in_progress).toEqual([
+      'release',
+      'complete',
+      'skip',
+    ]);
+    expect(QUEUE_MACHINE_MANIFEST.manualEvents.done).toEqual([]);
+    expect(QUEUE_MACHINE_MANIFEST.manualEvents.skipped).toEqual([]);
+    expect(isTerminalQueueItemState('done')).toBe(true);
+    expect(isTerminalQueueItemState('skipped')).toBe(true);
+    expect(isTerminalQueueItemState('in_progress')).toBe(false);
+  });
+
+  it('refuse les transitions non déclarées et n’offre jamais expire à l’UI', () => {
+    expect(findQueueItemTransition('pending', 'complete')).toBeNull();
+    expect(findQueueItemTransition('done', 'claim')).toBeNull();
+    expect(allowedQueueItemEvents('pending')).toEqual(['claim']);
+    expect(allowedQueueItemEvents('claimed', { system: true })).toContain('expire');
+    expect(allowedQueueItemEvents('done', { system: true })).toEqual([]);
+    // JSON-safe : aucune fonction, aucune référence base/HTTP.
+    const serialized = JSON.stringify(QUEUE_MACHINE_MANIFEST);
+    expect(serialized).not.toContain('function');
+    expect(JSON.parse(serialized).transitions.length).toBeGreaterThan(0);
+  });
+
+  it('la session n’a que les états réellement écrits (dialing/in_call/ended)', () => {
+    expect(CALL_MACHINE_MANIFEST.states.map((state) => state.id)).toEqual([
+      'dialing',
+      'in_call',
+      'ended',
+    ]);
+    expect(CALL_MACHINE_MANIFEST.states.map((state) => state.id)).not.toContain('idle');
+    expect(CALL_MACHINE_MANIFEST.states.map((state) => state.id)).not.toContain('wrap_up');
+    expect(CALL_MACHINE_MANIFEST.terminalStates).toEqual(['ended']);
+    expect(CALL_MACHINE_MANIFEST.manualEvents.dialing).toEqual(['connect', 'end', 'cancel']);
+    expect(CALL_MACHINE_MANIFEST.manualEvents.in_call).toEqual(['end', 'cancel']);
+    expect(CALL_MACHINE_MANIFEST.manualEvents.ended).toEqual([]);
+    expect(findCallSessionTransition('in_call', 'connect')).toBeNull();
+    expect(allowedCallSessionEvents('dialing', { system: true })).toContain('expire');
+    // Contrat UI : la phase locale wrap_up prolonge in_call côté serveur.
+    expect(allowedEventsForPhase('wrap_up', true)).toEqual(['end', 'cancel']);
+    expect(JSON.parse(JSON.stringify(CALL_MACHINE_MANIFEST)).entity).toBe('call_session');
+  });
+});
+
+describe('SM3 — transitions de file', () => {
+  it('claim -> start -> end complète l’item, journalise et audite chaque transition', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId);
+
+    const claimed = await claimItem(agentA, item.id);
+    expect(claimed.ok, JSON.stringify(claimed)).toBe(true);
+    if (!claimed.ok) return;
+    expect(claimed.item.status).toBe('claimed');
+
+    const started = await startSession(agentAUser(), {
+      queueItemId: item.id,
+      clientRef: 'sm3-queue-call-1',
+    });
+    expect(started.session.state).toBe('dialing');
+
+    const [inProgress] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(inProgress.status).toBe('in_progress');
+
+    await connectSession(agentAUser(), started.session.id);
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'pas_interesse',
+      notes: 'SM3',
+    });
+    expect(ended.queueCompleted).toBe(true);
+    expect(ended.session.state).toBe('ended');
+    expect(ended.session.endedReason).toBe('completed');
+
+    const [done] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(done.status).toBe('done');
+    expect(done.lastOutcome).toBe('pas_interesse');
+
+    const transitions = await journalRows('queue', item.id);
+    expect(transitions.map((row) => `${row.fromStatus}->${row.toStatus}:${row.event}`)).toEqual([
+      'pending->claimed:claim',
+      'claimed->in_progress:start',
+      'in_progress->done:complete',
+    ]);
+
+    const sessionTransitions = await journalRows('calls', started.session.id);
+    expect(sessionTransitions.map((row) => `${row.fromState}->${row.toState}:${row.event}`)).toEqual([
+      'dialing->in_call:connect',
+      'in_call->ended:end',
+    ]);
+
+    const audits = await db
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.entity, 'queue_item'));
+    expect(audits.length).toBeGreaterThanOrEqual(3);
+    const callAudits = await db
+      .select()
+      .from(schema.auditLog)
+      .where(eq(schema.auditLog.entity, 'call_session'));
+    expect(callAudits.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('refuse un second claim actif et ne casse pas l’index unique', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId);
+
+    const first = await claimItem(agentA, item.id);
+    expect(first.ok).toBe(true);
+    const second = await claimItem(agentB, item.id);
+    expect(second.ok).toBe(false);
+    if (second.ok) return;
+    expect(second.reason).toBe('not_available');
+    expect(second.current).toBe('claimed');
+    expect(second.allowedEvents).toEqual(['start', 'release', 'complete', 'skip']);
+
+    await expect(
+      db.execute(
+        sql`INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at)
+            VALUES (${item.id}, ${agentB}, NOW() - INTERVAL '5 seconds', NOW() + INTERVAL '10 minutes')`,
+      ),
+    ).rejects.toThrow(/duplicate key|unique/i);
+  });
+
+  it('claim expiré : la complétion répond 409 claim_expired et relâche la fiche', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claim = await newClaim(item.id, agentA, { expired: true });
+
+    const result = await completeItem(agentA, item.id, {
+      outcome: 'rdv_obtenu',
+      idempotencyKey: 'expired-complete-1',
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('claim_expired');
+    expect(result.current).toBe('pending');
+    expect(result.allowedEvents).toEqual(['claim']);
+
+    const [released] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim.id));
+    expect(released.releasedAt).toBeTruthy();
+    expect(released.releaseReason).toBe('expired');
+
+    const [pending] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(pending.status).toBe('pending');
+    expect(pending.assignedTo).toBeNull();
+
+    const transitions = await journalRows('queue', item.id);
+    expect(transitions.at(-1)).toMatchObject({
+      fromStatus: 'claimed',
+      toStatus: 'pending',
+      event: 'expire',
+      reason: 'claim_expired',
+    });
+  });
+
+  it('complétion idempotente : même clé = 200, autre clé = 409', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId);
+    const claimed = await claimItem(agentA, item.id);
+    expect(claimed.ok).toBe(true);
+
+    const first = await completeItem(agentA, item.id, {
+      outcome: 'refus',
+      idempotencyKey: 'complete-sm3-key',
+    });
+    expect(first.ok).toBe(true);
+
+    const replay = await completeItem(agentA, item.id, {
+      outcome: 'refus',
+      idempotencyKey: 'complete-sm3-key',
+    });
+    expect(replay.ok).toBe(true);
+    expect(replay.alreadyCompleted).toBe(true);
+
+    const conflict = await completeItem(agentA, item.id, {
+      outcome: 'refus',
+      idempotencyKey: 'other-key',
+    });
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) expect(conflict.code).toBe('idempotency_conflict');
+
+    const rows = await journalRows('queue', item.id);
+    expect(rows.filter((row) => row.event === 'complete')).toHaveLength(1);
+  });
+
+  it('release et skip restent terminaux/contrôlés, et l’undo crée un nouvel item', async () => {
+    const contactId = await newContact();
+    const first = await newItem(contactId);
+    const claim1 = await newClaim(first.id, agentA);
+    await db.update(schema.queueItems).set({ status: 'claimed', assignedTo: agentA }).where(eq(schema.queueItems.id, first.id));
+
+    const released = await releaseItem(agentA, first.id);
+    expect(released.ok).toBe(true);
+    expect(released.item?.status).toBe('pending');
+    const [releasedClaim] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim1.id));
+    expect(releasedClaim.releaseReason).toBe('released');
+
+    const secondContactId = await newContact();
+    const second = await newItem(secondContactId);
+    const claim2 = await newClaim(second.id, agentB);
+    await db.update(schema.queueItems).set({ status: 'claimed', assignedTo: agentB }).where(eq(schema.queueItems.id, second.id));
+    const skipped = await skipItem(agentB, second.id);
+    expect(skipped.ok).toBe(true);
+    expect(skipped.item?.status).toBe('skipped');
+
+    const reopenAttempt = await releaseItem(agentB, second.id);
+    expect(reopenAttempt.ok).toBe(false);
+    // La fiche n'appartient plus à personne après un skip : le refus est un
+    // 404 anti-fuite, et surtout l'état terminal n'est PAS réécrit.
+    const [stillSkipped] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, second.id));
+    expect(stillSkipped.status).toBe('skipped');
+
+    const undone = await undoSkippedItem(agentB, second.id);
+    expect(undone.ok, JSON.stringify(undone)).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.item?.id).not.toBe(second.id);
+    expect(undone.item?.status).toBe('pending');
+    expect(undone.item?.assignedTo).toBe(agentB);
+
+    const [old] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, second.id));
+    expect(old.status).toBe('skipped');
+    expect(claim2.releaseReason).toBeNull();
+  });
+});
+
+describe('SM3 — sessions d’appel', () => {
+  it('start -> connect -> end est idempotent et écrit le compte rendu une fois', async () => {
+    const contactId = await newContact({ assignedTo: agentA });
+    const started = await startSession(agentAUser(), {
+      contactId,
+      clientRef: 'sm3-session-1',
+    });
+    expect(started.session.state).toBe('dialing');
+    expect(started.session.expiresAt).toBeTruthy();
+
+    const connected = await connectSession(agentAUser(), started.session.id);
+    expect(connected.session.state).toBe('in_call');
+    const replayConnect = await connectSession(agentAUser(), started.session.id);
+    expect(replayConnect.replayed).toBe(true);
+
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'pas_interesse',
+      notes: 'SM3 end',
+    });
+    expect(ended.session.state).toBe('ended');
+    expect(ended.replayed).toBe(false);
+
+    const replayEnd = await endSession(agentAUser(), started.session.id, {
+      disposition: 'pas_interesse',
+    });
+    expect(replayEnd.replayed).toBe(true);
+    expect(replayEnd.call.id).toBe(ended.call.id);
+
+    const transitions = await journalRows('calls', started.session.id);
+    expect(transitions.map((row) => row.event)).toEqual(['connect', 'end']);
+  });
+
+  it('une seule session active par agent et par item de file', async () => {
+    const contactA = await newContact({ assignedTo: agentA });
+    const contactB = await newContact({ assignedTo: agentA });
+    const first = await startSession(agentAUser(), {
+      contactId: contactA,
+      clientRef: 'sm3-agent-active-1',
+    });
+
+    await expect(
+      startSession(agentAUser(), {
+        contactId: contactB,
+        clientRef: 'sm3-agent-active-2',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'session_active' });
+    await cancelSession(agentAUser(), first.session.id, { reason: 'cleanup' });
+
+    const item = await newItem(contactB, { status: 'claimed', assignedTo: agentA });
+    await newClaim(item.id, agentA);
+    const itemSession = await startSession(agentAUser(), {
+      queueItemId: item.id,
+      clientRef: 'sm3-item-active-1',
+    });
+    await expect(
+      startSession(agentAUser(), {
+        queueItemId: item.id,
+        clientRef: 'sm3-item-active-2',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'session_active' });
+    await cancelSession(agentAUser(), itemSession.session.id, { reason: 'cleanup' });
+  });
+
+  it('session expirée : /end répond 409 session_expired et clôt la session/fiche', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    await newClaim(item.id, agentA);
+
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await db.execute(
+      sql`UPDATE call_sessions SET expires_at = NOW() - INTERVAL '1 minute'
+           WHERE id = ${started.session.id}`,
+    );
+
+    await expect(
+      endSession(agentAUser(), started.session.id, {
+        disposition: 'refus',
+      }),
+    ).rejects.toMatchObject({ status: 409, code: 'session_expired' });
+
+    const [session] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(session.state).toBe('ended');
+    expect(session.endedReason).toBe('expired');
+
+    const [pending] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(pending.status).toBe('pending');
+    expect(pending.assignedTo).toBeNull();
+
+    const transitions = await journalRows('calls', started.session.id);
+    expect(transitions.at(-1)?.event).toBe('expire');
+  });
+
+  it('un seul balayage expire claim + session et ne libère jamais deux fois', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    await newClaim(item.id, agentA, { expired: true });
+    await db.execute(
+      sql`UPDATE queue_items
+             SET status = 'in_progress', claimed_at = NOW() - INTERVAL '20 minutes',
+                 claim_expires_at = NOW() - INTERVAL '5 minutes'
+           WHERE id = ${item.id}`,
+    );
+
+    const [session] = await db
+      .insert(schema.callSessions)
+      .values({
+        contactId,
+        userId: agentA,
+        queueItemId: item.id,
+        campaignId,
+        state: 'in_call',
+        startedAt: new Date(),
+        connectedAt: new Date(),
+        expiresAt: sql`NOW() - INTERVAL '1 minute'` as unknown as Date,
+        updatedAt: new Date(),
+      })
+      .returning();
+
+    const tick = await expireStaleClaims();
+    expect(tick.expiredClaims).toBeGreaterThanOrEqual(1);
+    expect(tick.expiredSessions).toBeGreaterThanOrEqual(1);
+    expect(tick.releasedItems).toBeGreaterThanOrEqual(1);
+
+    const [ended] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, session.id));
+    expect(ended.state).toBe('ended');
+    expect(ended.endedReason).toBe('expired');
+
+    const [pending] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(pending.status).toBe('pending');
+
+    const before = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.queueItemId, item.id));
+    expect(before.every((row: any) => row.releasedAt !== null)).toBe(true);
+
+    const second = await expireStaleClaims();
+    expect(second.expiredClaims).toBe(0);
+    expect(second.expiredSessions).toBe(0);
+    expect(second.releasedItems).toBe(0);
+  });
+
+  it('queue -> call -> done est atomique : pas de fiche in_progress sans compte rendu', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId);
+    const claimed = await claimItem(agentA, item.id);
+    expect(claimed.ok).toBe(true);
+
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await connectSession(agentAUser(), started.session.id);
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'rdv_obtenu',
+      nextStep: 'Rappeler pour confirmer',
+      nextStepMode: 'later',
+    });
+    expect(ended.queueCompleted).toBe(true);
+
+    const [call] = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    expect(call).toBeTruthy();
+    expect(call.result).toBe('rdv_obtenu');
+
+    const [done] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(done.status).toBe('done');
+
+    const transitions = await journalRows('queue', item.id);
+    expect(transitions.at(-1)?.event).toBe('complete');
+  });
+
+  it('le manager en mode portefeuille ne can claim aucun item de campagne', async () => {
+    const contactId = await newContact({ assignedTo: managerId });
+    const item = await newItem(contactId);
+
+    const result = await claimNext(managerId, { portfolioOnly: true });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.source).toBe('portfolio');
+    expect(result.item.id).toBe(0);
+
+    const claims = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.queueItemId, item.id));
+    expect(claims).toHaveLength(0);
+    const [untouched] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(untouched.status).toBe('pending');
+  });
+});

@@ -24,6 +24,7 @@ import {
   QueueItemStatusBadge,
   formatScore,
 } from './queue-ui';
+import { allowedQueueItemEvents, isTerminalQueueItemState } from '../../lib/queueMachine';
 
 const PAGE_SIZE = 50;
 
@@ -281,8 +282,10 @@ export function QueueItemsPanel({
             </TableHeader>
             <TableBody>
               {data.items.map(({ item, contact }) => {
-                const canReassign = item.status !== 'done' && item.status !== 'skipped';
-                const canRelease = item.status === 'claimed' || item.status === 'in_progress';
+                const canReassign = !isTerminalQueueItemState(item.status);
+                // Dérivé du manifeste : jamais de bouton « Libérer » sur un état
+                // qui ne déclare pas la transition `release`.
+                const canRelease = allowedQueueItemEvents(item.status).includes('release');
                 return (
                   <TableRow key={item.id}>
                     <TableCell className="tabular-nums text-muted-foreground">{item.position}</TableCell>

@@ -8,6 +8,7 @@ import {
   type StartCallSessionInput,
 } from '../lib/api';
 import { elapsedSeconds, isAnomalousDuration, type TimerSession } from '../pages/phoning/timer';
+import { callSessionErrorMessage } from '../lib/callMachine';
 
 /**
  * CYCLE DE VIE D'UN APPEL — start → connect → wrap-up → end.
@@ -35,6 +36,8 @@ export interface CallActionResult<T> {
   ok: boolean;
   data?: T;
   error?: string;
+  /** Code machine stable (`session_expired`, `session_active`…). */
+  code?: string;
   status?: number;
   /**
    * Corps structuré de l'erreur (403 `training_required`…). Le poste d'appel
@@ -58,8 +61,6 @@ function phaseFromSession(session: CallSessionRow): CallPhase {
       return 'dialing';
     case 'in_call':
       return 'in_call';
-    case 'wrap_up':
-      return 'wrap_up';
     case 'ended':
       return 'ended';
     default:
@@ -67,10 +68,14 @@ function phaseFromSession(session: CallSessionRow): CallPhase {
   }
 }
 
+function codeOf(error: unknown): string | undefined {
+  return error instanceof ApiError ? error.code : undefined;
+}
+
 function messageOf(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403) return "Le poste d'appel est réservé aux commerciaux.";
-    return error.message;
+    return callSessionErrorMessage(error);
   }
   if (error instanceof TypeError) {
     return 'Connexion au serveur impossible. Vérifiez le réseau puis réessayez.';
@@ -145,7 +150,7 @@ export function useCallSession() {
         setError(message);
         setErrorStatus(statusOf(err) ?? null);
         setPhase('idle');
-        return { ok: false, error: message, status: statusOf(err), payload: payloadOf(err) };
+        return { ok: false, error: message, code: codeOf(err), status: statusOf(err), payload: payloadOf(err) };
       } finally {
         setBusy(false);
       }
@@ -166,7 +171,7 @@ export function useCallSession() {
       const message = messageOf(err);
       setError(message);
       setErrorStatus(statusOf(err) ?? null);
-      return { ok: false, error: message, status: statusOf(err) };
+      return { ok: false, error: message, code: codeOf(err), status: statusOf(err) };
     } finally {
       setBusy(false);
     }
@@ -220,7 +225,7 @@ export function useCallSession() {
         // Retour au panneau de compte rendu : la saisie n'est pas perdue et
         // l'agent peut corriger sans redémarrer un appel.
         setPhase(previous === 'ending' ? 'wrap_up' : previous);
-        return { ok: false, error: message, status: statusOf(err) };
+        return { ok: false, error: message, code: codeOf(err), status: statusOf(err) };
       } finally {
         setBusy(false);
       }
@@ -243,7 +248,7 @@ export function useCallSession() {
         const message = messageOf(err);
         setError(message);
         setErrorStatus(statusOf(err) ?? null);
-        return { ok: false, error: message, status: statusOf(err) };
+        return { ok: false, error: message, code: codeOf(err), status: statusOf(err) };
       } finally {
         setBusy(false);
       }
