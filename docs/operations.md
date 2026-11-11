@@ -310,6 +310,8 @@ npm run migrate
 Rollback : il n'y a pas de `down`. La marche arrière est une restauration de
 sauvegarde (§8) ou une migration additive compensatoire.
 
+Voir aussi : [Catalogue des machines à états](state-machines.md) — manifestes, API de transition et codes 403/409.
+
 ---
 
 ## 8. Sauvegarde / restauration
