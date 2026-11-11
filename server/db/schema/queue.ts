@@ -262,8 +262,13 @@ export const queueItemTransitions = pgTable(
   (table) => ({
     item: index('idx_queue_item_transitions_item').on(table.queueItemId, table.createdAt, table.id),
     actor: index('idx_queue_item_transitions_actor').on(table.actorUserId, table.createdAt),
+    /**
+     * La clé est SCOPÉE À L'ITEM : le même UUID de client rejoué sur une autre
+     * fiche est un travail distinct, pas un conflit. L'index global transformait
+     * ce cas normal en 409 définitif (corrigé en 0056).
+     */
     idempotency: uniqueIndex('queue_item_transitions_idempotency_uq')
-      .on(table.idempotencyKey)
+      .on(table.queueItemId, table.idempotencyKey)
       .where(sql`idempotency_key IS NOT NULL`),
   }),
 );

@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   auditLog,
   callSessionTransitions,
@@ -66,7 +66,12 @@ export async function appendQueueItemTransition(
     const [existing] = await tx
       .select()
       .from(queueItemTransitions)
-      .where(eq(queueItemTransitions.idempotencyKey, entry.idempotencyKey))
+      .where(
+        and(
+          eq(queueItemTransitions.queueItemId, entry.itemId),
+          eq(queueItemTransitions.idempotencyKey, entry.idempotencyKey),
+        ),
+      )
       .limit(1);
     if (existing) {
       return { row: existing, replayed: true };
@@ -86,7 +91,7 @@ export async function appendQueueItemTransition(
       idempotencyKey: entry.idempotencyKey ?? null,
     })
     .onConflictDoNothing({
-      target: queueItemTransitions.idempotencyKey,
+      target: [queueItemTransitions.queueItemId, queueItemTransitions.idempotencyKey],
       where: sql`idempotency_key IS NOT NULL`,
     })
     .returning();
@@ -95,7 +100,12 @@ export async function appendQueueItemTransition(
     const [existing] = await tx
       .select()
       .from(queueItemTransitions)
-      .where(eq(queueItemTransitions.idempotencyKey, entry.idempotencyKey))
+      .where(
+        and(
+          eq(queueItemTransitions.queueItemId, entry.itemId),
+          eq(queueItemTransitions.idempotencyKey, entry.idempotencyKey),
+        ),
+      )
       .limit(1);
     if (existing) return { row: existing, replayed: true };
   }

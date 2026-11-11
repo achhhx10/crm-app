@@ -2,7 +2,7 @@
 -- 0056 — MACHINES À ÉTATS DE LA FILE ET DES SESSIONS D'APPEL
 -- ===========================================================================
 --
--- Deux agregats, deux cycles fermés :
+-- Deux agrégats, deux cycles fermés :
 --
 --   queue_items.status
 --     pending --claim--> claimed --start--> in_progress
@@ -19,18 +19,32 @@
 --        +-------- expire -------------------> ended (système)
 --
 -- PROPRIÉTÉS
---   * ADDITIF : les colonnes/index/tables sont créés, jamais supprimés (sauf
---     deux index remplacés par une version PLUS STRICTE) ;
---   * IDEMPOTENT : CREATE IF NOT EXISTS / ADD COLUMN IF NOT EXISTS, et toutes
---     les contraintes sont conditionnelles ;
---   * les CHECK sont NOT VALID puis validés. Si une base historique contient
---     `idle`/`wrap_up` (jamais écrits par le serveur), le déploiement continue
---     et un WARNING nomme la contrainte à nettoyer ;
+--   * ADDITIF : les colonnes/tables sont créées, jamais supprimées ; seuls des
+--     index sont remplacés par une version PLUS STRICTE ;
+--   * REJOUABLE sur une base déjà conforme : CREATE IF NOT EXISTS / ADD COLUMN
+--     IF NOT EXISTS, contraintes recréées proprement. Les index uniques de
+--     garantie sont volontairement recréés SANS `IF NOT EXISTS` pour échouer
+--     si la réparation n'a pas suffi ;
+--   * RÉPARATION DÉTERMINISTE des données historiques AVANT validation :
+--       - `idle`/`wrap_up` -> `ended` / `legacy_state_normalized` ;
+--       - `started_at` NULL -> `created_at` (borné par `ended_at`) ;
+--       - sessions actives sans `expires_at` -> `started_at + 2 h` ;
+--       - doublons de sessions actives -> la plus récente est conservée, les
+--         autres sont terminées (`duplicate_active_session`) ;
+--       - doublons de claims actifs -> le plus récent est conservé, les autres
+--         sont libérés (`reassigned`) ;
+--       - items en travail sans `claim_expires_at` -> échéance du claim actif
+--         ou `claimed_at + 15 min` ;
+--   * les CHECK sont ensuite VALIDÉS SANS FILET : une valeur réellement
+--     inconnue fait échouer la migration au lieu de laisser une contrainte
+--     NOT VALID silencieusement contournée ;
+--   * les index uniques de session active sont créés INCONDITIONNELLEMENT :
+--     si un doublon subsiste, la migration échoue (elle ne « saute » plus
+--     l'index en laissant la base sans garantie) ;
 --   * `done`/`skipped` sont terminaux : l'index unique (campagne, contact) ne
 --     porte plus que sur les états ACTIFS, ce qui permet à la cadence de créer
 --     un NOUVEL item de relance au lieu de rouvrir un item terminé ;
---   * une seule session active par agent et par item de file, en plus de la
---     garantie existante par prospect.
+--   * une seule session active par agent, par item de file et par prospect.
 -- ===========================================================================
 
 -- ---------------------------------------------------------------------------
@@ -54,8 +68,6 @@ DO $$
 BEGIN
   ALTER TABLE queue_items VALIDATE CONSTRAINT queue_items_status_check;
 EXCEPTION
-  WHEN check_violation THEN
-    RAISE WARNING '0056: queue_items.status contient des valeurs hors vocabulaire. Contrainte laissée NOT VALID : les nouvelles écritures sont contrôlées.';
   WHEN undefined_object THEN
     NULL;
 END $$;
@@ -69,117 +81,230 @@ CREATE UNIQUE INDEX IF NOT EXISTS queue_items_campaign_contact_uq
   WHERE status IN ('pending', 'claimed', 'in_progress');
 
 -- ---------------------------------------------------------------------------
--- 2. Vocabulaire de call_sessions.state — seuls les états RÉELLEMENT écrits
+-- 2. Colonnes de session : échéance, motif de fin, claim propriétaire
 -- ---------------------------------------------------------------------------
--- L'ancienne contrainte acceptait `idle` et `wrap_up`. Aucun service ne les
--- écrit : `wrap_up` est un panneau local du poste, la session serveur reste
--- `in_call`. On resserre le vocabulaire pour que la base ne puisse plus
--- héberger un état mort.
 ALTER TABLE call_sessions
   ALTER COLUMN state SET DEFAULT 'dialing';
 
-ALTER TABLE call_sessions
-  DROP CONSTRAINT IF EXISTS call_sessions_state_check;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conrelid = 'call_sessions'::regclass
-       AND conname = 'call_sessions_state_check'
-  ) THEN
-    ALTER TABLE call_sessions
-      ADD CONSTRAINT call_sessions_state_check
-      CHECK (state IN ('dialing', 'in_call', 'ended'))
-      NOT VALID;
-  END IF;
-END $$;
-
-DO $$
-BEGIN
-  ALTER TABLE call_sessions VALIDATE CONSTRAINT call_sessions_state_check;
-EXCEPTION
-  WHEN check_violation THEN
-    RAISE WARNING '0056: call_sessions.state contient idle/wrap_up ou une valeur inconnue. Contrainte laissée NOT VALID : les nouvelles écritures sont contrôlées, nettoyez les sessions historiques puis VALIDATE CONSTRAINT.';
-  WHEN undefined_object THEN
-    NULL;
-END $$;
-
--- ---------------------------------------------------------------------------
--- 3. Échéance et motif de fin de session
--- ---------------------------------------------------------------------------
 ALTER TABLE call_sessions
   ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
 
 ALTER TABLE call_sessions
   ADD COLUMN IF NOT EXISTS ended_reason TEXT;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conrelid = 'call_sessions'::regclass
-       AND conname = 'call_sessions_ended_reason_check'
-  ) THEN
-    ALTER TABLE call_sessions
-      ADD CONSTRAINT call_sessions_ended_reason_check
-      CHECK (ended_reason IS NULL OR ended_reason IN ('completed', 'cancelled', 'expired'))
-      NOT VALID;
-  END IF;
-END $$;
+-- `claim_id` est la pièce manquante du raisonnement d'expiration : une session
+-- ne peut libérer QUE le claim qui l'a créée. Sans cette colonne, une session
+-- ancienne pouvait expirer le claim d'un nouvel agent après réaffectation.
+ALTER TABLE call_sessions
+  ADD COLUMN IF NOT EXISTS claim_id INTEGER REFERENCES queue_claims(id) ON DELETE SET NULL;
 
-DO $$
-BEGIN
-  ALTER TABLE call_sessions VALIDATE CONSTRAINT call_sessions_ended_reason_check;
-EXCEPTION
-  WHEN check_violation THEN
-    RAISE WARNING '0056: call_sessions.ended_reason contient une valeur inconnue. Contrainte laissée NOT VALID.';
-  WHEN undefined_object THEN
-    NULL;
-END $$;
+CREATE INDEX IF NOT EXISTS idx_call_sessions_claim
+  ON call_sessions (claim_id)
+  WHERE claim_id IS NOT NULL;
 
--- Les sessions encore actives au moment du déploiement reçoivent une échéance.
--- Aucune session terminée n'est touchée : leur historique reste intact.
+-- ---------------------------------------------------------------------------
+-- 3. RÉPARATION DES DONNÉES HISTORIQUES (avant toute validation de contrainte)
+-- ---------------------------------------------------------------------------
+-- 3a. `started_at` absent : on utilise `created_at`, sans jamais dépasser
+-- `ended_at` (la contrainte `ended_at >= started_at` doit rester vraie).
 UPDATE call_sessions
-   SET expires_at = started_at + INTERVAL '2 hours'
+   SET started_at = CASE
+         WHEN ended_at IS NOT NULL AND COALESCE(created_at, NOW()) > ended_at
+           THEN ended_at
+         ELSE COALESCE(created_at, NOW())
+       END
+ WHERE started_at IS NULL;
+
+-- 3b. États morts `idle`/`wrap_up` : terminés avec une date de fin et un motif
+-- explicite. La durée est recalculée quand l'heure de connexion est connue.
+UPDATE call_sessions
+   SET state = 'ended',
+       ended_at = COALESCE(ended_at, NOW()),
+       duration_seconds = CASE
+         WHEN connected_at IS NOT NULL THEN
+           GREATEST(
+             0,
+             FLOOR(EXTRACT(EPOCH FROM (COALESCE(ended_at, NOW()) - connected_at)))::int
+           )
+         ELSE duration_seconds
+       END,
+       ended_reason = 'legacy_state_normalized',
+       updated_at = NOW()
+ WHERE state IN ('idle', 'wrap_up');
+
+-- 3c. Sessions actives sans échéance : TTL serveur de 2 h.
+UPDATE call_sessions
+   SET expires_at = COALESCE(started_at, created_at, NOW()) + INTERVAL '2 hours'
  WHERE expires_at IS NULL
-   AND started_at IS NOT NULL
    AND state IN ('dialing', 'in_call');
 
+-- 3d. Doublons de sessions actives : on GARDE la plus récente et on termine
+-- les autres. Trois partitions, exactement celles des index uniques ci-dessous.
+WITH ranked AS (
+  SELECT id,
+         ROW_NUMBER() OVER (
+           PARTITION BY contact_id
+           ORDER BY COALESCE(started_at, created_at) DESC, id DESC
+         ) AS rn
+    FROM call_sessions
+   WHERE state IN ('dialing', 'in_call')
+)
+UPDATE call_sessions cs
+   SET state = 'ended',
+       ended_at = NOW(),
+       ended_reason = 'duplicate_active_session',
+       duration_seconds = CASE
+         WHEN cs.connected_at IS NOT NULL THEN
+           GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - cs.connected_at)))::int)
+         ELSE cs.duration_seconds
+       END,
+       updated_at = NOW()
+  FROM ranked r
+ WHERE cs.id = r.id AND r.rn > 1;
+
+WITH ranked AS (
+  SELECT id,
+         ROW_NUMBER() OVER (
+           PARTITION BY user_id
+           ORDER BY COALESCE(started_at, created_at) DESC, id DESC
+         ) AS rn
+    FROM call_sessions
+   WHERE state IN ('dialing', 'in_call') AND user_id IS NOT NULL
+)
+UPDATE call_sessions cs
+   SET state = 'ended',
+       ended_at = NOW(),
+       ended_reason = 'duplicate_active_session',
+       duration_seconds = CASE
+         WHEN cs.connected_at IS NOT NULL THEN
+           GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - cs.connected_at)))::int)
+         ELSE cs.duration_seconds
+       END,
+       updated_at = NOW()
+  FROM ranked r
+ WHERE cs.id = r.id AND r.rn > 1;
+
+WITH ranked AS (
+  SELECT id,
+         ROW_NUMBER() OVER (
+           PARTITION BY queue_item_id
+           ORDER BY COALESCE(started_at, created_at) DESC, id DESC
+         ) AS rn
+    FROM call_sessions
+   WHERE state IN ('dialing', 'in_call') AND queue_item_id IS NOT NULL
+)
+UPDATE call_sessions cs
+   SET state = 'ended',
+       ended_at = NOW(),
+       ended_reason = 'duplicate_active_session',
+       duration_seconds = CASE
+         WHEN cs.connected_at IS NOT NULL THEN
+           GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - cs.connected_at)))::int)
+         ELSE cs.duration_seconds
+       END,
+       updated_at = NOW()
+  FROM ranked r
+ WHERE cs.id = r.id AND r.rn > 1;
+
+-- 3e. Doublons de claims actifs : le plus récent gagne, les autres sont
+-- libérés. L'index unique existant (0005) rend normalement ce cas impossible ;
+-- cette réparation couvre une base où il aurait été supprimé/absent.
+WITH ranked AS (
+  SELECT id,
+         ROW_NUMBER() OVER (
+           PARTITION BY queue_item_id
+           ORDER BY claimed_at DESC, id DESC
+         ) AS rn
+    FROM queue_claims
+   WHERE released_at IS NULL
+)
+UPDATE queue_claims qc
+   SET released_at = NOW(),
+       release_reason = 'reassigned'
+  FROM ranked r
+ WHERE qc.id = r.id AND r.rn > 1;
+
+-- Recréé INCONDITIONNELLEMENT : la réparation ci-dessus doit garantir
+-- l'unicité, pas la contourner par un `IF NOT EXISTS` sur un index absent.
+DROP INDEX IF EXISTS queue_claims_one_active;
+CREATE UNIQUE INDEX queue_claims_one_active
+  ON queue_claims (queue_item_id)
+  WHERE released_at IS NULL;
+
+-- 3f. Items en travail orphelins d'échéance : recopier l'échéance du claim
+-- actif, sinon retomber sur `claimed_at + 15 min` (le TTL historique).
+UPDATE queue_items qi
+   SET claim_expires_at = COALESCE(
+         (
+           SELECT qc.expires_at
+             FROM queue_claims qc
+            WHERE qc.queue_item_id = qi.id AND qc.released_at IS NULL
+            ORDER BY qc.id DESC
+            LIMIT 1
+         ),
+         COALESCE(qi.claimed_at, qi.updated_at, qi.created_at, NOW()) + INTERVAL '15 minutes'
+       )
+ WHERE qi.claim_expires_at IS NULL
+   AND qi.status IN ('claimed', 'in_progress');
+
 -- ---------------------------------------------------------------------------
--- 4. Une session active par prospect / agent / item de file
+-- 4. Vocabulaire de call_sessions.state — seuls les états RÉELLEMENT écrits
+-- ---------------------------------------------------------------------------
+-- L'ancienne contrainte acceptait `idle` et `wrap_up`. Les lignes historiques
+-- ont été réparées ci-dessus : la validation qui suit est donc stricte.
+ALTER TABLE call_sessions
+  DROP CONSTRAINT IF EXISTS call_sessions_state_check;
+
+ALTER TABLE call_sessions
+  ADD CONSTRAINT call_sessions_state_check
+  CHECK (state IN ('dialing', 'in_call', 'ended'))
+  NOT VALID;
+
+ALTER TABLE call_sessions VALIDATE CONSTRAINT call_sessions_state_check;
+
+ALTER TABLE call_sessions
+  DROP CONSTRAINT IF EXISTS call_sessions_ended_reason_check;
+
+ALTER TABLE call_sessions
+  ADD CONSTRAINT call_sessions_ended_reason_check
+  CHECK (
+    ended_reason IS NULL
+    OR ended_reason IN (
+      'completed',
+      'cancelled',
+      'expired',
+      'duplicate_active_session',
+      'legacy_state_normalized',
+      'reassigned'
+    )
+  )
+  NOT VALID;
+
+ALTER TABLE call_sessions VALIDATE CONSTRAINT call_sessions_ended_reason_check;
+
+-- ---------------------------------------------------------------------------
+-- 5. Une session active par prospect / agent / item de file
 -- ---------------------------------------------------------------------------
 -- Remplace l'index 0006 (qui mentionnait `wrap_up`) par la version exacte du
--- vocabulaire serveur. La création est protégée : si la base historique
--- contient des doublons actifs, on n'empêche pas le déploiement ; un WARNING
--- indique le nettoyage à faire.
+-- vocabulaire serveur. Les doublons ont été réparés ci-dessus : la création est
+-- INCONDITIONNELLE, une violation fait échouer le déploiement.
 DROP INDEX IF EXISTS call_sessions_one_active_per_contact;
-CREATE UNIQUE INDEX IF NOT EXISTS call_sessions_one_active_per_contact
+CREATE UNIQUE INDEX call_sessions_one_active_per_contact
   ON call_sessions (contact_id)
   WHERE state IN ('dialing', 'in_call');
 
-DO $$
-BEGIN
-  CREATE UNIQUE INDEX IF NOT EXISTS call_sessions_one_active_per_agent
-    ON call_sessions (user_id)
-    WHERE user_id IS NOT NULL AND state IN ('dialing', 'in_call');
-EXCEPTION
-  WHEN unique_violation THEN
-    RAISE WARNING '0056: plusieurs sessions actives pour un même agent. Index call_sessions_one_active_per_agent NON créé : terminez les doublons puis créez-le.';
-END $$;
+DROP INDEX IF EXISTS call_sessions_one_active_per_agent;
+CREATE UNIQUE INDEX call_sessions_one_active_per_agent
+  ON call_sessions (user_id)
+  WHERE user_id IS NOT NULL AND state IN ('dialing', 'in_call');
 
-DO $$
-BEGIN
-  CREATE UNIQUE INDEX IF NOT EXISTS call_sessions_one_active_per_item
-    ON call_sessions (queue_item_id)
-    WHERE queue_item_id IS NOT NULL AND state IN ('dialing', 'in_call');
-EXCEPTION
-  WHEN unique_violation THEN
-    RAISE WARNING '0056: plusieurs sessions actives sur un même item de file. Index call_sessions_one_active_per_item NON créé : terminez les doublons puis créez-le.';
-END $$;
+DROP INDEX IF EXISTS call_sessions_one_active_per_item;
+CREATE UNIQUE INDEX call_sessions_one_active_per_item
+  ON call_sessions (queue_item_id)
+  WHERE queue_item_id IS NOT NULL AND state IN ('dialing', 'in_call');
 
 -- ---------------------------------------------------------------------------
--- 5. Journaux append-only — une ligne par transition réelle
+-- 6. Journaux append-only — une ligne par transition réelle
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS queue_item_transitions (
   id SERIAL PRIMARY KEY,
@@ -193,6 +318,9 @@ CREATE TABLE IF NOT EXISTS queue_item_transitions (
   idempotency_key TEXT,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE queue_item_transitions
+  ADD COLUMN IF NOT EXISTS claim_id INTEGER REFERENCES queue_claims(id) ON DELETE SET NULL;
 
 ALTER TABLE queue_item_transitions DROP CONSTRAINT IF EXISTS queue_item_transitions_from_status_check;
 ALTER TABLE queue_item_transitions
@@ -214,8 +342,12 @@ ALTER TABLE queue_item_transitions
   ADD CONSTRAINT queue_item_transitions_distinct_states_check
   CHECK (from_status <> to_status);
 
-CREATE UNIQUE INDEX IF NOT EXISTS queue_item_transitions_idempotency_uq
-  ON queue_item_transitions (idempotency_key)
+-- La clé d'idempotence est SCOPÉE À L'ITEM : deux fiches peuvent légitimement
+-- recevoir la même clé d'un client (UUID rejoué sur un autre travail). Une clé
+-- globale transformerait ce cas normal en 409 définitif.
+DROP INDEX IF EXISTS queue_item_transitions_idempotency_uq;
+CREATE UNIQUE INDEX queue_item_transitions_idempotency_uq
+  ON queue_item_transitions (queue_item_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_queue_item_transitions_item
@@ -269,7 +401,7 @@ CREATE INDEX IF NOT EXISTS idx_call_session_transitions_actor
   WHERE actor_user_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
--- 6. Index de balayage d'expiration
+-- 7. Index de balayage d'expiration
 -- ---------------------------------------------------------------------------
 -- Le worker expire les claims et les sessions dans le même tick. Sans index
 -- partiel, chaque passage balaierait tout l'historique.

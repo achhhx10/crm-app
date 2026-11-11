@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { index, integer, pgTable, serial, text, timestamp, uniqueIndex } from 'drizzle-orm/pg-core';
 import { users } from './users';
 import { contacts } from './contacts';
-import { campaigns, queueItems } from './queue';
+import { campaigns, queueClaims, queueItems } from './queue';
 
 /**
  * Taxonomie FERMÉE des dispositions d'appel (P1.2).
@@ -100,6 +100,12 @@ export const callSessions = pgTable(
       .references(() => contacts.id, { onDelete: 'cascade' }),
     userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
     queueItemId: integer('queue_item_id').references(() => queueItems.id, { onDelete: 'set null' }),
+    /**
+     * Claim qui a ouvert la session (0056). Une session ne peut libérer que
+     * SON claim : après une réaffectation, une session ancienne ne doit jamais
+     * expirer la prise en charge du nouvel agent.
+     */
+    claimId: integer('claim_id').references(() => queueClaims.id, { onDelete: 'set null' }),
     campaignId: integer('campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
     /** dialing | in_call | ended (états serveur écrits — 0056). */
     state: text('state').default('dialing').notNull(),
@@ -146,6 +152,21 @@ export const callSessions = pgTable(
     due: index('idx_call_sessions_due').on(table.state, table.nextStepAt),
     /** Balayage des sessions actives expirées (0056). */
     expiry: index('idx_call_sessions_expiry').on(table.expiresAt),
+    claim: index('idx_call_sessions_claim').on(table.claimId),
+    /**
+     * Invariants d'unicité des sessions actives (0056). Ils sont créés par la
+     * migration APRÈS réparation des doublons historiques. Les déclarer ici
+     * évite que `drizzle-kit` propose de les supprimer.
+     */
+    oneActivePerContact: uniqueIndex('call_sessions_one_active_per_contact')
+      .on(table.contactId)
+      .where(sql`state IN ('dialing', 'in_call')`),
+    oneActivePerAgent: uniqueIndex('call_sessions_one_active_per_agent')
+      .on(table.userId)
+      .where(sql`user_id IS NOT NULL AND state IN ('dialing', 'in_call')`),
+    oneActivePerItem: uniqueIndex('call_sessions_one_active_per_item')
+      .on(table.queueItemId)
+      .where(sql`queue_item_id IS NOT NULL AND state IN ('dialing', 'in_call')`),
     clientRef: uniqueIndex('call_sessions_client_ref_uq')
       .on(table.clientRef)
       .where(sql`client_ref IS NOT NULL`),

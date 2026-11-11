@@ -18,6 +18,7 @@ import {
   beginQueueItemSessionInTx,
   completeQueueItemInTx,
   expireQueueItemInTx,
+  readQuotaSnapshotInTx,
   releaseQueueItemInTx,
 } from './queue.js';
 import { emitEvent, notify, CALL_RESULT_LABELS } from '../utils/events.js';
@@ -411,6 +412,11 @@ export async function startSession(
   if (!contact) throw new CallError(404, 'contact_not_found', 'Prospect non trouvé');
   assertCanWriteContact(actor, contact, contact.businessName ?? `#${contact.id}`);
 
+  // APPEL DIRECT (portefeuille ou file partagée, sans item de file) :
+  // l'ownership est déjà appliqué par `assertCanWriteContact` (archivage, DNC,
+  // fiche d'un pair) — on ne le duplique pas ici, la file partagée non
+  // commencée reste volontairement ouverte au terrain. Le TROU fermé plus bas
+  // est le quota : contrairement au claim, aucun plafond n'était vérifié.
   const campaignId = queueItem?.campaignId ?? input.campaignId ?? null;
   if (!queueItem && campaignId !== null) {
     const campaign = (
@@ -426,6 +432,7 @@ export async function startSession(
       // La fiche passe `claimed → in_progress` DANS la transaction qui crée la
       // session. Si l'insertion échoue (session active concurrente), la
       // transition est annulée avec elle : aucun état `in_progress` orphelin.
+      let claimId: number | null = null;
       if (queueItem) {
         const begun = await beginQueueItemSessionInTx(tx, {
           itemId: queueItem.id,
@@ -434,6 +441,31 @@ export async function startSession(
           ttlSeconds,
         });
         if (!begun.ok) return { error: begun };
+        claimId = begun.claimId ?? null;
+      } else if (!isAdminActor(actor)) {
+        // Quotas appliqués ICI, dans la transaction : une lecture préalable
+        // laisserait une course entre le compteur et l'insertion.
+        const quota = await readQuotaSnapshotInTx(tx, actor.userId, campaignId);
+        if (
+          quota.limits.dailyCalls !== null &&
+          quota.usage.callsToday >= quota.limits.dailyCalls
+        ) {
+          throw new CallError(
+            403,
+            'quota_calls',
+            `Quota quotidien d'appels atteint (${quota.usage.callsToday}/${quota.limits.dailyCalls}).`,
+          );
+        }
+        if (
+          quota.limits.maxConcurrent !== null &&
+          quota.usage.activeClaims >= quota.limits.maxConcurrent
+        ) {
+          throw new CallError(
+            403,
+            'quota_concurrent',
+            `Limite d'appels simultanés atteinte (${quota.usage.activeClaims}/${quota.limits.maxConcurrent}).`,
+          );
+        }
       }
 
       const [row] = await tx
@@ -442,6 +474,7 @@ export async function startSession(
           contactId,
           userId: actor.userId,
           queueItemId: queueItem?.id ?? null,
+          claimId,
           campaignId,
           state: 'dialing',
           startedAt: now,
@@ -547,6 +580,50 @@ async function loadSession(sessionId: number, forUpdate = false): Promise<CallSe
   return rows[0] ?? null;
 }
 
+/**
+ * Verrouille une session en respectant l'ORDRE UNIQUE de l'agrégat de file :
+ * item -> claim actif -> session.
+ *
+ * Les services de file (`applyQueueItemTransitionInTx`, balayage, réaffectation)
+ * verrouillent dans cet ordre. Un `SELECT ... FOR UPDATE` direct sur la session
+ * puis un verrou d'item (ancien `/end`, `/cancel`) créait un cycle de deadlock
+ * avec le balayage. On lit donc l'item SANS verrou, puis on verrouille dans
+ * l'ordre, puis on relit la session sous verrou.
+ */
+async function lockSessionForUpdateInTx(tx: any, sessionId: number): Promise<CallSession | null> {
+  const [snapshot] = await tx
+    .select({ queueItemId: callSessions.queueItemId })
+    .from(callSessions)
+    .where(eq(callSessions.id, sessionId))
+    .limit(1);
+  if (!snapshot) return null;
+
+  if (snapshot.queueItemId !== null) {
+    await tx
+      .select({ id: queueItems.id })
+      .from(queueItems)
+      .where(eq(queueItems.id, snapshot.queueItemId))
+      .for('update');
+    await tx
+      .select({ id: queueClaims.id })
+      .from(queueClaims)
+      .where(
+        and(
+          eq(queueClaims.queueItemId, snapshot.queueItemId),
+          isNull(queueClaims.releasedAt),
+        ),
+      )
+      .for('update');
+  }
+
+  const [session] = await tx
+    .select()
+    .from(callSessions)
+    .where(eq(callSessions.id, sessionId))
+    .for('update');
+  return session ?? null;
+}
+
 function assertSessionOwner(actor: ScopedUser, session: CallSession): void {
   if (!isAdminActor(actor) && session.userId !== actor.userId) {
     // 404 et non 403 : ne pas révéler l'existence d'une session d'un pair.
@@ -605,11 +682,27 @@ async function expireSessionInTx(
   });
 
   if (session.queueItemId !== null) {
-    await expireQueueItemInTx(tx, {
-      itemId: session.queueItemId,
-      actorId: session.userId,
-      reason: 'session_expired',
-    });
+    // La session ne libère la fiche que si elle porte ENCORE le claim actif.
+    // Après une réaffectation, `claim_id` est périmé : expirer l'item ici
+    // volerait la prise en charge du nouvel agent. Le verrou claim a déjà été
+    // pris dans l'ordre item -> claim -> session par `lockSessionForUpdateInTx`.
+    const [activeClaim] = await tx
+      .select({ id: queueClaims.id })
+      .from(queueClaims)
+      .where(
+        and(
+          eq(queueClaims.queueItemId, session.queueItemId),
+          isNull(queueClaims.releasedAt),
+        ),
+      )
+      .for('update');
+    if (activeClaim && session.claimId !== null && activeClaim.id === session.claimId) {
+      await expireQueueItemInTx(tx, {
+        itemId: session.queueItemId,
+        actorId: session.userId,
+        reason: 'session_expired',
+      });
+    }
   }
 
   return updated;
@@ -623,11 +716,7 @@ export async function connectSession(
   const now = options.now ?? new Date();
 
   const result = await db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(callSessions)
-      .where(eq(callSessions.id, sessionId))
-      .for('update');
+    const session = await lockSessionForUpdateInTx(tx, sessionId);
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
 
     // L'autorisation est vérifiée AVANT toute mutation. Un UPDATE filtré par
@@ -848,11 +937,7 @@ export async function endSession(
   const config = resolveCadenceConfig();
 
   const outcome = await db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(callSessions)
-      .where(eq(callSessions.id, sessionId))
-      .for('update');
+    const session = await lockSessionForUpdateInTx(tx, sessionId);
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
     assertSessionOwner(actor, session);
 
@@ -1011,6 +1096,11 @@ export async function endSession(
     // Le contrat précédent complétait APRÈS le commit (best-effort), ce qui
     // pouvait laisser un appel enregistré et une fiche `in_progress` pour
     // toujours. Ici les deux écritures réussissent ou échouent ensemble.
+    //
+    // ATOMICITÉ DURE : un refus de complétion (claim expiré, transition
+    // invalide) LÈVE une CallError DANS la transaction. Tout est annulé :
+    // aucun appel `calls`, aucune session terminée, aucune fiche déplacée.
+    // Le 409 sort avec le code/current/allowedEvents de la machine.
     let queueCompleted = false;
     if (session.queueItemId !== null) {
       const completion = await completeQueueItemInTx(tx, {
@@ -1020,12 +1110,21 @@ export async function endSession(
         admin: input.admin ?? isAdminActor(actor),
         idempotencyKey: `call:${callRef}`,
       });
-      queueCompleted = completion.ok;
       if (!completion.ok) {
-        console.warn(
-          `[calls] session #${session.id} : complétion de file #${session.queueItemId} refusée (${completion.code ?? completion.reason ?? 'inconnu'})`,
+        throw new CallError(
+          409,
+          completion.code ?? 'queue_transition_refused',
+          completion.code === 'claim_expired'
+            ? 'Votre réservation a expiré : aucun compte rendu n’a été enregistré. Réclamez la fiche pour rappeler.'
+            : 'La fiche a changé d’état : le compte rendu n’a pas été enregistré.',
+          {
+            current: completion.current ?? null,
+            allowedEvents: completion.allowedEvents ?? [],
+            recovery: completion.code === 'claim_expired' ? 'claim' : 'resume',
+          },
         );
       }
+      queueCompleted = true;
     }
 
     await appendCallSessionTransition(tx, {
@@ -1104,11 +1203,7 @@ export async function cancelSession(
   const reason = emptyToNull(options.reason);
 
   const result = await db.transaction(async (tx) => {
-    const [session] = await tx
-      .select()
-      .from(callSessions)
-      .where(eq(callSessions.id, sessionId))
-      .for('update');
+    const session = await lockSessionForUpdateInTx(tx, sessionId);
     if (!session) throw new CallError(404, 'session_not_found', 'Session introuvable');
     assertSessionOwner(actor, session);
 
@@ -1141,12 +1236,27 @@ export async function cancelSession(
       .returning();
 
     if (session.queueItemId !== null) {
-      await releaseQueueItemInTx(tx, {
-        userId: session.userId ?? actor.userId,
-        itemId: session.queueItemId,
-        admin: isAdminActor(actor),
-        reason: 'cancelled',
-      });
+      // Même règle que l'expiration : seule la session qui porte le claim
+      // ACTIF peut rendre la fiche. Une session d'avant réaffectation ne doit
+      // jamais libérer la prise en charge du nouvel agent.
+      const [activeClaim] = await tx
+        .select({ id: queueClaims.id })
+        .from(queueClaims)
+        .where(
+          and(
+            eq(queueClaims.queueItemId, session.queueItemId),
+            isNull(queueClaims.releasedAt),
+          ),
+        )
+        .for('update');
+      if (activeClaim && session.claimId !== null && activeClaim.id === session.claimId) {
+        await releaseQueueItemInTx(tx, {
+          userId: session.userId ?? actor.userId,
+          itemId: session.queueItemId,
+          admin: isAdminActor(actor),
+          reason: 'cancelled',
+        });
+      }
     }
 
     await appendCallSessionTransition(tx, {

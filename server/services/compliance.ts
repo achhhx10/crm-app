@@ -19,6 +19,7 @@ import {
 } from '../db/schema.js';
 import { db } from '../db/index.js';
 import { audit } from '../utils/audit.js';
+import { skipQueueItemInTx } from './queue.js';
 
 /**
  * CONFORMITÉ AU NIVEAU DU PROSPECT (RGPD / revDSG).
@@ -526,24 +527,28 @@ export async function anonymizeContact(
       .where(eq(adminRequests.contactId, contactId))
       .returning({ id: adminRequests.id });
 
-    const skippedQueueItems = await tx
-      .update(queueItems)
-      .set({
-        status: 'skipped',
-        assignedTo: null,
-        claimedAt: null,
-        claimExpiresAt: null,
-        dueAt: null,
-        lastOutcome: 'anonymized',
-        updatedAt: sql`now()`,
-      })
-      // Les lignes déjà terminées (done/skipped) sont de l'HISTORIQUE : on ne
-      // les réécrit pas. Seules les fiches encore actionnables sont retirées.
+    // Les fiches encore actionnables sortent par l'EXÉCUTEUR de la machine :
+    // transition `skip` réelle (journal + audit), libération du claim et
+    // clôture d'une session active. Les lignes done/skipped restent de
+    // l'historique et ne sont pas réécrites.
+    const activeQueueRows = await tx
+      .select({ id: queueItems.id })
+      .from(queueItems)
       .where(and(
         eq(queueItems.contactId, contactId),
         inArray(queueItems.status, ['pending', 'claimed', 'in_progress']),
-      ))
-      .returning({ id: queueItems.id });
+      ));
+    const skippedQueueItems: Array<{ id: number }> = [];
+    for (const row of activeQueueRows) {
+      const skipped = await skipQueueItemInTx(tx, {
+        itemId: row.id,
+        userId: actor.userId,
+        system: true,
+        reason: 'anonymized',
+        outcome: 'anonymized',
+      });
+      if (skipped.ok) skippedQueueItems.push({ id: row.id });
+    }
 
     return {
       updated: row,

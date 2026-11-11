@@ -573,6 +573,7 @@ router.post(
     const result = await releaseItem(req.user!.userId, id, {
       admin: isAdmin(req),
       expectedFrom: options.expectedFrom,
+      idempotencyKey: options.idempotencyKey,
     });
     if (!result.ok) {
       sendItemFailure(res, result);
@@ -592,6 +593,7 @@ router.post(
     const result = await skipItem(req.user!.userId, id, {
       admin: isAdmin(req),
       expectedFrom: options.expectedFrom,
+      idempotencyKey: options.idempotencyKey,
     });
     if (!result.ok) {
       sendItemFailure(res, result);

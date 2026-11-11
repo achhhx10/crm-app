@@ -34,7 +34,6 @@ import { cn } from '../../lib/utils';
 import {
   ApiError,
   api,
-  type AgentCallContact,
   type AgentClaim,
   type CallDisposition,
   type CallSessionRow,
@@ -204,31 +203,6 @@ function queueReasonCopy(reason: QueueReason | null): {
           'Attendez qu’un administrateur vous affecte des prospects, puis cliquez sur Recharger la file.',
       };
   }
-}
-
-/** Contact minimal pour reprendre une session sans claim (cas rare). */
-function toAgentContact(raw: any): AgentCallContact {
-  return {
-    id: Number(raw.id),
-    businessName: String(raw.businessName ?? `Prospect #${raw.id}`),
-    contactName: raw.contactName ?? null,
-    phone: raw.phone ?? null,
-    email: raw.email ?? null,
-    city: raw.city ?? null,
-    activity: raw.activity ?? null,
-    googleRating: raw.googleRating ?? null,
-    googleReviews: raw.googleReviews ?? null,
-    hasSite: raw.hasSite ?? null,
-    siteUrl: raw.siteUrl ?? null,
-    siteStatus: raw.siteStatus ?? null,
-    stage: raw.stage ?? null,
-    language: raw.language ?? null,
-    notes: raw.notes ?? null,
-    assignedTo: raw.assignedTo ?? null,
-    lastCallAt: raw.lastCallAt ?? null,
-    nextStepAt: raw.nextStepAt ?? null,
-    dnc: raw.dnc ?? null,
-  };
 }
 
 function draftPatchClearsErrors(patch: Partial<DispositionDraft>): Array<keyof DraftErrors> {
@@ -464,37 +438,10 @@ export function AgentWorkspacePage() {
           excludeContactIds: Array.from(autoSkippedIds.current),
         });
         if (!result) {
-          if (options.contactId) {
-            try {
-              const raw = await api.contacts.get(options.contactId);
-              commitLead({
-                item: {
-                  id: 0,
-                  campaignId: 0,
-                  contactId: options.contactId,
-                  attempts: 0,
-                  lastOutcome: null,
-                  status: 'in_progress',
-                  claimExpiresAt: null,
-                },
-                contact: toAgentContact(raw),
-                campaign: { id: 0, name: 'Mon portefeuille' },
-                origin: 'portfolio',
-              }, options.skipHistory);
-              setLeadStatus('ready');
-              setMine([]);
-              void loadPreview();
-              return;
-            } catch (error) {
-              setLeadStatus('error');
-              setLeadError(
-                error instanceof ApiError && error.status === 404
-                  ? "Ce prospect n'existe pas ou ne vous est pas attribué."
-                  : errorMessage(error),
-              );
-              return;
-            }
-          }
+          // AUCUN ITEM SYNTHÉTIQUE. L'ancien repli fabriquait un item `id=0`
+          // pour un deep link `/phoning?contact=…`, puis permettait de démarrer
+          // un appel SANS claim ni quota. Si le serveur ne peut rien servir,
+          // on affiche le motif (`reason`) et on n'ouvre aucune session.
           setQueueReason(reason);
           setLeadStatus('empty');
           void loadMine();
@@ -767,37 +714,19 @@ export function AgentWorkspacePage() {
         return true;
       }
 
-      // Claim expiré pendant l'appel : la fiche reste lisible si elle est
-      // assignée à l'agent. Sinon on préfère laisser le bandeau d'appel actif
-      // (pour pouvoir annuler) plutôt que de claimer une seconde fiche.
-      let raw: any = null;
-      try {
-        raw = await api.contacts.get(active.contactId);
-      } catch {
-        raw = null;
-      }
-      if (!raw) {
-        setLead(null);
-        setLeadStatus('error');
-        setLeadError(
-          "Une session d'appel est déjà en cours mais sa fiche n'est plus accessible. Annulez l'appel depuis le bandeau avant de recharger un prospect.",
-        );
-        return true;
-      }
-      commitLead({
-        item: {
-          id: active.queueItemId ?? 0,
-          campaignId: active.campaignId ?? 0,
-          contactId: active.contactId,
-          attempts: 0,
-          lastOutcome: null,
-          status: 'in_progress',
-          claimExpiresAt: null,
-        },
-        contact: toAgentContact(raw),
-        campaign: { id: active.campaignId ?? 0, name: 'Appel en cours' },
-      }, true);
-      setLeadStatus('ready');
+      // AUCUN ITEM SYNTHÉTIQUE. Si le serveur ne renvoie pas de claim actif
+      // correspondant, la réservation a expiré (ou l'appel est direct) : on
+      // n'invente pas une fiche `id=0` qui contournerait la file, les quotas
+      // et la machine d'états. Le bandeau d'appel reste actif pour terminer ou
+      // annuler la session ; la carte prospect, elle, affiche le motif réel.
+      setLead(null);
+      setLeadStatus('empty');
+      setQueueReason(active.queueItemId !== null ? 'not_available' : 'no_items');
+      setLeadError(
+        active.queueItemId !== null
+          ? "La réservation de cette fiche a expiré : terminez ou annulez l'appel en cours, puis réclamez la fiche pour rappeler."
+          : "Cet appel n'est rattaché à aucune fiche de file. Terminez-le ou annulez-le depuis le bandeau avant de charger un prospect.",
+      );
       return true;
     } catch {
       return false;

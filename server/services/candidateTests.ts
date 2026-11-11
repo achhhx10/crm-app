@@ -12,7 +12,7 @@ import {
   users,
   type CandidateTest,
 } from '../db/schema.js';
-import { createCampaign, enqueueContacts } from './queue.js';
+import { createCampaign, enqueueContacts, skipQueueItemInTx } from './queue.js';
 
 /**
  * TESTS CANDIDATS — SERVICE (V2.3, D16/D17).
@@ -545,41 +545,38 @@ async function decideRejected(
       workedCooled = workedIds.length;
     }
 
-    // 5. Les items non terminés sont sortis de la file. Les items `done` sont
-    //    conservés tels quels : l'historique d'appel prime.
-    if (workedIds.length > 0) {
-      await tx
-        .update(queueItems)
-        .set({
-          status: 'skipped',
-          assignedTo: null,
-          lastOutcome: 'candidate_rejected_cooldown',
-          updatedAt: new Date(),
-        })
+    // 5. Les items non terminés sont sortis de la file PAR L'EXÉCUTEUR DE LA
+    //    MACHINE, pas par un UPDATE de statut brut : la transition réelle
+    //    libère le claim actif, ferme une session éventuelle et écrit journal +
+    //    audit. Les items `done` sont conservés tels quels (historique d'appel).
+    const skipRemainingItems = async (contactIds: number[], outcome: string): Promise<void> => {
+      if (contactIds.length === 0) return;
+      const rows = await tx
+        .select({ id: queueItems.id })
+        .from(queueItems)
         .where(
           and(
             eq(queueItems.campaignId, test.campaignId),
-            inArray(queueItems.contactId, workedIds),
-            sql`${queueItems.status} <> 'done'`,
+            inArray(queueItems.contactId, contactIds),
+            inArray(queueItems.status, ['pending', 'claimed', 'in_progress']),
           ),
         );
+      for (const row of rows) {
+        await skipQueueItemInTx(tx, {
+          itemId: row.id,
+          userId: actorId,
+          system: true,
+          reason: outcome,
+          outcome,
+        });
+      }
+    };
+
+    if (workedIds.length > 0) {
+      await skipRemainingItems(workedIds, 'candidate_rejected_cooldown');
     }
     if (unworkedIds.length > 0) {
-      await tx
-        .update(queueItems)
-        .set({
-          status: 'skipped',
-          assignedTo: null,
-          lastOutcome: 'candidate_rejected_unworked',
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(queueItems.campaignId, test.campaignId),
-            inArray(queueItems.contactId, unworkedIds),
-            sql`${queueItems.status} <> 'done'`,
-          ),
-        );
+      await skipRemainingItems(unworkedIds, 'candidate_rejected_unworked');
     }
 
     // 6. Désactivation du compte : soft delete, jamais de DELETE. Le compteur

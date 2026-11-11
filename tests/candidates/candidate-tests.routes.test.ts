@@ -266,7 +266,11 @@ describe('D17 — refus, pool et cooldown', () => {
       .where(eq(schema.contacts.id, unworkedContactId));
     expect(unworkedContact.assignedTo).toBeNull();
     const [unworkedItem] = await db
-      .select({ status: schema.queueItems.status, lastOutcome: schema.queueItems.lastOutcome })
+      .select({
+        id: schema.queueItems.id,
+        status: schema.queueItems.status,
+        lastOutcome: schema.queueItems.lastOutcome,
+      })
       .from(schema.queueItems)
       .where(and(
         eq(schema.queueItems.campaignId, testCampaignId),
@@ -274,6 +278,24 @@ describe('D17 — refus, pool et cooldown', () => {
       ));
     expect(unworkedItem.status).toBe('skipped');
     expect(unworkedItem.lastOutcome).toBe('candidate_rejected_unworked');
+
+    // Le retrait d'une fiche JAMAIS claimée passe par la transition système
+    // `pending -> skipped` : journal + audit réels, plus d'UPDATE de statut brut.
+    const unworkedTransitions = await db
+      .select()
+      .from(schema.queueItemTransitions)
+      .where(eq(schema.queueItemTransitions.queueItemId, unworkedItem.id));
+    expect(
+      unworkedTransitions.map((row: any) => `${row.fromStatus}->${row.toStatus}:${row.event}`),
+    ).toEqual(['pending->skipped:skip']);
+    const unworkedAudits = await db
+      .select()
+      .from(schema.auditLog)
+      .where(and(
+        eq(schema.auditLog.entity, 'queue_item'),
+        eq(schema.auditLog.entityId, unworkedItem.id),
+      ));
+    expect(unworkedAudits.map((row: any) => row.action)).toContain('skip');
 
     // Le prospect travaillé reste attaché au candidat désactivé et a un
     // cooldown actif.

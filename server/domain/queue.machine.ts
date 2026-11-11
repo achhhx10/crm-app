@@ -186,6 +186,19 @@ export const QUEUE_ITEM_TRANSITIONS: readonly QueueItemTransitionDefinition[] = 
     'audit',
     'emit_event',
   ]),
+  /**
+   * Sortie SYSTÈME d'une fiche jamais claimée (test candidat refusé,
+   * anonymisation RGPD, campagne annulée). L'ancien code écrivait un UPDATE
+   * `status='skipped'` brut : ni journal, ni audit, ni invariant machine.
+   * `systemOnly` la garde hors de l'UI et des routes agent : depuis `pending`,
+   * la seule action manuelle reste `claim`.
+   */
+  transition('skip', 'pending', 'skipped', 'Retirer la fiche de la file', 'system', true, [
+    'set_item_status',
+    'append_transition',
+    'audit',
+    'emit_event',
+  ]),
   transition('skip', 'claimed', 'skipped', 'Passer la fiche', 'agent_owned', false, [
     'set_item_status',
     'release_claim',

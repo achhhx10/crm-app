@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as schema from '../../server/db/schema/index.js';
@@ -624,6 +624,28 @@ describe('conformité prospect — anonymisation', () => {
         dueAt: null,
         lastOutcome: 'anonymized',
       });
+
+      // L'anonymisation ne réécrit plus `queue_items.status` en direct : chaque
+      // fiche actionnable passe par la transition système `skip`, avec journal
+      // et audit. Une fiche `pending` n'a AUCUNE autre transition avant celle-ci.
+      const transitions = await db
+        .select()
+        .from(schema.queueItemTransitions)
+        .where(eq(schema.queueItemTransitions.queueItemId, item.id));
+      expect(transitions.length).toBeGreaterThanOrEqual(1);
+      expect(transitions.at(-1)).toMatchObject({
+        toStatus: 'skipped',
+        event: 'skip',
+        reason: 'anonymized',
+      });
+      const audits = await db
+        .select()
+        .from(schema.auditLog)
+        .where(and(
+          eq(schema.auditLog.entity, 'queue_item'),
+          eq(schema.auditLog.entityId, item.id),
+        ));
+      expect(audits.map((row: any) => row.action)).toContain('skip');
     }
 
     const claims = await db.select().from(schema.queueClaims);
