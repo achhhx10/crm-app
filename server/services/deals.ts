@@ -1,9 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
-import { auditLog, contactStageHistory, contacts, deals, users } from '../db/schema.js';
+import { auditLog, contacts, deals, users } from '../db/schema.js';
 import { evaluateCloseDeal } from './training.js';
 import { emitEvent } from '../utils/events.js';
+import { applyContactTransition, ContactTransitionError } from './contacts.js';
 import {
   allowedDealEvents,
   findDealTransition,
@@ -351,33 +352,32 @@ export async function applyDealTransition(
         .returning();
 
       // Effet prospect : étape synchronisée + historique append-only.
+      // On passe par l'EXÉCUTEUR UNIQUE de `contacts.stage` (SM2), avec
+      // `system: true` : la machine contact autorise cette transition terminale
+      // et écrit étape + historique + audit dans la MÊME transaction.
       const targetContactStage = contactStageFor(transition);
       let contactStage = await readContactStageWith(tx, deal.contactId);
       let previousContactStage: string | null = contactStage;
       let contactName: string | null = await readContactNameWith(tx, deal.contactId);
       if (deal.contactId && targetContactStage) {
-        const [contact] = await tx
-          .select({ stage: contacts.stage, businessName: contacts.businessName })
-          .from(contacts)
-          .where(eq(contacts.id, deal.contactId))
-          .for('update');
-        if (contact) {
-          previousContactStage = (contact.stage ?? null) as string | null;
-          contactStage = previousContactStage;
-          contactName = contact.businessName ?? null;
-          if (contact.stage !== targetContactStage) {
-            await tx
-              .update(contacts)
-              .set({ stage: targetContactStage, updatedAt: now })
-              .where(eq(contacts.id, deal.contactId));
-            await tx.insert(contactStageHistory).values({
-              contactId: deal.contactId,
-              fromStage: contact.stage ?? null,
-              toStage: targetContactStage,
-              changedBy: input.actorId,
-            });
-            contactStage = targetContactStage;
+        try {
+          const contactTransition = await applyContactTransition({
+            contactId: deal.contactId,
+            to: targetContactStage,
+            actorId: input.actorId,
+            reason,
+            system: true,
+            tx,
+            emitEvent: false,
+          });
+          previousContactStage = contactTransition.previousStage;
+          contactStage = contactTransition.currentStage;
+          contactName = contactTransition.businessName;
+        } catch (error) {
+          if (error instanceof ContactTransitionError) {
+            throw refusal(409, 'invalid_transition', error.message, current);
           }
+          throw error;
         }
       }
 

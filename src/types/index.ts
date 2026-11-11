@@ -32,6 +32,8 @@ export interface Contact {
   dncReason?: string | null;
   /** Set when the lead was archived instead of deleted; history is kept. */
   archivedAt?: string | number | Date | null;
+  /** Surviving contact when this row was merged as a duplicate. */
+  mergedInto?: number | null;
   /**
    * RGPD — set once the prospect has been irreversibly anonymized. The record
    * keeps its calls/deals but coordinate fields are null and the name is a

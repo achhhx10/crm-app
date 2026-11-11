@@ -48,7 +48,7 @@ async function tableNames(db: MigrationDatabase): Promise<string[]> {
   return rows.map((row) => row.tablename);
 }
 
-// PGlite + 51 migrations : un run complet prend ~50-55 s sur une base neuve.
+// PGlite + 56 migrations : un run complet prend ~50-55 s sur une base neuve.
 // Le timeout global (60 s) est trop juste sous charge (suite complète en
 // parallèle) ; chaque suite déclare donc son propre budget de 120 s.
 const MIGRATION_TIMEOUT = 120_000;
@@ -58,7 +58,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { lock: false });
 
-    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks']);
+    expect(result.applied).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks', '0055_contact_stage_machine']);
     expect(result.pending).toEqual([]);
 
     const tables = await tableNames(db);
@@ -587,14 +587,14 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0051_contact_lifecycle_checks',
       '0052_deal_transitions',
       '0053_state_guards',
-      '0054_ops_state_checks',
+      '0054_ops_state_checks', '0055_contact_stage_machine',
     ]);
 
     const count = await db.query<{ count: number }>('SELECT COUNT(*)::int AS count FROM schema_migrations');
-    expect(count.rows[0].count).toBe(55);
+    expect(count.rows[0].count).toBe(56);
 
     const status = await migrationStatus(db);
-    expect(status.map((row) => row.state)).toEqual(new Array(55).fill('applied'));
+    expect(status.map((row) => row.state)).toEqual(new Array(56).fill('applied'));
     expect(status.map((row) => row.version)).toEqual([
       '0000_baseline',
       '0001_reference_data',
@@ -630,7 +630,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
       '0051_contact_lifecycle_checks',
       '0052_deal_transitions',
       '0053_state_guards',
-      '0054_ops_state_checks',
+      '0054_ops_state_checks', '0055_contact_stage_machine',
     ]);
   });
 
@@ -818,7 +818,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
 
     const result = await runMigrations(db, { baseline: '0000_baseline', lock: false });
     expect(result.baselineMarked).toEqual(['0000_baseline']);
-    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks']);
+    expect(result.applied).toEqual(['0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks', '0055_contact_stage_machine']);
 
     const baselineRow = await db.query<{ baseline: boolean }>(
       "SELECT baseline FROM schema_migrations WHERE version = '0000_baseline'",
@@ -854,7 +854,7 @@ describe('migrations versionnées (PGlite)', { timeout: MIGRATION_TIMEOUT }, () 
     const db = await newDb();
     const result = await runMigrations(db, { dryRun: true, lock: false });
 
-    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks']);
+    expect(result.pending).toEqual(['0000_baseline', '0001_reference_data', '0002_search_indexes', '0003_teams_rbac', '0004_integrity', '0005_queue', '0006_call_sessions', '0007_chat', '0008_scripts_context', '0009_call_reviews', '0010_import_jobs', '0011_perf_indexes', '0012_contact_anonymization', '0013_training', '0014_contact_preferences', '0015_chat_direct', '0016_brief_sections', '0017_partial_certification', '0018_chat_message_lifecycle', '0019_city_aliases', '0020_candidate_tests', '0021_module_configurations', '0022_cooldown_30_days', '0023_production_cases', '0024_catalog_offers', '0025_payments', '0026_manager_scopes', '0027_module_statuses', '0028_training_v2_schema', '0029_training_v2_seed_legacy', '0030_payment_rejection_reason', '0031_payment_reversals', '0032_prospecting_sessions', '0033_prospecting_session_skips', '0034_contact_channels', '0035_chat_leave_requests', '0036_recruitment', '0037_chat_user_prefs', '0038_chat_lot2', '0039_chat_lot3', '0040_chat_lot4a', '0041_chat_lot4b', '0042_chat_lot4c', '0043_chat_lot4d', '0044_mfa', '0045_password_reset', '0046_ops_backup_runs', '0047_assignment_batches', '0048_team_members_backfill', '0049_manager_all_countries', '0050_queue_next_indexes', '0051_contact_lifecycle_checks', '0052_deal_transitions', '0053_state_guards', '0054_ops_state_checks', '0055_contact_stage_machine']);
     expect(result.applied).toEqual([]);
 
     const tables = await tableNames(db);
@@ -3220,6 +3220,87 @@ describe('Membres d’équipe — backfill 0048', { timeout: MIGRATION_TIMEOUT }
 
     // Rejouer le fichier ne casse rien (UPDATE de normalisation inclus).
     const migration = (await loadMigrations()).find((item) => item.version === '0054_ops_state_checks');
+    expect(migration).toBeDefined();
+    await db.exec?.(migration!.sql);
+  });
+
+  it('0055 outille la machine prospect : vocabulaire, cycle de vie et idempotence', async () => {
+    const db = await newDb();
+    await runMigrations(db, { lock: false });
+
+    // Colonnes du journal d'étapes ajoutées par 0055.
+    const columns = await db.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_name = 'contact_stage_history'
+          AND column_name IN ('reason', 'system', 'idempotency_key')
+        ORDER BY column_name`,
+    );
+    expect(columns.rows.map((row) => row.column_name)).toEqual([
+      'idempotency_key', 'reason', 'system',
+    ]);
+
+    // Les deux contraintes de cycle de vie sont validées, pas seulement posées.
+    const constraints = await db.query<{ conname: string; convalidated: boolean }>(
+      `SELECT conname, convalidated
+         FROM pg_constraint
+        WHERE conrelid = 'contacts'::regclass
+          AND conname IN ('contacts_stage_check', 'contacts_anonymized_not_merged_check')
+        ORDER BY conname`,
+    );
+    expect(constraints.rows).toEqual([
+      { conname: 'contacts_anonymized_not_merged_check', convalidated: true },
+      { conname: 'contacts_stage_check', convalidated: true },
+    ]);
+
+    await db.query(
+      "INSERT INTO users (name, email, password) VALUES ('Machine', 'machine-0055@test.ch', 'x') RETURNING id",
+    );
+    const inserted = await db.query<{ id: number }>(
+      "INSERT INTO contacts (business_name, stage, assigned_to) VALUES ('Prospect 0055', 'identifie', 1) RETURNING id",
+    );
+    const contactId = inserted.rows[0].id;
+
+    // Vocabulaire fermé sur les nouvelles écritures.
+    await expect(
+      db.query("INSERT INTO contacts (business_name, stage) VALUES ('Hors pipeline', 'inconnu')"),
+    ).rejects.toThrow(/contacts_stage_check/);
+
+    // Une fiche anonymisée ne peut pas être aussi fusionnée.
+    await expect(
+      db.query(
+        'UPDATE contacts SET anonymized_at = NOW(), archived_at = NOW(), merged_into = 1 WHERE id = $1',
+        [contactId],
+      ),
+    ).rejects.toThrow(/contacts_anonymized_not_merged_check/);
+
+    // Idempotence du journal : une clé ne désigne qu'une transition.
+    await db.query(
+      "INSERT INTO contact_stage_history (contact_id, from_stage, to_stage, idempotency_key) VALUES ($1, 'identifie', 'contacte', 'k-0055')",
+      [contactId],
+    );
+    await expect(
+      db.query(
+        "INSERT INTO contact_stage_history (contact_id, from_stage, to_stage, idempotency_key) VALUES ($1, 'contacte', 'interesse', 'k-0055')",
+        [contactId],
+      ),
+    ).rejects.toThrow(/contact_stage_history_idempotency_uq/);
+
+    // `system` a un défaut false : les insertions historiques restent valides.
+    const history = await db.query<{ system: boolean }>(
+      'SELECT system FROM contact_stage_history WHERE contact_id = $1',
+      [contactId],
+    );
+    expect(history.rows[0].system).toBe(false);
+
+    // Index de lecture du pipeline actif.
+    const indexes = await db.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = 'idx_contacts_stage_active'`,
+    );
+    expect(indexes.rows.map((row) => row.indexname)).toEqual(['idx_contacts_stage_active']);
+
+    // Rejouer le fichier ne casse rien.
+    const migration = (await loadMigrations()).find((item) => item.version === '0055_contact_stage_machine');
     expect(migration).toBeDefined();
     await db.exec?.(migration!.sql);
   });

@@ -2,6 +2,14 @@ import { sql, and, eq, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { contacts } from '../db/schema.js';
 import { isAdmin, type ScopedUser } from '../utils/ownership.js';
+import {
+  CONTACT_STAGES,
+  TERMINAL_CONTACT_STAGES,
+  type ContactStage,
+} from '../domain/contact.machine.js';
+
+export { CONTACT_STAGES };
+export type { ContactStage };
 
 /**
  * CONTRAT DE MÉTRIQUES PROSPECTS — source unique de vérité.
@@ -75,19 +83,7 @@ import { isAdmin, type ScopedUser } from '../utils/ownership.js';
  *   « nombre masqué » à partir de cartes plafonnées à 50 par colonne.
  */
 
-export const CONTACT_STAGES = [
-  'identifie',
-  'contacte',
-  'interesse',
-  'rdv_programme',
-  'proposition_envoyee',
-  'signe',
-  'perdu',
-] as const;
-
-export type ContactStage = (typeof CONTACT_STAGES)[number];
-
-export const TERMINAL_STAGES: readonly ContactStage[] = ['signe', 'perdu'];
+export const TERMINAL_STAGES: readonly ContactStage[] = TERMINAL_CONTACT_STAGES;
 export const OPEN_PIPELINE_STAGES: readonly ContactStage[] = CONTACT_STAGES.filter(
   (stage) => !TERMINAL_STAGES.includes(stage),
 );

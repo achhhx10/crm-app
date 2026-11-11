@@ -1,4 +1,5 @@
 import { canAccessAdmin, normalizeRole, type CanonicalRole } from './permissions';
+import type { ContactStage } from './contactMachine';
 
 // In production (split hosting) set VITE_API_URL to the Railway API URL,
 // e.g. https://crm-api.up.railway.app/api. Defaults to same-origin /api.
@@ -6023,6 +6024,70 @@ export interface AccessRequestInput {
   consent: boolean;
 }
 
+/* ------------------------------------------------------------------ *
+ * Machine à états des prospects — contrat de POST /contacts/:id/transitions
+ * ------------------------------------------------------------------ */
+
+/** Corps envoyé à `POST /api/contacts/:id/transitions`. */
+export interface ContactStageTransitionInput {
+  to: ContactStage;
+  /** État que le client croit courant ; protège deux onglets ouverts. */
+  expectedFrom?: ContactStage | null;
+  reason?: string | null;
+  /** Clé anti-double-clic ; un rejeu de la même clé ne rejoue pas les effets. */
+  idempotencyKey?: string | null;
+}
+
+/** Ligne append-only écrite dans `contact_stage_history`. */
+export interface ContactStageTransitionRecord {
+  id: number;
+  contactId: number | null;
+  fromStage: string | null;
+  toStage: string;
+  changedBy: number | null;
+  changedByName: string | null;
+  reason: string | null;
+  system: boolean;
+  idempotencyKey: string | null;
+  createdAt: string | number | Date | null;
+}
+
+/** Réponse 200 de `POST /api/contacts/:id/transitions`. */
+export interface ContactStageTransitionResult {
+  contact: any;
+  transition: ContactStageTransitionRecord | null;
+  /** `true` = clé déjà consommée ou déjà dans l'état cible, aucun effet rejoué. */
+  replayed: boolean;
+  changed: boolean;
+  previousStage: string | null;
+  current: ContactStage;
+  allowedTo: ContactStage[];
+}
+
+/**
+ * Corps d'erreur stable de la machine prospect.
+ *
+ * - 403 `system_only` : étape finale demandée hors machine de vente ;
+ * - 409 `stale_state` : `expectedFrom` ne correspond plus ;
+ * - 409 `invalid_transition` : transition impossible (dont terminal) ;
+ * - 409 `contact_merged` / `contact_anonymized` : fiche hors pipeline ;
+ * - 409 `idempotency_conflict` : clé déjà liée à une autre intention.
+ */
+export interface ContactStageTransitionErrorPayload {
+  code:
+    | 'not_found'
+    | 'stale_state'
+    | 'invalid_transition'
+    | 'invalid_target'
+    | 'system_only'
+    | 'contact_merged'
+    | 'contact_anonymized'
+    | 'idempotency_conflict';
+  current: string | null;
+  allowedTo: ContactStage[];
+  error?: string;
+}
+
 export const api = {
   /**
    * FENÊTRE DE QUOTA (429) — les pollings doivent s'abstenir.
@@ -7834,6 +7899,17 @@ export const api = {
       request<Array<{ id: number; fromStage: string | null; toStage: string; changedBy: number | null; changedByName: string | null; createdAt: string }>>(`/contacts/${id}/history`),
     create: (data: any) => request<any>('/contacts', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/contacts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    /**
+     * Transition d'étape par la machine serveur. À préférer à `update({stage})`
+     * quand l'appelant connaît l'étape qu'il croit courante : `expectedFrom`
+     * transforme un écran périmé en 409 `stale_state` au lieu d'écraser
+     * silencieusement le travail d'un pair.
+     */
+    transition: (id: number, data: ContactStageTransitionInput) =>
+      request<ContactStageTransitionResult>(`/contacts/${id}/transitions`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
     channels: (id: number) =>
       request<{ channels: ContactChannel[] }>(`/contacts/${id}/channels`),
     addChannel: (id: number, data: { kind: 'phone' | 'email'; value: string; label?: string | null }) =>

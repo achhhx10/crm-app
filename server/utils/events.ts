@@ -6,6 +6,7 @@ import { activityEvents, contacts, notifications, users } from '../db/schema.js'
 import { eq, inArray } from 'drizzle-orm';
 import type { AuthRequest } from '../middleware/auth.js';
 import { SSE_BUS_MAX_LISTENERS } from '../config/capacity.js';
+import { CONTACT_STAGE_LABELS } from '../domain/contact.machine.js';
 
 /**
  * Socle événementiel (cahier des charges §7).
@@ -219,15 +220,9 @@ export function visibleToUser(
 }
 
 // Libellés FR pour les résumés (miroirs de src/lib/utils.ts, côté serveur).
-export const STAGE_LABELS: Record<string, string> = {
-  identifie: 'Identifié',
-  contacte: 'Contacté',
-  interesse: 'Intéressé',
-  rdv_programme: 'RDV programmé',
-  proposition_envoyee: 'Proposition envoyée',
-  signe: 'Signé',
-  perdu: 'Perdu',
-};
+// La source est le manifeste du domaine : impossible d'ajouter une étape au
+// pipeline sans que le fil d'activité sache la nommer.
+export const STAGE_LABELS: Record<string, string> = { ...CONTACT_STAGE_LABELS };
 
 export const CALL_RESULT_LABELS: Record<string, string> = {
   pas_decroche: 'Pas décroché',

@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 import { STAGES, LANGUAGES, formatDate, cn } from '../lib/utils';
+import { OPEN_CONTACT_STAGES, contactStageErrorMessage } from '../lib/contactMachine';
 import { ÉTAPE, NE_PAS_APPELER, callResultLabel } from '../lib/vocabulary';
 import { StageBadge, DncBadge } from '../components/ui/status-badges';
 import type { Contact } from '../types';
@@ -2490,11 +2491,20 @@ export function ContactsPage() {
   const handleBulkStage = async () => {
     if (!bulkStage || selectedIds.size === 0) return;
     try {
-      await api.contacts.bulkStage([...selectedIds], bulkStage);
+      const result = await api.contacts.bulkStage([...selectedIds], bulkStage);
       setSelectedIds(new Set());
       setBulkStage('');
       loadContacts();
-    } catch (err) { toast('Erreur lors du changement d’étape', 'error'); }
+      if (result?.skipped?.length) {
+        toast(
+          `${result.updated ?? 0} prospect(s) déplacé(s), ${result.skipped.length} refusé(s) : étape finale, fiche fusionnée ou anonymisée.`,
+          'error',
+        );
+      }
+    } catch (err) {
+      loadContacts();
+      toast(contactStageErrorMessage(err), 'error');
+    }
   };
 
   // Un aperçu de périmètre filtré ne survit ni à un changement de filtre ni à
@@ -3533,7 +3543,9 @@ export function ContactsPage() {
 
             <Select value={bulkStage} onChange={(e) => setBulkStage(e.target.value)} aria-label="Changer l’étape des prospects sélectionnés">
               <option value="">Changer l’étape…</option>
-              {Object.entries(STAGES).map(([key, s]) => <option key={key} value={key}>{s.label}</option>)}
+              {OPEN_CONTACT_STAGES.map((key) => (
+                <option key={key} value={key}>{STAGES[key]?.label ?? key}</option>
+              ))}
             </Select>
             <Button size="sm" onClick={handleBulkStage} disabled={!bulkStage}>Appliquer</Button>
             {isAdmin && (

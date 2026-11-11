@@ -10,7 +10,7 @@ import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js'
 import { validate } from '../middleware/validate.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { audit } from '../utils/audit.js';
-import { emitEvent, stageLabel } from '../utils/events.js';
+import { emitEvent } from '../utils/events.js';
 import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGENT_ROLES } from '../utils/ownership.js';
 import { syncQueueReservationsForContacts } from '../services/ownership.js';
 import {
@@ -20,13 +20,24 @@ import {
   normalizeCityText,
 } from '../services/city.js';
 import {
-  CONTACT_STAGES,
   OPEN_PIPELINE_STAGES,
   PIPELINE_CARD_LIMIT,
   getContactMetrics,
   portfolioContactCondition,
-  type ContactStage,
 } from '../services/metrics.js';
+import {
+  CONTACT_STAGES,
+  allowedContactTargets,
+  contactStageLabel,
+  isContactStage,
+  type ContactStage,
+} from '../domain/contact.machine.js';
+import {
+  ContactTransitionError,
+  applyContactTransition,
+  emitContactStageChanged,
+  type ContactTransitionResult,
+} from '../services/contacts.js';
 import {
   canAgentAccessContact,
   canAccessContact,
@@ -36,8 +47,7 @@ import {
 
 // Tuple readonly pour `z.enum` (qui exige des littéraux), tableau mutable pour
 // les usages runtime (`includes`, `filter`, `inArray`) qui attendent `string[]`.
-const STAGE_VALUES = ['identifie', 'contacte', 'interesse', 'rdv_programme', 'proposition_envoyee', 'signe', 'perdu'] as const;
-const VALID_STAGES: string[] = [...STAGE_VALUES];
+const STAGE_VALUES = CONTACT_STAGES;
 
 const contactSchema = z.object({
   businessName: z.string().min(1, 'Le nom du commerce est requis'),
@@ -65,6 +75,22 @@ const contactSchema = z.object({
   // teste `hasOwnProperty`, pas la valeur.
   assignedTo: z.number().int().nullable().optional()
 }).partial();
+
+/** Corps de `POST /api/contacts/:id/transitions` — contrat de la machine. */
+const contactTransitionSchema = z.object({
+  to: z.enum(STAGE_VALUES),
+  expectedFrom: z.enum(STAGE_VALUES).optional().nullable(),
+  reason: z.string().max(500).optional().nullable(),
+  idempotencyKey: z.string().max(200).optional().nullable(),
+});
+
+/**
+ * Traduit un refus de la machine en réponse HTTP stable.
+ * `current`/`allowedTo` permettent à l'UI de se resynchroniser sans deviner.
+ */
+function sendContactTransitionError(res: Response, error: ContactTransitionError): void {
+  res.status(error.status).json({ error: error.message, ...error.toJSON() });
+}
 
 /** Escape LIKE wildcards so a search for "100%" does not match everything. */
 function escapeLike(term: string): string {
@@ -362,7 +388,7 @@ function contactAuditSnapshot(row: any): Record<string, unknown> {
  * un désassign de N prospects, N-1 n'ont AUCUNE trace. Le journal d'audit,
  * lui, doit répondre « qu'est-il arrivé à CE prospect ? » (exigence client :
  * l'historique complet depuis sa fiche) : un agrégat par lot y perdrait N-1
- * lignes. Même modèle que `recordStageHistory` — une ligne par entité
+ * lignes. Même modèle que l'exécuteur de transition — une ligne par entité
  * réellement modifiée — et le grouped `emitEvent` reste inchangé pour le fil.
  *
  * `audit()` est append-only et aval (try/catch interne : une panne d'écriture
@@ -1488,6 +1514,8 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
       siteUrl: siteUrl || null,
       siteStatus: siteStatus || 'pas_de_site',
       source: source || 'google_maps',
+      // ÉTAT INITIAL de création, pas une transition : la machine n'a pas
+      // d'état « avant ». Le vocabulaire est verrouillé par `z.enum` (domaine).
       stage: stage || 'identifie',
       assignedTo: req.user!.userId,
       objection: objection || null,
@@ -1531,10 +1559,11 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       res.status(400).json({ error: 'ids (array) and stage required' });
       return;
     }
-    if (!VALID_STAGES.includes(stage)) {
+    if (!isContactStage(stage)) {
       res.status(400).json({ error: 'Stage invalide' });
       return;
     }
+    const targetStage = stage as ContactStage;
     const numericIds = [...new Set(ids.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))];
     if (numericIds.length === 0) {
       res.status(400).json({ error: 'ids invalides' });
@@ -1555,46 +1584,90 @@ router.put('/bulk-stage', authMiddleware, async (req: AuthRequest, res: Response
       return;
     }
 
-    const previousStages = await db.select().from(contacts).where(inArray(contacts.id, targetIds));
+    // UN SEUL EXÉCUTEUR : chaque prospect du lot passe par la machine. Les
+    // fiches terminales, fusionnées ou anonymisées sont refusées et rapportées
+    // au client au lieu d'être déplacées en silence. Le verrou est pris sur
+    // toutes les lignes dans un ordre stable (id) pour éviter un deadlock.
+    const outcome = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select()
+        .from(contacts)
+        .where(inArray(contacts.id, targetIds))
+        .orderBy(asc(contacts.id))
+        .for('update');
 
-    await db.update(contacts).set({ stage, updatedAt: new Date() }).where(inArray(contacts.id, targetIds));
-    const changed = previousStages.filter((r) => r.stage !== stage);
-    await recordStageHistory(
-      changed.map((r) => ({ contactId: r.id, fromStage: r.stage ?? null })),
-      stage,
-      req.user?.userId ?? null,
-    );
-    // UNE ligne d'audit par prospect réellement déplacé : c'est ce qui rend
-    // l'historique d'un prospect complet après un glissement de masse.
-    // Les prospects déjà au bon stage ne produisent rien (rien n'a changé).
-    await auditEachContact(changed.map((r) => ({
-      entityId: r.id,
-      action: 'stage_change',
-      before: contactAuditSnapshot(r),
-      after: contactAuditSnapshot({ ...r, stage }),
-    })), req.user?.userId ?? null);
+      const changed: ContactTransitionResult[] = [];
+      const skipped: Array<{
+        contactId: number;
+        businessName: string;
+        status: number;
+        code: string;
+        error: string;
+        current: string | null;
+        allowedTo: ContactStage[];
+      }> = [];
+
+      for (const row of rows) {
+        try {
+          const result = await applyContactTransition({
+            contactId: row.id,
+            to: targetStage,
+            actorId: req.user!.userId,
+            system: false,
+            tx,
+            emitEvent: false,
+          });
+          if (result.changed) changed.push(result);
+        } catch (error) {
+          if (error instanceof ContactTransitionError) {
+            skipped.push({
+              contactId: row.id,
+              businessName: row.businessName,
+              status: error.status,
+              ...error.toJSON(),
+              error: error.message,
+            });
+          } else {
+            throw error;
+          }
+        }
+      }
+      return { changed, skipped };
+    });
+
+    if (outcome.changed.length === 0 && outcome.skipped.length > 0) {
+      const first = outcome.skipped[0];
+      res.status(first.status).json({
+        error: first.error,
+        code: first.code,
+        current: first.current,
+        allowedTo: first.allowedTo,
+        updated: 0,
+        skipped: outcome.skipped,
+      });
+      return;
+    }
+
     // Le fil « En direct » reste lisible : un événement par prospect jusqu'à 10,
     // au-delà un seul résumé (éviter 1000 lignes pour un glissement de masse).
-    if (changed.length > 0 && changed.length <= 10) {
-      for (const r of changed) {
-        await emitEvent({
-          req,
-          kind: 'contact.stage_changed',
-          contactIds: [r.id],
-          summary: `Stage : ${stageLabel(r.stage)} → ${stageLabel(stage)} — « ${r.businessName} »`,
-          payload: { from: r.stage ?? null, to: stage },
-        });
+    if (outcome.changed.length > 0 && outcome.changed.length <= 10) {
+      for (const result of outcome.changed) {
+        await emitContactStageChanged(result, req.user?.role ?? null);
       }
-    } else if (changed.length > 0) {
+    } else if (outcome.changed.length > 0) {
       await emitEvent({
         req,
         kind: 'contact.stage_changed',
-        contactIds: changed.map((r) => r.id),
-        summary: `Stage « ${stageLabel(stage)} » appliqué à ${changed.length} prospects`,
-        payload: { to: stage, count: changed.length },
+        contactIds: outcome.changed.map((result) => result.contact.id),
+        summary: `Étape « ${contactStageLabel(targetStage)} » appliquée à ${outcome.changed.length} prospects`,
+        payload: { to: targetStage, count: outcome.changed.length, skipped: outcome.skipped.length },
       });
     }
-    res.json({ success: true, updated: targetIds.length });
+    res.json({
+      success: true,
+      updated: outcome.changed.length,
+      ...(outcome.skipped.length > 0 ? { skipped: outcome.skipped } : {}),
+    });
   } catch (error) {
     console.error('Bulk stage error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -3791,20 +3864,72 @@ router.put('/bulk-archive', authMiddleware, requireRole('admin'), async (req: Au
 });
 
 /**
- * Append a stage-movement record for each contact whose stage actually changed.
- * from_stage null = creation (the stage default). Silently no-ops when nothing
- * changed, so callers can call it unconditionally.
+ * POST /api/contacts/:id/transitions — l'API dédiée de la machine prospect.
+ *
+ * Contrat :
+ *   body  { to, expectedFrom?, reason?, idempotencyKey? }
+ *   200   { contact, transition, replayed, changed, current, allowedTo }
+ *   403   { code: 'system_only', current, allowedTo }
+ *   409   { code: 'stale_state'|'invalid_transition'|'contact_merged'|
+ *                 'contact_anonymized'|'idempotency_conflict',
+ *           current, allowedTo }
+ *
+ * `system` n'est jamais lu du corps : seules les routes internes (machine de
+ * vente) peuvent poser `signe`/`perdu`.
  */
-async function recordStageHistory(
-  items: Array<{ contactId: number; fromStage: string | null }>,
-  toStage: string,
-  changedBy: number | null,
-) {
-  if (items.length === 0) return;
-  await db.insert(contactStageHistory).values(
-    items.map((i) => ({ contactId: i.contactId, fromStage: i.fromStage, toStage, changedBy })),
-  );
-}
+router.post(
+  '/:id/transitions',
+  authMiddleware,
+  validate(contactTransitionSchema),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const id = parseId(req.params.id);
+      if (id === null) {
+        res.status(404).json({ error: 'Prospect non trouvé' });
+        return;
+      }
+      const existing = (await db.select().from(contacts).where(eq(contacts.id, id)))[0];
+      if (!existing) {
+        res.status(404).json({ error: 'Prospect non trouvé' });
+        return;
+      }
+      if (!isAdmin(req) && existing.assignedTo !== null && existing.assignedTo !== req.user!.userId) {
+        res.status(403).json({ error: 'Accès interdit' });
+        return;
+      }
+
+      const body = req.body as z.infer<typeof contactTransitionSchema>;
+      const result = await applyContactTransition({
+        contactId: id,
+        to: body.to as ContactStage,
+        expectedFrom: body.expectedFrom as ContactStage | null | undefined,
+        actorId: req.user!.userId,
+        reason: body.reason ?? null,
+        idempotencyKey: body.idempotencyKey ?? null,
+        system: false,
+      });
+
+      res.json({
+        contact: isAdmin(req)
+          ? result.contact
+          : projectContact(result.contact as unknown as Record<string, unknown>, req.user),
+        transition: result.transition,
+        replayed: result.replayed,
+        changed: result.changed,
+        previousStage: result.previousStage,
+        current: result.currentStage,
+        allowedTo: result.allowedTo,
+      });
+    } catch (error) {
+      if (error instanceof ContactTransitionError) {
+        sendContactTransitionError(res, error);
+        return;
+      }
+      console.error('Contact transition error:', error);
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  },
+);
 
 router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req: AuthRequest, res: Response) => {
   try {
@@ -3839,6 +3964,18 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     const allowed = isAdmin(req)
       ? pickAllowedFields(req.body, [...CONTACT_UPDATE_FIELDS, 'assignedTo'])
       : pickAllowedFields(req.body, CONTACT_UPDATE_FIELDS);
+
+    // L'étape ne s'écrit JAMAIS directement ici : elle passe par l'exécuteur
+    // unique (machine + verrou + historique + audit). On la retire du patch
+    // générique pour ne pas créer une seconde source de vérité.
+    const hasStage = Object.prototype.hasOwnProperty.call(allowed, 'stage');
+    const requestedStage = hasStage ? allowed.stage : undefined;
+    delete allowed.stage;
+    if (hasStage && !isContactStage(requestedStage)) {
+      res.status(400).json({ error: 'Stage invalide' });
+      return;
+    }
+    const stageTarget = hasStage ? (requestedStage as ContactStage) : null;
 
     // Cible non nulle : l'utilisateur doit exister (même contrat que le mode
     // `ids` de PUT /bulk-assign). Sans ce contrôle, la violation de clé
@@ -3886,10 +4023,34 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
       // Prospect supprimé entre la vérification et la transaction.
       if (!before) return null;
 
-      const [after] = await tx.update(contacts).set({
-        ...allowed,
-        updatedAt: new Date(),
-      }).where(eq(contacts.id, id)).returning();
+      let after = before;
+      let stageTransition: ContactTransitionResult | null = null;
+
+      // Champs hors étape : une seule écriture groupée. Un PUT qui ne change
+      // que l'étape n'écrit pas `updatedAt` deux fois.
+      if (Object.keys(allowed).length > 0) {
+        [after] = await tx.update(contacts).set({
+          ...allowed,
+          updatedAt: new Date(),
+        }).where(eq(contacts.id, id)).returning();
+      }
+
+      // Étape : même exécuteur que `POST /:id/transitions`, dans la MÊME
+      // transaction. Un refus (terminal, fusion, anonymisation, concurrence)
+      // annule aussi les autres champs : on ne laisse pas une fiche à moitié
+      // enregistrée. `emitEvent: false` car le COMMIT n'a pas encore eu lieu.
+      if (stageTarget !== null) {
+        stageTransition = await applyContactTransition({
+          contactId: id,
+          to: stageTarget,
+          actorId: req.user!.userId,
+          system: false,
+          reason: 'contact_update',
+          tx,
+          emitEvent: false,
+        });
+        after = stageTransition.contact;
+      }
 
       // F0.3 — LE CONTACT EST LA SOURCE DE VÉRITÉ DE L'OWNERSHIP.
       //
@@ -3922,14 +4083,14 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
         await syncQueueReservationsForContacts(tx, [id], after.assignedTo ?? null);
       }
 
-      return { before, after };
+      return { before, after, stageTransition };
     });
 
     if (!outcome) {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
-    const { before: existingBefore, after: contact } = outcome;
+    const { before: existingBefore, after: contact, stageTransition } = outcome;
 
     // Trace d'audit : `existingBefore` a été lu DANS la transaction, avant
     // l'écriture, c'est donc le véritable avant. Un PUT sans aucun champ
@@ -3947,24 +4108,14 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     }
 
     // Un PUT modifie potentiellement plusieurs choses : priorité d'affichage
-    // stage > opt-out > « mise à jour générique » — un seul événement par action.
-    const stageChanged = Boolean((allowed as { stage?: string | null }).stage) && contact.stage !== existingBefore.stage;
+    // stage (déjà émis par l'exécuteur, après commit) > opt-out > « mise à jour
+    // générique » — un seul événement par action.
+    const stageChanged = stageTransition?.changed === true;
     const dncValue = (allowed as { dnc?: number | boolean | null }).dnc;
     const newlyBlocked = (dncValue === 1 || dncValue === true) && !existingBefore.dnc;
 
     if (stageChanged) {
-      await recordStageHistory(
-        [{ contactId: id, fromStage: existingBefore.stage ?? null }],
-        contact.stage as string,
-        req.user?.userId ?? null,
-      );
-      await emitEvent({
-        req,
-        kind: 'contact.stage_changed',
-        contactIds: [id],
-        summary: `Stage : ${stageLabel(existingBefore.stage)} → ${stageLabel(contact.stage)} — « ${contact.businessName} »`,
-        payload: { from: existingBefore.stage ?? null, to: contact.stage ?? null },
-      });
+      await emitContactStageChanged(stageTransition!, req.user?.role ?? null);
     } else if (newlyBlocked) {
       await emitEvent({
         req,
@@ -3988,6 +4139,10 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     res.json(isAdmin(req) ? contact : projectContact(contact as unknown as Record<string, unknown>, req.user));
   } catch (error) {
     console.error('Update contact error:', error);
+    if (error instanceof ContactTransitionError) {
+      sendContactTransitionError(res, error);
+      return;
+    }
     const duplicate = uniqueViolationMessage(error);
     if (duplicate) {
       res.status(409).json({ error: duplicate });

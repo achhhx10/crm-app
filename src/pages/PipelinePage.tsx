@@ -26,6 +26,12 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { ErrorState } from '../components/ui/error-state';
 import { STAGES } from '../lib/utils';
+import {
+  OPEN_CONTACT_STAGES,
+  allowedContactTargets,
+  contactStageErrorMessage,
+  isContactStage,
+} from '../lib/contactMachine';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
@@ -100,8 +106,8 @@ export function pipelineMoveErrorMessage(
       ? 'le serveur n’a pas répondu à temps'
       : error instanceof ApiError && error.status === 429
         ? 'trop de requêtes'
-        : error instanceof ApiError && error.status === 403
-          ? 'vos droits ne permettent pas ce déplacement'
+        : error instanceof ApiError && (error.status === 403 || error.status === 409)
+          ? contactStageErrorMessage(error, businessName)
           : error instanceof ApiError && error.status >= 500
             ? 'erreur serveur'
             : 'le serveur a refusé la modification';
@@ -199,6 +205,14 @@ export function PipelinePage() {
       return;
     }
 
+    // Le manifeste est la seule autorité : une colonne terminale affichée en
+    // lecture (`includeTerminal`) n'est jamais une cible de glissement.
+    if (!isContactStage(targetStage) || !allowedContactTargets(draggedContact.stage).includes(targetStage)) {
+      setDraggedContact(null);
+      setActionError(contactStageErrorMessage({ code: 'system_only' }, draggedContact.businessName));
+      return;
+    }
+
     const oldStage = draggedContact.stage || 'identifie';
     const contactId = draggedContact.id;
 
@@ -226,10 +240,15 @@ export function PipelinePage() {
       setActionError(message);
       setMoveRetry({ contact: { ...draggedContact, stage: oldStage }, stage: targetStage });
       toast(message, 'error');
+      if (err instanceof ApiError && err.status === 409) void loadPipeline();
     }
   };
 
   const handleMoveStage = async (contact: PipelineContact, newStage: string) => {
+    if (!isContactStage(newStage) || !allowedContactTargets(contact.stage).includes(newStage)) {
+      setActionError(contactStageErrorMessage({ code: 'system_only' }, contact.businessName));
+      return;
+    }
     const oldStage = contact.stage || 'identifie';
 
     // Optimistic update
@@ -250,6 +269,7 @@ export function PipelinePage() {
       setActionError(message);
       setMoveRetry({ contact: { ...contact, stage: oldStage }, stage: newStage });
       toast(message, 'error');
+      if (err instanceof ApiError && err.status === 409) void loadPipeline();
       // Rollback
       setPipelineData(prev => {
         const next = { ...prev };
@@ -422,10 +442,11 @@ export function PipelinePage() {
                           <p className="text-xs text-muted-foreground">{contact.phone}</p>
                         )}
                         {(() => {
-                          const prevStageIndex = stageOrder.indexOf(stage) - 1;
-                          const nextStageIndex = stageOrder.indexOf(stage) + 1;
-                          const prevStage = prevStageIndex >= 0 ? stageOrder[prevStageIndex] : null;
-                          const nextStage = nextStageIndex < stageOrder.length ? stageOrder[nextStageIndex] : null;
+                          const openIndex = OPEN_CONTACT_STAGES.indexOf(stage as any);
+                          const prevStage = openIndex > 0 ? OPEN_CONTACT_STAGES[openIndex - 1] : null;
+                          const nextStage = openIndex >= 0 && openIndex < OPEN_CONTACT_STAGES.length - 1
+                            ? OPEN_CONTACT_STAGES[openIndex + 1]
+                            : null;
                           return (
                             <div className="flex items-center gap-1 mt-2">
                               {prevStage && (

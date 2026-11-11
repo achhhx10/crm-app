@@ -154,8 +154,30 @@ export const contactStageHistory = pgTable('contact_stage_history', {
   changedBy: integer('changed_by').references(() => users.id, { onDelete: 'set null' }),
   /** Nom figé avant suppression du compte : l'historique d'étapes reste nominatif. */
   changedByName: text('changed_by_name'),
+  /** Motif facultatif, journalisé avec la transition. */
+  reason: text('reason'),
+  /**
+   * Transition système (machine de vente). `false` pour toute action manuelle ;
+   * la colonne rend l'origine d'une étape signée/perdue démontrable.
+   */
+  system: boolean('system').default(false).notNull(),
+  /**
+   * Clé anti-double-clic. NULLABLE : les lignes historiques et les transitions
+   * sans clé restent valides ; l'index unique partiel empêche un rejeu de
+   * produire une seconde ligne.
+   */
+  idempotencyKey: text('idempotency_key'),
   createdAt: timestamp('created_at').defaultNow(),
-});
+}, (table) => ({
+  contactCreated: index('idx_stage_history_contact_created').on(
+    table.contactId,
+    table.createdAt,
+    table.id,
+  ),
+  idempotency: uniqueIndex('contact_stage_history_idempotency_uq')
+    .on(table.idempotencyKey)
+    .where(sql`${table.idempotencyKey} IS NOT NULL`),
+}));
 
 export const referrals = pgTable('referrals', {
   id: serial('id').primaryKey(),

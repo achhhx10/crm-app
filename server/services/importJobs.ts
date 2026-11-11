@@ -274,6 +274,7 @@ export async function insertMappedContact(
       siteUrl: mapped.siteUrl,
       siteStatus: mapped.siteStatus,
       source: 'import_excel',
+      // Création : un import démarre toujours à l'étape initiale.
       stage: 'identifie',
       assignedTo: userId,
     })

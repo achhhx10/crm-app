@@ -14,6 +14,7 @@ import { Select } from '../components/ui/select';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { CALL_RESULTS, OBJECTIONS, STAGES, LANGUAGES, formatDate, formatDateTime, formatDuration } from '../lib/utils';
+import { OPEN_CONTACT_STAGES, contactStageErrorMessage } from '../lib/contactMachine';
 import { StageBadge, CallResultBadge, DncBadge } from '../components/ui/status-badges';
 import type { Contact, Call } from '../types';
 
@@ -38,12 +39,17 @@ const STAGE_ORDER: Record<string, number> = {
 /**
  * Suggest the next stage for a call result without silently undoing work.
  * Positive outcomes move forward, no-answers only mark an untouched lead as
- * contacted, and a lost late-stage deal is never auto-marked as lost.
+ * contacted.
+ *
+ * `pas_interesse` does NOT move the prospect to `perdu` anymore: depuis SM2,
+ * `signe` et `perdu` sont terminales et seule la machine de vente peut les
+ * poser. L'appel enregistre l'objection ; la perte commerciale se déclare dans
+ * Affaires. Cela évite un 403 que l'agent prendrait pour une panne.
  */
 function suggestStageForResult(currentStage: string | null | undefined, result: string): string {
   const current = currentStage || 'identifie';
   if (result === 'pas_interesse') {
-    return current === 'proposition_envoyee' || current === 'signe' ? current : 'perdu';
+    return current;
   }
   if (result === 'interesse' || result === 'rdv_obtenu') {
     const target = result === 'rdv_obtenu' ? 'rdv_programme' : 'interesse';
@@ -394,6 +400,7 @@ export function PhoningPage() {
       // Record the call first. A failed stage update must not erase the call, but
       // it also must not pretend the pipeline moved.
       let stageFailed = false;
+      let stageFailureMessage = '';
       if (form.stage && form.stage !== current.stage) {
         try {
           const updated = await api.contacts.update(current.id, { stage: form.stage });
@@ -402,6 +409,7 @@ export function PhoningPage() {
         } catch (stageErr) {
           console.error(stageErr);
           stageFailed = true;
+          stageFailureMessage = contactStageErrorMessage(stageErr, current.businessName);
         }
       }
       try { localStorage.removeItem(DRAFT_PREFIX + current.id); } catch { /* ignore */ }
@@ -412,7 +420,7 @@ export function PhoningPage() {
       });
       setHistory(prev => [{ id: -Date.now(), contactId: current.id, userId: null, date: Math.floor(Date.now() / 1000), duration: elapsed, result: form.result, objection: form.objection || null, notes: form.notes || null, nextStep: form.nextStep || null, nextStepAt: form.nextStepAt || null }, ...prev]);
       if (stageFailed) {
-        toast("Appel enregistré, mais le stage n'a pas été mis à jour", 'error');
+        toast(`Appel enregistré, mais l’étape n’a pas été mise à jour. ${stageFailureMessage}`, 'error');
       } else {
         toast('Appel enregistré', 'success');
       }
@@ -675,9 +683,11 @@ export function PhoningPage() {
                     value={form.stage}
                     onChange={e => { markInteracting(); setForm({ ...form, stage: e.target.value, stageTouched: true }); }}
                   >
-                    {Object.entries(STAGES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+                    {OPEN_CONTACT_STAGES.map((k) => <option key={k} value={k}>{STAGES[k]?.label ?? k}</option>)}
                   </Select>
-                  <p className="mt-1 text-xs text-muted-foreground">Proposé automatiquement, modifiable.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Proposé automatiquement, modifiable. Les étapes finales (signé/perdu) se décident dans Affaires.
+                  </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:col-span-2">
                   <div>

@@ -1,6 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api, assignableReps, isRepActive, repLabel } from '../../lib/api';
 import { STAGES } from '../../lib/utils';
+import {
+  contactStageErrorMessage,
+  isTerminalContactStage,
+  manualStageOptions,
+  normalizeContactStage,
+} from '../../lib/contactMachine';
 import type { Contact } from '../../types';
 import { Button } from '../ui/button';
 import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -127,6 +133,32 @@ export function ContactEditDialog({
     : sources;
 
   /**
+   * L'étape ne propose QUE les cibles autorisées par le manifeste. Fusionné,
+   * anonymisé et terminal sont verrouillés avec une explication : désactiver
+   * sans dire pourquoi laisserait l'utilisateur devant un champ mort.
+   */
+  const stageLockReason = useMemo(() => {
+    if (contact?.anonymizedAt) {
+      return 'Ce prospect a été anonymisé (RGPD) : son étape ne peut plus être modifiée.';
+    }
+    if (contact?.mergedInto !== null && contact?.mergedInto !== undefined) {
+      return 'Ce prospect a été fusionné avec un autre : son étape ne peut plus être modifiée.';
+    }
+    if (isTerminalContactStage(contact?.stage)) {
+      return 'Étape finale : rouvrir n’est pas possible. Seule une nouvelle vente peut faire évoluer cette fiche.';
+    }
+    if (contact && normalizeContactStage(contact.stage) === null) {
+      return 'Étape héritée inconnue : faites corriger la fiche avant de la déplacer dans le pipeline.';
+    }
+    return null;
+  }, [contact?.anonymizedAt, contact?.mergedInto, contact?.stage]);
+
+  const stageOptions = useMemo(
+    () => manualStageOptions(contact?.stage ?? values.stage),
+    [contact?.stage, values.stage],
+  );
+
+  /**
    * Destinataires calculés À LA LECTURE DU SÉLECTEUR, jamais sur la source.
    * `api.auth.users()` reste une roster complète côté appelant (un rep parti
    * doit rester lisible et réactivable) ; c'est ici, à l'endroit où l'on
@@ -201,6 +233,12 @@ export function ContactEditDialog({
         ...values,
         dnc: values.dnc,
       };
+      // Étape inchangée : on ne l'envoie pas. C'est ce qui permet de corriger
+      // une note sur une fiche fusionnée/anonymisée sans heurter le refus de
+      // transition (le serveur refuse tout changement d'étape, pas l'édition).
+      if (contact && normalizeContactStage(contact.stage) === normalizeContactStage(values.stage)) {
+        delete payload.stage;
+      }
       if (isAdmin) {
         // « Personne (file partagée) » doit ÊTRE ENVOYÉ comme `null` : supprimer
         // le champ faisait croire au serveur que l'admin ne touchait pas au
@@ -218,7 +256,18 @@ export function ContactEditDialog({
         : await api.contacts.create(payload);
       onSaved(saved as Contact);
     } catch (err: any) {
-      setError(err?.message || "Erreur lors de l'enregistrement");
+      // État périmé : l'écran doit se resynchroniser, pas rester sur une
+      // représentation fausse. On rafraîchit la fiche du parent puis on laisse
+      // le message expliquer ce qui s'est passé.
+      if (err?.code === 'stale_state' && contact) {
+        try {
+          const fresh = await api.contacts.get(contact.id);
+          onSaved(fresh as Contact);
+        } catch {
+          // Le message d'erreur reste affiché même si le rafraîchissement échoue.
+        }
+      }
+      setError(contactStageErrorMessage(err, contact?.businessName || values.businessName) || "Erreur lors de l'enregistrement");
     } finally {
       setSaving(false);
     }
@@ -292,9 +341,21 @@ export function ContactEditDialog({
           </div>
           <div>
             <label htmlFor="contact-stage" className="text-sm font-medium">Stage</label>
-            <Select id="contact-stage" value={values.stage} onChange={e => setValues({ ...values, stage: e.target.value })} className="mt-1">
-              {Object.entries(STAGES).map(([key, s]) => <option key={key} value={key}>{s.label}</option>)}
+            <Select
+              id="contact-stage"
+              value={values.stage}
+              onChange={e => setValues({ ...values, stage: e.target.value })}
+              className="mt-1"
+              disabled={Boolean(stageLockReason)}
+              title={stageLockReason ?? undefined}
+            >
+              {stageOptions.map((key) => (
+                <option key={key} value={key}>{STAGES[key]?.label ?? key}</option>
+              ))}
             </Select>
+            {stageLockReason && (
+              <p className="mt-1 text-xs text-muted-foreground">{stageLockReason}</p>
+            )}
           </div>
         </div>
         {values.hasSite && values.hasSite !== 'pas_de_site' && (

@@ -13,6 +13,7 @@ import { audit } from '../utils/audit.js';
 import { normalizeEmail, normalizePhone } from '../utils/ownership.js';
 import { parseId } from '../utils/paramId.js';
 import { applyCityAlias, loadCityAliasMap } from '../services/city.js';
+import { CONTACT_STAGES } from '../domain/contact.machine.js';
 import {
   MAX_IMPORT_ROWS,
   buildImportErrorsCsv,
@@ -375,7 +376,7 @@ const batchContactSchema = z.object({
   siteUrl: z.string().max(500).optional().nullable(),
   siteStatus: z.string().max(50).optional().nullable(),
   source: z.string().max(100).optional().nullable(),
-  stage: z.string().max(50).optional().nullable(),
+  stage: z.enum(CONTACT_STAGES).optional().nullable(),
   placeId: z.string().max(200).optional().nullable(),
   latitude: z.number().optional().nullable(),
   longitude: z.number().optional().nullable(),
@@ -422,6 +423,8 @@ router.post('/batch', authMiddleware, requireRole('admin'), async (req: AuthRequ
             siteUrl: c.siteUrl?.trim() || null,
             siteStatus: c.siteStatus || (c.siteUrl ? 'site_fonctionnel' : 'pas_de_site'),
             source: c.source || source || 'import_batch',
+            // Création : étape initiale, pas une transition. `z.enum` (domaine)
+            // interdit toute valeur hors pipeline avant l'INSERT.
             stage: c.stage || 'identifie',
             placeId: c.placeId?.trim() || null,
             latitude: c.latitude ?? null,
