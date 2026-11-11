@@ -5598,6 +5598,135 @@ export interface DealLineItem {
   updatedAt: string;
 }
 
+/* ------------------------------------------------------------------ *
+ * Machine à états des ventes — contrat de `POST /deals/:id/transitions`
+ * ------------------------------------------------------------------ */
+
+/**
+ * États d'une vente. `signe` et `perdu` sont TERMINAUX : le serveur refuse
+ * toute réouverture (409), donc l'UI ne doit jamais proposer d'y revenir.
+ */
+export type DealState = 'en_cours' | 'signe' | 'perdu';
+
+/** Événements acceptés par la machine (`sign` → signée, `lose` → perdue). */
+export type DealEvent = 'sign' | 'lose';
+
+export type DealTransitionErrorCode =
+  | 'not_found'
+  | 'stale_state'
+  | 'invalid_transition'
+  | 'close_deal_required'
+  | 'idempotency_conflict';
+
+/** Corps envoyé à `POST /api/deals/:id/transitions`. */
+export interface DealTransitionInput {
+  event: DealEvent;
+  /**
+   * État que le client croit courant. OBLIGATOIRE : c'est le contrôle de
+   * concurrence qui protège deux onglets ouverts sur la même vente.
+   */
+  expectedFrom: DealState;
+  /** Motif libre, facultatif (journalisé avec la transition). */
+  reason?: string | null;
+  /** Clé anti-double-clic ; un rejeu de la même clé ne rejoue pas les effets. */
+  idempotencyKey?: string | null;
+}
+
+/** Affaire renvoyée par la route de transition (colonnes publiques). */
+export interface DealTransitionDeal {
+  id: number;
+  contactId: number | null;
+  amount: number | null;
+  siteType: string | null;
+  status: DealState;
+  assignedTo: number | null;
+  createdAt?: string | number | Date | null;
+  signedAt?: string | number | Date | null;
+}
+
+/** Ligne append-only écrite dans `deal_transitions`. */
+export interface DealTransitionRecord {
+  id: number;
+  dealId: number;
+  fromStatus: DealState;
+  toStatus: DealState;
+  event: DealEvent;
+  actorId: number | null;
+  reason: string | null;
+  idempotencyKey: string | null;
+  createdAt: string;
+}
+
+/** Réponse 200 de `POST /api/deals/:id/transitions`. */
+export interface DealTransitionResult {
+  deal: DealTransitionDeal;
+  transition: DealTransitionRecord;
+  /** `true` = clé d'idempotence déjà consommée, aucun effet rejoué. */
+  replayed: boolean;
+  current: DealState;
+  allowedEvents: DealEvent[];
+}
+
+/**
+ * Corps d'erreur de la route de transition.
+ *
+ * - 403 `close_deal_required` : droit de conclure manquant (`can_close` +
+ *   capacité `close_deal`) ;
+ * - 409 `stale_state` : `expectedFrom` ne correspond plus à l'état serveur ;
+ * - 409 `invalid_transition` : événement impossible depuis l'état courant ;
+ * - 409 `idempotency_conflict` : clé déjà utilisée pour une autre intention.
+ *
+ * `current` et `allowedEvents` sont fournis pour que l'UI se resynchronise
+ * sans deviner ni refaire un appel avant d'afficher le bon message.
+ */
+export interface DealTransitionErrorPayload {
+  code: DealTransitionErrorCode;
+  current: DealState | null;
+  allowedEvents: DealEvent[];
+  error?: string;
+  /** Détail du 403 : les barrières qui manquent pour le droit de conclure. */
+  barriers?: Array<{ key: string; ok: boolean; reason: string | null; label: string }>;
+  blockReason?: string;
+}
+
+const DEAL_STATES: readonly DealState[] = ['en_cours', 'signe', 'perdu'];
+const DEAL_EVENTS: readonly DealEvent[] = ['sign', 'lose'];
+const DEAL_TRANSITION_ERROR_CODES: readonly DealTransitionErrorCode[] = [
+  'not_found',
+  'stale_state',
+  'invalid_transition',
+  'close_deal_required',
+  'idempotency_conflict',
+];
+
+export function isDealState(value: unknown): value is DealState {
+  return typeof value === 'string' && (DEAL_STATES as readonly string[]).includes(value);
+}
+
+export function isDealEvent(value: unknown): value is DealEvent {
+  return typeof value === 'string' && (DEAL_EVENTS as readonly string[]).includes(value);
+}
+
+/**
+ * Extrait le contrat machine d'une `ApiError`, ou `null` si l'erreur ne vient
+ * pas de la route de transition (panne réseau, 500, autre 409 métier).
+ */
+export function readDealTransitionError(error: unknown): DealTransitionErrorPayload | null {
+  if (!(error instanceof ApiError) || !error.payload) return null;
+  const code = error.payload.code;
+  if (typeof code !== 'string' || !(DEAL_TRANSITION_ERROR_CODES as readonly string[]).includes(code)) {
+    return null;
+  }
+  const rawEvents = error.payload.allowedEvents;
+  return {
+    code: code as DealTransitionErrorCode,
+    current: isDealState(error.payload.current) ? error.payload.current : null,
+    allowedEvents: Array.isArray(rawEvents) ? rawEvents.filter(isDealEvent) : [],
+    error: typeof error.payload.error === 'string' ? error.payload.error : undefined,
+    blockReason: typeof error.payload.blockReason === 'string' ? error.payload.blockReason : undefined,
+  };
+}
+
 /* ---- P03 : encaissements vérifiés ---- */
 
 export type PaymentStatus = 'pending' | 'verified' | 'rejected';
@@ -7854,6 +7983,18 @@ export const api = {
     },
     create: (data: any) => request<any>('/deals', { method: 'POST', body: JSON.stringify(data) }),
     update: (id: number, data: any) => request<any>(`/deals/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    /**
+     * SEULE voie de changement d'état d'une vente.
+     *
+     * `expectedFrom` est obligatoire : un écran qui n'a pas relu l'affaire ne
+     * doit pas envoyer de transition à l'aveugle. Les refus 403/409 renvoient
+     * `current` et `allowedEvents` (voir `readDealTransitionError`).
+     */
+    transition: (id: number, input: DealTransitionInput) =>
+      request<DealTransitionResult>(`/deals/${id}/transitions`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
     delete: (id: number) => request<any>(`/deals/${id}`, { method: 'DELETE' }),
     lines: (id: number) =>
       request<{ lines: DealLineItem[]; amount: number | null }>(`/deals/${id}/lines`),

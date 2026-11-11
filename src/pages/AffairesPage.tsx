@@ -20,6 +20,9 @@ import {
   api,
   ApiError,
   isTimeoutError,
+  readDealTransitionError,
+  type DealEvent,
+  type DealState,
   type FollowUpSummaryItem,
   type TeamUser,
 } from '../lib/api';
@@ -47,10 +50,10 @@ import { FOCUS_RING } from '../components/ui/focus';
 import { useToast } from '../components/ui/toast';
 import { formatDate } from '../lib/utils';
 import {
+  OPEN_VENTE_STAGES,
   VENTE_STAGE_ORDER,
   isTerminalVenteStage,
   isVenteStage,
-  saleStatusLabel,
   venteStageColor,
   venteStageLabel,
   type VenteStage,
@@ -284,6 +287,127 @@ export function affaireStage(deal: Affaire): VenteStage {
   return 'identifie';
 }
 
+/* ------------------------------------------------------------------ *
+ * Actions de STATUT — dérivées de l'état, jamais d'un sélecteur libre
+ * ------------------------------------------------------------------ */
+
+/**
+ * Événements autorisés par l'état de la vente.
+ *
+ * C'est le miroir UI de `allowedDealEvents` (serveur/domaine) : seul
+ * `en_cours` peut évoluer. `signe` et `perdu` sont terminaux, donc la liste
+ * est vide — pas de réouverture, pas de retour en arrière.
+ */
+export function dealStatusActions(status: string | null | undefined): DealEvent[] {
+  return normalizeAffaireStatus(status) === 'en_cours' ? ['sign', 'lose'] : [];
+}
+
+/** Libellé court d'un événement, pour les boutons et les messages d'erreur. */
+export function dealEventLabel(event: DealEvent): string {
+  return event === 'sign' ? 'Signer' : 'Marquer perdue';
+}
+
+/** Libellé d'un état de vente (distinct du libellé d'étape). */
+export function dealStateLabel(state: DealState | string | null | undefined): string {
+  return state === 'signe' ? 'Signée' : state === 'perdu' ? 'Perdue' : 'En cours';
+}
+
+/** « Signer ou marquer perdue » / « aucune (vente terminée) ». */
+export function dealAllowedEventsLabel(events: readonly DealEvent[]): string {
+  if (events.length === 0) return 'aucune (vente terminée)';
+  return events.map((event) => dealEventLabel(event)).join(' ou ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
+}
+
+export interface AffaireStatusActions {
+  /** La vente est encore ouverte : des actions de statut existent. */
+  open: boolean;
+  canSign: boolean;
+  canLose: boolean;
+  /** `null` quand Signer est disponible ; sinon la raison lisible. */
+  signBlockedReason: string | null;
+}
+
+/**
+ * Actions RÉELLEMENT proposables pour une vente.
+ *
+ * `canClose` vient du droit de conclure (`can_close` + capacité `close_deal`).
+ * Quand il vaut `false`, Signer est DÉSACTIVÉ (pas masqué) : l'utilisateur
+ * voit l'action et comprend pourquoi elle est bloquée. Perdre n'exige pas ce
+ * droit (le serveur ne le demande que pour `sign`).
+ */
+export function affaireStatusActions(
+  status: string | null | undefined,
+  canClose: boolean,
+): AffaireStatusActions {
+  const open = normalizeAffaireStatus(status) === 'en_cours';
+  return {
+    open,
+    canSign: open && canClose,
+    canLose: open,
+    signBlockedReason:
+      open && !canClose
+        ? 'Le droit de conclure (can_close et capacité close_deal) ne vous est pas accordé.'
+        : null,
+  };
+}
+
+/**
+ * Message d'un refus de transition (403/409).
+ *
+ * Le serveur fournit `current` et `allowedEvents` : on les emploie pour dire
+ * l'état réel et les actions possibles, au lieu d'un « erreur » muet. Un 409
+ * est un changement d'état concurrent, pas une panne : le message le dit et
+ * annonce la resynchronisation.
+ */
+export function affaireTransitionErrorMessage(dealLabel: string, error: unknown): string {
+  const failure = readDealTransitionError(error);
+  if (failure) {
+    if (failure.code === 'close_deal_required') {
+      return `« ${dealLabel} » n’a pas pu être signée : le droit de conclure (can_close) ne vous est pas accordé. État actuel : « ${dealStateLabel(
+        failure.current,
+      )} ». Actions autorisées par l’état : ${dealAllowedEventsLabel(failure.allowedEvents)}. Aucune modification n’a été enregistrée.`;
+    }
+    if (failure.code === 'not_found') {
+      return `« ${dealLabel} » n’existe plus ou ne vous appartient plus. La liste a été actualisée.`;
+    }
+    if (error instanceof ApiError && error.status === 409) {
+      return `Cette vente a changé d’état. « ${dealLabel} » est désormais « ${dealStateLabel(
+        failure.current,
+      )} ». Actions possibles : ${dealAllowedEventsLabel(
+        failure.allowedEvents,
+      )}. La liste a été actualisée : relisez la vente avant de réessayer.`;
+    }
+  }
+  if (error instanceof TypeError) {
+    return `« ${dealLabel} » n’a pas pu changer d’état : connexion au serveur impossible. Aucune modification n’a été enregistrée.`;
+  }
+  if (isTimeoutError(error)) {
+    return `« ${dealLabel} » n’a pas pu changer d’état : le serveur n’a pas répondu à temps. Vérifiez le résultat avant de réessayer.`;
+  }
+  if (error instanceof ApiError && error.status === 429) {
+    return `« ${dealLabel} » n’a pas pu changer d’état : trop de requêtes. Patientez quelques secondes puis réessayez.`;
+  }
+  if (error instanceof ApiError && error.status === 403) {
+    return `« ${dealLabel} » n’a pas pu changer d’état : vos droits ne permettent pas cette action. Aucune modification n’a été enregistrée.`;
+  }
+  if (error instanceof ApiError && error.status >= 500) {
+    return `« ${dealLabel} » n’a pas pu changer d’état : le serveur a rencontré une erreur. Réessayez plus tard.`;
+  }
+  return `« ${dealLabel} » n’a pas pu changer d’état : le serveur a refusé l’action. Aucune modification n’a été enregistrée.`;
+}
+
+/**
+ * Clé d'idempotence d'une confirmation. Elle rend un double envoi inoffensif
+ * (même clé = rejeu, pas deux transitions). `crypto.randomUUID` n'existe pas
+ * dans tous les contextes de test : le repli reste unique par appel.
+ */
+export function newDealTransitionKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `deal-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /** Étape suivante dans le parcours, ou `null` après « Vente perdue ». */
 export function nextVenteStage(stage: VenteStage): VenteStage | null {
   const index = VENTE_STAGE_ORDER.indexOf(stage);
@@ -292,8 +416,11 @@ export function nextVenteStage(stage: VenteStage): VenteStage | null {
 }
 
 /**
- * Étape de réouverture : l'étape ouverte du prospect si elle est connue, sinon
- * « Identifié ». Rouvrir ne doit jamais inventer une étape plus avancée.
+ * Étape de réouverture — CONSERVÉE pour les contrats historiques uniquement.
+ *
+ * @deprecated L'UI ne propose PLUS de réouverture : `signe` et `perdu` sont
+ * terminaux côté serveur (409 sur toute transition inverse). Aucun écran ne
+ * doit appeler ce helper pour construire une action.
  */
 export function reopenVenteStage(deal: Affaire): VenteStage {
   if (isVenteStage(deal.contactStage) && !isTerminalVenteStage(deal.contactStage)) {
@@ -688,6 +815,8 @@ export interface AffairesListViewProps {
   onEdit: (deal: Affaire) => void;
   onDelete: (deal: Affaire) => void;
   onLines: (deal: Affaire) => void;
+  /** Droit de conclure ; `false` désactive l'action « Signer » de chaque ligne. */
+  canClose?: boolean;
   emptyMessage?: string;
 }
 
@@ -702,6 +831,7 @@ export function AffairesListView({
   onEdit,
   onDelete,
   onLines,
+  canClose = true,
   emptyMessage = 'Aucune vente trouvée.',
 }: AffairesListViewProps) {
   if (deals.length === 0) {
@@ -731,6 +861,8 @@ export function AffairesListView({
           <TableBody>
             {deals.map((deal) => {
               const label = affaireDealLabel(deal);
+              const status = normalizeAffaireStatus(deal.status);
+              const actions = affaireStatusActions(status, canClose);
               return (
                 <TableRow key={deal.id}>
                   <TableCell className="font-medium">
@@ -747,19 +879,26 @@ export function AffairesListView({
                   </TableCell>
                   <TableCell className="tabular-nums">{dealAmountLabel(deal.amount)}</TableCell>
                   <TableCell>{affaireSiteTypeLabel(deal.siteType)}</TableCell>
-                  <TableCell>
-                    <Select
-                      aria-label={`Étape de « ${label} »`}
-                      value={affaireStage(deal)}
-                      onChange={(event) => onMove(deal, event.target.value as VenteStage)}
-                      className="w-48 text-xs"
-                    >
-                      {VENTE_STAGE_ORDER.map((stage) => (
-                        <option key={stage} value={stage}>
-                          {venteStageLabel(stage)}
-                        </option>
-                      ))}
-                    </Select>
+                  <TableCell data-deal-status={status}>
+                    {actions.open ? (
+                      // Le sélecteur ne contient QUE les étapes ouvertes :
+                      // signer/perdre passent par une confirmation, jamais par
+                      // un choix d'étape terminale.
+                      <Select
+                        aria-label={`Étape de « ${label} »`}
+                        value={affaireStage(deal)}
+                        onChange={(event) => onMove(deal, event.target.value as VenteStage)}
+                        className="w-48 text-xs"
+                      >
+                        {OPEN_VENTE_STAGES.map((stage) => (
+                          <option key={stage} value={stage}>
+                            {venteStageLabel(stage)}
+                          </option>
+                        ))}
+                      </Select>
+                    ) : (
+                      <span className="text-xs font-medium">{venteStageLabel(affaireStage(deal))}</span>
+                    )}
                     <span className="mt-1 block">
                       <DealStatusBadge status={deal.status} />
                     </span>
@@ -769,6 +908,29 @@ export function AffairesListView({
                   <TableCell>{deal.signedAt ? formatDate(deal.signedAt) : '—'}</TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
+                      {actions.open && (
+                        <>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title={actions.signBlockedReason ?? 'Signer la vente'}
+                            aria-label={`Signer « ${label} »`}
+                            onClick={() => onMove(deal, 'signe')}
+                            disabled={!actions.canSign}
+                          >
+                            <Check aria-hidden="true" className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            title="Marquer la vente comme perdue"
+                            aria-label={`Marquer perdue « ${label} »`}
+                            onClick={() => onMove(deal, 'perdu')}
+                          >
+                            <X aria-hidden="true" className="h-3.5 w-3.5 text-destructive" />
+                          </Button>
+                        </>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon"
@@ -820,6 +982,12 @@ export interface VenteCardProps {
   followUp?: FollowUpSummaryItem | null;
   onMove: (deal: Affaire, stage: VenteStage) => void;
   onEdit?: (deal: Affaire) => void;
+  /**
+   * Droit de conclure. `false` DÉSACTIVE « Signer » (le bouton reste visible
+   * avec sa raison) ; `true`/absent laisse le serveur trancher au dernier
+   * moment — l'UI n'est jamais l'autorité.
+   */
+  canClose?: boolean;
   draggable?: boolean;
   dragging?: boolean;
   onDragStart?: (event: React.DragEvent<HTMLElement>) => void;
@@ -844,6 +1012,7 @@ export function VenteCard({
   followUp,
   onMove,
   onEdit,
+  canClose = true,
   draggable = false,
   dragging = false,
   onDragStart,
@@ -851,9 +1020,11 @@ export function VenteCard({
 }: VenteCardProps) {
   const label = affaireDealLabel(deal);
   const stage = affaireStage(deal);
-  const terminal = isTerminalVenteStage(stage);
-  const next = terminal ? null : nextVenteStage(stage);
-  const primaryTarget = terminal ? reopenVenteStage(deal) : next;
+  const status = normalizeAffaireStatus(deal.status);
+  const actions = affaireStatusActions(status, canClose);
+  // Une vente terminée n'a AUCUNE action de statut : pas de « Rouvrir », pas
+  // de retour en arrière. L'étape terminale est un fait, pas un bouton.
+  const primaryTarget = actions.open ? nextVenteStage(stage) : null;
   const nextAction = followUp?.nextStep
     ? `Relance : ${followUp.nextStep}`
     : `Prochaine action : ${VENTE_NEXT_ACTION[stage]}`;
@@ -861,9 +1032,10 @@ export function VenteCard({
   return (
     <article
       data-deal-id={deal.id}
+      data-deal-status={status}
       data-stage={stage}
       draggable={draggable}
-      aria-label={`Vente ${label} — ${dealAmountLabel(deal.amount)}, étape ${venteStageLabel(stage)}`}
+      aria-label={`Vente ${label} — ${dealAmountLabel(deal.amount)}, étape ${venteStageLabel(stage)}, statut ${dealStateLabel(status)}`}
       onDragStart={
         draggable
           ? (event) => {
@@ -928,30 +1100,28 @@ export function VenteCard({
           <Button
             size="sm"
             className="min-h-11"
-            aria-label={`${terminal ? 'Rouvrir' : 'Faire avancer'} « ${label} » vers ${venteStageLabel(primaryTarget)}`}
+            aria-label={`Faire avancer « ${label} » vers ${venteStageLabel(primaryTarget)}`}
             onClick={() => onMove(deal, primaryTarget)}
           >
-            {terminal ? (
-              <RotateCcw aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
-            )}
-            {terminal ? 'Rouvrir' : `Avancer · ${venteStageLabel(primaryTarget)}`}
+            <ChevronRight aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
+            Avancer · {venteStageLabel(primaryTarget)}
           </Button>
         )}
-        {stage !== 'signe' && (
+        {actions.open && (
           <Button
             variant="outline"
             size="sm"
             className="min-h-11"
-            aria-label={`Marquer signée « ${label} »`}
+            aria-label={`Signer « ${label} »`}
             onClick={() => onMove(deal, 'signe')}
+            disabled={!actions.canSign}
+            title={actions.signBlockedReason ?? undefined}
           >
             <Check aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
-            Marquer signée
+            Signer
           </Button>
         )}
-        {stage !== 'perdu' && (
+        {actions.open && (
           <Button
             variant="outline"
             size="sm"
@@ -962,6 +1132,11 @@ export function VenteCard({
             <X aria-hidden="true" className="mr-1 h-3.5 w-3.5" />
             Marquer perdue
           </Button>
+        )}
+        {!actions.open && (
+          <p className="text-xs text-muted-foreground">
+            Vente {dealStateLabel(status).toLowerCase()} · aucune action de statut.
+          </p>
         )}
         {onEdit && (
           <Button
@@ -980,6 +1155,141 @@ export function VenteCard({
 }
 
 /* ------------------------------------------------------------------ *
+ * Confirmation d'une transition terminale (signer / perdre)
+ * ------------------------------------------------------------------ */
+
+export interface DealTransitionDialogProps {
+  open: boolean;
+  deal: Affaire | null;
+  event: DealEvent;
+  /** Droit de conclure ; `false` désactive le bouton de signature. */
+  canClose: boolean;
+  onConfirm: (reason: string | null) => Promise<unknown> | unknown;
+  onClose: () => void;
+}
+
+/**
+ * Confirmation des deux SEULES décisions de statut irréversibles.
+ *
+ * Elle rappelle l'entreprise et le montant (on ne signe pas un identifiant),
+ * laisse un motif facultatif, et n'offre aucune annulation : `signe` et
+ * `perdu` sont terminaux côté serveur. Quand le droit de conclure manque, le
+ * bouton est DÉSACTIVÉ avec la raison — l'utilisateur n'est pas renvoyé vers
+ * une erreur après coup.
+ */
+export function DealTransitionDialog({
+  open,
+  deal,
+  event,
+  canClose,
+  onConfirm,
+  onClose,
+}: DealTransitionDialogProps) {
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const signing = event === 'sign';
+  const blocked = signing && !canClose;
+  const label = deal ? affaireDealLabel(deal) : '';
+  const current = deal ? dealStateLabel(normalizeAffaireStatus(deal.status)) : '—';
+
+  // Une nouvelle ouverture repart d'un motif vide : rien ne fuit d'une vente
+  // à l'autre (le dialogue n'est pas démonté entre deux confirmations).
+  useEffect(() => {
+    if (open) setReason('');
+  }, [open, deal?.id, event]);
+
+  if (!open || !deal) return null;
+
+  const confirm = async () => {
+    if (blocked) return;
+    setBusy(true);
+    try {
+      await onConfirm(reason.trim() ? reason.trim() : null);
+    } catch {
+      /* le parent a déjà affiché le bandeau et le toast */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      aria-label={signing ? 'Signer la vente' : 'Marquer la vente comme perdue'}
+    >
+      <DialogHeader>
+        <DialogTitle>
+          {signing ? 'Signer cette vente ?' : 'Marquer cette vente comme perdue ?'}
+        </DialogTitle>
+      </DialogHeader>
+
+      <div className="mt-3 space-y-3 text-sm">
+        <div className="rounded-md border border-border bg-muted/40 px-3 py-2">
+          <p className="font-medium">{label}</p>
+          <p className="text-muted-foreground">{dealAmountLabel(deal.amount)}</p>
+        </div>
+
+        <p>
+          État actuel : <span className="font-medium">« {current} »</span>
+          {' → '}
+          <span className="font-medium">« {signing ? 'Signée' : 'Perdue'} »</span>
+        </p>
+
+        <p className="text-muted-foreground">
+          Cette décision est définitive : une vente terminée ne peut plus être rouverte ni
+          annulée.
+        </p>
+
+        {blocked && (
+          <p role="alert" className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-destructive">
+            Le droit de conclure (can_close et capacité close_deal) ne vous est pas accordé.
+            Demandez-le à un administrateur ou marquez la vente comme perdue.
+          </p>
+        )}
+
+        <div>
+          <label htmlFor="deal-transition-reason" className="text-sm font-medium">
+            Motif (optionnel)
+          </label>
+          <textarea
+            id="deal-transition-reason"
+            className="mt-1 min-h-[80px] w-full rounded-md border border-input bg-background p-2 text-sm"
+            placeholder={
+              signing
+                ? 'Référence du devis, conditions particulières…'
+                : 'Raison de la perte (prix, délai, concurrent…)'
+            }
+            value={reason}
+            maxLength={2_000}
+            onChange={(event) => setReason(event.target.value)}
+            disabled={busy}
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            Le motif est enregistré dans l’historique de la vente.
+          </p>
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+          Annuler
+        </Button>
+        <Button
+          type="button"
+          variant={signing ? 'default' : 'destructive'}
+          onClick={() => void confirm()}
+          disabled={busy || blocked}
+          title={blocked ? 'Droit de conclure non accordé' : undefined}
+        >
+          {busy ? 'Enregistrement…' : signing ? 'Signer la vente' : 'Marquer perdue'}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
+/* ------------------------------------------------------------------ *
  * Kanban desktop — les SEPT étapes réelles, pas trois macro-statuts
  * ------------------------------------------------------------------ */
 
@@ -989,6 +1299,8 @@ export interface AffairesKanbanViewProps {
   followUpsByContact?: Readonly<Record<number, FollowUpSummaryItem>>;
   onMove: (deal: Affaire, stage: VenteStage) => void;
   onEdit?: (deal: Affaire) => void;
+  /** Droit de conclure transmis aux cartes (désactive « Signer »). */
+  canClose?: boolean;
   onDragStart?: (deal: Affaire) => void;
   onDragEnd?: () => void;
   onDragOver?: (stage: VenteStage) => void;
@@ -1012,6 +1324,7 @@ export function AffairesKanbanView({
   followUpsByContact = {},
   onMove,
   onEdit,
+  canClose = true,
   onDragStart,
   onDragEnd,
   onDragOver,
@@ -1084,7 +1397,11 @@ export function AffairesKanbanView({
                   followUp={deal.contactId ? followUpsByContact[deal.contactId] : null}
                   onMove={onMove}
                   onEdit={onEdit}
-                  draggable
+                  canClose={canClose}
+                  // Une carte terminale n'est pas déplaçable : le serveur
+                  // refuserait toute réouverture (409), l'UI ne doit pas
+                  // laisser croire le contraire.
+                  draggable={normalizeAffaireStatus(deal.status) === 'en_cours'}
                   dragging={draggingId === deal.id}
                   onDragStart={() => onDragStart?.(deal)}
                   onDragEnd={onDragEnd}
@@ -1114,6 +1431,8 @@ export interface AffairesMobileViewProps {
   followUpsByContact?: Readonly<Record<number, FollowUpSummaryItem>>;
   onMove: (deal: Affaire, stage: VenteStage) => void;
   onEdit?: (deal: Affaire) => void;
+  /** Droit de conclure transmis aux cartes (désactive « Signer »). */
+  canClose?: boolean;
 }
 
 export function AffairesMobileView({
@@ -1122,6 +1441,7 @@ export function AffairesMobileView({
   followUpsByContact = {},
   onMove,
   onEdit,
+  canClose = true,
 }: AffairesMobileViewProps) {
   const grouped = groupAffairesByStage(deals);
   const totals = ventesStageTotals(deals);
@@ -1155,6 +1475,7 @@ export function AffairesMobileView({
                   followUp={deal.contactId ? followUpsByContact[deal.contactId] : null}
                   onMove={onMove}
                   onEdit={onEdit}
+                  canClose={canClose}
                 />
               ))}
             </div>
@@ -1230,17 +1551,19 @@ function useIsMobile(): boolean {
  * Page
  * ------------------------------------------------------------------ */
 
+/**
+ * Annulation d'un simple DÉPLACEMENT D'ÉTAPE (contacts.stage).
+ *
+ * Les transitions de statut (signer/perdre) n'y figurent volontairement pas :
+ * elles sont terminales, confirmées et irréversibles — aucun undo n'est offert.
+ */
 interface MoveSnapshot {
   dealId: number;
   contactId: number | null;
   label: string;
   fromStage: VenteStage;
   toStage: VenteStage;
-  previousStatus: string | null;
-  previousSignedAt: string | number | Date | null;
   previousContactStage: string | null;
-  statusChanged: boolean;
-  stageChanged: boolean;
   expiresAt: number;
 }
 
@@ -1277,15 +1600,25 @@ export function AffairesPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [editingDeal, setEditingDeal] = useState<Affaire | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Affaire | null>(null);
-  const [confirmTarget, setConfirmTarget] = useState<{ deal: Affaire; stage: VenteStage } | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<{ deal: Affaire; event: DealEvent } | null>(null);
   const [linesDeal, setLinesDeal] = useState<Affaire | null>(null);
   const [pickedContact, setPickedContact] = useState<PickedContact | null>(null);
-  const [form, setForm] = useState({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+  const [form, setForm] = useState({ amount: '', siteType: 'vitrine_simple' });
+  /**
+   * Droit de conclure, lu SANS bloquer l'écran.
+   * - `null` : pas encore su / lecture impossible → on laisse cliquer et le
+   *   serveur reste l'autorité (403 explicite si refus) ;
+   * - `false` : Signer est désactivé avec sa raison.
+   * L'admin est superutilisateur côté serveur : inutile de l'interroger.
+   */
+  const [trainingCanClose, setTrainingCanClose] = useState<boolean | null>(null);
+  /** Un 403 close_deal_required rend le blocage certain, même si la lecture a échoué. */
+  const [closeBlocked, setCloseBlocked] = useState(false);
   const [formError, setFormError] = useState('');
   const [editForm, setEditForm] = useState({ amount: '', siteType: 'vitrine_simple' });
   const [editError, setEditError] = useState('');
 
-  /** Annulation de 5 s : une erreur de manipulation se corrige en un clic. */
+  /** Annulation de 5 s d'un simple changement d'étape (jamais d'un statut). */
   const [undo, setUndo] = useState<MoveSnapshot | null>(null);
   const [undoSeconds, setUndoSeconds] = useState(5);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -1406,6 +1739,37 @@ export function AffairesPage() {
     };
   }, [admin]);
 
+  /**
+   * DROIT DE CONCLURE — lecture non bloquante.
+   *
+   * `/auth/me` n'expose pas `can_close` ; `training.me()` porte
+   * `status.canCloseDeal` (flag + capacité + examens finaux). Un échec n'est
+   * PAS un refus : on laisse `null` (le serveur tranchera au moment du clic),
+   * pour ne jamais désactiver Signer à tort.
+   */
+  useEffect(() => {
+    if (admin) {
+      setTrainingCanClose(true);
+      return;
+    }
+    if (api.isRateLimited()) return;
+    let cancelled = false;
+    api.training
+      .me()
+      .then((res) => {
+        if (!cancelled) setTrainingCanClose(res.status.canCloseDeal === true);
+      })
+      .catch(() => {
+        if (!cancelled) setTrainingCanClose(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [admin]);
+
+  /** Seul un refus CERTAIN désactive Signer ; l'inconnu laisse le serveur juger. */
+  const canCloseDeal = !closeBlocked && (admin || trainingCanClose !== false);
+
   // Un changement de filtre ou de tri repart de la première page : sinon on
   // peut rester sur une page 4 devenue vide et croire que tout a disparu.
   useEffect(() => {
@@ -1487,63 +1851,37 @@ export function AffairesPage() {
   }, [statsParams]);
 
   /**
-   * Déplace une vente vers une étape réelle.
+   * Déplace une vente vers une étape OUVERTE (`contacts.stage`).
    *
-   * Deux contrats distincts, jamais confondus :
-   *   - étape ouverte → `contacts.stage` (la fiche Prospect reste la source) ;
-   *   - étape terminale → `deals.status` (signée/perdue, avec `signedAt`).
-   *
-   * L'écriture est optimiste. En cas d'échec, la ligne revient à son état
-   * précédent et l'écran explique précisément pourquoi.
+   * Seul ce parcours est optimiste et annulable 5 s : il ne touche pas au
+   * statut de la vente. Les étapes terminales passent EXCLUSIVEMENT par
+   * `applyTransition` (machine serveur, confirmation, irréversible).
    */
-  const applyMove = useCallback(
+  const applyStageMove = useCallback(
     async (deal: Affaire, targetStage: VenteStage) => {
+      if (isTerminalVenteStage(targetStage)) return;
       const fromStage = affaireStage(deal);
       if (fromStage === targetStage) return;
 
       const label = affaireDealLabel(deal);
-      if (!isTerminalVenteStage(targetStage) && !deal.contactId) {
+      if (!deal.contactId) {
         const message = `« ${label} » n’a pas de prospect lié : l’étape ne peut pas être enregistrée.`;
         setActionError(message);
         toast(message, 'error');
         return;
       }
 
-      const targetStatus = isTerminalVenteStage(targetStage) ? targetStage : 'en_cours';
-      const previousStatus = normalizeAffaireStatus(deal.status);
-      const statusChanged = previousStatus !== targetStatus;
-      const targetContactStage = !isTerminalVenteStage(targetStage) ? targetStage : null;
       const previousContactStage = deal.contactStage ?? null;
-      const stageChanged =
-        Boolean(deal.contactId) &&
-        targetContactStage !== null &&
-        previousContactStage !== targetContactStage;
-      const previousSignedAt = deal.signedAt;
-      const optimisticSignedAt =
-        targetStatus === 'signe' && previousStatus !== 'signe'
-          ? new Date().toISOString()
-          : deal.signedAt;
+      if (previousContactStage === targetStage) return;
 
       setDeals((prev) =>
         prev.map((candidate) =>
-          candidate.id === deal.id
-            ? {
-                ...candidate,
-                status: targetStatus,
-                signedAt: optimisticSignedAt,
-                contactStage: targetContactStage ?? candidate.contactStage,
-              }
-            : candidate,
+          candidate.id === deal.id ? { ...candidate, contactStage: targetStage } : candidate,
         ),
       );
 
       try {
-        if (stageChanged && deal.contactId) {
-          await api.contacts.update(deal.contactId, { stage: targetContactStage });
-        }
-        if (statusChanged) {
-          await api.deals.update(deal.id, { status: targetStatus });
-        }
+        await api.contacts.update(deal.contactId, { stage: targetStage });
         setActionError(null);
         setMoveRetry(null);
         setUndo({
@@ -1552,11 +1890,7 @@ export function AffairesPage() {
           label,
           fromStage,
           toStage: targetStage,
-          previousStatus: deal.status,
-          previousSignedAt,
           previousContactStage,
-          statusChanged,
-          stageChanged,
           expiresAt: Date.now() + 5_000,
         });
         refreshStats();
@@ -1564,12 +1898,7 @@ export function AffairesPage() {
         setDeals((prev) =>
           prev.map((candidate) =>
             candidate.id === deal.id
-              ? {
-                  ...candidate,
-                  status: deal.status,
-                  signedAt: previousSignedAt,
-                  contactStage: previousContactStage,
-                }
+              ? { ...candidate, contactStage: previousContactStage }
               : candidate,
           ),
         );
@@ -1577,7 +1906,7 @@ export function AffairesPage() {
         setActionError(message);
         setMoveRetry({ deal: { ...deal }, stage: targetStage });
         toast(message, 'error');
-        // Une des deux écritures a pu aboutir avant l'échec : on resynchronise.
+        // L'écriture a pu aboutir avant l'échec : on resynchronise.
         void loadData();
       }
     },
@@ -1585,45 +1914,125 @@ export function AffairesPage() {
   );
 
   /**
-   * Confirmation UNIQUEMENT pour les décisions métier irréversibles :
-   * « Vente signée » et « Vente perdue ». Les autres transitions sont
-   * immédiates et restent annulables 5 s.
+   * TRANSITION DE STATUT — signer ou perdre, via la machine serveur.
+   *
+   * Aucune écriture optimiste : la confirmation attend la réponse. En cas de
+   * 409 (état périmé / transition invalide), la vente locale prend l'état
+   * `current` renvoyé puis la liste est rechargée : l'écran ne continue jamais
+   * sur une représentation fausse. Un 403 `close_deal_required` désactive
+   * durablement « Signer » avec sa raison.
+   */
+  const applyTransition = useCallback(
+    async (deal: Affaire, event: DealEvent, reason: string | null): Promise<boolean> => {
+      const label = affaireDealLabel(deal);
+      const expectedFrom = normalizeAffaireStatus(deal.status);
+      try {
+        const result = await api.deals.transition(deal.id, {
+          event,
+          expectedFrom,
+          reason: reason && reason.trim() ? reason.trim() : null,
+          idempotencyKey: newDealTransitionKey(),
+        });
+        const nextStatus = normalizeAffaireStatus(result.deal.status);
+        setDeals((prev) =>
+          prev.map((candidate) =>
+            candidate.id === deal.id
+              ? {
+                  ...candidate,
+                  status: nextStatus,
+                  signedAt: result.deal.signedAt ?? candidate.signedAt,
+                  contactStage:
+                    nextStatus === 'signe' ? 'signe' : nextStatus === 'perdu' ? 'perdu' : candidate.contactStage,
+                }
+              : candidate,
+          ),
+        );
+        setActionError(null);
+        setMoveRetry(null);
+        // Une annulation d'étape encore affichée ne doit JAMAIS pouvoir
+        // s'appliquer après une conclusion : elle resynchroniserait l'étape du
+        // prospect à l'envers du statut terminal.
+        setUndo(null);
+        toast(
+          event === 'sign' ? `Vente signée : « ${label} »` : `Vente perdue : « ${label} »`,
+          'success',
+        );
+        refreshStats();
+        return true;
+      } catch (err) {
+        const failure = readDealTransitionError(err);
+        if (failure?.current) {
+          setDeals((prev) =>
+            prev.map((candidate) =>
+              candidate.id === deal.id
+                ? { ...candidate, status: normalizeAffaireStatus(failure.current) }
+                : candidate,
+            ),
+          );
+        }
+        if (failure?.code === 'close_deal_required') setCloseBlocked(true);
+        // Tout 409 est un conflit d'état : on relit la vente pour repartir de
+        // la vérité serveur, pas de la copie locale périmée.
+        if (err instanceof ApiError && err.status === 409) void loadData();
+        const message = affaireTransitionErrorMessage(label, err);
+        setActionError(message);
+        setMoveRetry(null);
+        toast(message, 'error');
+        return false;
+      }
+    },
+    [loadData, refreshStats, toast],
+  );
+
+  /**
+   * Aiguillage des actions de la carte / du kanban.
+   *
+   * Une vente terminale n'a AUCUNE action : une tentative de drop est refusée
+   * avec un message, jamais convertie en réouverture silencieuse. Les étapes
+   * ouvertes restent immédiates ; signer/perdre ouvrent la confirmation.
    */
   const requestMove = (deal: Affaire, targetStage: VenteStage) => {
-    if (affaireStage(deal) === targetStage) return;
-    if (isTerminalVenteStage(targetStage)) {
-      setConfirmTarget({ deal, stage: targetStage });
+    const status = normalizeAffaireStatus(deal.status);
+    if (status !== 'en_cours') {
+      const message = `« ${affaireDealLabel(deal)} » est « ${dealStateLabel(
+        status,
+      )} » : une vente terminée ne peut plus changer d’état.`;
+      setActionError(message);
+      toast(message, 'error');
       return;
     }
-    void applyMove(deal, targetStage);
+    if (isTerminalVenteStage(targetStage)) {
+      setConfirmTarget({ deal, event: targetStage === 'signe' ? 'sign' : 'lose' });
+      return;
+    }
+    if (affaireStage(deal) === targetStage) return;
+    void applyStageMove(deal, targetStage);
   };
 
   const runUndo = async () => {
     if (!undo || undoBusy) return;
     const snapshot = undo;
+    // Garde-fou : une vente devenue terminale entre-temps ne se réouvre pas
+    // par une annulation d'étape.
+    const current = deals.find((candidate) => candidate.id === snapshot.dealId);
+    if (current && normalizeAffaireStatus(current.status) !== 'en_cours') {
+      setUndo(null);
+      setActionError(null);
+      return;
+    }
     setUndoBusy(true);
     try {
-      if (snapshot.stageChanged && snapshot.contactId) {
+      if (snapshot.contactId) {
         await api.contacts.update(snapshot.contactId, {
           stage: isVenteStage(snapshot.previousContactStage)
             ? snapshot.previousContactStage
             : 'identifie',
         });
       }
-      if (snapshot.statusChanged) {
-        await api.deals.update(snapshot.dealId, {
-          status: normalizeAffaireStatus(snapshot.previousStatus),
-        });
-      }
       setDeals((prev) =>
         prev.map((candidate) =>
           candidate.id === snapshot.dealId
-            ? {
-                ...candidate,
-                status: snapshot.previousStatus,
-                signedAt: snapshot.previousSignedAt,
-                contactStage: snapshot.previousContactStage,
-              }
+            ? { ...candidate, contactStage: snapshot.previousContactStage }
             : candidate,
         ),
       );
@@ -1644,7 +2053,7 @@ export function AffairesPage() {
 
   const openCreate = () => {
     setPickedContact(null);
-    setForm({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+    setForm({ amount: '', siteType: 'vitrine_simple' });
     setFormError('');
     setShowCreate(true);
   };
@@ -1656,7 +2065,7 @@ export function AffairesPage() {
     if (!prefill || createPrefillHandled.current) return;
     createPrefillHandled.current = true;
     setPickedContact(prefill);
-    setForm({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+    setForm({ amount: '', siteType: 'vitrine_simple' });
     setFormError('');
     setShowCreate(true);
   }, [location.state]);
@@ -1682,11 +2091,13 @@ export function AffairesPage() {
         contactId: pickedContact.id,
         amount: Number(form.amount),
         siteType: form.siteType,
-        status: form.status,
+        // Toute vente NAÎT en cours. Signer/perdre est une décision confirmée
+        // sur la carte, pas un choix à la création.
+        status: 'en_cours',
       });
       setShowCreate(false);
       setPickedContact(null);
-      setForm({ amount: '', siteType: 'vitrine_simple', status: 'en_cours' });
+      setForm({ amount: '', siteType: 'vitrine_simple' });
       void loadData();
       toast('Vente créée', 'success');
     } catch (err: any) {
@@ -1767,7 +2178,7 @@ export function AffairesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Ventes"
-        subtitle="Chaque vente, son étape réelle et la prochaine action. Faites avancer une vente ; vous pouvez annuler pendant 5 secondes."
+        subtitle="Chaque vente, son étape réelle et la prochaine action. Les changements d’étape sont annulables 5 secondes ; signer ou perdre est définitif après confirmation."
         actions={
           <>
             <div className="hidden md:block">
@@ -1804,16 +2215,16 @@ export function AffairesPage() {
       {actionError && (
         <ErrorState
           variant="inline"
-          title="Changement d’étape non enregistré"
+          title="Action non enregistrée"
           description={actionError}
-          retryLabel="Réessayer le changement"
+          retryLabel="Réessayer le changement d’étape"
           onRetry={
             moveRetry
               ? () => {
                   const retry = moveRetry;
                   setMoveRetry(null);
                   setActionError(null);
-                  void applyMove(retry.deal, retry.stage);
+                  void applyStageMove(retry.deal, retry.stage);
                 }
               : undefined
           }
@@ -1965,6 +2376,7 @@ export function AffairesPage() {
           followUpsByContact={followUps}
           onMove={requestMove}
           onEdit={openEdit}
+          canClose={canCloseDeal}
         />
       ) : (
         // Desktop : la vue choisie. Le `hidden md:block` évite un flash de
@@ -1977,6 +2389,7 @@ export function AffairesPage() {
               followUpsByContact={followUps}
               onMove={requestMove}
               onEdit={openEdit}
+              canClose={canCloseDeal}
               onDragStart={(deal) => setDraggedDeal(deal)}
               onDragEnd={() => {
                 setDraggedDeal(null);
@@ -2006,6 +2419,7 @@ export function AffairesPage() {
                 onEdit={openEdit}
                 onDelete={(deal) => setDeleteTarget(deal)}
                 onLines={(deal) => setLinesDeal(deal)}
+                canClose={canCloseDeal}
                 emptyMessage={emptyMessage}
               />
               <Pagination
@@ -2018,7 +2432,7 @@ export function AffairesPage() {
         </div>
       )}
 
-      {/* Annulation de 5 s — un clic remet l'étape précédente. */}
+      {/* Annulation de 5 s d'un changement d'ÉTAPE uniquement. */}
       {undo && (
         <div
           role="status"
@@ -2097,27 +2511,11 @@ export function AffairesPage() {
               ))}
             </Select>
           </div>
-          <div>
-            <label htmlFor="affaire-status" className="text-sm font-medium">
-              Statut de la vente *
-            </label>
-            <Select
-              id="affaire-status"
-              value={form.status}
-              onChange={(event) => setForm({ ...form, status: event.target.value })}
-              required
-              className="mt-1"
-            >
-              {AFFAIRES_STATUS_ORDER.map((status) => (
-                <option key={status} value={status}>
-                  {saleStatusLabel(status)}
-                </option>
-              ))}
-            </Select>
-            <p className="mt-1 text-xs text-muted-foreground">
-              L’étape vient du prospect lié et se change depuis la carte de la vente.
-            </p>
-          </div>
+          <p className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            Toute vente démarre « En cours ». L’étape vient du prospect lié ; signer ou
+            marquer perdue se fait depuis la carte, avec une confirmation — jamais par un
+            sélecteur de statut libre.
+          </p>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
               Annuler
@@ -2127,8 +2525,8 @@ export function AffairesPage() {
         </form>
       </Dialog>
 
-      {/* Édition — le statut ne se modifie plus ici : il passe par la
-          confirmation et l'annulation de la carte. */}
+      {/* Édition — le statut ne se modifie jamais ici : seules les transitions
+          confirmées de la carte peuvent le changer. */}
       <Dialog open={editingDeal !== null} onClose={() => setEditingDeal(null)}>
         <DialogHeader>
           <DialogTitle>
@@ -2186,25 +2584,18 @@ export function AffairesPage() {
         onChanged={() => void loadData()}
       />
 
-      {/* Confirmation réservée aux deux décisions métier irréversibles. */}
-      <ConfirmDialog
+      {/* Confirmation réservée aux deux décisions métier irréversibles.
+          Aucun undo : signer/perdre sont terminaux (décision produit). */}
+      <DealTransitionDialog
         open={confirmTarget !== null}
-        title={
-          confirmTarget?.stage === 'signe'
-            ? 'Marquer cette vente comme signée ?'
-            : 'Marquer cette vente comme perdue ?'
-        }
-        description={
-          confirmTarget
-            ? `« ${affaireDealLabel(confirmTarget.deal)} » (${dealAmountLabel(confirmTarget.deal.amount)}) va passer de « ${venteStageLabel(affaireStage(confirmTarget.deal))} » à « ${venteStageLabel(confirmTarget.stage)} ».\n\nCette décision est enregistrée dans l’historique de la vente. Vous aurez 5 secondes pour l’annuler.`
-            : undefined
-        }
-        confirmLabel={confirmTarget?.stage === 'signe' ? 'Marquer signée' : 'Marquer perdue'}
-        destructive={confirmTarget?.stage === 'perdu'}
-        onConfirm={() => {
+        deal={confirmTarget?.deal ?? null}
+        event={confirmTarget?.event ?? 'sign'}
+        canClose={canCloseDeal}
+        onConfirm={async (reason) => {
           const target = confirmTarget;
+          if (!target) return;
+          await applyTransition(target.deal, target.event, reason);
           setConfirmTarget(null);
-          return target ? applyMove(target.deal, target.stage) : undefined;
         }}
         onClose={() => setConfirmTarget(null)}
       />
