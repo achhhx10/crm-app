@@ -37,7 +37,15 @@ vi.mock('../../server/db/index.js', () => {
       },
     }),
   });
-  const db = { select: vi.fn(select), update: vi.fn(update) };
+  const db = {
+    select: vi.fn(select),
+    update: vi.fn(update),
+    /**
+     * Claim atomique (migration 0054) : la requête réelle fait
+     * `UPDATE … RETURNING` ; ce faux rend le lot que le test a préparé.
+     */
+    execute: vi.fn(async () => ({ rows: state.pending })),
+  };
   return {
     db,
     default: db,

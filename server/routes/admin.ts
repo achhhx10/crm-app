@@ -851,15 +851,48 @@ router.post('/admin/alerts/:id/ack', ...admin, async (req: AuthRequest, res: Res
       res.status(404).json({ error: 'Alerte introuvable' });
       return;
     }
-    const [row] = await db
-      .update(alerts)
-      .set({ status: 'acked', ackedAt: new Date(), ackedBy: req.user!.userId })
-      .where(eq(alerts.id, id))
-      .returning();
-    if (!row) {
+    const existing = (await db.select().from(alerts).where(eq(alerts.id, id)))[0];
+    if (!existing) {
       res.status(404).json({ error: 'Alerte introuvable' });
       return;
     }
+    const current = String(existing.status ?? '');
+    // Acquitter deux fois est idempotent : l'auteur et l'instant du PREMIER
+    // acquittement sont conservés. Sans cela, un second clic réécrirait qui a
+    // traité l'alerte et quand.
+    if (current === 'acked') {
+      res.json(existing);
+      return;
+    }
+    // `closed` est posé par l'anonymisation RGPD (services/compliance.ts) :
+    // une alerte dont le prospect a été effacé ne doit pas être rouverte.
+    if (current !== 'open') {
+      res.status(409).json({
+        error: 'Alerte clôturée : acquittement impossible',
+        code: 'alert_closed',
+        current,
+      });
+      return;
+    }
+
+    const [row] = await db
+      .update(alerts)
+      .set({ status: 'acked', ackedAt: new Date(), ackedBy: req.user!.userId })
+      .where(and(eq(alerts.id, id), eq(alerts.status, 'open')))
+      .returning();
+    if (!row) {
+      res.status(409).json({ error: 'Alerte modifiée entre-temps', code: 'stale_state' });
+      return;
+    }
+
+    await audit({
+      entity: 'alert',
+      entityId: id,
+      action: 'transition',
+      actorUserId: req.user!.userId,
+      before: { status: 'open' },
+      after: { status: 'acked', ackedBy: req.user!.userId },
+    });
     res.json(row);
   } catch (error) {
     console.error('Alert ack error:', error);

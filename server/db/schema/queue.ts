@@ -12,19 +12,40 @@ import { teams, users } from './users';
  * décrite ci-dessous.
  */
 
-export const emailOutbox = pgTable('email_outbox', {
-  id: serial('id').primaryKey(),
-  toEmail: text('to_email').notNull(),
-  subject: text('subject').notNull(),
-  bodyHtml: text('body_html').notNull(),
-  template: text('template'),
-  dedupeKey: text('dedupe_key').unique(),
-  status: text('status').default('pending'),
-  attempts: integer('attempts').default(0),
-  lastError: text('last_error'),
-  sentAt: timestamp('sent_at'),
-  createdAt: timestamp('created_at').defaultNow(),
-});
+export const emailOutbox = pgTable(
+  'email_outbox',
+  {
+    id: serial('id').primaryKey(),
+    toEmail: text('to_email').notNull(),
+    subject: text('subject').notNull(),
+    bodyHtml: text('body_html').notNull(),
+    template: text('template'),
+    dedupeKey: text('dedupe_key').unique(),
+    status: text('status').default('pending'),
+    attempts: integer('attempts').default(0),
+    lastError: text('last_error'),
+    /**
+     * Bail de claim (migration 0054). Une ligne `pending` n'est envoyée que par
+     * l'instance qui a posé `locked_by` ; le bail expire après
+     * `OUTBOX_LEASE_SECONDS` pour qu'une instance morte soit récupérable.
+     * `retry_after` porte le backoff 1/2/4/8 min : tant qu'il est futur, la
+     * ligne n'est candidate à aucun drain.
+     */
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    lockedBy: text('locked_by'),
+    retryAfter: timestamp('retry_after', { withTimezone: true }),
+    sentAt: timestamp('sent_at'),
+    createdAt: timestamp('created_at').defaultNow(),
+  },
+  (table) => ({
+    /** Index du claim : status = 'pending' AND retry_after dû, par ancienneté. */
+    claimDue: index('idx_email_outbox_claim_due').on(
+      table.status,
+      table.retryAfter,
+      table.createdAt,
+    ),
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // Campagnes de prospection (P1.1)

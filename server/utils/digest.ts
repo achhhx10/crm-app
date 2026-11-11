@@ -1,4 +1,5 @@
-import { count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { hostname } from 'node:os';
+import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { notify } from './events.js';
 import { activityEvents, alerts, emailOutbox, users } from '../db/schema.js';
@@ -215,8 +216,105 @@ export async function sendEmailViaBrevo(message: OutboxEmail): Promise<void> {
 
 let draining = false;
 
+/** Taille d'un lot de claim : le worker peut envoyer 10 e-mails par tick. */
+const OUTBOX_BATCH_SIZE = 10;
+
+/** Au-delà de ce nombre de tentatives, la ligne est `failed` (pas de boucle). */
+const OUTBOX_MAX_ATTEMPTS = 6;
+
+/** Plafond du backoff exponentiel : 1, 2, 4, 8, 8 min. */
+const OUTBOX_BACKOFF_MAX_MINUTES = 8;
+
 /**
- * Worker d'envoi : drain de l'outbox avec backoff exponentiel.
+ * Durée du bail d'une ligne claimée.
+ *
+ * Un envoi Brevo est borné à 15 s ; 10 lignes tiennent donc largement sous
+ * 5 minutes. Passé ce délai sans libération, l'instance est considérée morte
+ * et une autre peut reprendre la ligne (`claimOutboxBatch`).
+ */
+const OUTBOX_LEASE_SECONDS = 300;
+
+/** Identité stable du process pour `email_outbox.locked_by`. */
+function outboxInstanceId(): string {
+  return process.env.OUTBOX_INSTANCE_ID?.trim() || `${hostname()}:${process.pid}`;
+}
+
+/** Délai avant nouvelle tentative : 1, 2, 4, 8 puis 8 minutes. */
+function outboxBackoffMinutes(attempts: number): number {
+  return Math.min(2 ** Math.max(0, attempts - 1), OUTBOX_BACKOFF_MAX_MINUTES);
+}
+
+interface ClaimedOutboxEmail {
+  id: number;
+  toEmail: string;
+  subject: string;
+  bodyHtml: string;
+  attempts: number;
+}
+
+/**
+ * Claim ATOMIQUE d'un lot de l'outbox.
+ *
+ * `FOR UPDATE SKIP LOCKED` + `UPDATE … RETURNING` en une seule requête : deux
+ * instances qui drainent en même temps ne peuvent pas recevoir la même ligne.
+ * La seconde saute les lignes déjà verrouillées par la première.
+ *
+ * Le bail (`claimed_at`, `locked_by`) est la propriété qui rend le claim
+ * récupérable : une ligne claimée par une instance morte redevient candidate
+ * dès que `claimed_at` dépasse `OUTBOX_LEASE_SECONDS`. `retry_after` écarte les
+ * lignes en backoff sans les requêter en boucle.
+ *
+ * Exporté pour les tests de concurrence : `drainOutbox` est le seul appelant
+ * applicatif.
+ */
+export async function claimOutboxBatch(
+  instanceId: string = outboxInstanceId(),
+  limit: number = OUTBOX_BATCH_SIZE,
+  leaseSeconds: number = OUTBOX_LEASE_SECONDS,
+): Promise<ClaimedOutboxEmail[]> {
+  const result = await db.execute(sql`
+    WITH due AS (
+      SELECT id
+        FROM email_outbox
+       WHERE status = 'pending'
+         AND (retry_after IS NULL OR retry_after <= now())
+         AND (
+           claimed_at IS NULL
+           OR claimed_at <= now() - (${leaseSeconds}::int * interval '1 second')
+         )
+       ORDER BY created_at ASC, id ASC
+       FOR UPDATE SKIP LOCKED
+       LIMIT ${limit}
+    )
+    UPDATE email_outbox AS ob
+       SET claimed_at = now(),
+           locked_by = ${instanceId}
+      FROM due
+     WHERE ob.id = due.id
+    RETURNING ob.id, ob.to_email, ob.subject, ob.body_html, ob.attempts
+  `);
+  const rows = (result as unknown as {
+    rows?: Array<{
+      id: number | string;
+      to_email?: string;
+      toEmail?: string;
+      subject: string;
+      body_html?: string;
+      bodyHtml?: string;
+      attempts: number | string | null;
+    }>;
+  })?.rows ?? [];
+  return rows.map((row) => ({
+    id: Number(row.id),
+    toEmail: String(row.to_email ?? row.toEmail ?? ''),
+    subject: String(row.subject ?? ''),
+    bodyHtml: String(row.body_html ?? row.bodyHtml ?? ''),
+    attempts: Number(row.attempts ?? 0),
+  }));
+}
+
+/**
+ * Worker d'envoi : drain de l'outbox avec claim atomique et backoff.
  *
  * Deux transports, un seul circuit de statut :
  * - `BREVO_API_KEY` défini → API HTTP Brevo (Railway bloque le SMTP sortant) ;
@@ -226,11 +324,15 @@ let draining = false;
  * jamais d'exception, jamais de blocage. Ni la clé API ni le corps HTML ne sont
  * journalisés : `lastError` ne contient que le statut et le message Brevo.
  *
- * Point d'entrée unique : le worker (toutes les 5 min) et les drains immédiats
- * (reset de mot de passe, recrutement) peuvent se chevaucher. Sans verrou,
- * deux exécutions liraient la même ligne `pending` et enverraient l'e-mail deux
- * fois. Le second appel rend la main immédiatement — la ligne sera reprise au
- * tick suivant.
+ * MULTI-INSTANCE : le verrou mémoire `draining` n'évite que les drains
+ * concurrents DANS le même process. La sûreté réelle vient de
+ * `claimOutboxBatch` : chaque ligne est réservée en base par `locked_by` et
+ * n'est envoyée que par l'instance qui l'a claimée. Le bail expire, donc une
+ * instance tuée en cours d'envoi ne bloque pas la file.
+ *
+ * BACKOFF : un échec pose `retry_after` à maintenant + 1/2/4/8 min (plafonné) ;
+ * `attempts` compte les envois tentés et la 6e tentative échue passe la ligne
+ * en `failed`, définitive.
  */
 export async function drainOutbox(): Promise<{ sent: number; pending: number }> {
   if (draining) return { sent: 0, pending: 0 };
@@ -243,19 +345,30 @@ export async function drainOutbox(): Promise<{ sent: number; pending: number }> 
 }
 
 async function drainOutboxOnce(): Promise<{ sent: number; pending: number }> {
+  const instanceId = outboxInstanceId();
   const apiKey = process.env.BREVO_API_KEY?.trim();
   const host = process.env.SMTP_HOST?.trim();
-  const pending = await db.select().from(emailOutbox)
-    .where(eq(emailOutbox.status, 'pending'))
-    .orderBy(emailOutbox.createdAt)
-    .limit(10);
+  const pending = await claimOutboxBatch(instanceId);
   if (pending.length === 0) return { sent: 0, pending: 0 };
+
+  // Une ligne est TOUJOURS libérée (claim + locked_by remis à NULL), que
+  // l'envoi réussisse, échoue ou qu'aucun transport ne soit configuré. Sans
+  // cela, une panne de configuration immobiliserait la file jusqu'à
+  // l'expiration du bail.
+  const release = async (row: ClaimedOutboxEmail, values: Record<string, unknown>) => {
+    await db
+      .update(emailOutbox)
+      .set({ claimedAt: null, lockedBy: null, ...values })
+      .where(and(eq(emailOutbox.id, row.id), eq(emailOutbox.lockedBy, instanceId)));
+  };
 
   if (!apiKey && !host) {
     for (const row of pending) {
-      await db.update(emailOutbox)
-        .set({ lastError: 'E-mail non configuré (BREVO_API_KEY et SMTP_HOST absents)' })
-        .where(eq(emailOutbox.id, row.id));
+      await release(row, {
+        lastError: 'E-mail non configuré (BREVO_API_KEY et SMTP_HOST absents)',
+        // Re-testé dans une minute, pas à chaque tick de worker.
+        retryAfter: new Date(Date.now() + 60_000),
+      });
     }
     return { sent: 0, pending: pending.length };
   }
@@ -287,17 +400,27 @@ async function drainOutboxOnce(): Promise<{ sent: number; pending: number }> {
             html: row.bodyHtml,
           });
         }
-        await db.update(emailOutbox)
-          .set({ status: 'sent', sentAt: new Date(), attempts: Number(row.attempts ?? 0) + 1, lastError: null })
-          .where(eq(emailOutbox.id, row.id));
+        await release(row, {
+          status: 'sent',
+          sentAt: new Date(),
+          attempts: row.attempts + 1,
+          lastError: null,
+          retryAfter: null,
+        });
         sent += 1;
       } catch (err: any) {
-        const attempts = Number(row.attempts ?? 0) + 1;
+        const attempts = row.attempts + 1;
         // Backoff : 1, 2, 4, 8 min… puis «failed» pour ne pas boucler.
-        const status = attempts >= 6 ? 'failed' : 'pending';
-        await db.update(emailOutbox)
-          .set({ attempts, status, lastError: String(err?.message ?? err).slice(0, 200) })
-          .where(eq(emailOutbox.id, row.id));
+        const status = attempts >= OUTBOX_MAX_ATTEMPTS ? 'failed' : 'pending';
+        await release(row, {
+          attempts,
+          status,
+          lastError: String(err?.message ?? err).slice(0, 200),
+          retryAfter:
+            status === 'failed'
+              ? null
+              : new Date(Date.now() + outboxBackoffMinutes(attempts) * 60_000),
+        });
       }
     }
   } finally {

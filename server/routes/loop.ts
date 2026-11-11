@@ -10,6 +10,7 @@ import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js'
 import { digestSendLimiter } from '../middleware/rateLimit.js';
 import { validate } from '../middleware/validate.js';
 import { emitEvent, notify } from '../utils/events.js';
+import { audit } from '../utils/audit.js';
 import { parseId } from '../utils/paramId.js';
 import { buildDigestHtml, queueDigest } from '../utils/digest.js';
 import {
@@ -42,6 +43,23 @@ const REASON_LABELS: Record<string, string> = {
   recherche_technique: 'Recherche technique',
   refus_appel: 'Refus d\'être appelé',
   autre: 'Autre',
+};
+
+/**
+ * Machine à états d'une demande rep → admin (migration 0054).
+ *
+ *   open --answer--> answered --close--> closed
+ *   open --close--> closed              (annulation admin sans réponse)
+ *
+ * `closed` est terminal : ni réponse ni réouverture. Une demande répondue peut
+ * encore être clôturée (archivage), mais une demande clôturée ne peut plus
+ * recevoir de réponse — sinon un admin pourrait réécrire une décision déjà
+ * visible du rep.
+ */
+const REQUEST_TRANSITIONS: Record<string, readonly string[]> = {
+  open: ['answered', 'closed'],
+  answered: ['closed'],
+  closed: [],
 };
 
 // ---------- Demandes rep → admin ----------
@@ -143,10 +161,37 @@ router.post('/requests/:id/answer', authMiddleware, requireRole('admin'), valida
       res.status(404).json({ error: 'Demande introuvable' });
       return;
     }
+    const current = String(existing.status ?? '');
+    if (current !== 'open') {
+      res.status(409).json({
+        error: current === 'closed' ? 'Demande clôturée : réponse impossible' : 'Demande déjà répondue',
+        code: current === 'closed' ? 'request_closed' : 'already_answered',
+        current,
+        allowed: REQUEST_TRANSITIONS[current] ?? [],
+      });
+      return;
+    }
+
+    // Contrôle optimiste : la réponse ne s'écrit que depuis `open`. Deux
+    // admins qui répondent en même temps produisent une seule réponse ; le
+    // second reçoit 409 au lieu d'écraser la première.
     const [row] = await db.update(adminRequests)
       .set({ answer: req.body.answer, status: 'answered', answeredAt: new Date(), answeredBy: req.user!.userId })
-      .where(eq(adminRequests.id, id))
+      .where(and(eq(adminRequests.id, id), eq(adminRequests.status, 'open')))
       .returning();
+    if (!row) {
+      res.status(409).json({ error: 'Demande modifiée entre-temps', code: 'stale_state' });
+      return;
+    }
+
+    await audit({
+      entity: 'admin_request',
+      entityId: id,
+      action: 'transition',
+      actorUserId: req.user!.userId,
+      before: { status: 'open' },
+      after: { status: 'answered', answeredBy: req.user!.userId },
+    });
 
     if (existing.requestedBy) {
       await notify({
@@ -185,7 +230,40 @@ router.post('/requests/:id/close', authMiddleware, requireRole('admin'), async (
       res.status(404).json({ error: 'Demande introuvable' });
       return;
     }
-    const [row] = await db.update(adminRequests).set({ status: 'closed' }).where(eq(adminRequests.id, id)).returning();
+    const current = String(existing.status ?? '');
+    // Clore une demande déjà close est idempotent : un double-clic ne crée ni
+    // audit ni événement supplémentaire.
+    if (current === 'closed') {
+      res.json(existing);
+      return;
+    }
+    const allowed = REQUEST_TRANSITIONS[current] ?? [];
+    if (!allowed.includes('closed')) {
+      res.status(409).json({
+        error: 'Transition de demande refusée',
+        code: 'invalid_transition',
+        current,
+        allowed,
+      });
+      return;
+    }
+    const [row] = await db.update(adminRequests)
+      .set({ status: 'closed' })
+      .where(and(eq(adminRequests.id, id), eq(adminRequests.status, current)))
+      .returning();
+    if (!row) {
+      res.status(409).json({ error: 'Demande modifiée entre-temps', code: 'stale_state' });
+      return;
+    }
+
+    await audit({
+      entity: 'admin_request',
+      entityId: id,
+      action: 'transition',
+      actorUserId: req.user!.userId,
+      before: { status: current },
+      after: { status: 'closed' },
+    });
     res.json(row);
   } catch (error) {
     console.error('Request close error:', error);

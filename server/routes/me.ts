@@ -7,6 +7,7 @@ import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { buildToday } from '../utils/today.js';
 import { emitEvent } from '../utils/events.js';
+import { audit } from '../utils/audit.js';
 import { parseId } from '../utils/paramId.js';
 import { getPersonalKpiSummary, getPersonalKpis, getPersonalTracking, isKpiPeriod, isTrackingDays, KPI_PERIODS, TRACKING_DAYS } from '../services/kpis.js';
 import { listBriefsForUser } from '../services/briefs.js';
@@ -351,6 +352,30 @@ router.put('/preferences', async (req: AuthRequest, res: Response) => {
   }
 });
 
+/**
+ * Machine à états d'un rendez-vous (migration 0054).
+ *
+ * `planifie` est le seul état non terminal : un RDV se conclut une fois
+ * (honoré, annulé ou raté). Aucune transition sortante n'existe depuis un état
+ * terminal — pas même pour un admin : rouvrir un RDV réécrirait l'historique
+ * commercial et fausserait les KPI (`status <> 'annule'`).
+ *
+ * La même règle est posée en base par `meetings_status_check` ; ce manifeste
+ * la rend lisible côté API et permet de répondre 409 avec les actions permises.
+ */
+const MEETING_STATUSES = ['planifie', 'honore', 'annule', 'manque'] as const;
+type MeetingStatus = (typeof MEETING_STATUSES)[number];
+
+const MEETING_TRANSITIONS: Record<MeetingStatus, readonly MeetingStatus[]> = {
+  planifie: ['honore', 'annule', 'manque'],
+  honore: [],
+  annule: [],
+  manque: [],
+};
+
+const isMeetingStatus = (value: string): value is MeetingStatus =>
+  (MEETING_STATUSES as readonly string[]).includes(value);
+
 router.get('/meetings', async (req: AuthRequest, res: Response) => {
   try {
     const from = req.query.from ? new Date(String(req.query.from)) : new Date();
@@ -387,7 +412,7 @@ router.put('/meetings/:id', async (req: AuthRequest, res: Response) => {
       return;
     }
     const status = String(req.body?.status || '');
-    if (!['planifie', 'honore', 'annule', 'manque'].includes(status)) {
+    if (!isMeetingStatus(status)) {
       res.status(400).json({ error: 'Statut invalide' });
       return;
     }
@@ -400,7 +425,49 @@ router.put('/meetings/:id', async (req: AuthRequest, res: Response) => {
       res.status(403).json({ error: 'Accès interdit' });
       return;
     }
-    const [row] = await db.update(meetings).set({ status }).where(eq(meetings.id, id)).returning();
+
+    const current = String(existing.status ?? '');
+    // Rejouer le même statut est idempotent : un double-clic ne doit pas
+    // produire un second événement ni une seconde ligne d'audit.
+    if (current === status) {
+      res.json(existing);
+      return;
+    }
+    const allowed = isMeetingStatus(current) ? MEETING_TRANSITIONS[current] : [];
+    if (!allowed.includes(status)) {
+      res.status(409).json({
+        error: 'Transition de rendez-vous refusée',
+        code: 'invalid_transition',
+        current: current || null,
+        allowed,
+      });
+      return;
+    }
+
+    // Contrôle optimiste : l'UPDATE ne s'applique que si l'état n'a pas changé
+    // entre la lecture et l'écriture. Deux onglets concurrents ne peuvent donc
+    // pas produire deux transitions depuis le même état.
+    const [row] = await db
+      .update(meetings)
+      .set({ status })
+      .where(and(eq(meetings.id, id), eq(meetings.status, current)))
+      .returning();
+    if (!row) {
+      res.status(409).json({
+        error: 'Rendez-vous modifié entre-temps',
+        code: 'stale_state',
+      });
+      return;
+    }
+
+    await audit({
+      entity: 'meeting',
+      entityId: id,
+      action: 'transition',
+      actorUserId: req.user!.userId,
+      before: { status: current },
+      after: { status },
+    });
     await emitEvent({
       req,
       kind: 'meeting.updated',
