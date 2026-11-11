@@ -481,7 +481,18 @@ describe('Console de formation — certification', () => {
     expect(me.body.status.certified).toBe(true);
     expect(me.body.status.certification.source).toBe('assessment');
 
-    // Et l'accord explicite par la console aboutit aussi.
+    // Une certification active existe déjà (auto-délivrance) : un second grant
+    // est refusé. L'accord explicite n'est possible qu'après révocation — la
+    // révocation est un préalable, pas un contournement.
+    const duplicate = await auth(request(app).post('/api/admin/training/certifications'), adminToken)
+      .send({ action: 'grant', userId: pathAgentId, source: 'assessment' });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.code).toBe('active_certification_exists');
+
+    const revoked = await auth(request(app).post('/api/admin/training/certifications'), adminToken)
+      .send({ action: 'revoke', userId: pathAgentId, reason: 'Renouvellement explicite' });
+    expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
+
     const granted = await auth(request(app).post('/api/admin/training/certifications'), adminToken)
       .send({ action: 'grant', userId: pathAgentId, source: 'assessment' });
     expect(granted.status, JSON.stringify(granted.body)).toBe(201);

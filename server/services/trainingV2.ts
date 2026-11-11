@@ -3052,9 +3052,16 @@ export async function gradeAttempt(input: {
   feedback?: string | null;
   rubric?: Record<string, number>;
   adminId: number;
+  /**
+   * Dérogation EXPLICITE d'un administrateur pour renoter une tentative déjà
+   * notée. Sans ce flag, une seconde notation est refusée (409
+   * `already_graded`) : la note est une preuve, pas un formulaire éditable.
+   */
+  force?: boolean;
 }): Promise<TrainingV2GradeResult> {
   const [attempt] = await query<Row>(sql`
-    SELECT a.id, a.assessment_type, a.assessment_id, a.answers, a.reviewed_at, a.rubric_scores,
+    SELECT a.id, a.assessment_type, a.assessment_id, a.answers, a.score,
+           a.reviewed_at, a.reviewer_id, a.rubric_scores,
            oa.max_score AS open_max, s.max_score AS simulation_max
       FROM training_attempts a
       LEFT JOIN training_open_answers oa
@@ -3065,6 +3072,18 @@ export async function gradeAttempt(input: {
      LIMIT 1
   `);
   if (!attempt) throw new TrainingV2Error(404, 'Tentative introuvable', 'attempt_not_found');
+
+  // Une tentative déjà notée ne se renote que sur dérogation explicite.
+  const alreadyReviewed = attempt.reviewed_at !== null && attempt.reviewed_at !== undefined;
+  if (alreadyReviewed && input.force !== true) {
+    throw new TrainingV2Error(
+      409,
+      'Cette tentative est déjà notée ; utilisez le forçage administrateur pour la renoter',
+      'already_graded',
+      { reviewedAt: toIso(attempt.reviewed_at), score: toInt(attempt.score) },
+    );
+  }
+
   const type = String(attempt.assessment_type);
   if (type !== 'open' && type !== 'simulation') {
     throw new TrainingV2Error(
@@ -3099,7 +3118,8 @@ export async function gradeAttempt(input: {
     feedback: input.feedback ?? null,
   }));
 
-  await query(sql`
+  const gradedAt = new Date();
+  const gradedRows = await query<{ id: number }>(sql`
     UPDATE training_attempts
        SET score = ${score},
            passed = ${passed},
@@ -3108,15 +3128,38 @@ export async function gradeAttempt(input: {
            rubric_scores = ${JSON.stringify(mergedRubric)}::jsonb,
            answers = ${JSON.stringify(answers)}::jsonb
      WHERE id = ${input.attemptId}
+       ${input.force === true ? sql`` : sql`AND reviewed_at IS NULL`}
+     RETURNING id
   `);
+
+  // Course entre deux notations sans forçage : la seconde n'a modifié aucune
+  // ligne et doit être refusée, pas écraser la première note.
+  if (gradedRows.length === 0) {
+    throw new TrainingV2Error(
+      409,
+      'Cette tentative est déjà notée ; utilisez le forçage administrateur pour la renoter',
+      'already_graded',
+    );
+  }
 
   await audit({
     entity: 'training_attempt',
     entityId: input.attemptId,
     action: 'training_attempt_grade',
     actorUserId: input.adminId,
-    before: { score: null, reviewedAt: null },
-    after: { score, points: input.points, rubric },
+    before: {
+      score: toInt(attempt.score),
+      reviewedAt: toIso(attempt.reviewed_at),
+      reviewerId: toNullableInt(attempt.reviewer_id),
+    },
+    after: {
+      score,
+      points: input.points,
+      rubric,
+      reviewedAt: gradedAt.toISOString(),
+      reviewerId: input.adminId,
+      forced: input.force === true && alreadyReviewed,
+    },
   });
 
   // Si la production appartient à un examen final, la note finale peut

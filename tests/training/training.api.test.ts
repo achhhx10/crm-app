@@ -461,9 +461,27 @@ describe('Formation — jeux de rôle', () => {
     expect(sentBack.body.feedback).toBe('Reprenez la reformulation du prix');
     expect(sentBack.body.reviewerUserId).toBe(adminId);
 
+    // Un jeu renvoyé est un brouillon : il ne se publie plus directement. La
+    // relecture doit repartir d'une nouvelle soumission de l'agent.
+    const stalePublish = await auth(
+      request(app).post(`/api/admin/training/roleplays/${submitted.body.id}/review`),
+      adminToken,
+    ).send({ action: 'publish', score: 87, feedback: 'Bonne accroche' });
+    expect(stalePublish.status).toBe(409);
+    expect(stalePublish.body.code).toBe('invalid_roleplay_state');
+
+    // L'agent resoumet une mise en situation ; l'admin peut alors la publier.
+    const resubmitted = await auth(request(app).post('/api/training/roleplays'), agentToken).send({
+      moduleKey: m3.key,
+      scenario: 'Objection « c’est une arnaque » — version retravaillée',
+      script: 'Je comprends votre réaction, prenons le temps…',
+      status: 'submitted',
+    });
+    expect(resubmitted.status, JSON.stringify(resubmitted.body)).toBe(201);
+
     // L'admin publie : le statut devient `published`, avec la note.
     const published = await auth(
-      request(app).post(`/api/admin/training/roleplays/${submitted.body.id}/review`),
+      request(app).post(`/api/admin/training/roleplays/${resubmitted.body.id}/review`),
       adminToken,
     ).send({ action: 'publish', score: 87, feedback: 'Bonne accroche' });
     expect(published.status, JSON.stringify(published.body)).toBe(200);
@@ -474,7 +492,7 @@ describe('Formation — jeux de rôle', () => {
     // L'agent voit son jeu de rôle publié, et le compteur de roleplays publiés
     // monte dans son état de formation.
     const me = await auth(request(app).get('/api/training/me'), agentToken);
-    const mine = me.body.roleplays.find((r: any) => r.id === submitted.body.id);
+    const mine = me.body.roleplays.find((r: any) => r.id === resubmitted.body.id);
     expect(mine.status).toBe('published');
     expect(mine.score).toBe(87);
     expect(me.body.status.roleplays.published).toBe(1);
@@ -487,6 +505,7 @@ describe('Formation — jeux de rôle', () => {
     const created = await auth(request(app).post('/api/training/roleplays'), agentToken).send({
       moduleKey: m3.key,
       scenario: 'Silence du prospect',
+      status: 'submitted',
     });
 
     const noScore = await auth(
@@ -797,6 +816,14 @@ describe('Formation — certification partielle et droit de conclure', () => {
   });
 
   it('exige can_close ET la capacité close_deal pour signer un deal', async () => {
+    // Une seule certification active par utilisateur : on retire d'abord la
+    // certification partielle `call`, puis on accorde l'ensemble élargi.
+    const revoked = await auth(
+      request(app).post('/api/admin/training/certifications'),
+      adminToken,
+    ).send({ action: 'revoke', userId: agentId, reason: 'Élargissement des capacités' });
+    expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
+
     const grantCallAndClose = await auth(
       request(app).post('/api/admin/training/certifications'),
       adminToken,

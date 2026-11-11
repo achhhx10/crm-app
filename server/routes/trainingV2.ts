@@ -183,6 +183,8 @@ const gradeSchema = z.object({
   score: z.number().min(0).optional(),
   feedback: z.string().max(8000).optional(),
   rubric: z.record(z.number()).optional(),
+  /** Dérogation explicite pour renoter une tentative déjà notée. */
+  force: z.boolean().optional(),
 }).strict().refine(
   (value) => value.points !== undefined || value.score !== undefined,
   { message: 'points (ou score) est obligatoire', path: ['points'] },
@@ -646,6 +648,7 @@ adminTrainingV2Routes.post('/attempts/:id/grade', async (req: AuthRequest, res: 
       feedback: parsed.data.feedback ?? null,
       rubric: parsed.data.rubric ?? {},
       adminId: req.user!.userId,
+      force: parsed.data.force ?? false,
     }));
   } catch (error) {
     sendError(res, error);

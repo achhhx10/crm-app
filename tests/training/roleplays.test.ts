@@ -397,8 +397,8 @@ describe('Roleplays — rejet en lot', () => {
   });
 });
 
-describe('Roleplays — révocation et gate sans certification', () => {
-  it('repasse canCall à faux après révocation d’un roleplay si aucune certification', async () => {
+describe('Roleplays — publication immuable et gate sans certification', () => {
+  it('refuse de relire un roleplay publié et laisse le gate inchangé', async () => {
     const modules = await moduleRows();
     const ids: number[] = [];
     for (const scenario of TRAINING_ROLEPLAY_SCENARIOS) {
@@ -419,19 +419,19 @@ describe('Roleplays — révocation et gate sans certification', () => {
     expect(before.body.status.certification).toBeNull();
     expect(before.body.status.canCall).toBe(true);
 
-    // L'admin révoque une mise en situation publiée : elle ressort du compte.
-    const revoked = await auth(
+    // Une publication est une PREUVE : elle ne se rejoue pas. L'admin qui veut
+    // retirer un droit révoque la certification, pas la mise en situation.
+    const refused = await auth(
       request(app).post(`/api/admin/training/roleplays/${ids[0]}/review`),
       adminToken,
     ).send({ action: 'send_back', feedback: 'À reprendre', status: 'draft' });
-    expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
-    expect(revoked.body.status).toBe('draft');
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('invalid_roleplay_state');
 
     const after = await auth(request(app).get('/api/training/me'), noCertAgentToken);
-    expect(after.body.status.roleplays.published).toBe(2);
-    expect(after.body.status.canCall).toBe(false);
-    expect(after.body.status.missing.map((item: any) => item.code)).toContain('roleplays_missing');
-    // La révocation d'un roleplay ne crée pas de certification par surprise.
+    expect(after.body.status.roleplays.published).toBe(3);
+    expect(after.body.status.canCall).toBe(true);
+    // La tentative de relecture n'a créé aucune certification par surprise.
     expect(after.body.certifications).toHaveLength(0);
   });
 });

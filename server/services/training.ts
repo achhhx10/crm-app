@@ -3701,6 +3701,23 @@ export async function reviewRoleplay(
     throw new TrainingError(404, 'Jeu de rôle introuvable', 'roleplay_not_found');
   }
 
+  /**
+   * Une relecture ne part QUE d'un jeu de rôle envoyé (`submitted`).
+   *
+   * Rejouer une publication, renvoyer un brouillon jamais soumis, ou relire un
+   * jeu déjà publié n'a aucun sens et permettrait de réécrire une preuve. Le
+   * statut est donc verrouillé AVANT toute validation de payload : un appel
+   * invalide ne doit pas produire un message trompeur sur la note.
+   */
+  if (roleplay.status !== 'submitted') {
+    throw new TrainingError(
+      409,
+      'Seuls les jeux de rôle envoyés pour relecture peuvent être relus',
+      'invalid_roleplay_state',
+      { status: roleplay.status },
+    );
+  }
+
   const before = {
     status: roleplay.status,
     score: roleplay.score,
@@ -3761,8 +3778,20 @@ export async function reviewRoleplay(
            reviewer_user_id = ${adminUserId},
            reviewed_at = NOW()
      WHERE id = ${roleplayId}
+       AND status = 'submitted'
      RETURNING id, module_id, scenario, script, status, score, feedback, reviewer_user_id, created_at, reviewed_at
   `);
+
+  // Deux administrateurs peuvent relire le même jeu en parallèle : le second
+  // UPDATE ne trouve plus de ligne `submitted` et doit échouer, pas écraser
+  // silencieusement la première décision.
+  if (updated.length === 0) {
+    throw new TrainingError(
+      409,
+      'Ce jeu de rôle n’est plus en attente de relecture',
+      'invalid_roleplay_state',
+    );
+  }
 
   await audit({
     entity: 'training_roleplay',
@@ -4066,6 +4095,31 @@ export async function grantCertification(
     );
   }
 
+  /**
+   * UNE SEULE CERTIFICATION ACTIVE PAR UTILISATEUR.
+   *
+   * Le contrôle est fait ici pour renvoyer un 409 métier lisible ; l'index
+   * unique partiel de la migration 0053 reste le filet de sécurité en cas de
+   * course entre deux grants. Une révocation préalable ne bloque pas : elle
+   * laisse `status = 'revoked'`, donc aucune ligne active.
+   */
+  const activeRows = await query<{ id: number }>(sql`
+    SELECT id
+      FROM training_certifications
+     WHERE user_id = ${userId}
+       AND status = 'active'
+       AND revoked_at IS NULL
+     LIMIT 1
+  `);
+  if (activeRows[0]) {
+    throw new TrainingError(
+      409,
+      'Ce compte possède déjà une certification active ; révoquez-la avant d’en accorder une nouvelle',
+      'active_certification_exists',
+      { certificationId: toInt(activeRows[0].id) },
+    );
+  }
+
   const inserted = await query<{
     id: number;
     level: string;
@@ -4083,9 +4137,19 @@ export async function grantCertification(
     INSERT INTO training_certifications
       (user_id, level, source, status, score, issued_at, expires_at, granted_by, content_version, capabilities)
     VALUES (${userId}, ${level}, ${source}, 'active', ${score}, NOW(), NULL, ${adminUserId}, ${TRAINING_CONTENT}, ${JSON.stringify(capabilities)}::jsonb)
+    ON CONFLICT DO NOTHING
     RETURNING id, level, source, status, score, issued_at, expires_at, granted_by,
               revoked_at, revoke_reason, content_version, capabilities
   `);
+
+  // Course perdue contre un autre grant : l'index partiel a tranché.
+  if (inserted.length === 0) {
+    throw new TrainingError(
+      409,
+      'Ce compte possède déjà une certification active ; révoquez-la avant d’en accorder une nouvelle',
+      'active_certification_exists',
+    );
+  }
 
   const view = toCertificationView({
     ...inserted[0],
@@ -4229,9 +4293,14 @@ export async function maybeIssueAssessmentCertification(userId: number): Promise
     INSERT INTO training_certifications
       (user_id, level, source, status, score, issued_at, expires_at, granted_by, content_version, capabilities)
     VALUES (${userId}, ${TRAINING_LEVEL}, 'assessment', 'active', ${score}, NOW(), NULL, NULL, ${TRAINING_CONTENT}, ${JSON.stringify(FULL_CERTIFICATION_CAPABILITIES)}::jsonb)
+    ON CONFLICT DO NOTHING
     RETURNING id, level, source, status, score, issued_at, expires_at, granted_by,
               revoked_at, revoke_reason, content_version, capabilities
   `);
+
+  // Une autre délivrance a gagné la course : aucune seconde certification
+  // active ne doit être créée, même automatiquement.
+  if (inserted.length === 0) return null;
 
   const view = toCertificationView({ ...inserted[0], user_id: userId } as CertificationRow);
 

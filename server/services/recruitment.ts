@@ -9,6 +9,7 @@ import {
   type RecruitmentCandidate,
 } from '../db/schema.js';
 import { hashPassword } from '../utils/password.js';
+import { audit } from '../utils/audit.js';
 import { notify } from '../utils/events.js';
 import { drainOutbox } from '../utils/digest.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
@@ -16,6 +17,23 @@ import { zurichDayStartSql } from '../utils/zurichTime.js';
 export const RECRUITMENT_DAILY_QUOTA = 5;
 export const CONFIRM_TOKEN_HOURS = 24 * 7;
 export const PASSWORD_TOKEN_HOURS = 24;
+
+/**
+ * Délais d'expiration des demandes en attente de décision admin.
+ *
+ * Une demande `pending_admin` sans décision depuis 30 jours est morte : la
+ * garder ouverte bloquerait l'email et le téléphone (index partiels actifs) et
+ * laisserait croire à la recrue que sa candidature est encore étudiée.
+ */
+export const PENDING_ADMIN_EXPIRY_DAYS = 30;
+
+/**
+ * Une approbation non consommée expire elle aussi après 30 jours — SAUF si un
+ * lien de mot de passe actif a moins de 24 h (l'admin vient de le renvoyer).
+ * Sans cette exception, une demande approuvée depuis longtemps expirerait
+ * entre la génération du lien et son utilisation.
+ */
+export const APPROVED_EXPIRY_DAYS = 30;
 
 export type RecruitmentStatus =
   | 'invited'
@@ -508,16 +526,46 @@ export async function confirmInvitation(
 }
 
 /**
- * Une invitation non confirmée expire au bout de 7 jours. Le token porte déjà
- * cette échéance ; le statut est aligné à la lecture pour que l'agent et
- * l'admin ne voient jamais « invitation envoyée » sur un lien mort.
+ * Aligne les statuts morts à la lecture, sans job nocturne.
+ *
+ *   - invitation non confirmée : 7 jours (le token porte déjà cette échéance) ;
+ *   - demande confirmée sans décision admin : 30 jours d'inactivité ;
+ *   - approbation non consommée : 30 jours, SAUF lien de mot de passe actif de
+ *     moins de 24 h — le lien vivant prime sur l'ancienneté de la décision.
+ *
+ * Toute demande expirée voit ses tokens invalidés dans la même requête : un
+ * lien encore valide ne doit jamais rouvrir une demande morte.
  */
-async function expireStaleInvitations(): Promise<void> {
+export async function expireStaleInvitations(): Promise<void> {
   await db.execute(sql`
-    UPDATE recruitment_candidates
-       SET status = 'expired', updated_at = NOW()
-     WHERE status IN ('invited', 'email_confirmed')
-       AND created_at < NOW() - INTERVAL '7 days'
+    WITH stale AS (
+      UPDATE recruitment_candidates c
+         SET status = 'expired', updated_at = NOW()
+       WHERE (
+           (c.status IN ('invited', 'email_confirmed')
+             AND c.created_at < NOW() - INTERVAL '7 days')
+        OR (c.status = 'pending_admin'
+             AND COALESCE(c.confirmed_at, c.updated_at, c.created_at)
+                 < NOW() - INTERVAL '30 days')
+        OR (c.status = 'approved'
+             AND COALESCE(c.decided_at, c.updated_at, c.created_at)
+                 < NOW() - INTERVAL '30 days'
+             AND NOT EXISTS (
+               SELECT 1
+                 FROM recruitment_tokens t
+                WHERE t.candidate_id = c.id
+                  AND t.purpose = 'set_password'
+                  AND t.used_at IS NULL
+                  AND t.expires_at > NOW()
+                  AND t.created_at > NOW() - INTERVAL '24 hours'
+             ))
+       )
+       RETURNING c.id
+    )
+    UPDATE recruitment_tokens t
+       SET used_at = NOW()
+     WHERE t.used_at IS NULL
+       AND t.candidate_id IN (SELECT id FROM stale)
   `);
 }
 
@@ -649,12 +697,37 @@ export async function listAdminCandidates(status?: string | null): Promise<Recru
   }));
 }
 
+/**
+ * Décision admin — machine à états explicite.
+ *
+ * APPROUVER n'est possible que depuis `pending_admin` : une invitation encore
+ * `invited`/`email_confirmed` n'a ni nom, ni téléphone, ni consentement. Une
+ * approbation déjà faite est idempotente (aucun nouvel email).
+ *
+ * REFUSER est possible avant toute création de compte : `invited`,
+ * `email_confirmed`, `pending_admin`, et `approved` tant qu'aucun compte n'a
+ * été créé. Depuis `approved`, le refus exige EN PLUS que `converted_user_id`
+ * soit NULL et qu'aucun utilisateur ne porte déjà cet email ; sinon le compte
+ * existerait sans demande rattachée. Un refus révoque toujours les tokens
+ * ouverts et laisse une trace d'audit.
+ *
+ * TERMINAUX : `rejected` et `expired` ne se rejouent pas ; `account_created`
+ * refuse toute décision (le compte est la preuve que le flux est terminé).
+ */
 export async function decideCandidate(
   adminId: number,
   id: number,
   approve: boolean,
   note?: string | null,
 ): Promise<{ candidate: RecruitmentCandidate; setPasswordLink: string | null; emailQueued: boolean }> {
+  let before: {
+    status: RecruitmentStatus;
+    convertedUserId: number | null;
+    decidedBy: number | null;
+    decidedAt: string | null;
+  } | null = null;
+  let changed = false;
+
   const outcome = await db.transaction(async (tx) => {
     const [candidate] = await tx
       .select()
@@ -662,21 +735,61 @@ export async function decideCandidate(
       .where(eq(recruitmentCandidates.id, id))
       .for('update');
     if (!candidate) throw new RecruitmentError(404, 'candidate_not_found', 'Demande introuvable');
+
+    before = {
+      status: candidate.status as RecruitmentStatus,
+      convertedUserId: candidate.convertedUserId,
+      decidedBy: candidate.decidedBy,
+      decidedAt: candidate.decidedAt?.toISOString() ?? null,
+    };
+
+    // Aucun retour en arrière possible une fois le compte créé.
     if (candidate.status === 'account_created') {
       throw new RecruitmentError(409, 'already_created', 'Le compte est déjà créé');
     }
-    if (approve && candidate.status === 'approved') {
-      return { candidate, token: null };
+
+    if (approve) {
+      // Double clic sur « approuver » : même réponse, aucun second email.
+      if (candidate.status === 'approved') {
+        return { candidate, token: null as string | null };
+      }
+      if (candidate.status === 'rejected') {
+        throw new RecruitmentError(409, 'already_rejected', 'Cette demande a déjà été refusée');
+      }
+      if (candidate.status === 'expired') {
+        throw new RecruitmentError(409, 'candidate_expired', 'Cette demande a expiré');
+      }
+      // On n'approuve jamais une invitation que la recrue n'a pas confirmée :
+      // cela créerait un compte sans nom, téléphone ni consentement.
+      if (candidate.status !== 'pending_admin') {
+        throw new RecruitmentError(
+          409,
+          'not_ready',
+          'La recrue doit d’abord confirmer ses informations',
+        );
+      }
+    } else {
+      if (candidate.status === 'rejected') {
+        throw new RecruitmentError(409, 'already_rejected', 'Cette demande a déjà été refusée');
+      }
+      if (candidate.status === 'expired') {
+        throw new RecruitmentError(409, 'candidate_expired', 'Cette demande a expiré');
+      }
+      // Rejet après approbation : uniquement si AUCUN compte n'a été créé.
+      if (candidate.status === 'approved') {
+        if (candidate.convertedUserId !== null) {
+          throw new RecruitmentError(409, 'already_created', 'Le compte est déjà créé');
+        }
+        if (await findUserByEmail(candidate.emailNormalized, tx)) {
+          throw new RecruitmentError(
+            409,
+            'account_exists',
+            'Un compte existe déjà avec cet email',
+          );
+        }
+      }
     }
-    // On n'approuve jamais une invitation que la recrue n'a pas confirmée :
-    // cela créerait un compte sans nom, téléphone ni consentement.
-    if (approve && candidate.status !== 'pending_admin') {
-      throw new RecruitmentError(
-        409,
-        'not_ready',
-        'La recrue doit d’abord confirmer ses informations',
-      );
-    }
+
     const status = approve ? 'approved' : 'rejected';
     const [updated] = await tx
       .update(recruitmentCandidates)
@@ -700,10 +813,27 @@ export async function decideCandidate(
           isNull(recruitmentTokens.usedAt),
         ),
       );
-    if (!approve) return { candidate: updated, token: null };
+    changed = true;
+    if (!approve) return { candidate: updated, token: null as string | null };
     const raw = await createToken(updated.id, 'set_password', PASSWORD_TOKEN_HOURS, tx);
     return { candidate: updated, token: raw };
   });
+
+  if (changed && before) {
+    await audit({
+      entity: 'recruitment_candidate',
+      entityId: outcome.candidate.id,
+      action: approve ? 'approve' : 'reject',
+      actorUserId: adminId,
+      before,
+      after: {
+        status: outcome.candidate.status,
+        convertedUserId: outcome.candidate.convertedUserId,
+        decidedBy: outcome.candidate.decidedBy,
+        adminNote: outcome.candidate.adminNote,
+      },
+    });
+  }
 
   let emailQueued = false;
   let link: string | null = null;
@@ -722,7 +852,7 @@ export async function decideCandidate(
       `,
     });
     emailQueued = true;
-  } else if (!approve) {
+  } else if (!approve && changed) {
     await enqueueEmail({
       to: outcome.candidate.email,
       subject: 'Votre demande d’accès Aigency',
