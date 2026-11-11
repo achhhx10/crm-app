@@ -15,11 +15,25 @@ import {
   type ContactWriteBlock,
 } from '../utils/ownership.js';
 import { evaluateCloseDeal } from '../services/training.js';
+import {
+  applyDealStatusChange,
+  applyDealTransition,
+  DealTransitionError,
+} from '../services/deals.js';
+import {
+  allowedDealEvents,
+  DEAL_EVENTS,
+  DEAL_STATES,
+  findDealTransition,
+  isTerminalDealState,
+  type DealEvent,
+  type DealState,
+} from '../domain/deal.machine.js';
 import { audit } from '../utils/audit.js';
 
 // Même vocabulaire que la contrainte CHECK deals_status_check (0004) : un
 // statut inconnu est refusé en 400 par la validation, pas en 500 par PostgreSQL.
-const DEAL_STATUSES = ['en_cours', 'signe', 'perdu'] as const;
+const DEAL_STATUSES = DEAL_STATES;
 
 const dealSchema = z.object({
   contactId: z.number().int().positive(),
@@ -29,6 +43,30 @@ const dealSchema = z.object({
 });
 
 const dealUpdateSchema = dealSchema.partial();
+
+/**
+ * Corps de `POST /api/deals/:id/transitions`.
+ *
+ * `expectedFrom` est OBLIGATOIRE : c'est la protection contre deux onglets
+ * ouverts sur la même affaire. Un client qui ne sait pas dans quel état il est
+ * doit relire l'affaire avant d'agir, pas envoyer une transition à l'aveugle.
+ */
+const dealTransitionSchema = z.object({
+  event: z.enum(DEAL_EVENTS),
+  expectedFrom: z.enum(DEAL_STATES),
+  reason: z.string().trim().max(2_000).optional().nullable(),
+  idempotencyKey: z.string().trim().min(1).max(200).optional().nullable(),
+});
+
+/** Réponse uniforme des refus de machine : l'UI peut se resynchroniser. */
+function sendDealTransitionError(res: Response, error: DealTransitionError): void {
+  res.status(error.status).json({
+    error: error.message,
+    code: error.code,
+    current: error.current,
+    allowedEvents: error.allowedEvents,
+  });
+}
 
 const router = Router();
 
@@ -95,7 +133,11 @@ function allowDealWrite(req: AuthRequest, contact: ContactOwnershipRow, res: Res
  * agent doit réunir les deux conditions. Le refus est un 403 métier lisible,
  * pas une panne : l'UI peut afficher la marche à suivre.
  */
-async function allowDealClose(req: AuthRequest, res: Response): Promise<boolean> {
+async function allowDealClose(
+  req: AuthRequest,
+  res: Response,
+  context?: { current?: string | null; allowedEvents?: DealEvent[] },
+): Promise<boolean> {
   if (isAdmin(req)) return true;
   const decision = await evaluateCloseDeal(req.user!.userId);
   if (decision.allowed) return true;
@@ -107,6 +149,10 @@ async function allowDealClose(req: AuthRequest, res: Response): Promise<boolean>
     // exacte qui manque, sans lire un message libre.
     barriers: failed,
     blockReason: failed.map((barrier) => barrier.label).join(' · '),
+    // Contexte de machine, quand l'appelant le connaît : l'UI n'a pas à
+    // deviner l'état courant après un refus.
+    ...(context?.current !== undefined ? { current: context.current } : {}),
+    ...(context?.allowedEvents !== undefined ? { allowedEvents: context.allowedEvents } : {}),
   });
   return false;
 }
@@ -383,32 +429,158 @@ router.put('/:id', authMiddleware, validate(dealUpdateSchema), async (req: AuthR
       }
     }
 
-    if (updates.status === 'signe' && existing.status !== 'signe') {
-      if (!(await allowDealClose(req, res))) return;
-      updates.signedAt = new Date();
+    const requestedStatus = updates.status as string | undefined;
+    const statusChanged = requestedStatus !== undefined && requestedStatus !== existing.status;
+
+    // Tout changement de statut passe par la machine — jamais par un UPDATE
+    // direct. Un état terminal n'a AUCUNE transition sortante : un PUT qui
+    // tenterait de rouvrir une vente signée/perdue est refusé en 409, sans
+    // appliquer les autres champs de la requête (écriture tout-ou-rien).
+    let transitionedDeal: typeof deals.$inferSelect | null = null;
+    if (statusChanged) {
+      if (isTerminalDealState(existing.status)) {
+        res.status(409).json({
+          error: `Une vente « ${existing.status} » est terminale : aucune réouverture n’est possible.`,
+          code: 'invalid_transition',
+          current: existing.status,
+          allowedEvents: [],
+        });
+        return;
+      }
+      if (requestedStatus === 'signe') {
+        if (
+          !(await allowDealClose(req, res, {
+            current: existing.status,
+            allowedEvents: allowedDealEvents(existing.status as DealState),
+          }))
+        ) {
+          return;
+        }
+      }
+      try {
+        const transition = await applyDealStatusChange({
+          dealId: id,
+          status: requestedStatus,
+          actorId: req.user!.userId,
+          expectedFrom: existing.status ?? '',
+        });
+        transitionedDeal = transition.deal;
+      } catch (error) {
+        if (error instanceof DealTransitionError) {
+          sendDealTransitionError(res, error);
+          return;
+        }
+        throw error;
+      }
+      // Le statut est déjà écrit par la machine ; ne pas le réécrire.
+      delete updates.status;
+    } else if (updates.status !== undefined) {
+      // Statut identique : aucune transition à jouer, et aucune écriture inutile.
+      delete updates.status;
     }
 
-    const [deal] = await db.update(deals).set(updates).where(eq(deals.id, id)).returning();
+    let deal = transitionedDeal ?? existing;
     if (Object.keys(updates).length > 0) {
+      [deal] = await db.update(deals).set(updates).where(eq(deals.id, id)).returning();
+    }
+
+    // La machine émet déjà l'événement de transition. On n'émet ici que pour
+    // une modification de champs hors statut, afin de ne pas doubler le fil.
+    if (!statusChanged && Object.keys(updates).length > 0) {
       const c = (await db.select({ businessName: contacts.businessName })
         .from(contacts).where(eq(contacts.id, deal.contactId!)))[0];
-      const justSigned = deal.status === 'signe' && existing.status !== 'signe';
       await emitEvent({
         req,
-        kind: justSigned ? 'deal.signed' : 'deal.updated',
+        kind: 'deal.updated',
         contactIds: [deal.contactId],
         dealId: deal.id,
-        summary: justSigned
-          ? `Contrat signé — « ${c?.businessName ?? `#${deal.contactId}`} »${deal.amount != null ? ` · ${deal.amount} EUR` : ''}`
-          : `Deal mis à jour — « ${c?.businessName ?? `#${deal.contactId}`} »`,
+        summary: `Deal mis à jour — « ${c?.businessName ?? `#${deal.contactId}`} »`,
         payload: { amount: deal.amount ?? null, status: deal.status ?? null },
       });
     }
     res.json(deal);
   } catch (error) {
+    if (error instanceof DealTransitionError) {
+      sendDealTransitionError(res, error);
+      return;
+    }
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });
+
+/**
+ * POST /api/deals/:id/transitions — l'API dédiée de la machine.
+ *
+ * Contrat :
+ *   body  { event: 'sign'|'lose', expectedFrom, reason?, idempotencyKey? }
+ *   200   { deal, transition, replayed, current, allowedEvents }
+ *   403   { code: 'close_deal_required', current, allowedEvents, barriers }
+ *   409   { code: 'stale_state'|'invalid_transition'|'idempotency_conflict',
+ *           current, allowedEvents }
+ *
+ * L'ownership est celui du deal (admin = tout, agent = ses affaires). Une
+ * affaire inaccessible reste un 404, jamais un 403 qui révélerait son existence.
+ */
+router.post(
+  '/:id/transitions',
+  authMiddleware,
+  validate(dealTransitionSchema),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const id = parseId(req.params.id);
+      if (id === null) {
+        res.status(404).json({ error: 'Deal non trouvé' });
+        return;
+      }
+      const existing = await loadDealForUser(id, req, res);
+      if (!existing) return;
+
+      const body = req.body as z.infer<typeof dealTransitionSchema>;
+      const currentStatus = existing.status as DealState;
+      // Le 409 (état périmé / transition impossible) prime sur le 403 : on ne
+      // demande le droit de conclure que si la transition est réellement
+      // jouable. Sinon un terminal renverrait 403 au lieu du 409 attendu.
+      const playable =
+        body.expectedFrom === existing.status && findDealTransition(currentStatus, body.event) !== null;
+      if (body.event === 'sign' && playable) {
+        // Le service rejoue ce guard dans sa transaction ; l'appel ici permet
+        // de renvoyer le détail des barrières à l'UI sans requête supplémentaire.
+        if (
+          !(await allowDealClose(req, res, {
+            current: existing.status ?? null,
+            allowedEvents: allowedDealEvents(currentStatus),
+          }))
+        ) {
+          return;
+        }
+      }
+
+      const result = await applyDealTransition({
+        dealId: id,
+        event: body.event,
+        actorId: req.user!.userId,
+        expectedFrom: body.expectedFrom,
+        reason: body.reason ?? null,
+        idempotencyKey: body.idempotencyKey ?? null,
+      });
+
+      const current = result.deal.status as DealState;
+      res.json({
+        deal: result.deal,
+        transition: result.transition,
+        replayed: result.replayed,
+        current,
+        allowedEvents: allowedDealEvents(current),
+      });
+    } catch (error) {
+      if (error instanceof DealTransitionError) {
+        sendDealTransitionError(res, error);
+        return;
+      }
+      res.status(500).json({ error: 'Erreur serveur' });
+    }
+  },
+);
 
 // ---------------------------------------------------------------------------
 // LIGNES DE DEVIS / CATALOGUE (P06)
