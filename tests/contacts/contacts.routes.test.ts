@@ -693,6 +693,100 @@ describe('Politique de champs — réaffectation réservée à l’admin', () =>
   });
 });
 
+describe('Restauration — un contact fusionné ou anonymisé ne ressuscite jamais', () => {
+  async function restore(id: number) {
+    return auth(request(app).post(`/api/contacts/${id}/restore`), adminToken);
+  }
+
+  async function restoreAuditRows(id: number) {
+    return db
+      .select()
+      .from(schema.auditLog)
+      .where(and(
+        eq(schema.auditLog.entity, 'contact'),
+        eq(schema.auditLog.entityId, id),
+        eq(schema.auditLog.action, 'restore'),
+      ));
+  }
+
+  it('refuse 409 un contact fusionné et le laisse archivé', async () => {
+    const survivorId = await insertContact({ businessName: 'Survivant fusion', phone: null });
+    const mergedId = await insertContact({
+      businessName: 'Doublon fusionné',
+      phone: null,
+      mergedInto: survivorId,
+      archivedAt: new Date(),
+      archivedBy: adminId,
+    });
+
+    const res = await restore(mergedId);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.code).toBe('contact_merged');
+    expect(String(res.body.error)).toContain('fusionné');
+
+    // Aucune résurrection : le lien de fusion et l'archive sont intacts, et
+    // aucune ligne d'audit « restore » n'a été écrite.
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, mergedId));
+    expect(row.mergedInto).toBe(survivorId);
+    expect(row.archivedAt).toBeInstanceOf(Date);
+    expect(await restoreAuditRows(mergedId)).toHaveLength(0);
+  });
+
+  it('refuse 409 un contact anonymisé et le laisse archivé', async () => {
+    const anonymizedAt = new Date();
+    const anonymizedId = await insertContact({
+      businessName: 'Prospect anonymisé',
+      phone: null,
+      anonymizedAt,
+      archivedAt: new Date(),
+      archivedBy: adminId,
+    });
+
+    const res = await restore(anonymizedId);
+    expect(res.status, JSON.stringify(res.body)).toBe(409);
+    expect(res.body.code).toBe('contact_anonymized');
+    expect(String(res.body.error)).toContain('anonymisé');
+
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, anonymizedId));
+    expect(row.anonymizedAt).toBeInstanceOf(Date);
+    expect(row.archivedAt).toBeInstanceOf(Date);
+    expect(await restoreAuditRows(anonymizedId)).toHaveLength(0);
+  });
+
+  it('restaure un contact archivé normalement et journalise l’action', async () => {
+    const archivedId = await insertContact({
+      businessName: 'Prospect archivé normal',
+      phone: null,
+      archivedAt: new Date(),
+      archivedBy: adminId,
+    });
+
+    const res = await restore(archivedId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ success: true });
+
+    const [row] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, archivedId));
+    expect(row.archivedAt).toBeNull();
+    expect(row.archivedBy).toBeNull();
+    expect(await restoreAuditRows(archivedId)).toHaveLength(1);
+  });
+
+  it('répond 200 sans rien écrire pour un contact déjà actif', async () => {
+    const activeId = await insertContact({ businessName: 'Prospect actif', phone: null });
+    const [before] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, activeId));
+
+    const res = await restore(activeId);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ success: true });
+
+    // No-op strict : ni updated_at ni audit ne bougent.
+    const [after] = await db.select().from(schema.contacts).where(eq(schema.contacts.id, activeId));
+    expect(after.archivedAt).toBeNull();
+    expect(after.updatedAt).toEqual(before.updatedAt);
+    expect(await restoreAuditRows(activeId)).toHaveLength(0);
+  });
+});
+
 describe('Dossier du prospect — un appel, le bon périmètre', () => {
   it('ne renvoie à l’agent que ses appels, revues, objections et briefs', async () => {
     const res = await auth(request(app).get(`/api/contacts/${aliceContactId}/dossier`));

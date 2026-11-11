@@ -157,6 +157,8 @@ beforeAll(async () => {
     city: 'Zurich',
     assignedTo: betaId,
     mergedInto: survivor.id,
+    // Invariant 0051 : un doublon fusionné est toujours archivé.
+    archivedAt: new Date('2026-01-01T00:00:00.000Z'),
   });
 
   // Compte désactivé : ses prospects restent « assignés » au global, mais

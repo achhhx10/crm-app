@@ -4044,6 +4044,19 @@ router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: Au
   }
 });
 
+/**
+ * Désarchive un prospect — UNIQUEMENT s'il est encore un prospect à part entière.
+ *
+ * Un contact fusionné (`merged_into`) est un doublon : le rendre visible
+ * ressusciterait la fiche que la déduplication a écartée. Un contact anonymisé
+ * (`anonymized_at`) a subi un effacement RGPD irréversible : le désarchiver
+ * réafficherait une fiche vidée de ses coordonnées comme si elle était encore
+ * exploitable. Les deux cas répondent 409 avec un code stable ; la restauration
+ * ne doit jamais défaire une fusion ni un effacement.
+ *
+ * Désarchiver un contact déjà actif est un no-op idempotent (200, aucune
+ * écriture, aucun audit) : l'appelant n'a pas à connaître l'état d'archive.
+ */
 router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: AuthRequest, res: Response) => {
   try {
     const id = Number(_req.params.id);
@@ -4052,8 +4065,23 @@ router.post('/:id/restore', authMiddleware, requireRole('admin'), async (_req: A
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
+    if (existing.mergedInto !== null && existing.mergedInto !== undefined) {
+      res.status(409).json({
+        error: 'Ce prospect a été fusionné dans un autre : il ne peut pas être restauré. Restaurez le prospect survivant si nécessaire.',
+        code: 'contact_merged',
+      });
+      return;
+    }
+    if (existing.anonymizedAt !== null && existing.anonymizedAt !== undefined) {
+      res.status(409).json({
+        error: 'Ce prospect a été anonymisé (effacement RGPD) : sa restauration est impossible.',
+        code: 'contact_anonymized',
+      });
+      return;
+    }
     if (!existing.archivedAt) {
-      res.status(409).json({ error: 'Prospect non archivé' });
+      // Idempotent : rien à restaurer, rien à écrire, aucun événement.
+      res.json({ success: true });
       return;
     }
     await db.update(contacts)

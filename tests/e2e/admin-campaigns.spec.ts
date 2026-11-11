@@ -124,7 +124,7 @@ beforeAll(async () => {
   contact5 = await insertContact('Menuiserie Epsilon', { source: 'demo', googleRating: 2.1 });
   dncContact = await insertContact('Menuiserie Opt-out', { googleRating: 5, dnc: 1 });
   await insertContact('Menuiserie Archivée', { googleRating: 5, archivedAt: new Date() });
-  await insertContact('Menuiserie Fusionnée', { googleRating: 5, mergedInto: contact1 });
+  await insertContact('Menuiserie Fusionnée', { googleRating: 5, mergedInto: contact1, archivedAt: new Date() });
 
   const mod: any = await import('../../server/index.js');
   app = mod.default ?? mod.app;

@@ -128,7 +128,7 @@ beforeAll(async () => {
   // Exclus par éligibilité : jamais ajoutés, même par filtre.
   await insertContact('Routage DNC', { city: 'Lausanne', dnc: 1, googleRating: 5 });
   await insertContact('Routage Archivé', { city: 'Lausanne', archivedAt: new Date() });
-  await insertContact('Routage Fusionné', { city: 'Lausanne', mergedInto: contact1 });
+  await insertContact('Routage Fusionné', { city: 'Lausanne', mergedInto: contact1, archivedAt: new Date() });
 
   const mod: any = await import('../../server/index.js');
   app = mod.default ?? mod.app;

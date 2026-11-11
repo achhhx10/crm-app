@@ -126,7 +126,7 @@ describe('F0.3 — clés étrangères manquantes (0004)', () => {
 
   it('refuse une référence orpheline', async () => {
     await expect(
-      pg.query("INSERT INTO contacts (business_name, merged_into) VALUES ('Orphelin', 999999)"),
+      pg.query("INSERT INTO contacts (business_name, merged_into, archived_at) VALUES ('Orphelin', 999999, NOW())"),
     ).rejects.toThrow(/contacts_merged_into_fkey|foreign key/i);
 
     await expect(

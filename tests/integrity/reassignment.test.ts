@@ -659,7 +659,7 @@ describe('A1 — attribution par filtres : aperçu, application, protections', (
       result: 'interesse',
     });
     await makeFilterContact('A1 Aperçu archivé', city, { archivedAt: new Date() });
-    await makeFilterContact('A1 Aperçu fusionné', city, { mergedInto: libre.id });
+    await makeFilterContact('A1 Aperçu fusionné', city, { mergedInto: libre.id, archivedAt: new Date() });
 
     const res = await auth(request(app).post('/api/contacts/bulk-assign/filter/preview')).send({
       filters: { city },

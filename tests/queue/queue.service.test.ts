@@ -193,7 +193,7 @@ beforeAll(async () => {
   contactC = await insertContact('Gamma Électricité', { googleRating: 2.2 });
   const contactDnc = await insertContact('Delta DNC', { dnc: 1 });
   const contactArchived = await insertContact('Epsilon Archivé', { archivedAt: new Date() });
-  const contactMerged = await insertContact('Zeta Fusionné', { mergedInto: contactA });
+  const contactMerged = await insertContact('Zeta Fusionné', { mergedInto: contactA, archivedAt: new Date() });
   contactPreOwned = await insertContact('Eta Déjà Possédé', { assignedTo: agentB });
 
   const enqueued = await queue.enqueueContacts(claimsCampaign, {
@@ -918,7 +918,7 @@ describe('P1.1 — ownership et portefeuille', () => {
     const normal = await insertContact('Portefeuille Normal Exclu SA', { assignedTo: agent, stage: 'contacte' });
     await insertContact('Portefeuille DNC SA', { assignedTo: agent, dnc: 1 });
     await insertContact('Portefeuille Archivé SA', { assignedTo: agent, archivedAt: new Date() });
-    await insertContact('Portefeuille Fusionné SA', { assignedTo: agent, mergedInto: normal });
+    await insertContact('Portefeuille Fusionné SA', { assignedTo: agent, mergedInto: normal, archivedAt: new Date() });
     await insertContact('Portefeuille Signé SA', { assignedTo: agent, stage: 'signe' });
     await insertContact('Portefeuille Perdu SA', { assignedTo: agent, stage: 'perdu' });
     await db.insert(schema.calls).values({

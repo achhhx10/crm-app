@@ -165,7 +165,7 @@ beforeAll(async () => {
 
   const [merged] = await db
     .insert(schema.contacts)
-    .values({ businessName: 'Doublon Fusionné', mergedInto: targetId })
+    .values({ businessName: 'Doublon Fusionné', mergedInto: targetId, archivedAt: new Date() })
     .returning();
   mergedId = merged.id as number;
 
