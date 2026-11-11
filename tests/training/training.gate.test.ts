@@ -566,8 +566,10 @@ describe('Gate de formation — lecture seule et trace', () => {
  *   - l'admin obtient une fiche (200) et peut en claim une (200) ;
  *   - les règles métier restent intactes : il ne vole PAS le claim actif d'un
  *     agent (409 `not_available`, titulaire inchangé) ;
- *   - un manager (ni agent ni admin) reste refusé en 403, et sans jeton c'est
- *     401 (authMiddleware, avant la garde de rôle).
+ *   - un manager n'obtient JAMAIS d'item de campagne : il est servi en mode
+ *     portefeuille seul (204 sans contact attribué ici) et le claim direct
+ *     d'une fiche reste 403 ; sans jeton c'est 401 (authMiddleware, avant la
+ *     garde de rôle).
  */
 describe('Cockpit admin — accès à la file sans affaiblir les règles agent', () => {
   let adminCampaignId = 0;
@@ -663,11 +665,34 @@ describe('Cockpit admin — accès à la file sans affaiblir les règles agent',
     expect(Number(holders[0].user_id)).toBe(legacyAgentId);
   });
 
-  it('un manager (ni agent ni admin) reste refusé en 403', async () => {
-    const next = await auth(request(app).get('/api/queue/next'), managerToken);
-    expect(next.status).toBe(403);
-    expect(next.body.error).toBe('Accès interdit');
+  it('un manager est servi en portefeuille seul, jamais depuis la file', async () => {
+    // Contrat MP-1 : le manager prospecte UNIQUEMENT ses contacts assignés.
+    // Aucun contact ne lui est attribué dans ce montage : `/next` répond donc
+    // 204 « rien à prendre » — pas 403 (son rôle est accepté) et surtout
+    // jamais un item de campagne.
+    const pendingBefore = await db.execute(sql`
+      SELECT COUNT(*)::int AS count FROM queue_items
+       WHERE campaign_id = ${adminCampaignId} AND status = 'pending'
+    `);
+    const before = await snapshot();
 
+    const next = await auth(request(app).get('/api/queue/next'), managerToken);
+    expect(next.status, JSON.stringify(next.body)).toBe(204);
+    expect(next.headers['x-queue-reason']).toBe('no_items');
+
+    // Aucune écriture : la fiche de campagne n'est ni claimée, ni réservée,
+    // ni consommée (statut, attempts, assigned_to, queue_claims inchangés).
+    expect(await snapshot()).toBe(before);
+    const pendingAfter = await db.execute(sql`
+      SELECT COUNT(*)::int AS count FROM queue_items
+       WHERE campaign_id = ${adminCampaignId} AND status = 'pending'
+    `);
+    expect(Number((pendingAfter.rows as any[])[0].count)).toBe(
+      Number((pendingBefore.rows as any[])[0].count),
+    );
+
+    // L'isolation manager reste stricte : le claim direct d'une fiche de
+    // campagne est toujours refusé.
     const claim = await auth(
       request(app).post(`/api/queue/${adminItemIds[0]}/claim`),
       managerToken,
