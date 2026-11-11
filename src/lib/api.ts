@@ -2884,6 +2884,10 @@ export interface EndCallSessionResult {
   retryAt: string | null;
   replayed: boolean;
   queueCompleted: boolean;
+  /** Le compte rendu a été écrit (même si la fiche a été reprise ailleurs). */
+  callRecorded: boolean;
+  /** Complétion tardive d'un claim expiré détenu par cette session. */
+  lateCompletion?: boolean;
 }
 
 /* ------------------------------------------------------------------ *

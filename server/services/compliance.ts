@@ -20,6 +20,7 @@ import {
 import { db } from '../db/index.js';
 import { audit } from '../utils/audit.js';
 import { skipQueueItemInTx } from './queue.js';
+import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
 
 /**
  * CONFORMITÉ AU NIVEAU DU PROSPECT (RGPD / revDSG).
@@ -415,6 +416,11 @@ export async function anonymizeContact(
   }
 
   const { updated, counts } = await db.transaction(async (tx) => {
+    // VERROU D'AGRÉGAT EN PREMIER : la fiche est le point de convergence de
+    // la file, des sessions et des claims. Sans lui, l'ordre contact -> claims
+    // -> items pouvait croiser le claim item -> contact -> claim.
+    await acquireContactAggregateLocksInTx(tx, contactId);
+
     const queueRows = await tx
       .select({ id: queueItems.id })
       .from(queueItems)
@@ -544,6 +550,7 @@ export async function anonymizeContact(
         itemId: row.id,
         userId: actor.userId,
         system: true,
+        force: true,
         reason: 'anonymized',
         outcome: 'anonymized',
       });

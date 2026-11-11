@@ -31,8 +31,11 @@ import {
   cancelSession,
   connectSession,
   endSession,
+  runCadenceScan,
   startSession,
 } from '../../server/services/calls.js';
+import { decideCandidateTest } from '../../server/services/candidateTests.js';
+import { anonymizeContact } from '../../server/services/compliance.js';
 import { allowedEventsForPhase } from '../../src/lib/callMachine.js';
 
 /**
@@ -201,6 +204,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   // Isole chaque scénario. Les cascades nettoient les journaux d'agrégat.
+  await db.execute(sql`DELETE FROM calls`);
   await db.execute(sql`DELETE FROM call_sessions`);
   await db.execute(sql`DELETE FROM queue_claims`);
   await db.execute(sql`DELETE FROM queue_items`);
@@ -681,31 +685,15 @@ describe('SM3 — sessions d’appel', () => {
 });
 
 describe('SM3 — atomicité, verrous et idempotence durcies', () => {
-  it('/end après expiration du claim : 409 claim_expired, aucune écriture partielle', async () => {
+  it('/end après expiration du claim : 200 lateCompletion, compte rendu conservé et fiche terminée', async () => {
     const contactId = await newContact();
     const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
     const claim = await newClaim(item.id, agentA);
     const started = await startSession(agentAUser(), { queueItemId: item.id });
     await connectSession(agentAUser(), started.session.id);
 
-    const [sessionBefore] = await db
-      .select()
-      .from(schema.callSessions)
-      .where(eq(schema.callSessions.id, started.session.id));
-    const [itemBefore] = await db
-      .select()
-      .from(schema.queueItems)
-      .where(eq(schema.queueItems.id, item.id));
-    const journalBefore = await journalRows('queue', item.id);
-    const callsBefore = await db
-      .select()
-      .from(schema.calls)
-      .where(eq(schema.calls.queueItemId, item.id));
-
-    // La session reste valide : seule la RÉSERVATION expire. C'est le cas
-    // exact que l'ancien /end acceptait en 200 avec un demi-commit.
-    // La contrainte `expires_at > claimed_at` impose de vieillir les deux
-    // bornes ensemble : on simule une réservation réellement dépassée.
+    // Seule la RÉSERVATION expire : la session reste active. C'est le cas où
+    // l'ancien /end annulait tout et laissait la fiche `in_progress` à vie.
     await db.execute(
       sql`UPDATE queue_claims
              SET claimed_at = NOW() - INTERVAL '20 minutes',
@@ -713,47 +701,142 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
            WHERE id = ${claim.id}`,
     );
 
-    await expect(
-      endSession(agentAUser(), started.session.id, {
-        disposition: 'refus',
-        nextStepMode: 'none',
-        nextStepReason: 'Test atomicité',
-      }),
-    ).rejects.toMatchObject({
-      status: 409,
-      code: 'claim_expired',
-      details: { current: 'pending', allowedEvents: ['claim'], recovery: 'claim' },
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'refus',
+      nextStepMode: 'none',
+      nextStepReason: 'Test complétion tardive',
     });
+
+    expect(ended.lateCompletion).toBe(true);
+    expect(ended.callRecorded).toBe(true);
+    expect(ended.queueCompleted).toBe(true);
+    expect(ended.session.state).toBe('ended');
+    expect(ended.session.endedReason).toBe('completed');
+    expect(ended.call.result).toBe('refus');
 
     const [sessionAfter] = await db
       .select()
       .from(schema.callSessions)
       .where(eq(schema.callSessions.id, started.session.id));
-    expect(sessionAfter.state).toBe('in_call');
-    expect(sessionAfter.endedAt).toBeNull();
-    expect(sessionAfter.endedReason).toBeNull();
-    expect(sessionAfter.updatedAt).toEqual(sessionBefore.updatedAt);
+    expect(sessionAfter.state).toBe('ended');
+    expect(sessionAfter.disposition).toBe('refus');
 
-    const [itemAfter] = await db
+    const [done] = await db
       .select()
       .from(schema.queueItems)
       .where(eq(schema.queueItems.id, item.id));
-    expect(itemAfter.status).toBe('in_progress');
-    expect(itemAfter.assignedTo).toBe(agentA);
-    expect(itemAfter.claimExpiresAt).toEqual(itemBefore.claimExpiresAt);
+    expect(done.status).toBe('done');
+    expect(done.assignedTo).toBe(agentA);
 
     const [claimAfter] = await db
       .select()
       .from(schema.queueClaims)
       .where(eq(schema.queueClaims.id, claim.id));
-    expect(claimAfter.releasedAt).toBeNull();
+    expect(claimAfter.releasedAt).not.toBeNull();
+    expect(claimAfter.releaseReason).toBe('completed');
 
-    expect(await journalRows('queue', item.id)).toHaveLength(journalBefore.length);
-    const callsAfter = await db
+    const callsRows = await db
       .select()
       .from(schema.calls)
       .where(eq(schema.calls.queueItemId, item.id));
-    expect(callsAfter).toHaveLength(callsBefore.length);
+    expect(callsRows).toHaveLength(1);
+    expect(callsRows[0].result).toBe('refus');
+    expect((await journalRows('queue', item.id)).at(-1)?.event).toBe('complete');
+  });
+
+  it('/end quand un AUTRE claim possède la fiche : 409 mais compte rendu écrit, fiche de l’autre intacte', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claimA = await newClaim(item.id, agentA);
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await connectSession(agentAUser(), started.session.id);
+
+    // Un autre agent reprend la fiche : claimA libéré, claimB actif, item à B.
+    await db.execute(
+      sql`UPDATE queue_claims SET released_at = NOW(), release_reason = 'reassigned'
+           WHERE id = ${claimA.id}`,
+    );
+    await db.execute(
+      sql`INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at)
+          VALUES (${item.id}, ${agentB}, NOW() - INTERVAL '5 seconds', NOW() + INTERVAL '15 minutes')`,
+    );
+    await db.execute(
+      sql`UPDATE queue_items SET status = 'in_progress', assigned_to = ${agentB}
+           WHERE id = ${item.id}`,
+    );
+
+    await expect(
+      endSession(agentAUser(), started.session.id, {
+        disposition: 'refus',
+        nextStepMode: 'none',
+        nextStepReason: 'Compte rendu malgré reprise',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'claim_expired',
+      details: { callRecorded: true, queueCompleted: false },
+    });
+
+    const callsRows = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    expect(callsRows).toHaveLength(1);
+    expect(callsRows[0].result).toBe('refus');
+
+    const [sessionAfter] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(sessionAfter.state).toBe('ended');
+    expect(sessionAfter.endedReason).toBe('completed');
+
+    const [bClaim] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(and(eq(schema.queueClaims.queueItemId, item.id), eq(schema.queueClaims.userId, agentB)));
+    expect(bClaim.releasedAt).toBeNull();
+    const [bItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(bItem.status).toBe('in_progress');
+    expect(bItem.assignedTo).toBe(agentB);
+  });
+
+  it('/end sur une fiche déjà done avec une AUTRE clé : 200 replay, aucun conflit, appel écrit', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    await newClaim(item.id, agentA);
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await connectSession(agentAUser(), started.session.id);
+
+    // La fiche est terminée par un autre chemin pendant que la session vit.
+    const other = await completeItem(agentA, item.id, {
+      outcome: 'refus',
+      idempotencyKey: 'autre-chemin-key',
+    });
+    expect(other.ok, JSON.stringify(other)).toBe(true);
+
+    const ended = await endSession(agentAUser(), started.session.id, {
+      disposition: 'refus',
+      nextStepMode: 'none',
+      nextStepReason: 'Rejeu après complétion externe',
+    });
+
+    expect(ended.replayed).toBe(true);
+    expect(ended.callRecorded).toBe(true);
+    expect(ended.queueCompleted).toBe(true);
+    expect(ended.call.result).toBe('refus');
+
+    const callsRows = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    // L'appel du chemin externe + celui de /end : deux comptes rendus distincts,
+    // aucun conflit d'idempotence n'a annulé le second.
+    expect(callsRows.length).toBeGreaterThanOrEqual(1);
+    expect(callsRows.some((row: any) => row.clientRef === `session:${started.session.id}`)).toBe(true);
   });
 
   it('la même clé d’idempotence sur deux items complète les deux', async () => {
@@ -892,13 +975,32 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
     await newClaim(expiredItem.id, agentA);
     const expiredSession = await startSession(agentAUser(), { queueItemId: expiredItem.id });
 
-    await reassignItem(expiredItem.id, agentB, adminId);
+    await expect(
+      reassignItem(expiredItem.id, agentB, adminId),
+    ).rejects.toMatchObject({ status: 409, code: 'active_call', details: { sessionId: expiredSession.session.id } });
+    const [stillLive] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, expiredSession.session.id));
+    expect(stillLive.state).toBe('dialing');
+
+    await reassignItem(expiredItem.id, agentB, adminId, { force: true });
     const [closedByReassign] = await db
       .select()
       .from(schema.callSessions)
       .where(eq(schema.callSessions.id, expiredSession.session.id));
     expect(closedByReassign.state).toBe('ended');
     expect(closedByReassign.endedReason).toBe('reassigned');
+
+    // Le rapport factuel de l'appel interrompu est conservé : /end ne perd
+    // plus le travail de l'agent après une réaffectation forcée.
+    const [forcedCall] = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, expiredItem.id));
+    expect(forcedCall).toBeTruthy();
+    expect(forcedCall.userId).toBe(agentA);
+    expect(forcedCall.notes).toContain('Réaffectation forcée');
 
     // La réaffectation ne réécrit pas `queue_items.status` en direct : elle
     // produit une transition `release` réelle + un audit.
@@ -956,7 +1058,7 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
     const cancelItem = await newItem(cancelContact, { status: 'claimed', assignedTo: agentA });
     await newClaim(cancelItem.id, agentA);
     const cancelSessionA = await startSession(agentAUser(), { queueItemId: cancelItem.id });
-    await reassignItem(cancelItem.id, agentB, adminId);
+    await reassignItem(cancelItem.id, agentB, adminId, { force: true });
     const cancelClaimB = await claimItem(agentB, cancelItem.id);
     expect(cancelClaimB.ok, JSON.stringify(cancelClaimB)).toBe(true);
     if (!cancelClaimB.ok) return;
@@ -981,6 +1083,55 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
       .where(eq(schema.queueItems.id, cancelItem.id));
     expect(cancelItemAfter.status).toBe('claimed');
     expect(cancelItemAfter.assignedTo).toBe(agentB);
+  });
+
+  it('release pendant un appel : 409 active_call sans toucher au rapport ; force admin écrit l’appel', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claim = await newClaim(item.id, agentA);
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await connectSession(agentAUser(), started.session.id);
+
+    const refused = await releaseItem(agentA, item.id);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.code).toBe('active_call');
+    expect(refused.sessionId).toBe(started.session.id);
+
+    const [stillLive] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(stillLive.state).toBe('in_call');
+    expect(await db.select().from(schema.calls)).toHaveLength(0);
+    const [stillHeld] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim.id));
+    expect(stillHeld.releasedAt).toBeNull();
+
+    const forced = await releaseItem(adminId, item.id, { admin: true, force: true });
+    expect(forced.ok, JSON.stringify(forced)).toBe(true);
+
+    const [ended] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(ended.state).toBe('ended');
+    expect(ended.endedReason).toBe('cancelled');
+    const callsRows = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    expect(callsRows).toHaveLength(1);
+    expect(callsRows[0].result).toBe('pas_decroche');
+    expect(callsRows[0].notes).toContain('Clôture forcée');
+
+    const [releasedClaim] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim.id));
+    expect(releasedClaim.releasedAt).not.toBeNull();
   });
 
   it('le balayage libère un claim périmé même sur un item déjà done, puis devient no-op', async () => {
@@ -1014,7 +1165,265 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
     expect(second.expiredSessions).toBe(0);
   });
 
-  it('ordre de verrouillage unique : item -> claim -> session dans les trois chemins', async () => {
+  it('maxConcurrent compte les sessions directes sans claim', async () => {
+    const firstContact = await newContact({ assignedTo: agentA });
+    const secondContact = await newContact({ assignedTo: agentA });
+    await db.insert(schema.agentQuotas).values({ userId: agentA, maxConcurrent: 1 });
+
+    const first = await startSession(agentAUser(), {
+      contactId: firstContact,
+      clientRef: 'direct-concurrent-1',
+    });
+    await expect(
+      startSession(agentAUser(), {
+        contactId: secondContact,
+        clientRef: 'direct-concurrent-2',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'quota_concurrent' });
+
+    await cancelSession(agentAUser(), first.session.id, { reason: 'cleanup' });
+  });
+
+  it('dailyRdv bloque un rdv_obtenu saisi via /end, pas seulement POST /api/calls', async () => {
+    const contactId = await newContact();
+    const otherContact = await newContact();
+    const item = await newItem(contactId);
+    await claimItem(agentA, item.id);
+    const started = await startSession(agentAUser(), { queueItemId: item.id });
+    await connectSession(agentAUser(), started.session.id);
+
+    await db.insert(schema.agentQuotas).values({ userId: agentA, dailyCalls: 10, dailyRdv: 1 });
+    await db.insert(schema.calls).values({
+      userId: agentA,
+      contactId: otherContact,
+      result: 'rdv_obtenu',
+    });
+
+    await expect(
+      endSession(agentAUser(), started.session.id, {
+        disposition: 'rdv_obtenu',
+        nextStepMode: 'none',
+        nextStepReason: 'Quota déjà consommé',
+      }),
+    ).rejects.toMatchObject({ status: 403, code: 'quota_rdv' });
+
+    const [session] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, started.session.id));
+    expect(session.state).toBe('in_call');
+    const callsForItem = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    expect(callsForItem).toHaveLength(0);
+  });
+
+  it('startSession en in_progress prolonge aussi l’échéance du claim', async () => {
+    const contactId = await newContact({ assignedTo: agentA });
+    const item = await newItem(contactId, { status: 'in_progress', assignedTo: agentA });
+    const claim = await newClaim(item.id, agentA);
+    // Claim qui expirerait pendant la conversation sans la prolongation.
+    await db.execute(
+      sql`UPDATE queue_claims SET expires_at = NOW() + INTERVAL '30 seconds' WHERE id = ${claim.id}`,
+    );
+    await db.execute(
+      sql`UPDATE queue_items SET claim_expires_at = NOW() + INTERVAL '30 seconds' WHERE id = ${item.id}`,
+    );
+
+    await startSession(agentAUser(), { queueItemId: item.id });
+
+    const [margin] = (await db.execute(sql`
+      SELECT EXTRACT(EPOCH FROM (qc.expires_at - NOW()))::int AS seconds
+        FROM queue_claims qc
+       WHERE qc.id = ${claim.id}
+    `).then((result: any) => (result.rows ?? result) as Array<{ seconds: number }>));
+    expect(Number(margin?.seconds)).toBeGreaterThan(240);
+  });
+
+  it('le balayage lie la session couvrante au claim : une session périmée ne bloque pas un nouveau claim', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claimA = await newClaim(item.id, agentA);
+    const sessionA = await startSession(agentAUser(), { queueItemId: item.id });
+
+    // Réaffectation forcée : la session A est close, B réclame la fiche.
+    await reassignItem(item.id, agentB, adminId, { force: true });
+    const claimedB = await claimItem(agentB, item.id);
+    expect(claimedB.ok, JSON.stringify(claimedB)).toBe(true);
+    if (!claimedB.ok) return;
+
+    // Session A ressuscitée avec son ANCIEN claim, non expirée : elle ne doit
+    // pas couvrir le claim de B.
+    await db.execute(sql`
+      UPDATE call_sessions
+         SET state = 'in_call', ended_at = NULL, ended_reason = NULL,
+             claim_id = ${claimA.id},
+             expires_at = NOW() + INTERVAL '1 hour'
+       WHERE id = ${sessionA.session.id}
+    `);
+    await db.execute(
+      sql`UPDATE queue_claims SET claimed_at = NOW() - INTERVAL '20 minutes',
+                                 expires_at = NOW() - INTERVAL '1 minute'
+           WHERE id = ${claimedB.claim.id}`,
+    );
+    await db.execute(
+      sql`UPDATE queue_items SET claim_expires_at = NOW() - INTERVAL '1 minute'
+           WHERE id = ${item.id}`,
+    );
+
+    const tick = await expireStaleClaims();
+    expect(tick.expiredClaims).toBeGreaterThanOrEqual(1);
+
+    const [bClaim] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claimedB.claim.id));
+    expect(bClaim.releasedAt).not.toBeNull();
+    const [itemAfter] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(itemAfter.status).toBe('pending');
+  });
+
+  it('la cadence reprogramme un item done (verrou d’agrégat contact)', async () => {
+    const contactId = await newContact({ assignedTo: agentA });
+    const item = await newItem(contactId, { status: 'done', assignedTo: agentA });
+    await db.insert(schema.callSessions).values({
+      contactId,
+      userId: agentA,
+      queueItemId: item.id,
+      campaignId,
+      state: 'ended',
+      startedAt: new Date(Date.now() - 3_600_000),
+      connectedAt: new Date(Date.now() - 3_500_000),
+      endedAt: new Date(Date.now() - 3_000_000),
+      disposition: 'pas_decroche',
+      nextStep: 'Rappeler',
+      nextStepAt: new Date(Date.now() - 600_000),
+      updatedAt: new Date(),
+    });
+
+    const scan = await runCadenceScan({
+      config: {
+        windowStartHour: 0,
+        windowEndHour: 0,
+        minSpacingMinutes: 0,
+        maxAttemptsPerContact: 5,
+      },
+    });
+    expect(scan.requeued).toBeGreaterThanOrEqual(1);
+
+    const pending = await db
+      .select()
+      .from(schema.queueItems)
+      .where(and(eq(schema.queueItems.contactId, contactId), eq(schema.queueItems.status, 'pending')));
+    expect(pending.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('refuser un test candidat ferme un appel actif ET écrit son compte rendu', async () => {
+    const [testCampaign] = await db
+      .insert(schema.campaigns)
+      .values({ name: 'Campagne test candidat SM3', status: 'active', updatedAt: new Date() })
+      .returning();
+    const candidateId = await insertUser(`Candidat SM3 ${Date.now()}`, 'agent');
+    const contactId = await newContact();
+    const [test] = await db
+      .insert(schema.candidateTests)
+      .values({
+        candidateUserId: candidateId,
+        campaignId: testCampaign.id,
+        targetProspects: 1,
+        prospectsTotal: 1,
+        createdBy: adminId,
+      })
+      .returning();
+    const [item] = await db
+      .insert(schema.queueItems)
+      .values({
+        campaignId: testCampaign.id,
+        contactId,
+        status: 'claimed',
+        assignedTo: candidateId,
+        updatedAt: new Date(),
+      })
+      .returning();
+    await db.execute(
+      sql`INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at)
+          VALUES (${item.id}, ${candidateId}, NOW() - INTERVAL '5 seconds', NOW() + INTERVAL '15 minutes')`,
+    );
+    const session = await startSession(
+      { userId: candidateId, role: 'agent' },
+      { queueItemId: item.id },
+    );
+    await connectSession({ userId: candidateId, role: 'agent' }, session.session.id);
+
+    const decision = await decideCandidateTest({
+      testId: test.id,
+      decision: 'rejected',
+      actorId: adminId,
+      note: 'SM3 test',
+    });
+    expect(decision.test.status).toBe('rejected');
+
+    const [skippedItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(skippedItem.status).toBe('skipped');
+    const [endedSession] = await db
+      .select()
+      .from(schema.callSessions)
+      .where(eq(schema.callSessions.id, session.session.id));
+    expect(endedSession.state).toBe('ended');
+    const callRows = await db
+      .select()
+      .from(schema.calls)
+      .where(eq(schema.calls.queueItemId, item.id));
+    expect(callRows).toHaveLength(1);
+    expect(callRows[0].notes).toContain('Clôture forcée');
+  });
+
+  it('anonymiser un prospect skippe sa fiche et libère son claim (verrou d’agrégat contact)', async () => {
+    const contactId = await newContact();
+    const item = await newItem(contactId, { status: 'claimed', assignedTo: agentA });
+    const claim = await newClaim(item.id, agentA);
+
+    const result = await anonymizeContact(contactId, { userId: adminId }, 'SM3 test');
+    expect(result.contact.anonymizedAt).toBeTruthy();
+
+    const [skippedItem] = await db
+      .select()
+      .from(schema.queueItems)
+      .where(eq(schema.queueItems.id, item.id));
+    expect(skippedItem.status).toBe('skipped');
+    const [releasedClaim] = await db
+      .select()
+      .from(schema.queueClaims)
+      .where(eq(schema.queueClaims.id, claim.id));
+    expect(releasedClaim.releasedAt).not.toBeNull();
+    expect(releasedClaim.releaseReason).toBe('anonymized');
+  });
+
+  it('UI : callRecorded gouverne la conservation du brouillon, active_call est expliqué', async () => {
+    const page = await readFile(
+      new URL('../../src/pages/phoning/AgentWorkspacePage.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(page).toContain('result.payload?.callRecorded === true');
+    expect(page).toContain("result.code === 'active_call'");
+    expect(page).toContain('Votre saisie est conservée');
+
+    const messages = await readFile(
+      new URL('../../src/lib/queueMachine.ts', import.meta.url),
+      'utf8',
+    );
+    expect(messages).toContain("case 'active_call'");
+    expect(messages).toContain('Terminez-le');
+  });
+
+  it('ordre de verrouillage unique : verrou d’agrégat avant tout FOR UPDATE', async () => {
     const queueSource = await readFile(
       new URL('../../server/services/queue.ts', import.meta.url),
       'utf8',
@@ -1077,11 +1486,55 @@ describe('SM3 — atomicité, verrous et idempotence durcies', () => {
     const cSession = lockSession.lastIndexOf('.from(callSessions)');
     expect(cItem).toBeLessThan(cClaim);
     expect(cClaim).toBeLessThan(cSession);
+    expect(lockSession.indexOf('acquireContactAggregateLocksInTx')).toBeLessThan(cItem);
+
+    // 4. Toutes les opérations de l'agrégat prennent le verrou consultatif
+    // AVANT leur premier verrou de ligne — y compris les chemins qui
+    // n'étaient pas couverts par l'ordre item -> claim -> session.
+    expect(transitioner.indexOf('lockQueueItemAggregateInTx')).toBeLessThan(tItem);
+
+    const cadenceSource = await readFile(
+      new URL('../../server/services/calls.ts', import.meta.url),
+      'utf8',
+    );
+    const cadence = slice(
+      cadenceSource,
+      'const claimed = await db.transaction',
+      'if (!claimed) continue;',
+    );
+    expect(cadence.indexOf('acquireContactAggregateLocksInTx')).toBeLessThan(
+      cadence.indexOf('.update(callSessions)'),
+    );
+
+    const candidateSource = await readFile(
+      new URL('../../server/services/candidateTests.ts', import.meta.url),
+      'utf8',
+    );
+    const rejection = slice(
+      candidateSource,
+      'async function decideRejected',
+      'export async function decideCandidateTest',
+    );
+    expect(rejection.indexOf('acquireContactAggregateLocksInTx')).toBeLessThan(
+      rejection.indexOf(".for('update')"),
+    );
+
+    const complianceSource = await readFile(
+      new URL('../../server/services/compliance.ts', import.meta.url),
+      'utf8',
+    );
+    const anonymization = slice(
+      complianceSource,
+      'export async function anonymizeContact',
+      'const anonymizedAt',
+    );
+    expect(anonymization.indexOf('acquireContactAggregateLocksInTx')).toBeLessThan(
+      anonymization.indexOf('.from(queueItems)'),
+    );
 
     // PGlite est mono-connexion : un vrai test à deux connexions (deadlock
-    // PostgreSQL) n'est pas représentable ici. Cette preuve déterministe fixe
-    // l'ORDRE, que les deux transactions concurrentes doivent respecter pour
-    // ne jamais former de cycle.
+    // PostgreSQL) n'est pas représentable ici. Ces preuves déterministes
+    // fixent l'ordre, que les transactions concurrentes doivent respecter.
   });
 });
 

@@ -76,6 +76,8 @@ export function queueErrorMessage(error: unknown, businessName?: string | null):
       return `Cette action a déjà été enregistrée avec une autre intention. Rechargez ${name}.`;
     case 'session_active':
       return 'Une session d’appel est déjà en cours. Terminez-la ou annulez-la avant d’en démarrer une autre.';
+    case 'active_call':
+      return `Un appel est en cours sur ${name}. Terminez-le, ou demandez à un administrateur de forcer la réaffectation (le compte rendu sera conservé).`;
     case 'queue_item_not_claimed':
       return `Réclamez ${name} avant de démarrer l’appel.`;
     case 'not_owned':

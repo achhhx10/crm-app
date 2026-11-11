@@ -87,6 +87,7 @@ function sendError(res: Response, error: unknown): void {
         ? { allowedEvents: [...error.details.allowedEvents] }
         : {}),
       ...(error.details.recovery !== undefined ? { recovery: error.details.recovery } : {}),
+      ...(error.details.sessionId !== undefined ? { sessionId: error.details.sessionId } : {}),
     });
     return;
   }
@@ -185,21 +186,26 @@ function sendClaim(req: AuthRequest, res: Response, result: ClaimResult): void {
 
 function sendItemFailure(
   res: Response,
-  result: Pick<ItemActionResult, 'reason' | 'code' | 'current' | 'allowedEvents'>,
+  result: Pick<ItemActionResult, 'reason' | 'code' | 'current' | 'allowedEvents' | 'sessionId'>,
 ): void {
   const reason = result.reason;
   const body = {
     error:
-      reason === 'not_available'
-        ? 'Cette fiche n’est plus disponible'
-        : reason === 'not_found'
-          ? 'Fiche introuvable'
-          : 'Action impossible sur cette fiche',
+      result.code === 'active_call'
+        ? 'Un appel est en cours sur cette fiche. Terminez-le ou annulez-le, ou demandez à un administrateur de forcer la transition (le compte rendu sera conservé).'
+        : reason === 'not_available'
+          ? 'Cette fiche n’est plus disponible'
+          : reason === 'not_found'
+            ? 'Fiche introuvable'
+            : 'Action impossible sur cette fiche',
     reason,
     ...(result.code ? { code: result.code } : {}),
     ...(result.current !== undefined ? { current: result.current } : {}),
     ...(result.allowedEvents !== undefined
       ? { allowedEvents: [...result.allowedEvents] }
+      : {}),
+    ...(result.sessionId !== undefined && result.sessionId !== null
+      ? { sessionId: result.sessionId }
       : {}),
   };
   if (reason === 'not_available') {
@@ -550,8 +556,13 @@ router.post(
 function queueActionOptions(req: AuthRequest): {
   expectedFrom?: (typeof QUEUE_ITEM_STATUSES)[number];
   idempotencyKey?: string | null;
+  force?: boolean;
 } {
-  const body = (req.body ?? {}) as { expectedFrom?: unknown; idempotencyKey?: unknown };
+  const body = (req.body ?? {}) as {
+    expectedFrom?: unknown;
+    idempotencyKey?: unknown;
+    force?: unknown;
+  };
   const expectedFrom =
     typeof body.expectedFrom === 'string' && QUEUE_ITEM_STATUSES.includes(body.expectedFrom as never)
       ? (body.expectedFrom as (typeof QUEUE_ITEM_STATUSES)[number])
@@ -560,7 +571,10 @@ function queueActionOptions(req: AuthRequest): {
     typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
       ? body.idempotencyKey.trim().slice(0, 128)
       : null;
-  return { expectedFrom, idempotencyKey };
+  // `force` n'est jamais une permission d'agent : il faut le rôle admin. Un
+  // corps agent qui l'enverrait est ignoré (la fiche reste protégée).
+  const force = isAdmin(req) && body.force === true;
+  return { expectedFrom, idempotencyKey, force };
 }
 
 /** Libère la fiche : elle redevient disponible pour les autres agents. */
@@ -574,6 +588,7 @@ router.post(
       admin: isAdmin(req),
       expectedFrom: options.expectedFrom,
       idempotencyKey: options.idempotencyKey,
+      force: options.force,
     });
     if (!result.ok) {
       sendItemFailure(res, result);
@@ -594,6 +609,7 @@ router.post(
       admin: isAdmin(req),
       expectedFrom: options.expectedFrom,
       idempotencyKey: options.idempotencyKey,
+      force: options.force,
     });
     if (!result.ok) {
       sendItemFailure(res, result);
@@ -992,6 +1008,12 @@ router.get(
 
 const reassignSchema = z.object({
   assignedTo: z.number().int().positive().nullable(),
+  /**
+   * ADMIN — réaffecter pendant un appel actif. Sans ce drapeau la route
+   * répond 409 `active_call` ; avec lui la session est close, son compte
+   * rendu factuel est écrit, puis la fiche est réaffectée.
+   */
+  force: z.boolean().optional(),
 });
 
 router.patch(
@@ -1002,7 +1024,9 @@ router.patch(
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');
     const body = req.body as z.infer<typeof reassignSchema>;
-    const item = await reassignItem(id, body.assignedTo, req.user!.userId);
+    const item = await reassignItem(id, body.assignedTo, req.user!.userId, {
+      force: body.force === true,
+    });
     res.json({ item });
   }),
 );

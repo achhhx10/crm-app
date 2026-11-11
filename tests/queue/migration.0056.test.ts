@@ -112,16 +112,21 @@ beforeAll(async () => {
   ids.item1 = await item('c1', 'in_progress', "NOW() - INTERVAL '30 minutes'");
   ids.item2 = await item('c2', 'claimed', "NOW() - INTERVAL '20 minutes'");
   ids.item3 = await item('c3', 'claimed', "NOW() - INTERVAL '20 minutes'");
+  ids.item4 = await item('c4', 'claimed', "NOW() - INTERVAL '20 minutes'");
 
   // 3. Claims : l'index 0005 est retiré pour simuler une base où il aurait été
   //    supprimé ; 0056 doit dédupliquer puis le recréer inconditionnellement.
   await db.query('DROP INDEX IF EXISTS queue_claims_one_active');
+  // Une base historique peut avoir la colonne nullable (ajoutée par ALTER) :
+  // 0056 doit réparer les échéances NULL, pas les laisser bloquer la fiche.
+  await db.query('ALTER TABLE queue_claims ALTER COLUMN expires_at DROP NOT NULL');
   await db.query(`
     INSERT INTO queue_claims (queue_item_id, user_id, claimed_at, expires_at)
     VALUES
       (${ids.item1}, ${ids.agentX}, NOW() - INTERVAL '25 minutes', NOW() + INTERVAL '10 minutes'),
       (${ids.item1}, ${ids.agentX}, NOW() - INTERVAL '2 minutes',  NOW() + INTERVAL '12 minutes'),
-      (${ids.item2}, ${ids.agentX}, NOW() - INTERVAL '18 minutes', NOW() + INTERVAL '5 minutes')
+      (${ids.item2}, ${ids.agentX}, NOW() - INTERVAL '18 minutes', NOW() + INTERVAL '5 minutes'),
+      (${ids.item4}, ${ids.agentX}, NOW() - INTERVAL '3 minutes',  NULL)
   `);
   // item3 : statut de travail SANS claim (orphelin) → 0056 doit backfiller
   // claim_expires_at depuis claimed_at + TTL historique.
@@ -247,6 +252,27 @@ describe('0056 — réparation des données legacy', { timeout: MIGRATION_TIMEOU
     );
     expect(item1?.claim_expires_at).not.toBeNull();
     expect(item3?.claim_expires_at).not.toBeNull();
+
+    // Claim historique sans échéance : 0056 doit en poser une (claimed_at + TTL).
+    const repairedClaim = await scalar<{ expires_at: string | null; claimed_at: string }>(`
+      SELECT expires_at::text AS expires_at, claimed_at::text AS claimed_at
+        FROM queue_claims
+       WHERE queue_item_id = ${ids.item4} AND released_at IS NULL
+    `);
+    expect(repairedClaim?.expires_at).not.toBeNull();
+    expect(repairedClaim?.expires_at).not.toBe(repairedClaim?.claimed_at);
+
+    // Session active rattachée à son claim : le backfill `claim_id` permet au
+    // balayage et à `/end` de reconnaître la session propriétaire.
+    const backfilledSession = await scalar<{ claim_id: number | null }>(`
+      SELECT claim_id FROM call_sessions WHERE id = ${ids.s2}
+    `);
+    const activeClaim = await scalar<{ id: number }>(`
+      SELECT id FROM queue_claims
+       WHERE queue_item_id = ${ids.item1} AND released_at IS NULL
+    `);
+    expect(backfilledSession?.claim_id).not.toBeNull();
+    expect(backfilledSession?.claim_id).toBe(activeClaim?.id);
   }, MIGRATION_TIMEOUT);
 
   it('crée les index uniques inconditionnels et valide les CHECK', async () => {

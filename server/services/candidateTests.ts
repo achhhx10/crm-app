@@ -13,6 +13,7 @@ import {
   type CandidateTest,
 } from '../db/schema.js';
 import { createCampaign, enqueueContacts, skipQueueItemInTx } from './queue.js';
+import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
 
 /**
  * TESTS CANDIDATS — SERVICE (V2.3, D16/D17).
@@ -410,6 +411,19 @@ async function decideRejected(
   note: string | null,
 ): Promise<CandidateTestDecisionResult> {
   return db.transaction(async (tx) => {
+    // VERROU D'AGRÉGAT EN PREMIER : le refus touche potentiellement tous les
+    // prospects du lot (contacts, claims, items, sessions). On lit leurs ids
+    // SANS verrou puis on prend `pg_advisory_xact_lock(42, contact_id)` dans
+    // l'ordre croissant, AVANT de verrouiller le test ou le candidat.
+    const campaignContacts = await tx
+      .selectDistinct({ contactId: queueItems.contactId })
+      .from(queueItems)
+      .where(eq(queueItems.campaignId, test.campaignId));
+    await acquireContactAggregateLocksInTx(
+      tx,
+      campaignContacts.map((row) => row.contactId),
+    );
+
     const [locked] = await tx
       .select()
       .from(candidateTests)
@@ -566,6 +580,9 @@ async function decideRejected(
           itemId: row.id,
           userId: actorId,
           system: true,
+          // Décision admin explicite : un appel en cours est clos ET son
+          // compte rendu factuel est écrit (jamais de rapport perdu).
+          force: true,
           reason: outcome,
           outcome,
         });

@@ -19,14 +19,17 @@ import {
   completeQueueItemInTx,
   expireQueueItemInTx,
   readQuotaSnapshotInTx,
+  recordSessionCallInTx,
   releaseQueueItemInTx,
 } from './queue.js';
+import { acquireContactAggregateLocksInTx } from './aggregateLock.js';
 import { emitEvent, notify, CALL_RESULT_LABELS } from '../utils/events.js';
 import { canWriteContact, CONTACT_WRITE_REFUSALS, type ScopedUser } from '../utils/ownership.js';
 import {
   CALL_SESSION_STATES,
   type CallSessionState,
 } from '../domain/call.machine.js';
+import type { QueueItemState } from '../domain/queue.machine.js';
 import { appendCallSessionTransition, auditQueueItemEvent } from './stateJournal.js';
 
 export { CALL_SESSION_STATES };
@@ -67,6 +70,13 @@ export class CallError extends Error {
       current?: string | null;
       allowedEvents?: readonly string[];
       recovery?: string | null;
+      sessionId?: number | null;
+      /** Le compte rendu `calls` a-t-il été écrit malgré le refus ? */
+      callRecorded?: boolean;
+      /** La fiche de file a-t-elle été terminée ? */
+      queueCompleted?: boolean;
+      /** Complétion tardive d'un claim expiré par sa session. */
+      lateCompletion?: boolean;
     } = {},
   ) {
     super(message);
@@ -284,6 +294,19 @@ async function activeClaimOwner(itemId: number): Promise<number | null> {
   return rows[0]?.userId ?? null;
 }
 
+/** Vrai si l'item de file est déjà dans l'état terminal `done`. */
+async function queueItemIsDone(
+  executor: { select: (...args: any[]) => any },
+  itemId: number,
+): Promise<boolean> {
+  const [row] = await executor
+    .select({ status: queueItems.status })
+    .from(queueItems)
+    .where(eq(queueItems.id, itemId))
+    .limit(1);
+  return row?.status === 'done';
+}
+
 function isAdminActor(actor: ScopedUser): boolean {
   return actor.role === 'admin';
 }
@@ -308,6 +331,11 @@ export function computeDurationSeconds(connectedAt: Date | null, endedAt: Date):
   const ms = endedAt.getTime() - new Date(connectedAt).getTime();
   if (!Number.isFinite(ms) || ms <= 0) return 0;
   return Math.floor(ms / 1000);
+}
+
+/** Normalise un booléen SQL (`t`/`true` selon le driver). */
+function sqlBoolean(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 't' || value === 'true';
 }
 
 // ---------------------------------------------------------------------------
@@ -592,11 +620,17 @@ async function loadSession(sessionId: number, forUpdate = false): Promise<CallSe
  */
 async function lockSessionForUpdateInTx(tx: any, sessionId: number): Promise<CallSession | null> {
   const [snapshot] = await tx
-    .select({ queueItemId: callSessions.queueItemId })
+    .select({ queueItemId: callSessions.queueItemId, contactId: callSessions.contactId })
     .from(callSessions)
     .where(eq(callSessions.id, sessionId))
     .limit(1);
   if (!snapshot) return null;
+
+  // VERROU D'AGRÉGAT AVANT TOUT VERROU DE LIGNE : tous les chemins (claim,
+  // complétion, réaffectation, cadence, conformité) prennent la même clé
+  // consultative pour ce prospect. L'ordre des lignes ci-dessous reste
+  // item -> claim -> session, mais il n'est plus la seule barrière.
+  await acquireContactAggregateLocksInTx(tx, snapshot.contactId);
 
   if (snapshot.queueItemId !== null) {
     await tx
@@ -670,6 +704,30 @@ async function expireSessionInTx(
     )
     .returning();
   if (!updated) return null;
+
+  // Une session CONNECTÉE laisse toujours un compte rendu factuel : la clore
+  // sans écriture détruirait la conversation. Une session jamais connectée
+  // n'a produit aucun échange et peut être close sans `calls`.
+  if (session.connectedAt) {
+    await recordSessionCallInTx(
+      tx,
+      {
+        id: session.id,
+        clientRef: session.clientRef,
+        contactId: session.contactId,
+        userId: session.userId,
+        queueItemId: session.queueItemId,
+        campaignId: session.campaignId,
+        startedAt: session.startedAt,
+        connectedAt: session.connectedAt,
+      },
+      {
+        notes: 'Session expirée côté serveur : résultat non saisi par l’agent.',
+        endedAt,
+        durationSeconds: updated.durationSeconds ?? 0,
+      },
+    );
+  }
 
   await appendCallSessionTransition(tx, {
     sessionId: session.id,
@@ -805,6 +863,10 @@ export interface EndSessionResult {
   retryAt: Date | null;
   attemptNo: number;
   replayed: boolean;
+  /** Le compte rendu `calls` a été écrit (ou existait déjà). */
+  callRecorded: boolean;
+  /** Complétion tardive d'un claim expiré détenu par cette session. */
+  lateCompletion?: boolean;
 }
 
 function emptyToNull(value: string | null | undefined): string | null {
@@ -943,16 +1005,24 @@ export async function endSession(
 
     if (session.state !== 'ended' && await sessionExpiredNow(tx, sessionId)) {
       const expired = await expireSessionInTx(tx, session, now, actor.userId);
-      return { expired: true as const, session: expired ?? session };
+      return {
+        expired: true as const,
+        session: expired ?? session,
+        callRecorded: Boolean(session.connectedAt),
+        queueCompleted: false,
+      };
     }
 
     if (session.state === 'ended') {
       if (session.endedReason === 'expired') {
+        const callRecorded = Boolean(session.connectedAt);
         throw new CallError(
           409,
           'session_expired',
-          'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré.',
-          { current: 'ended', allowedEvents: [], recovery: 'resume' },
+          callRecorded
+            ? 'Cette session d’appel a expiré : le compte rendu factuel a été conservé, mais la saisie n’a pas été enregistrée.'
+            : 'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré.',
+          { current: 'ended', allowedEvents: [], recovery: 'resume', callRecorded },
         );
       }
       const ref = session.clientRef ?? `session:${session.id}`;
@@ -966,6 +1036,8 @@ export async function endSession(
         attemptNo: existing.attemptNo,
         retryAt: session.nextStepAt,
         replayed: true,
+        callRecorded: true,
+        queueCompleted: session.queueItemId !== null && await queueItemIsDone(tx, session.queueItemId),
       };
     }
 
@@ -1059,6 +1131,33 @@ export async function endSession(
       }
       call = preexisting;
     } else {
+      // QUOTA QUOTIDIEN DE RDV À LA FIN D'APPEL.
+      // `POST /api/calls` le vérifiait déjà, mais un RDV saisi via le poste
+      // d'appel (`/end`) passait sans contrôle. La lecture est faite dans la
+      // transaction : le compteur ne peut pas bouger entre le contrôle et
+      // l'insertion.
+      if (disposition === 'rdv_obtenu' && !(input.admin ?? isAdminActor(actor))) {
+        const quota = await readQuotaSnapshotInTx(
+          tx,
+          session.userId ?? actor.userId,
+          session.campaignId,
+        );
+        if (
+          quota.limits.dailyRdv !== null &&
+          quota.usage.rdvToday >= quota.limits.dailyRdv
+        ) {
+          throw new CallError(
+            403,
+            'quota_rdv',
+            `Quota quotidien de rendez-vous atteint (${quota.usage.rdvToday}/${quota.limits.dailyRdv}). Choisissez un autre résultat ou faites valider le RDV par un administrateur.`,
+            {
+              callRecorded: false,
+              queueCompleted: false,
+              recovery: 'resume',
+            },
+          );
+        }
+      }
       [call] = await tx
         .insert(calls)
         .values({
@@ -1092,39 +1191,97 @@ export async function endSession(
       }
     }
 
-    // COMPLÉTION DE FILE DANS LA MÊME TRANSACTION que le compte rendu.
-    // Le contrat précédent complétait APRÈS le commit (best-effort), ce qui
-    // pouvait laisser un appel enregistré et une fiche `in_progress` pour
-    // toujours. Ici les deux écritures réussissent ou échouent ensemble.
+    // COMPLÉTION DE FILE DANS LA MÊME TRANSACTION QUE LE COMPTE RENDU.
     //
-    // ATOMICITÉ DURE : un refus de complétion (claim expiré, transition
-    // invalide) LÈVE une CallError DANS la transaction. Tout est annulé :
-    // aucun appel `calls`, aucune session terminée, aucune fiche déplacée.
-    // Le 409 sort avec le code/current/allowedEvents de la machine.
+    // CONTRAT DATA-PRESERVING : une réservation expirée ne doit PLUS annuler
+    // le compte rendu ni laisser la fiche `in_progress` pour toujours.
+    //
+    //   • claim actif détenu par CETTE session (même expiré) → complétion
+    //     tardive : la fiche est terminée, le claim libéré, 200 lateCompletion ;
+    //   • claim actif détenu par un AUTRE agent → le compte rendu est écrit,
+    //     la session close, mais ni le claim ni la fiche de l'autre agent ne
+    //     sont touchés : 409 `claim_expired`, callRecorded true ;
+    //   • fiche déjà done/skipped → succès idempotent (`replayed: true`),
+    //     même avec une clé d'idempotence différente. Un compte rendu ne se
+    //     perd jamais sur un conflit de clé.
     let queueCompleted = false;
+    let lateCompletion = false;
+    let terminalReplay = false;
+    let claimConflictCurrent: QueueItemState | null = null;
+
     if (session.queueItemId !== null) {
-      const completion = await completeQueueItemInTx(tx, {
-        userId: session.userId ?? actor.userId,
-        itemId: session.queueItemId,
-        outcome: disposition,
-        admin: input.admin ?? isAdminActor(actor),
-        idempotencyKey: `call:${callRef}`,
-      });
-      if (!completion.ok) {
-        throw new CallError(
-          409,
-          completion.code ?? 'queue_transition_refused',
-          completion.code === 'claim_expired'
-            ? 'Votre réservation a expiré : aucun compte rendu n’a été enregistré. Réclamez la fiche pour rappeler.'
-            : 'La fiche a changé d’état : le compte rendu n’a pas été enregistré.',
-          {
-            current: completion.current ?? null,
-            allowedEvents: completion.allowedEvents ?? [],
-            recovery: completion.code === 'claim_expired' ? 'claim' : 'resume',
-          },
-        );
+      // Les lignes sont déjà verrouillées par `lockSessionForUpdateInTx`
+      // (item -> claim -> session). On les relit pour décider.
+      const [queueItemRow] = await tx
+        .select({
+          status: queueItems.status,
+          assignedTo: queueItems.assignedTo,
+        })
+        .from(queueItems)
+        .where(eq(queueItems.id, session.queueItemId))
+        .for('update');
+      const [activeClaim] = await tx
+        .select({
+          id: queueClaims.id,
+          userId: queueClaims.userId,
+          expired: sql<boolean>`${queueClaims.expiresAt} <= NOW()`,
+        })
+        .from(queueClaims)
+        .where(
+          and(
+            eq(queueClaims.queueItemId, session.queueItemId),
+            isNull(queueClaims.releasedAt),
+          ),
+        )
+        .for('update');
+
+      const sessionOwner = session.userId ?? actor.userId;
+      const claimExpired = sqlBoolean(activeClaim?.expired);
+      if (!queueItemRow) {
+        queueCompleted = false;
+      } else if (queueItemRow.status === 'done' || queueItemRow.status === 'skipped') {
+        terminalReplay = true;
+        queueCompleted = queueItemRow.status === 'done';
+      } else if (activeClaim && activeClaim.userId !== sessionOwner) {
+        // Un autre agent détient la fiche : son état et son claim sont
+        // intouchables. Le compte rendu de CETTE session est conservé.
+        claimConflictCurrent = queueItemRow.status as QueueItemState;
+      } else if (
+        activeClaim ||
+        queueItemRow.assignedTo === sessionOwner ||
+        queueItemRow.status !== 'pending'
+      ) {
+        const completion = await completeQueueItemInTx(tx, {
+          userId: sessionOwner,
+          itemId: session.queueItemId,
+          outcome: disposition,
+          admin: input.admin ?? isAdminActor(actor),
+          idempotencyKey: `call:${callRef}`,
+          lateCompletion: Boolean(activeClaim) && claimExpired,
+          terminalReplay: true,
+        });
+        if (!completion.ok) {
+          // Transition réellement impossible (état incohérent) : on garde
+          // l'atomicité dure, le compte rendu n'est pas écrit.
+          throw new CallError(
+            409,
+            completion.code ?? 'queue_transition_refused',
+            'La fiche a changé d’état : le compte rendu n’a pas été enregistré.',
+            {
+              current: completion.current ?? null,
+              allowedEvents: completion.allowedEvents ?? [],
+              recovery: 'resume',
+            },
+          );
+        }
+        queueCompleted = true;
+        lateCompletion = Boolean(activeClaim) && claimExpired;
+      } else {
+        // Fiche déjà revenue `pending` sans claim : elle appartient de nouveau
+        // à la file partagée. On ne la retire pas à un agent potentiel, mais
+        // le compte rendu est écrit.
+        claimConflictCurrent = queueItemRow.status as QueueItemState;
       }
-      queueCompleted = true;
     }
 
     await appendCallSessionTransition(tx, {
@@ -1140,6 +1297,7 @@ export async function endSession(
         disposition,
         queueItemId: session.queueItemId,
         queueCompleted,
+        lateCompletion,
       },
     });
 
@@ -1148,8 +1306,11 @@ export async function endSession(
       call,
       attemptNo,
       retryAt: retryAt && !maxedOut ? retryAt : null,
-      replayed: false,
+      replayed: terminalReplay,
       queueCompleted,
+      callRecorded: true,
+      lateCompletion,
+      claimConflictCurrent,
     };
   });
 
@@ -1157,8 +1318,31 @@ export async function endSession(
     throw new CallError(
       409,
       'session_expired',
-      'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré et la fiche a été rendue à la file.',
-      { current: 'ended', allowedEvents: [], recovery: 'resume' },
+      outcome.callRecorded
+        ? 'Cette session d’appel a expiré : le compte rendu factuel a été conservé, mais la saisie n’a pas été enregistrée.'
+        : 'Cette session d’appel a expiré : aucun compte rendu n’a été enregistré et la fiche a été rendue à la file.',
+      {
+        current: 'ended',
+        allowedEvents: [],
+        recovery: 'resume',
+        callRecorded: outcome.callRecorded,
+        queueCompleted: false,
+      },
+    );
+  }
+
+  if ('claimConflictCurrent' in outcome && outcome.claimConflictCurrent !== null) {
+    throw new CallError(
+      409,
+      'claim_expired',
+      'Le compte rendu a été enregistré, mais la fiche a été reprise par un autre agent : elle n’a pas été terminée.',
+      {
+        current: outcome.claimConflictCurrent,
+        allowedEvents: ['claim'],
+        recovery: 'claim',
+        callRecorded: true,
+        queueCompleted: false,
+      },
     );
   }
 
@@ -1182,7 +1366,10 @@ export async function endSession(
     });
   }
 
-  return outcome as EndSessionResult;
+  const { claimConflictCurrent: _claimConflict, ...publicOutcome } = outcome as typeof outcome & {
+    claimConflictCurrent?: QueueItemState | null;
+  };
+  return publicOutcome as EndSessionResult;
 }
 
 // ---------------------------------------------------------------------------
@@ -1494,6 +1681,10 @@ export async function runCadenceScan(
       }
 
       const claimed = await db.transaction(async (tx) => {
+        // Verrou d'agrégat prospect AVANT de verrouiller la session puis
+        // l'item : l'ancien ordre session -> item pouvait croiser le claim
+        // item -> contact -> claim.
+        await acquireContactAggregateLocksInTx(tx, candidate.contactId);
         const [marked] = await tx
           .update(callSessions)
           .set({ retryScheduledAt: now, updatedAt: now })

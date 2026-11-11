@@ -1128,8 +1128,52 @@ export function AgentWorkspacePage() {
       const payload = toEndPayload(draft);
       const result = await endCall(payload);
       if (!result.ok) {
+        const callRecorded = result.payload?.callRecorded === true;
+        if (result.code === 'claim_expired') {
+          if (callRecorded) {
+            // Le compte rendu EST enregistré, mais un autre agent a repris la
+            // fiche : on peut vider la saisie et enchaîner clairement.
+            setDraft(EMPTY_DRAFT);
+            setDraftErrors({});
+            resetCall();
+            setLead(null);
+            setLeadStatus('loading');
+            toast(
+              'Compte rendu enregistré. La fiche a été reprise par un autre agent : le prospect suivant arrive.',
+              'info',
+            );
+            await refreshAfterCall();
+            return;
+          }
+          // Rien n'a été écrit : la saisie reste intacte pour que l'agent
+          // puisse la corriger ou la réclamer à nouveau.
+          setRecovery({
+            kind: 'claim',
+            message: queueErrorMessage(result, lead?.contact.businessName),
+          });
+          toast(
+            'Compte rendu non enregistré : la fiche a changé de main. Votre saisie est conservée.',
+            'error',
+          );
+          return;
+        }
+        if (result.code === 'active_call') {
+          // Une réaffectation/libération est en cours sur cette fiche : la
+          // saisie reste ouverte, aucun travail n'est jeté.
+          toast(result.error ?? 'Un appel est en cours sur cette fiche.', 'error');
+          return;
+        }
         if (result.code === 'session_expired' || result.code === 'session_already_ended') {
           setRecovery({ kind: 'session', message: callSessionErrorMessage(result) });
+          if (callRecorded) {
+            setDraft(EMPTY_DRAFT);
+            resetCall();
+            setLead(null);
+            setLeadStatus('loading');
+            toast('Compte rendu conservé. Prospect suivant…', 'info');
+            await refreshAfterCall();
+            return;
+          }
           setDraft(EMPTY_DRAFT);
           resetCall();
           setLeadStatus('loading');
@@ -1149,7 +1193,7 @@ export function AgentWorkspacePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [online, draft, endCall, resetCall, loadNext, refreshAfterCall, toast]);
+  }, [online, draft, lead, endCall, resetCall, loadNext, refreshAfterCall, toast]);
 
   /* ------------------------------------------------------------------ *
    * File

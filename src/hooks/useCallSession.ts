@@ -225,7 +225,7 @@ export function useCallSession() {
         // Retour au panneau de compte rendu : la saisie n'est pas perdue et
         // l'agent peut corriger sans redémarrer un appel.
         setPhase(previous === 'ending' ? 'wrap_up' : previous);
-        return { ok: false, error: message, code: codeOf(err), status: statusOf(err) };
+        return { ok: false, error: message, code: codeOf(err), status: statusOf(err), payload: payloadOf(err) };
       } finally {
         setBusy(false);
       }

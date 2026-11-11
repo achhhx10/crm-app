@@ -129,6 +129,16 @@ function sendCallError(res: Response, error: unknown): void {
         ? { allowedEvents: [...error.details.allowedEvents] }
         : {}),
       ...(error.details.recovery !== undefined ? { recovery: error.details.recovery } : {}),
+      ...(error.details.sessionId !== undefined ? { sessionId: error.details.sessionId } : {}),
+      ...(error.details.callRecorded !== undefined
+        ? { callRecorded: error.details.callRecorded }
+        : {}),
+      ...(error.details.queueCompleted !== undefined
+        ? { queueCompleted: error.details.queueCompleted }
+        : {}),
+      ...(error.details.lateCompletion !== undefined
+        ? { lateCompletion: error.details.lateCompletion }
+        : {}),
     });
     return;
   }

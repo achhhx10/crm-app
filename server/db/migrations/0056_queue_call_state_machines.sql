@@ -247,6 +247,27 @@ UPDATE queue_items qi
  WHERE qi.claim_expires_at IS NULL
    AND qi.status IN ('claimed', 'in_progress');
 
+-- 3g. Claims historiques sans échéance : une réservation sans `expires_at`
+-- n'expire jamais et bloque la fiche pour toujours. On la répare AVANT de
+-- recréer l'index partiel sur les claims actifs.
+UPDATE queue_claims
+   SET expires_at = COALESCE(claimed_at, NOW()) + INTERVAL '15 minutes'
+ WHERE expires_at IS NULL;
+
+-- 3h. `call_sessions.claim_id` : recopier le claim actif unique qui correspond
+-- à l'item ET à l'agent de la session. Sans ce backfill, une session historique
+-- ne peut plus libérer son claim (ni être reconnue par `/end` comme
+-- propriétaire), et le balayage la traite comme une session étrangère.
+UPDATE call_sessions cs
+   SET claim_id = qc.id
+  FROM queue_claims qc
+ WHERE cs.claim_id IS NULL
+   AND cs.queue_item_id IS NOT NULL
+   AND cs.user_id IS NOT NULL
+   AND cs.queue_item_id = qc.queue_item_id
+   AND cs.user_id = qc.user_id
+   AND qc.released_at IS NULL;
+
 -- ---------------------------------------------------------------------------
 -- 4. Vocabulaire de call_sessions.state — seuls les états RÉELLEMENT écrits
 -- ---------------------------------------------------------------------------
