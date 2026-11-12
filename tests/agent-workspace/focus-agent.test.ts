@@ -542,6 +542,78 @@ describe('V3 — /phoning : fiche d’abord, CTA unique', () => {
     expect(html).not.toContain('Démarrer l’appel');
   });
 
+  it('affiche les actions dans la fiche, sans menu à trois points', () => {
+    const html = render(
+      React.createElement(LeadCard, {
+        lead,
+        callPhase: 'idle',
+        busy: false,
+        online: true,
+        onStart: () => undefined,
+        onSkip: () => undefined,
+        onRelease: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('data-testid="lead-actions"');
+    expect(html).toContain('data-testid="lead-skip"');
+    expect(html).toContain('data-testid="lead-release"');
+    expect(html).toContain('data-testid="lead-open"');
+    expect(html).toContain('data-testid="lead-google"');
+    expect(html).toContain('Passer la fiche');
+    expect(html).toContain('Libérer la fiche');
+    expect(html).toContain('Ouvrir la fiche complète');
+    expect(html).toContain('Rechercher sur Google');
+    expect(html).not.toContain('Passer ou libérer la fiche depuis le menu.');
+    expect(html).not.toContain('Plus d’actions sur ce prospect');
+  });
+
+  it('ne propose pas « Libérer » pour un prospect du portefeuille', () => {
+    const html = render(
+      React.createElement(LeadCard, {
+        lead: {
+          ...lead,
+          item: { ...lead.item, id: 0 },
+          origin: 'portfolio',
+        } satisfies CockpitLead,
+        callPhase: 'idle',
+        busy: false,
+        online: true,
+        onStart: () => undefined,
+        onSkip: () => undefined,
+        onRelease: () => undefined,
+      }),
+    );
+
+    expect(html).toContain('Prospect suivant');
+    expect(html).not.toContain('data-testid="lead-release"');
+  });
+
+  it('désactive Passer et Libérer pendant un appel, sans cacher les autres actions', () => {
+    const html = render(
+      React.createElement(LeadCard, {
+        lead,
+        callPhase: 'in_call',
+        busy: false,
+        online: true,
+        onStart: () => undefined,
+        onSkip: () => undefined,
+        onRelease: () => undefined,
+      }),
+    );
+
+    const skipTag = html.match(/<button[^>]*data-testid="lead-skip"[^>]*>/)?.[0] ?? '';
+    const releaseTag = html.match(/<button[^>]*data-testid="lead-release"[^>]*>/)?.[0] ?? '';
+    const openTag = html.match(/<button[^>]*data-testid="lead-open"[^>]*>/)?.[0] ?? '';
+    const googleTag = html.match(/<button[^>]*data-testid="lead-google"[^>]*>/)?.[0] ?? '';
+
+    const hasDisabledAttribute = (tag: string) => /\sdisabled(?:="")?(?=[\s>])/.test(tag);
+    expect(hasDisabledAttribute(skipTag)).toBe(true);
+    expect(hasDisabledAttribute(releaseTag)).toBe(true);
+    expect(hasDisabledAttribute(openTag)).toBe(false);
+    expect(hasDisabledAttribute(googleTag)).toBe(false);
+  });
+
   it('explique pourquoi ce lead est servi et combien restent', () => {
     const html = render(
       React.createElement(LeadCard, {

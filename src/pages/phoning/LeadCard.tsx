@@ -17,13 +17,8 @@ import {
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
-import {
-  ContextMenu,
-  type ContextMenuItem,
-} from '../../components/ui/context-menu';
 import { DncBadge, StageBadge } from '../../components/ui/status-badges';
 import { formatDateTime } from '../../lib/utils';
-import { PROSPECT } from '../../lib/vocabulary';
 import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { allowedQueueItemEvents } from '../../lib/queueMachine';
 import { dispositionMeta } from './dispositions';
@@ -114,41 +109,8 @@ export function LeadCard({
   const itemEvents = queueBacked ? allowedQueueItemEvents(item.status) : [];
   const canSkip = itemEvents.includes('skip');
   const canRelease = itemEvents.includes('release');
-  const secondaryActions: ContextMenuItem[] = [
-    {
-      id: 'skip',
-      label: queueBacked ? 'Passer la fiche' : 'Prospect suivant',
-      icon: <SkipForward className="h-4 w-4" />,
-      shortcut: 'S',
-      disabled: !online || busy || callActive || (queueBacked && !canSkip),
-      onSelect: onSkip,
-    },
-    ...(queueBacked
-      ? [
-          {
-            id: 'release',
-            label: 'Libérer la fiche',
-            icon: <Undo2 className="h-4 w-4" />,
-            shortcut: 'R',
-            disabled: !online || busy || callActive || !canRelease,
-            onSelect: onRelease,
-          } satisfies ContextMenuItem,
-        ]
-      : []),
-    { type: 'separator', id: 'secondary-separator' },
-    {
-      id: 'open',
-      label: 'Ouvrir la fiche complète',
-      icon: <ExternalLink className="h-4 w-4" />,
-      onSelect: () => navigate(`/contacts/${contact.id}`),
-    },
-    {
-      id: 'google',
-      label: 'Rechercher sur Google',
-      icon: <Search className="h-4 w-4" />,
-      onSelect: () => window.open(googleSearchUrl(contact), '_blank', 'noopener,noreferrer'),
-    },
-  ];
+  const skipDisabled = !online || busy || callActive || (queueBacked && !canSkip);
+  const releaseDisabled = !online || busy || callActive || !canRelease;
 
   return (
     <Card className="overflow-hidden" data-testid="lead-card">
@@ -329,19 +291,71 @@ export function LeadCard({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t pt-3">
-          <p className="text-xs text-muted-foreground">
-            {queueBacked
-              ? 'Passer ou libérer la fiche depuis le menu.'
-              : `${PROSPECT} du portefeuille — aucune réservation à rendre.`}
-          </p>
-          <ContextMenu
-            label="Actions sur le prospect"
-            items={secondaryActions}
-            kebabLabel="Plus d’actions sur ce prospect"
+        {/* Actions visibles : plus rien d'opérationnel n'est caché dans un
+            menu. Passer et libérer restent soumis au manifeste (canSkip /
+            canRelease) et sont désactivés pendant un appel. Les deux actions
+            secondaires restent disponibles sans quitter la fiche. */}
+        <div
+          className="flex flex-wrap items-center gap-2 border-t pt-3"
+          data-testid="lead-actions"
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            onClick={onSkip}
+            disabled={skipDisabled}
+            title={
+              queueBacked
+                ? 'Passer cette fiche et en charger une autre (S)'
+                : 'Passer au prospect suivant de votre portefeuille (S)'
+            }
+            aria-keyshortcuts="S"
+            data-testid="lead-skip"
           >
-            <span className="sr-only">Actions sur le prospect</span>
-          </ContextMenu>
+            <SkipForward className="h-4 w-4" aria-hidden="true" />
+            {queueBacked ? 'Passer la fiche' : 'Prospect suivant'}
+          </Button>
+          {queueBacked && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="gap-2"
+              onClick={onRelease}
+              disabled={releaseDisabled}
+              title="Libérer cette fiche pour la remettre dans la file (R)"
+              aria-keyshortcuts="R"
+              data-testid="lead-release"
+            >
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              Libérer la fiche
+            </Button>
+          )}
+          <span className="hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="gap-2"
+            onClick={() => navigate(`/contacts/${contact.id}`)}
+            data-testid="lead-open"
+          >
+            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+            Ouvrir la fiche complète
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="gap-2"
+            onClick={() => window.open(googleSearchUrl(contact), '_blank', 'noopener,noreferrer')}
+            data-testid="lead-google"
+          >
+            <Search className="h-4 w-4" aria-hidden="true" />
+            Rechercher sur Google
+          </Button>
         </div>
       </CardContent>
     </Card>
