@@ -3764,7 +3764,7 @@ export function ContactsPage() {
                       checked={selectedIds.size === visibleContacts.length && visibleContacts.length > 0}
                       onChange={toggleSelectAll}
                       aria-label="Sélectionner tous les prospects"
-                      className="rounded"
+                      className="h-4 w-4 rounded border-input accent-primary"
                     />
                     <button
                       type="button"
@@ -3801,13 +3801,13 @@ export function ContactsPage() {
                 return (
                   <TableRow key={contact.id}>
                     <TableCell className="min-w-0 px-3 py-[var(--cell-py)]" style={{ width: widths.businessName }}>
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 items-start gap-2">
                         <input
                           type="checkbox"
                           checked={selectedIds.has(contact.id)}
                           onChange={() => toggleSelect(contact.id)}
                           aria-label={`Sélectionner ${contact.businessName}`}
-                          className="flex-shrink-0 rounded"
+                          className="mt-0.5 h-4 w-4 flex-shrink-0 rounded border-input accent-primary"
                         />
                         <div className="min-w-0">
                           <ProspectNameButton contact={contact} onOpen={(item) => openDrawer(item)} />
@@ -3816,7 +3816,7 @@ export function ContactsPage() {
                           )}
                         </div>
                         {contact.dnc === 1 && (
-                          <DncBadge reason={contact.dncReason} className="flex-shrink-0 align-middle" />
+                          <DncBadge reason={contact.dncReason} className="mt-0.5 flex-shrink-0" />
                         )}
                       </div>
                     </TableCell>
