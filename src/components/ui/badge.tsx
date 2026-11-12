@@ -11,16 +11,16 @@ export type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline' |
  */
 const variants: Record<BadgeVariant, string> = {
   default:
-    'border-primary/20 bg-primary/15 text-[color:color-mix(in_srgb,hsl(var(--primary))_82%,hsl(var(--foreground))_18%)]',
-  secondary: 'border-border bg-secondary text-secondary-foreground',
+    'border-primary/25 bg-primary/10 text-[color:color-mix(in_srgb,hsl(var(--primary))_78%,hsl(var(--foreground))_22%)]',
+  secondary: 'border-border bg-surface-raised text-secondary-foreground',
   destructive:
-    'border-destructive/20 bg-destructive/15 text-[color:color-mix(in_srgb,hsl(var(--destructive))_82%,hsl(var(--foreground))_18%)]',
+    'border-destructive/25 bg-destructive/10 text-[color:color-mix(in_srgb,hsl(var(--destructive))_80%,hsl(var(--foreground))_20%)]',
   success:
-    'border-success/20 bg-success/15 text-[color:color-mix(in_srgb,hsl(var(--success))_82%,hsl(var(--foreground))_18%)]',
+    'border-success/25 bg-success/10 text-[color:color-mix(in_srgb,hsl(var(--success))_80%,hsl(var(--foreground))_20%)]',
   warning:
-    'border-warning/25 bg-warning/15 text-[color:color-mix(in_srgb,hsl(var(--warning))_82%,hsl(var(--foreground))_18%)]',
+    'border-warning/30 bg-warning/10 text-[color:color-mix(in_srgb,hsl(var(--warning))_80%,hsl(var(--foreground))_20%)]',
   info:
-    'border-info/20 bg-info/15 text-[color:color-mix(in_srgb,hsl(var(--info))_82%,hsl(var(--foreground))_18%)]',
+    'border-info/25 bg-info/10 text-[color:color-mix(in_srgb,hsl(var(--info))_80%,hsl(var(--foreground))_20%)]',
   outline: 'border-border bg-transparent text-muted-foreground',
 };
 
@@ -28,7 +28,7 @@ export function Badge({ className = '', variant = 'default', children, ...props 
   return (
     <div
       className={cn(
-        'inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-semibold leading-4 transition-colors',
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold leading-none transition-colors',
         variants[variant],
         className
       )}

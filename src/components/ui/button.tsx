@@ -16,12 +16,17 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variantStyles: Record<string, string> = {
-  default: 'border border-primary bg-primary text-primary-foreground hover:bg-primary-hover',
-  secondary: 'border border-border bg-secondary text-secondary-foreground hover:bg-muted',
-  destructive: 'border border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90',
+  default:
+    'border border-primary bg-primary text-primary-foreground shadow-sm hover:border-primary-hover hover:bg-primary-hover',
+  secondary:
+    'border border-border bg-surface-raised text-foreground hover:border-border hover:bg-surface-hover',
+  destructive:
+    'border border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90',
   success: 'border border-success bg-success text-success-foreground hover:bg-success/90',
-  outline: 'border border-border bg-transparent text-foreground hover:bg-accent hover:text-accent-foreground',
-  ghost: 'border border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+  outline:
+    'border border-border bg-transparent text-foreground hover:border-primary/40 hover:bg-primary/5 hover:text-primary-text',
+  ghost:
+    'border border-transparent text-muted-foreground hover:bg-surface-hover hover:text-foreground',
 };
 
 /**

@@ -91,8 +91,12 @@ export function PageHeader({
     >
       <div className="min-w-0 space-y-1">
         {trail}
-        <h1 id={id} className="flex items-center gap-2 text-balance font-display text-[28px] font-semibold leading-tight tracking-[-0.03em] md:text-[30px]">
-          {Icon && <Icon aria-hidden="true" className="h-5 w-5 text-primary" />}
+        <h1 id={id} className="flex items-center gap-2.5 text-balance font-display text-[30px] font-bold leading-tight tracking-[-0.035em] md:text-[32px]">
+          {Icon && (
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+              <Icon aria-hidden="true" className="h-[18px] w-[18px]" />
+            </span>
+          )}
           {title}
         </h1>
         {subtitle && (

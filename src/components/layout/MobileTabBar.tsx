@@ -54,7 +54,7 @@ export function MobileTabBar() {
       id={MOBILE_TAB_BAR_ID}
       aria-label="Navigation rapide agent"
       data-testid="mobile-tab-bar"
-      className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-card/95 backdrop-blur md:hidden"
+      className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-sidebar/95 backdrop-blur-xl md:hidden"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <ul className="mx-auto grid max-w-lg grid-cols-4">

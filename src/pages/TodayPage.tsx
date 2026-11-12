@@ -1036,20 +1036,55 @@ export function PersonalKpiTiles({ kpis }: PersonalKpiTilesProps) {
   const hasActivity = !!kpis && (kpis.calls > 0 || kpis.connected > 0 || kpis.rdv > 0);
 
   const tiles = [
-    { key: 'calls', label: 'Appels', value: kpis ? String(kpis.calls) : '—', hint: 'aujourd’hui' },
-    { key: 'connected', label: 'Décrochés', value: kpis ? String(kpis.connected) : '—', hint: 'ont décroché' },
-    { key: 'rdv', label: 'RDV', value: kpis ? String(kpis.rdv) : '—', hint: 'obtenus' },
+    {
+      key: 'calls',
+      label: 'Appels',
+      value: kpis ? String(kpis.calls) : '—',
+      hint: 'aujourd’hui',
+      icon: PhoneCall,
+      card: 'border-primary/25 bg-primary/5',
+      iconClass: 'bg-primary/10 text-primary',
+      valueClass: 'text-primary-text',
+    },
+    {
+      key: 'connected',
+      label: 'Décrochés',
+      value: kpis ? String(kpis.connected) : '—',
+      hint: 'ont décroché',
+      icon: Phone,
+      card: 'border-info/25 bg-info/5',
+      iconClass: 'bg-info/10 text-info',
+      valueClass: 'text-info',
+    },
+    {
+      key: 'rdv',
+      label: 'RDV',
+      value: kpis ? String(kpis.rdv) : '—',
+      hint: 'obtenus',
+      icon: CalendarClock,
+      card: 'border-stage-4/30 bg-stage-4/[0.15]',
+      iconClass: 'bg-stage-4/20 text-stage-4-foreground',
+      valueClass: 'text-stage-4-foreground',
+    },
     {
       key: 'conversion',
       label: 'Conversion',
       value: kpis ? `${Math.round(kpis.conversionRate * 100)} %` : '—',
       hint: 'RDV / appels',
+      icon: TrendingUp,
+      card: 'border-success/25 bg-success/5',
+      iconClass: 'bg-success/10 text-success',
+      valueClass: 'text-success',
     },
     {
       key: 'dueFollowUps',
       label: 'Relances dues',
       value: kpis ? String(kpis.dueFollowUps) : '—',
       hint: 'à faire',
+      icon: ListChecks,
+      card: 'border-warning/30 bg-warning/5',
+      iconClass: 'bg-warning/10 text-warning',
+      valueClass: 'text-warning',
     },
   ];
 
@@ -1075,13 +1110,27 @@ export function PersonalKpiTiles({ kpis }: PersonalKpiTilesProps) {
             </p>
           )}
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            {tiles.map((tile) => (
-              <div key={tile.key} data-testid={`kpi-${tile.key}`} className="rounded-lg border border-border bg-muted/20 p-3">
-                <dt className="text-xs font-medium text-muted-foreground">{tile.label}</dt>
-                <dd className="mt-1 font-mono text-kpi font-semibold tabular-nums">{tile.value}</dd>
-                <p className="text-xs text-muted-foreground">{tile.hint}</p>
-              </div>
-            ))}
+            {tiles.map((tile) => {
+              const Icon = tile.icon;
+              return (
+                <div
+                  key={tile.key}
+                  data-testid={`kpi-${tile.key}`}
+                  className={`rounded-xl border p-3 ${tile.card}`}
+                >
+                  <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                    <span className={`flex h-6 w-6 items-center justify-center rounded-md ${tile.iconClass}`}>
+                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    </span>
+                    {tile.label}
+                  </dt>
+                  <dd className={`mt-2 font-mono text-kpi font-semibold tabular-nums ${tile.valueClass}`}>
+                    {tile.value}
+                  </dd>
+                  <p className="text-xs text-muted-foreground">{tile.hint}</p>
+                </div>
+              );
+            })}
           </dl>
         </CardContent>
       </Card>

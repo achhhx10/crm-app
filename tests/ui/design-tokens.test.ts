@@ -126,8 +126,23 @@ const semanticTokens = [
   'input',
   'ring',
   'radius',
+  'radius-card',
   'shadow-card',
   'shadow-card-hover',
+  'sidebar',
+  'surface-raised',
+  'surface-hover',
+  'primary-text',
+  'nav-active',
+  'nav-active-foreground',
+  'nav-rail',
+  'brand-blue',
+  'chart-1',
+  'chart-2',
+  'chart-3',
+  'chart-4',
+  'chart-5',
+  'chart-6',
 ];
 
 describe('Tokens — contrats de la charte', () => {
@@ -138,66 +153,66 @@ describe('Tokens — contrats de la charte', () => {
     }
   });
 
-  it('pose la primaire claire #084DC7 et son survol #063A96', () => {
-    expect(light['--primary']).toBe('218 92% 41%');
-    expect(light['--primary-hover']).toBe('218 92% 31%');
-    expectCloseToHex(light['--primary'], '#084DC7');
-    expectCloseToHex(light['--primary-hover'], '#063A96');
+  it('pose la primaire claire orange #B8431E et son survol #993415', () => {
+    expect(light['--primary']).toBe('14.4 72% 42%');
+    expect(light['--primary-hover']).toBe('14.1 75.9% 34.1%');
+    expectCloseToHex(light['--primary'], '#B8431E');
+    expectCloseToHex(light['--primary-hover'], '#993415');
     expect(light['--primary-foreground']).toBe('0 0% 100%');
   });
 
-  it('pose la primaire sombre #88ACFA et un survol plus clair', () => {
-    expect(dark['--primary']).toBe('221 92% 76%');
-    expectCloseToHex(dark['--primary'], '#88ACFA');
+  it('pose la primaire sombre orange #F06A3D et un survol plus clair', () => {
+    expect(dark['--primary']).toBe('15.1 85.6% 59%');
+    expectCloseToHex(dark['--primary'], '#F06A3D');
     expect(dark['--primary-hover']).not.toBe(dark['--primary']);
     expect(parseHsl(dark['--primary-hover'])[2]).toBeGreaterThan(
       parseHsl(dark['--primary'])[2]
     );
-    expectCloseToHex(dark['--primary-foreground'], '#07101D');
+    expectCloseToHex(dark['--primary-foreground'], '#181B19');
   });
 
-  it('respecte les neutres clairs verrouillés', () => {
-    expect(light['--background']).toBe('230 38% 97%');
+  it('respecte les neutres clairs Warm Ivory', () => {
+    expect(light['--background']).toBe('42.9 28% 95.1%');
     expect(light['--card']).toBe('0 0% 100%');
-    expect(light['--border']).toBe('210 21% 89%');
-    expect(light['--foreground']).toBe('210 22% 7%');
-    expect(light['--muted']).toBe('214 28% 95%');
-    expect(light['--muted-foreground']).toBe('215 12% 40%');
+    expect(light['--border']).toBe('38.8 17.9% 81.4%');
+    expect(light['--foreground']).toBe('140 5.5% 10.8%');
+    expect(light['--muted']).toBe('38.2 29.7% 92.7%');
+    expect(light['--muted-foreground']).toBe('128.6 3.7% 37.5%');
 
-    expectCloseToHex(light['--background'], '#F4F5FA');
+    expectCloseToHex(light['--background'], '#F6F4EF');
     expectCloseToHex(light['--card'], '#FFFFFF');
-    expectCloseToHex(light['--border'], '#DDE3E9');
-    expectCloseToHex(light['--foreground'], '#0E1216');
-    expectCloseToHex(light['--muted'], '#EFF2F6');
-    expectCloseToHex(light['--muted-foreground'], '#5A6472');
+    expectCloseToHex(light['--border'], '#D8D2C7');
+    expectCloseToHex(light['--foreground'], '#1A1D1B');
+    expectCloseToHex(light['--muted'], '#F2EEE7');
+    expectCloseToHex(light['--muted-foreground'], '#5C635D');
   });
 
-  it('respecte les neutres sombres verrouillés', () => {
-    expect(dark['--background']).toBe('240 8% 5%');
-    expect(dark['--card']).toBe('220 7% 8%');
-    expect(dark['--border']).toBe('214 9% 15%');
-    expect(dark['--foreground']).toBe('210 20% 96%');
-    expect(dark['--muted']).toBe('210 9% 9%');
-    expect(dark['--muted-foreground']).toBe('216 11% 65%');
+  it('respecte les neutres sombres Warm Graphite', () => {
+    expect(dark['--background']).toBe('140 5.5% 10.8%');
+    expect(dark['--card']).toBe('132 5.4% 18.2%');
+    expect(dark['--border']).toBe('127.5 5.6% 28.2%');
+    expect(dark['--foreground']).toBe('100 13% 95.5%');
+    expect(dark['--muted']).toBe('130 5.9% 20%');
+    expect(dark['--muted-foreground']).toBe('106.7 5.4% 67.3%');
 
-    expectCloseToHex(dark['--background'], '#0C0C0E');
-    expectCloseToHex(dark['--card'], '#131416');
-    expectCloseToHex(dark['--border'], '#23262A');
-    expectCloseToHex(dark['--foreground'], '#F3F5F7');
-    expectCloseToHex(dark['--muted'], '#151719');
-    expectCloseToHex(dark['--muted-foreground'], '#9CA4B0');
+    expectCloseToHex(dark['--background'], '#1A1D1B');
+    expectCloseToHex(dark['--card'], '#2C312D');
+    expectCloseToHex(dark['--border'], '#444C45');
+    expectCloseToHex(dark['--foreground'], '#F3F5F2');
+    expectCloseToHex(dark['--muted'], '#303631');
+    expectCloseToHex(dark['--muted-foreground'], '#A9B0A7');
   });
 
-  it('conserve les couleurs sémantiques existantes', () => {
-    expect(light['--success']).toBe('162 78% 27%');
-    expect(light['--warning']).toBe('32 90% 33%');
-    expect(light['--destructive']).toBe('0 74% 42%');
-    expect(light['--info']).toBe('224 76% 48%');
+  it('conserve les couleurs sémantiques de la charte Aigency', () => {
+    expect(light['--success']).toBe('150.3 59.5% 30%');
+    expect(light['--warning']).toBe('39.1 100% 27.1%');
+    expect(light['--destructive']).toBe('356.4 57.3% 45.9%');
+    expect(light['--info']).toBe('211.1 61.2% 44.5%');
 
-    expect(dark['--success']).toBe('142 69% 58%');
-    expect(dark['--warning']).toBe('38 92% 56%');
-    expect(dark['--destructive']).toBe('0 91% 71%');
-    expect(dark['--info']).toBe('213 94% 68%');
+    expect(dark['--success']).toBe('145.9 51.2% 66.3%');
+    expect(dark['--warning']).toBe('38 83.4% 69.2%');
+    expect(dark['--destructive']).toBe('359 100% 75.7%');
+    expect(dark['--info']).toBe('214.9 100% 76.1%');
   });
 
   it('garde le clair lisible (WCAG AA)', () => {
@@ -215,25 +230,28 @@ describe('Tokens — contrats de la charte', () => {
     expect(contrast(dark['--ring'], dark['--background'])).toBeGreaterThanOrEqual(3);
   });
 
-  it('fixe le rayon global à 6 px (0.375rem)', () => {
-    expect(light['--radius']).toBe('0.375rem');
-    expect(dark['--radius']).toBe('0.375rem');
-    expect(css).toMatch(/--radius:\s*0\.375rem;/);
+  it('fixe le rayon des contrôles à 10 px et celui des cartes à 18 px', () => {
+    expect(light['--radius']).toBe('0.625rem');
+    expect(dark['--radius']).toBe('0.625rem');
+    expect(light['--radius-card']).toBe('1.125rem');
+    expect(dark['--radius-card']).toBe('1.125rem');
+    expect(css).toMatch(/--radius:\s*0\.625rem;/);
+    expect(css).toMatch(/--radius-card:\s*1\.125rem;/);
   });
 
   it('pose des ombres douces distinctes clair / sombre', () => {
-    expect(light['--shadow-card']).toContain('0 4px 10px');
-    expect(light['--shadow-card']).toContain('rgb(46 38 61 / 0.1)');
-    expect(dark['--shadow-card']).toContain('0 4px 10px');
-    expect(dark['--shadow-card']).toContain('rgb(0 0 0 / 0.35)');
+    expect(light['--shadow-card']).toContain('0 10px 30px');
+    expect(light['--shadow-card']).toContain('rgb(26 29 27 / 0.07)');
+    expect(dark['--shadow-card']).toContain('0 10px 30px');
+    expect(dark['--shadow-card']).toContain('rgb(0 0 0 / 0.22)');
     expect(light['--shadow-card-hover']).not.toBe(light['--shadow-card']);
     expect(dark['--shadow-card-hover']).not.toBe(dark['--shadow-card']);
   });
 
-  it('expose les tailles de texte 12 / 14 / 24 px', () => {
+  it('expose les tailles de texte 12 / 14 / 28 px', () => {
     expect(light['--text-meta']).toBe('0.75rem');
     expect(light['--text-body']).toBe('0.875rem');
-    expect(light['--text-kpi']).toBe('1.5rem');
+    expect(light['--text-kpi']).toBe('1.75rem');
     expect(css).toMatch(/body\s*\{[\s\S]*?font-size:\s*var\(--text-body\)/);
   });
 });
@@ -409,7 +427,7 @@ describe('theme-init — avant le premier paint', () => {
     expect(run.classes.has('dark')).toBe(true);
     expect(run.classes.has('light')).toBe(false);
     expect(run.style.colorScheme).toBe('dark');
-    expect(run.meta.content).toBe('#0C0C0E');
+    expect(run.meta.content).toBe('#1A1D1B');
     expect(run.attributes['data-density']).toBe('auto');
   });
 
@@ -418,7 +436,7 @@ describe('theme-init — avant le premier paint', () => {
     expect(run.classes.has('dark')).toBe(false);
     expect(run.classes.has('light')).toBe(true);
     expect(run.style.colorScheme).toBe('light');
-    expect(run.meta.content).toBe('#F4F5FA');
+    expect(run.meta.content).toBe('#F6F4EF');
   });
 
   it('réagit au changement de prefers-color-scheme en mode system', () => {
@@ -427,7 +445,7 @@ describe('theme-init — avant le premier paint', () => {
     run.fireMediaChange();
     expect(run.classes.has('dark')).toBe(false);
     expect(run.style.colorScheme).toBe('light');
-    expect(run.meta.content).toBe('#F4F5FA');
+    expect(run.meta.content).toBe('#F6F4EF');
   });
 
   it('ignore le système quand un choix manuel est posé', () => {
@@ -443,7 +461,7 @@ describe('theme-init — avant le premier paint', () => {
     const run = runThemeInit({ prefersDark: false, stored: { crm_theme: 'dark' } });
     expect(run.classes.has('dark')).toBe(true);
     expect(run.style.colorScheme).toBe('dark');
-    expect(run.meta.content).toBe('#0C0C0E');
+    expect(run.meta.content).toBe('#1A1D1B');
   });
 
   it('retombe sur system et auto pour des valeurs inconnues', () => {
@@ -469,7 +487,7 @@ describe('theme-init — avant le premier paint', () => {
     run.storage.crm_theme = 'dark';
     run.fireStorage('crm_theme');
     expect(run.classes.has('dark')).toBe(true);
-    expect(run.meta.content).toBe('#0C0C0E');
+    expect(run.meta.content).toBe('#1A1D1B');
 
     run.storage.crm_density = 'comfortable';
     run.fireStorage('crm_density');
@@ -499,8 +517,8 @@ describe('theme-init — avant le premier paint', () => {
     expect(themeInit).toContain("'crm_density'");
     expect(themeInit).toContain('prefers-color-scheme: dark');
     expect(themeInit).toContain("addEventListener('storage'");
-    expect(themeInit).toContain("'#0C0C0E'");
-    expect(themeInit).toContain("'#F4F5FA'");
+    expect(themeInit).toContain("'#1A1D1B'");
+    expect(themeInit).toContain("'#F6F4EF'");
   });
 });
 
@@ -513,12 +531,12 @@ describe('index.html et manifest — pas de flash sans JS', () => {
   });
 
   it('déclare theme-color et color-scheme cohérents', () => {
-    expect(html).toMatch(/<meta name="theme-color" content="#0C0C0E"/);
+    expect(html).toMatch(/<meta name="theme-color" content="#1A1D1B"/);
     expect(html).toMatch(/<meta name="color-scheme" content="dark light"/);
   });
 
   it('aligne le manifest sur le fond sombre', () => {
-    expect(manifest.background_color).toBe('#0C0C0E');
-    expect(manifest.theme_color).toBe('#0C0C0E');
+    expect(manifest.background_color).toBe('#1A1D1B');
+    expect(manifest.theme_color).toBe('#1A1D1B');
   });
 });

@@ -15,7 +15,7 @@
   var DENSITY_KEY = 'crm_density';
   var THEME_VALUES = ['system', 'light', 'dark'];
   var DENSITY_VALUES = ['auto', 'compact', 'comfortable'];
-  var THEME_COLORS = { dark: '#0C0C0E', light: '#F4F5FA' };
+  var THEME_COLORS = { dark: '#1A1D1B', light: '#F6F4EF' };
 
   function readPreference(key, allowed, fallback) {
     try {

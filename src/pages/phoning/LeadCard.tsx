@@ -18,7 +18,7 @@ import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { DncBadge, StageBadge } from '../../components/ui/status-badges';
-import { formatDateTime } from '../../lib/utils';
+import { cn, formatDateTime } from '../../lib/utils';
 import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { allowedQueueItemEvents } from '../../lib/queueMachine';
 import { dispositionMeta } from './dispositions';
@@ -43,6 +43,21 @@ export interface CockpitLead {
 function isDnc(contact: AgentCallContact): boolean {
   return contact.dnc === true || contact.dnc === 1;
 }
+
+/**
+ * Teinte très légère de l'en-tête de fiche selon l'étape. Elle donne un repère
+ * immédiat sans transformer la fiche en panneau coloré : le badge reste la
+ * source lisible de l'étape.
+ */
+const STAGE_SURFACE: Record<string, { header: string; edge: string }> = {
+  identifie: { header: 'bg-stage-1/30', edge: '!border-t-stage-1' },
+  contacte: { header: 'bg-stage-2/30', edge: '!border-t-stage-2' },
+  interesse: { header: 'bg-stage-3/30', edge: '!border-t-stage-3' },
+  rdv_programme: { header: 'bg-stage-4/30', edge: '!border-t-stage-4' },
+  proposition_envoyee: { header: 'bg-stage-5/30', edge: '!border-t-stage-5' },
+  signe: { header: 'bg-stage-6/30', edge: '!border-t-stage-6' },
+  perdu: { header: 'bg-stage-7/30', edge: '!border-t-stage-7' },
+};
 
 /** `tel:` n'accepte que chiffres et « + » ; les espaces/points font échouer iOS. */
 export function telHref(phone: string | null | undefined): string | null {
@@ -111,10 +126,14 @@ export function LeadCard({
   const canRelease = itemEvents.includes('release');
   const skipDisabled = !online || busy || callActive || (queueBacked && !canSkip);
   const releaseDisabled = !online || busy || callActive || !canRelease;
+  const stageSurface = (contact.stage ? STAGE_SURFACE[contact.stage] : null) ?? STAGE_SURFACE.identifie;
 
   return (
-    <Card className="overflow-hidden" data-testid="lead-card">
-      <CardHeader className="gap-3 border-b bg-muted/20 p-5">
+    <Card
+      className={cn('overflow-hidden border-t-2', stageSurface.edge)}
+      data-testid="lead-card"
+    >
+      <CardHeader className={cn('gap-3 border-b p-5', stageSurface.header)}>
         <div className="flex flex-wrap items-center gap-2">
           <StageBadge stage={contact.stage} />
           {dnc && <DncBadge />}

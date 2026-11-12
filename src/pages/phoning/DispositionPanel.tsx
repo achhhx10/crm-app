@@ -80,7 +80,7 @@ export function DispositionPanel({
 
   return (
     <Card className="overflow-hidden border-primary/20">
-      <CardHeader className="gap-2 border-b bg-primary/5 p-4">
+      <CardHeader className="gap-2 border-b p-4">
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="text-base">{RESULTAT_APPEL}</CardTitle>
           <Badge variant={anomaly ? 'destructive' : 'secondary'} className="tabular-nums">

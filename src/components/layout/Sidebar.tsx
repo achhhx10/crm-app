@@ -330,19 +330,25 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
           FOCUS_RING,
           collapsed && 'lg:justify-center lg:px-0',
           isActive
-            ? 'bg-accent text-foreground'
-            : 'text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+            ? 'bg-nav-active/10 text-nav-foreground ring-1 ring-inset ring-nav-active/[0.15]'
+            : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground',
         )
       }
     >
       {({ isActive }) => (
         <>
+          {isActive && (
+            <span
+              aria-hidden="true"
+              className="absolute left-0 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-full bg-nav-rail"
+            />
+          )}
           <span
             className={cn(
               'flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors duration-150',
               isActive
-                ? 'bg-primary/10 text-primary'
-                : 'bg-muted/50 text-muted-foreground group-hover:bg-muted group-hover:text-foreground',
+                ? 'bg-nav-active/[0.15] text-nav-foreground'
+                : 'bg-surface-raised/70 text-muted-foreground group-hover:bg-surface-raised group-hover:text-foreground',
             )}
           >
             <Icon className="h-4 w-4" />
@@ -410,8 +416,8 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
         id={SIDEBAR_ID}
         aria-label="Navigation principale"
         className={cn(
-          'fixed left-0 top-0 z-40 flex h-screen w-[13.75rem] border-r border-border bg-card transition-[transform,width] duration-150 ease-in-out lg:translate-x-0',
-          collapsed ? 'lg:w-[4.5rem]' : 'lg:w-[13.75rem]',
+          'fixed left-0 top-0 z-40 flex h-screen w-[15.5rem] border-r border-border bg-sidebar transition-[transform,width] duration-150 ease-in-out lg:translate-x-0',
+          collapsed ? 'lg:w-[4.5rem]' : 'lg:w-[15.5rem]',
           isOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >

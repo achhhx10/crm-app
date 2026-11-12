@@ -14,60 +14,77 @@
      Clair — Graphite Light
      ---------------------------------------------------------- */
   :root {
+    /* ----------------------------------------------------------
+       Warm Ivory — dérivé clair de la palette Graphite.
+       Le dark reste la signature ; ce mode est une déclinaison
+       chaude, pas un blanc administratif.
+       ---------------------------------------------------------- */
+
     /* Surfaces */
-    --background: 230 38% 97%; /* #F4F5FA */
-    --foreground: 210 22% 7%; /* #0E1216 */
+    --background: 42.9 28% 95.1%; /* #F6F4EF */
+    --foreground: 140 5.5% 10.8%; /* #1A1D1B */
 
     --card: 0 0% 100%; /* #FFFFFF */
-    --card-foreground: 210 22% 7%;
-    /* Alias sémantique de carte pour les nouveaux composants DS. */
+    --card-foreground: 140 5.5% 10.8%;
     --surface: 0 0% 100%;
+    --surface-raised: 40 33.3% 92.9%; /* #F3EFE7 */
+    --surface-hover: 40 24.6% 88%; /* #E8E3D9 */
+    --sidebar: 42 21.7% 91%; /* #EDEAE3 */
 
-    /* Marque */
-    --primary: 218 92% 41%; /* #084DC7 */
-    --primary-hover: 218 92% 31%; /* #063A96 */
+    /* Marque — orange d'action, bleu réservé au logo et à l'info. */
+    --primary: 14.4 72% 42%; /* #B8431E */
+    --primary-hover: 14.1 75.9% 34.1%; /* #993415 */
     --primary-foreground: 0 0% 100%;
+    --primary-text: 14.4 72% 42%; /* texte orange accessible sur clair */
+    --brand-blue: 215.5 100% 59.2%; /* #2F84FF */
 
-    --secondary: 214 26% 94%;
-    --secondary-foreground: 210 22% 7%;
+    --secondary: 40 33% 93%;
+    --secondary-foreground: 140 5.5% 10.8%;
 
-    --muted: 214 28% 95%; /* #EFF2F6 */
-    --muted-foreground: 215 12% 40%; /* #5A6472 */
+    --muted: 38.2 29.7% 92.7%; /* #F2EEE7 */
+    --muted-foreground: 128.6 3.7% 37.5%; /* #5C635D */
 
-    --accent: 218 55% 95%;
-    --accent-foreground: 218 92% 33%;
+    --accent: 40 25% 88%; /* #E8E3D9 */
+    --accent-foreground: 140 5.5% 10.8%;
+    --accent-text: 14.4 72% 42%;
 
-    /* Sémantique — valeurs conservées */
-    --destructive: 0 74% 42%;
+    /* Sémantique */
+    --destructive: 356.4 57.3% 45.9%; /* #B8323A */
     --destructive-foreground: 0 0% 100%;
 
-    --success: 162 78% 27%;
+    --success: 150.3 59.5% 30%; /* #1F7A4D */
     --success-foreground: 0 0% 100%;
 
-    --info: 224 76% 48%;
+    --info: 211.1 61.2% 44.5%; /* #2C6FB7 */
     --info-foreground: 0 0% 100%;
 
-    --warning: 32 90% 33%;
+    --warning: 39.1 100% 27.1%; /* #8A5A00 */
     --warning-foreground: 0 0% 100%;
 
+    /* Navigation active : teinte + rail, jamais un bloc plein. */
+    --nav-active: 15 73% 46%;
+    --nav-active-foreground: 14 72.3% 32.5%;
+    --nav-rail: 14.4 72% 42%;
+
     /* Contours */
-    --border: 210 21% 89%; /* #DDE3E9 */
-    --input: 210 21% 89%;
-    --ring: 218 92% 41%;
+    --border: 38.8 17.9% 81.4%; /* #D8D2C7 */
+    --input: 40 12% 76%;
+    --ring: 14.4 72% 42%;
 
-    /* Rayon global : 6 px ; échelle dérivée 4 / 6 / 8 px. */
-    --radius: 0.375rem;
+    /* Rayons : contrôles 10 px, cartes 18 px, badges pill. */
+    --radius: 0.625rem;
+    --radius-card: 1.125rem;
 
-    /* Ombres douces */
-    --shadow-card: 0 4px 10px rgb(46 38 61 / 0.1);
-    --shadow-card-hover: 0 6px 16px rgb(46 38 61 / 0.14);
+    /* Ombres douces, chaudes, jamais lourdes. */
+    --shadow-card: 0 10px 30px rgb(26 29 27 / 0.07), 0 1px 2px rgb(26 29 27 / 0.04);
+    --shadow-card-hover: 0 16px 40px rgb(26 29 27 / 0.11), 0 2px 4px rgb(26 29 27 / 0.05);
 
-    /* Typographie (familles inchangées : Inter / Inter Tight / JetBrains Mono) */
-    --text-meta: 0.75rem; /* 12 px */
-    --text-body: 0.875rem; /* 14 px */
-    --text-kpi: 1.5rem; /* 24 px */
+    /* Typographie */
+    --text-meta: 0.75rem;
+    --text-body: 0.875rem;
+    --text-kpi: 1.75rem;
 
-    /* Densité — confortable par défaut (auto ≥ 768 px) */
+    /* Densité */
     --row-height: 46px;
     --cell-py: 12px;
     --control-height: 44px;
@@ -76,89 +93,120 @@
 
     --glass-bg: 0 0% 100%;
     --glass-alpha: 1;
-    --glass-border: 210 21% 89%;
+    --glass-border: 38.8 17.9% 81.4%;
     --glass-border-alpha: 1;
 
-    --stage-1: 210 26% 95%;
-    --stage-1-fg: 215 15% 35%;
-    --stage-2: 216 40% 94%;
-    --stage-2-fg: 218 92% 36%;
-    --stage-3: 38 80% 92%;
-    --stage-3-fg: 32 90% 32%;
-    --stage-4: 270 40% 94%;
-    --stage-4-fg: 270 55% 40%;
-    --stage-5: 20 80% 93%;
-    --stage-5-fg: 20 75% 35%;
-    --stage-6: 160 50% 92%;
-    --stage-6-fg: 162 78% 25%;
-    --stage-7: 0 70% 94%;
-    --stage-7-fg: 0 74% 40%;
+    /* Étapes — même logique de sens, teintes chaudes et lisibles. */
+    --stage-1: 40 18% 92%;
+    --stage-1-fg: 128.6 3.7% 37.5%;
+    --stage-2: 211 60% 94%;
+    --stage-2-fg: 211.1 61.2% 42%;
+    --stage-3: 39 90% 92%;
+    --stage-3-fg: 39.1 100% 27.1%;
+    --stage-4: 260 50% 95%;
+    --stage-4-fg: 260 50% 45%;
+    --stage-5: 15 75% 94%;
+    --stage-5-fg: 14.4 72% 42%;
+    --stage-6: 150 45% 93%;
+    --stage-6-fg: 150.3 59.5% 30%;
+    --stage-7: 356 65% 95%;
+    --stage-7-fg: 356.4 57.3% 45.9%;
+
+    /* Data-visualisation : palette catégorielle stable. */
+    --chart-1: 14.4 72% 42%;
+    --chart-2: 211.1 61.2% 44.5%;
+    --chart-3: 260 50% 50%;
+    --chart-4: 150.3 59.5% 30%;
+    --chart-5: 39.1 100% 32%;
+    --chart-6: 356.4 57.3% 45.9%;
   }
 
   /* ----------------------------------------------------------
      Sombre — Graphite (défaut historique)
      ---------------------------------------------------------- */
   .dark {
-    --background: 240 8% 5%; /* #0C0C0E */
-    --foreground: 210 20% 96%; /* #F3F5F7 */
+    /* ----------------------------------------------------------
+       Warm Graphite — la signature Aigency.
+       ---------------------------------------------------------- */
 
-    --card: 220 7% 8%; /* #131416 */
-    --card-foreground: 210 20% 96%;
-    --surface: 220 7% 8%;
+    --background: 140 5.5% 10.8%; /* #1A1D1B */
+    --foreground: 100 13% 95.5%; /* #F3F5F2 */
 
-    --primary: 221 92% 76%; /* #88ACFA */
-    --primary-hover: 221 92% 82%; /* survol éclairci sur fond sombre */
-    --primary-foreground: 215 61% 7%; /* #07101D */
+    --card: 132 5.4% 18.2%; /* #2C312D */
+    --card-foreground: 100 13% 95.5%;
+    --surface: 132 5.4% 18.2%;
+    --surface-raised: 130 5.4% 22%; /* #353B36 */
+    --surface-hover: 128.6 5.6% 24.5%; /* #3B423C */
+    --sidebar: 132 6.3% 15.5%; /* #252A26 */
 
-    --secondary: 220 7% 11%;
-    --secondary-foreground: 210 20% 96%;
+    --primary: 15.1 85.6% 59%; /* #F06A3D */
+    --primary-hover: 15.7 100% 66.3%; /* #FF8053 */
+    --primary-foreground: 140 5.9% 10%; /* #181B19 */
+    --primary-text: 15.6 100% 73.5%; /* #FF9B78 */
+    --brand-blue: 217.2 100% 73.1%; /* #76AAFF */
 
-    --muted: 210 9% 9%; /* #151719 */
-    --muted-foreground: 216 11% 65%; /* #9CA4B0 */
+    --secondary: 130 5% 22%;
+    --secondary-foreground: 100 13% 95.5%;
 
-    --accent: 220 14% 14%;
-    --accent-foreground: 221 92% 76%;
+    --muted: 130 5.9% 20%;
+    --muted-foreground: 106.7 5.4% 67.3%; /* #A9B0A7 */
 
-    --destructive: 0 91% 71%;
-    --destructive-foreground: 0 77% 8%;
+    --accent: 128.6 5.6% 24.5%; /* #3B423C */
+    --accent-foreground: 100 13% 95.5%;
+    --accent-text: 15.6 100% 73.5%;
 
-    --success: 142 69% 58%;
-    --success-foreground: 142 77% 7%;
+    --destructive: 359 100% 75.7%; /* #FF8385 */
+    --destructive-foreground: 359 100% 10%;
 
-    --info: 213 94% 68%;
-    --info-foreground: 213 94% 8%;
+    --success: 145.9 51.2% 66.3%; /* #7DD5A3 */
+    --success-foreground: 150 50% 8%;
 
-    --warning: 38 92% 56%;
-    --warning-foreground: 38 92% 8%;
+    --info: 214.9 100% 76.1%; /* #85B8FF */
+    --info-foreground: 215 80% 9%;
 
-    --border: 214 9% 15%; /* #23262A */
-    --input: 214 9% 15%;
-    --ring: 221 92% 76%;
+    --warning: 38 83.4% 69.2%; /* #F2C26F */
+    --warning-foreground: 38 80% 9%;
 
-    --radius: 0.375rem;
+    --nav-active: 15.1 85.6% 59%;
+    --nav-active-foreground: 15.6 100% 73.5%;
+    --nav-rail: 15.1 85.6% 59%;
 
-    --shadow-card: 0 4px 10px rgb(0 0 0 / 0.35);
-    --shadow-card-hover: 0 6px 16px rgb(0 0 0 / 0.45);
+    --border: 127.5 5.6% 28.2%; /* #444C45 */
+    --input: 128 6% 34%;
+    --ring: 15.6 100% 73.5%; /* #FF9B78 */
 
-    --glass-bg: 220 7% 8%;
+    --radius: 0.625rem;
+    --radius-card: 1.125rem;
+
+    --shadow-card: 0 10px 30px rgb(0 0 0 / 0.22), 0 1px 2px rgb(0 0 0 / 0.18);
+    --shadow-card-hover: 0 18px 44px rgb(0 0 0 / 0.32), 0 2px 6px rgb(0 0 0 / 0.22);
+
+    --glass-bg: 132 5% 18%;
     --glass-alpha: 1;
-    --glass-border: 214 9% 15%;
+    --glass-border: 127.5 5.6% 28.2%;
     --glass-border-alpha: 1;
 
-    --stage-1: 210 10% 14%;
-    --stage-1-fg: 215 15% 72%;
-    --stage-2: 220 20% 15%;
-    --stage-2-fg: 221 92% 76%;
-    --stage-3: 38 30% 14%;
-    --stage-3-fg: 38 92% 65%;
-    --stage-4: 270 25% 16%;
-    --stage-4-fg: 270 70% 80%;
-    --stage-5: 20 35% 15%;
-    --stage-5-fg: 20 90% 72%;
-    --stage-6: 160 30% 13%;
-    --stage-6-fg: 142 69% 65%;
-    --stage-7: 0 30% 15%;
-    --stage-7-fg: 0 91% 72%;
+    --stage-1: 130 5% 22%;
+    --stage-1-fg: 106.7 5.4% 72%;
+    --stage-2: 213 28% 20%;
+    --stage-2-fg: 214.9 100% 76.1%;
+    --stage-3: 38 35% 18%;
+    --stage-3-fg: 38 83.4% 69.2%;
+    --stage-4: 260 28% 22%;
+    --stage-4-fg: 260 80% 82%;
+    --stage-5: 15 35% 20%;
+    --stage-5-fg: 15.6 100% 73.5%;
+    --stage-6: 150 25% 18%;
+    --stage-6-fg: 145.9 51.2% 66.3%;
+    --stage-7: 359 30% 20%;
+    --stage-7-fg: 359 100% 75.7%;
+
+    --chart-1: 15.1 85.6% 59%;
+    --chart-2: 214.9 100% 76.1%;
+    --chart-3: 260 80% 78%;
+    --chart-4: 145.9 51.2% 66.3%;
+    --chart-5: 38 83.4% 69.2%;
+    --chart-6: 359 100% 75.7%;
   }
 
   /* ----------------------------------------------------------
@@ -206,6 +254,12 @@
 
   body {
     @apply bg-background text-foreground;
+    background-image: radial-gradient(
+      1100px 560px at 18% -12%,
+      hsl(var(--primary) / 0.055),
+      transparent 62%
+    );
+    background-attachment: fixed;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
       'Helvetica Neue', Arial, sans-serif;
     font-size: var(--text-body);
@@ -214,6 +268,14 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  .dark body {
+    background-image: radial-gradient(
+      1200px 620px at 16% -14%,
+      hsl(var(--primary) / 0.075),
+      transparent 64%
+    );
   }
 
   h1,

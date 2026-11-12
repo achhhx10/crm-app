@@ -109,7 +109,7 @@ export function Dialog({
           onClick={onClose}
         >
           <motion.div
-            className="absolute inset-0 bg-foreground/40 backdrop-blur-[2px] dark:bg-background/80"
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
             initial={reduce ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={reduce ? undefined : { opacity: 0 }}
@@ -122,7 +122,7 @@ export function Dialog({
             {...(ariaLabel ? { 'aria-label': ariaLabel } : { 'aria-labelledby': titleId })}
             aria-describedby={ariaDescribedBy}
             onClick={(e) => e.stopPropagation()}
-            className={cn('relative w-full max-w-lg rounded-md border border-border/70 bg-card text-card-foreground shadow-card-hover focus:outline-none', className)}
+            className={cn('relative w-full max-w-lg rounded-card border border-border bg-card text-card-foreground shadow-card-hover focus:outline-none', className)}
             initial={reduce ? false : { opacity: 0, scale: 0.98, y: 6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduce ? undefined : { opacity: 0, scale: 0.98, y: 6 }}

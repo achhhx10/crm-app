@@ -129,10 +129,13 @@ export function ScriptPanel({ lead, draft, onClose }: ScriptPanelProps) {
   );
 
   return (
-    <Card className="overflow-hidden">
-      <CardHeader className="flex-row items-center gap-2 border-b bg-muted/20 p-4">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <PhoneOutgoing className="h-4 w-4 text-primary" /> Script d’appel
+    <Card className="overflow-hidden border-y border-r border-primary/30 border-l-[3px] border-l-primary bg-gradient-to-br from-primary/[0.07] via-card to-card shadow-card-hover">
+      <CardHeader className="flex-row items-center gap-2.5 border-b border-primary/20 bg-primary/10 p-4">
+        <CardTitle className="flex items-center gap-2.5 text-base text-primary-text">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/15 text-primary">
+            <PhoneOutgoing className="h-4 w-4" aria-hidden="true" />
+          </span>
+          Script d’appel
         </CardTitle>
         {loading && (
           <span

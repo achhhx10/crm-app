@@ -531,12 +531,12 @@ export function LoginPage() {
           <BrandLogo variant="full" className="h-20 max-w-[340px]" />
         </div>
 
-        <div className="rounded-lg border border-border bg-card p-6">
+        <div className="rounded-card border border-border bg-card p-7 shadow-card">
           <div className="text-center">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-primary-text">
               {heading.eyebrow}
             </span>
-            <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em]">
+            <h1 className="mt-2 font-display text-[28px] font-bold leading-tight tracking-[-0.035em]">
               {heading.title}
             </h1>
           </div>

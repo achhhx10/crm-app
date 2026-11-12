@@ -99,6 +99,14 @@ function mixWithWhite(color: Hsl, alpha: number): [number, number, number] {
   ];
 }
 
+function mixWith(color: Hsl, background: Hsl, alpha: number): [number, number, number] {
+  const foreground = hslToRgb(color);
+  const base = hslToRgb(background);
+  return foreground.map(
+    (channel, index) => channel * alpha + base[index] * (1 - alpha),
+  ) as [number, number, number];
+}
+
 const light = readCssBlock(/:root\s*\{/);
 const dark = readCssBlock(/\n\s*\.dark\s*\{/);
 const semanticTokens = ['primary', 'warning', 'info', 'success', 'destructive'] as const;
@@ -135,6 +143,23 @@ describe('Thème clair — contrastes WCAG AA (>= 4,5:1)', () => {
     expect(contrast(parseHsl(light['--ring']), parseHsl(light['--background']))).toBeGreaterThanOrEqual(3);
   });
 
+  it('garde le libellé de navigation active lisible sur sa teinte', () => {
+    for (const [name, theme] of [
+      ['clair', light],
+      ['sombre', dark],
+    ] as const) {
+      const tinted = mixWith(
+        parseHsl(theme['--nav-active']),
+        parseHsl(theme['--sidebar']),
+        0.1,
+      );
+      expect(
+        contrastRgb(hslToRgb(parseHsl(theme['--nav-active-foreground'])), tinted),
+        `navigation active ${name}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it('assainit aussi la paire accent des fonds de survol', () => {
     expect(
       contrast(parseHsl(light['--accent-foreground']), parseHsl(light['--accent']))
@@ -144,12 +169,12 @@ describe('Thème clair — contrastes WCAG AA (>= 4,5:1)', () => {
   it('ne dégrade pas le thème sombre, qui reste au-dessus de 5,4:1', () => {
     // Valeurs volontairement figées: si quelqu'un « harmonise » le clair et le
     // sombre, ce test casse avant que la régression n'arrive en production.
-    // Graphite : le contrat sombre a changé avec la refonte B.
-    expect(dark['--primary']).toBe('221 92% 76%');
-    expect(dark['--warning']).toBe('38 92% 56%');
-    expect(dark['--info']).toBe('213 94% 68%');
-    expect(dark['--success']).toBe('142 69% 58%');
-    expect(dark['--destructive']).toBe('0 91% 71%');
+    // Warm Graphite : contrat sombre de la refonte premium.
+    expect(dark['--primary']).toBe('15.1 85.6% 59%');
+    expect(dark['--warning']).toBe('38 83.4% 69.2%');
+    expect(dark['--info']).toBe('214.9 100% 76.1%');
+    expect(dark['--success']).toBe('145.9 51.2% 66.3%');
+    expect(dark['--destructive']).toBe('359 100% 75.7%');
 
     for (const token of semanticTokens) {
       const ratio = contrast(

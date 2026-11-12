@@ -95,8 +95,8 @@ export function Header({
     <header
       data-app-header
       className={cn(
-        'sticky top-0 z-30 flex h-14 items-center border-b px-4 transition-colors duration-150 md:px-6',
-        scrolled ? 'border-border bg-background' : 'border-transparent bg-background',
+        'sticky top-0 z-30 flex h-16 items-center border-b bg-background/85 px-4 backdrop-blur-xl transition-colors duration-150 md:px-6',
+        scrolled ? 'border-border shadow-[0_8px_24px_rgba(0,0,0,0.08)]' : 'border-transparent',
       )}
     >
       <button
@@ -116,7 +116,7 @@ export function Header({
       >
         {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
       </button>
-      {title && <h1 className="min-w-0 truncate font-display text-base font-semibold tracking-[-0.02em]">{title}</h1>}
+      {title && <h1 className="min-w-0 truncate font-display text-[17px] font-semibold tracking-[-0.025em]">{title}</h1>}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <SearchTrigger onClick={onSearch} />
         <NotificationBell />

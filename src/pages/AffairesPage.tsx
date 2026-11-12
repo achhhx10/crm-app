@@ -415,6 +415,17 @@ export function nextVenteStage(stage: VenteStage): VenteStage | null {
   return VENTE_STAGE_ORDER[index + 1];
 }
 
+/** Teinte de colonne Kanban : repère d'étape, jamais un fond plein. */
+const STAGE_COLUMN_SURFACE: Record<VenteStage, { edge: string; header: string }> = {
+  identifie: { edge: 'border-t-stage-1', header: 'bg-stage-1/25' },
+  contacte: { edge: 'border-t-stage-2', header: 'bg-stage-2/25' },
+  interesse: { edge: 'border-t-stage-3', header: 'bg-stage-3/25' },
+  rdv_programme: { edge: 'border-t-stage-4', header: 'bg-stage-4/25' },
+  proposition_envoyee: { edge: 'border-t-stage-5', header: 'bg-stage-5/25' },
+  signe: { edge: 'border-t-stage-6', header: 'bg-stage-6/25' },
+  perdu: { edge: 'border-t-stage-7', header: 'bg-stage-7/25' },
+};
+
 /**
  * Étape de réouverture — CONSERVÉE pour les contrats historiques uniquement.
  *
@@ -1348,8 +1359,8 @@ export function AffairesKanbanView({
           <section
             key={stage}
             aria-label={`Étape ${label}`}
-            className={`min-w-[260px] flex-1 rounded-lg border bg-card shadow-card transition-colors ${
-              isDragOver ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-border'
+            className={`min-w-[260px] flex-1 rounded-card border border-t-2 bg-card shadow-card transition-colors ${STAGE_COLUMN_SURFACE[stage].edge} ${
+              isDragOver ? 'border-primary bg-primary/5 ring-1 ring-primary' : 'border-x border-b border-border'
             }`}
             onDragOver={
               onDragOver
@@ -1369,7 +1380,7 @@ export function AffairesKanbanView({
                 : undefined
             }
           >
-            <header className="flex items-start justify-between gap-2 border-b px-4 py-3">
+            <header className={`flex items-start justify-between gap-2 border-b px-4 py-3 ${STAGE_COLUMN_SURFACE[stage].header}`}>
               <div className="min-w-0">
                 <h2 className="flex items-center gap-2 text-sm font-semibold">
                   <span

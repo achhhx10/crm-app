@@ -10,6 +10,7 @@ import { SessionWarning } from '../SessionWarning';
 import { BriefBanner } from '../collab/BriefBanner';
 import { CommandPalette, useCommandPaletteShortcut } from '../search/CommandPalette';
 import { RATE_LIMITED_EVENT, rateLimitState, type RateLimitState } from '../../lib/api';
+import { PageCardEntrance } from '../../hooks/useCardEntrance';
 
 /**
  * Bandeau global de quota (429).
@@ -100,7 +101,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         onClose={() => setSidebarOpen(false)}
         collapsed={collapsed}
       />
-      <div data-app-content className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-[13.75rem]'}>
+      <div data-app-content className={collapsed ? 'lg:pl-[4.5rem]' : 'lg:pl-[15.5rem]'}>
         <Header
           onMenuClick={() => setSidebarOpen((prev) => !prev)}
           onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -128,9 +129,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
               initial={reduce ? false : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduce ? undefined : { opacity: 0, y: -6 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
-              {children}
+              <PageCardEntrance>{children}</PageCardEntrance>
             </motion.div>
           </AnimatePresence>
         </main>

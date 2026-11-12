@@ -30,10 +30,28 @@ const config: Config = {
           DEFAULT: 'hsl(var(--primary))',
           hover: 'hsl(var(--primary-hover))',
           foreground: 'hsl(var(--primary-foreground))',
+          text: 'hsl(var(--primary-text))',
         },
         surface: {
           DEFAULT: 'hsl(var(--surface))',
+          raised: 'hsl(var(--surface-raised))',
+          hover: 'hsl(var(--surface-hover))',
           foreground: 'hsl(var(--card-foreground))',
+        },
+        sidebar: 'hsl(var(--sidebar))',
+        nav: {
+          active: 'hsl(var(--nav-active))',
+          foreground: 'hsl(var(--nav-active-foreground))',
+          rail: 'hsl(var(--nav-rail))',
+        },
+        brand: 'hsl(var(--brand-blue))',
+        chart: {
+          '1': 'hsl(var(--chart-1))',
+          '2': 'hsl(var(--chart-2))',
+          '3': 'hsl(var(--chart-3))',
+          '4': 'hsl(var(--chart-4))',
+          '5': 'hsl(var(--chart-5))',
+          '6': 'hsl(var(--chart-6))',
         },
         secondary: {
           DEFAULT: 'hsl(var(--secondary))',
@@ -86,10 +104,11 @@ const config: Config = {
         gutter: 'var(--page-gutter)',
       },
       borderRadius: {
-        // Rayon global 6 px : sm 4 px / md 6 px / lg 8 px.
+        // Contrôles 10 px ; cartes 18 px ; badges pill.
         sm: 'calc(var(--radius) - 2px)',
         md: 'var(--radius)',
         lg: 'calc(var(--radius) + 2px)',
+        card: 'var(--radius-card)',
       },
       boxShadow: {
         card: 'var(--shadow-card)',

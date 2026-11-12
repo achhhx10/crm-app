@@ -70,11 +70,11 @@ export function ErrorState({
         role="alert"
         data-slot="error-state"
         className={cn(
-          'flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-lg border border-border/70 bg-card px-card py-12 text-center shadow-card',
+          'flex min-h-[320px] flex-col items-center justify-center gap-4 rounded-card border border-border/70 bg-card px-card py-12 text-center shadow-card',
           className
         )}
       >
-        <span className="flex h-10 w-10 items-center justify-center rounded-md bg-destructive/15 text-destructive">
+        <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-destructive/15 text-destructive">
           <Icon aria-hidden="true" className="h-6 w-6" />
         </span>
         <div className="space-y-1">
