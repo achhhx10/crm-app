@@ -11,6 +11,8 @@ import {
   departments,
   repPresence,
   chatAttachments,
+  candidateTests,
+  passwordResetTokens,
 } from '../db/schema.js';
 import { eq, and, ne, isNull, isNotNull, count, sql, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
@@ -114,6 +116,35 @@ async function lockActiveAdminCount(tx: DbTx): Promise<number> {
     .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)))
     .for('update');
   return admins.length;
+}
+
+/**
+ * RÉVOCATION DE SESSIONS, DANS LA TRANSACTION QUI ÉCRIT LE CHANGEMENT.
+ *
+ * `users.token_version` est la seule chose qui coupe réellement les JWT déjà
+ * émis : `server/middleware/auth.ts` compare le claim `ver` du jeton à cette
+ * colonne à CHAQUE requête authentifiée. Un incrément hors transaction
+ * laisserait une fenêtre pendant laquelle le nouveau rôle (ou le nouveau mot
+ * de passe) est en base alors que l'ancien jeton — éventuellement admin —
+ * reste accepté. Le helper est donc appelé avec le `tx` de l'écriture.
+ */
+async function revokeUserSessions(tx: DbTx, userId: number): Promise<void> {
+  await tx.update(users)
+    .set({ tokenVersion: sql`${users.tokenVersion} + 1` as any })
+    .where(eq(users.id, userId));
+}
+
+/**
+ * Un mot de passe posé par un administrateur rend caducs les liens de
+ * réinitialisation encore en circulation : ils ont été demandés pour l'ANCIEN
+ * secret et ne doivent pas permettre de reprendre la main après coup. Les
+ * lignes restent en base (`used_at` renseigné) pour l'audit et le diagnostic,
+ * exactement comme le fait `requestPasswordReset` quand il émet un nouveau lien.
+ */
+async function invalidatePasswordResetTokens(tx: DbTx, userId: number): Promise<void> {
+  await tx.update(passwordResetTokens)
+    .set({ usedAt: new Date() })
+    .where(and(eq(passwordResetTokens.userId, userId), isNull(passwordResetTokens.usedAt)));
 }
 
 /**
@@ -1012,6 +1043,21 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
         return { bloques: Number(actifs.n), nom: vivant.name };
       }
 
+      // D — PREFLIGHT RECRUTEMENT.
+      //
+      // `candidate_tests.candidate_user_id` est `ON DELETE RESTRICT` (0020) :
+      // sans ce contrôle, la purge d'un candidat qui a passé un test heurtait
+      // une clé étrangère et répondait 500 après avoir verrouillé le compte.
+      // L'historique de recrutement ne se supprime PAS depuis cet écran — il
+      // documente une décision (accepté/refusé) et les prospects travaillés.
+      // On refuse donc explicitement en 409 avec un code que l'UI peut traiter,
+      // et on laisse l'admin désactiver le compte (le geste qui préserve tout).
+      const historiqueTests = (await tx.select({ n: count() }).from(candidateTests)
+        .where(eq(candidateTests.candidateUserId, id)))[0];
+      if (Number(historiqueTests?.n ?? 0) > 0) {
+        return { historiqueTests: Number(historiqueTests.n), nom: vivant.name };
+      }
+
       // Ce qui va rester, pour le dire à l'admin plutôt que de le lui promettre.
       const notes = (await tx.select({ n: count() }).from(contactNotes).where(eq(contactNotes.authorId, id)))[0];
       const journal = (await tx.select({ n: count() }).from(auditLog).where(eq(auditLog.actorUserId, id)))[0];
@@ -1074,6 +1120,16 @@ router.post('/users/:id/purge', authMiddleware, requireRole('admin'), async (req
       res.status(409).json({
         error: `Suppression refusée : ${outcome.bloques} prospect(s) actif(s) sont encore attribués à ${outcome.nom}. Réattribuez-les ou retirez-les d'abord.`,
         prospectsActifs: outcome.bloques,
+      });
+      return;
+    }
+    if ('historiqueTests' in outcome) {
+      res.status(409).json({
+        error:
+          `Suppression refusée : ${outcome.nom} a ${outcome.historiqueTests} test(s) candidat(s) dans l'historique de recrutement. ` +
+          'Cet historique est conservé pour la traçabilité des décisions : désactivez le compte au lieu de le supprimer.',
+        code: 'candidate_test_history',
+        candidateTests: outcome.historiqueTests,
       });
       return;
     }
@@ -1314,6 +1370,20 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
       return;
     }
 
+    // A — Un changement de RÔLE ou de MOT DE PASSE doit couper les sessions
+    // existantes. Sans incrément de `token_version`, un JWT émis avant la
+    // promotion/rétrogradation continuerait de porter l'ANCIEN rôle jusqu'à
+    // 7 jours (`req.user.role` vient du claim, pas de la base) : un admin
+    // rétrogradé garderait donc ses droits, et un mot de passe changé côté
+    // admin laisserait l'ancien titulaire connecté.
+    //
+    // Le patch de rôle est déjà normalisé : comparer `patch.role` à
+    // `target.role` évite de révoquer sur un alias « demarcheur » → agent qui
+    // ne change rien, ou sur une promotion rejouée à l'identique.
+    const roleChanged = patch.role !== undefined && patch.role !== target.role;
+    const passwordChanged = patch.password !== undefined;
+    const shouldRevokeSessions = roleChanged || passwordChanged;
+
     // Une rétrogradation d'admin passe par la MÊME transaction verrouillée que la
     // désactivation : décompte des admins actifs et écriture sous un seul et même
     // verrou, sinon deux rétrogradations parallèles passent toutes les deux.
@@ -1327,6 +1397,14 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
           departmentId: users.departmentId, disabledAt: users.disabledAt, canClose: users.canClose,
         });
       if (updatedRows.length === 0) return updatedRows;
+
+      // La révocation est écrite DANS la même transaction que le rôle/mot de
+      // passe : impossible d'avoir un compte au nouveau rôle avec des jetons
+      // encore valides si l'écriture échoue, ni l'inverse.
+      if (shouldRevokeSessions) {
+        await revokeUserSessions(tx, id);
+        if (passwordChanged) await invalidatePasswordResetTokens(tx, id);
+      }
 
       // R1 — `users.team_id` (équipe principale, lue par la fiche) et
       // `team_members` (liste + compteur de l'onglet Équipes) doivent rester
@@ -1403,6 +1481,30 @@ router.put('/users/:id', authMiddleware, requireRole('admin'), async (req: AuthR
         actorUserId: req.user!.userId,
         before: { role: target.role },
         after: { role: updated.role },
+      });
+    }
+
+    // A — une seule ligne pour la conséquence de sécurité, quel que soit le
+    // déclencheur (rôle, mot de passe, ou les deux). `before`/`after` ne
+    // contiennent jamais de secret : uniquement le rôle et le fait que les
+    // sessions ont été coupées. C'est la trace qui permet de répondre à
+    // « pourquoi ce poste a-t-il été déconnecté à 14 h 03 ? ».
+    if (shouldRevokeSessions && updated) {
+      await audit({
+        entity: 'user',
+        entityId: id,
+        action: 'session_revoked',
+        actorUserId: req.user!.userId,
+        before: { role: target.role },
+        after: {
+          role: updated.role,
+          trigger: roleChanged && passwordChanged
+            ? 'role_and_password_change'
+            : roleChanged
+              ? 'role_change'
+              : 'password_change',
+          passwordResetLinksInvalidated: passwordChanged,
+        },
       });
     }
 
@@ -1827,12 +1929,16 @@ router.post('/users/:id/reset-password', authMiddleware, requireAdmin, passwordR
     }
 
     const password = provided ?? temporaryPassword!;
-    await db.update(users)
-      .set({
-        password: await hashPassword(password),
-        tokenVersion: sql`${users.tokenVersion} + 1` as any,
-      })
-      .where(eq(users.id, id));
+    const hashed = await hashPassword(password);
+    // Même transaction que la révocation : le mot de passe et la coupure des
+    // sessions ne peuvent pas se dissocier. Les liens de réinitialisation
+    // encore en circulation sont invalidés au passage (même règle que le PUT
+    // admin) : ils ont été demandés pour l'ancien secret.
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ password: hashed }).where(eq(users.id, id));
+      await revokeUserSessions(tx, id);
+      await invalidatePasswordResetTokens(tx, id);
+    });
 
     await audit({
       entity: 'users',
@@ -1877,9 +1983,9 @@ router.post('/users/:id/revoke-sessions', authMiddleware, requireAdmin, async (r
       return;
     }
 
-    await db.update(users)
-      .set({ tokenVersion: sql`${users.tokenVersion} + 1` as any })
-      .where(eq(users.id, id));
+    await db.transaction(async (tx) => {
+      await revokeUserSessions(tx, id);
+    });
 
     await audit({
       entity: 'users',

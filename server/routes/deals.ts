@@ -342,14 +342,32 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
     }
     if (!allowDealWrite(req, contact, res)) return;
 
-    // Un deal créé directement « signé » est une conclusion : même droit.
-    if (status === 'signe' && !(await allowDealClose(req, res))) return;
+    // B — La CRÉATION ne peut pas mint un état terminal.
+    //
+    // Avant ce correctif, `POST /api/deals { status: 'signe' }` écrivait
+    // directement `deals.status='signe'` (et, pour un agent, passait même par
+    // le guard de signature) : `signed_at` restait NULL, aucune ligne
+    // `deal_transitions` n'existait, et le chiffre d'affaires était compté
+    // sans qu'une signature ait jamais eu lieu. Une affaire naît TOUJOURS
+    // « en cours » ; `signe`/`perdu` s'obtiennent uniquement par
+    // `POST /api/deals/:id/transitions`, qui écrit l'horodatage, l'historique
+    // et l'audit dans la même transaction.
+    if (status === 'signe' || status === 'perdu') {
+      res.status(400).json({
+        error:
+          `Une affaire se crée toujours « en_cours » : « ${status} » est un état terminal. ` +
+          'Utilisez POST /api/deals/:id/transitions avec event « sign » ou « lose ».',
+        code: 'invalid_initial_status',
+        allowedInitialStatuses: ['en_cours'],
+      });
+      return;
+    }
 
     const [deal] = await db.insert(deals).values({
       contactId: Number(contactId),
       amount: amount ?? null,
       siteType: siteType || 'vitrine_simple',
-      status: status || 'en_cours',
+      status: 'en_cours',
       assignedTo: req.user!.userId,
     }).returning();
     const c = (await db.select({ businessName: contacts.businessName })
@@ -357,10 +375,10 @@ router.post('/', authMiddleware, validate(dealSchema), async (req: AuthRequest, 
     const money = deal.amount != null ? ` · ${deal.amount} EUR` : '';
     await emitEvent({
       req,
-      kind: deal.status === 'signe' ? 'deal.signed' : 'deal.created',
+      kind: 'deal.created',
       contactIds: [deal.contactId],
       dealId: deal.id,
-      summary: `${deal.status === 'signe' ? 'Contrat signé' : 'Devis créé'} — « ${c?.businessName ?? `#${deal.contactId}`} »${money}`,
+      summary: `Devis créé — « ${c?.businessName ?? `#${deal.contactId}`} »${money}`,
       payload: { amount: deal.amount ?? null, status: deal.status },
     });
     res.json(deal);

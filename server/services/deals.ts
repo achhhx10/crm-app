@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import { integer, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
 import { auditLog, contacts, deals, users } from '../db/schema.js';
@@ -154,6 +154,46 @@ function contactStageFor(transition: DealTransitionDefinition): 'signe' | 'perdu
   if (transition.effects.includes('contact_stage_signed')) return 'signe';
   if (transition.effects.includes('contact_stage_lost')) return 'perdu';
   return null;
+}
+
+/**
+ * Une perte ne doit pas effacer une signature DÉJÀ acquise sur la même fiche.
+ *
+ * C (invariant commercial) : un prospect peut porter plusieurs affaires. S'il
+ * en a une signée et qu'une autre est perdue, la fiche reste « signe » — sinon
+ * la perte d'un devis secondaire réécrit l'historique du contrat gagné :
+ * `contacts.stage` retombe en `perdu`, le prévisionnel et la fiche mentent, et
+ * l'étape finale d'origine ne peut plus être distinguée.
+ *
+ * Le verrou sur la fiche (`FOR UPDATE`) sérialise ce contrôle avec une
+ * signature concurrente de la même fiche : `applyContactTransition` pose le
+ * même verrou, donc une signature déjà commitée est TOUJOURS visible ici (READ
+ * COMMITTED réévalue après l'attente). Le verrou est conservé par la
+ * transaction appelante, pas relâché à la fin de ce SELECT.
+ */
+async function contactHasOtherSignedDeal(
+  tx: any,
+  contactId: number,
+  dealId: number,
+): Promise<boolean> {
+  await tx
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(eq(contacts.id, contactId))
+    .for('update');
+
+  const [row] = await tx
+    .select({ id: deals.id })
+    .from(deals)
+    .where(
+      and(
+        eq(deals.contactId, contactId),
+        eq(deals.status, 'signe'),
+        ne(deals.id, dealId),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
 }
 
 async function loadDeal(dealId: number): Promise<DealRow> {
@@ -359,25 +399,36 @@ export async function applyDealTransition(
       let contactStage = await readContactStageWith(tx, deal.contactId);
       let previousContactStage: string | null = contactStage;
       let contactName: string | null = await readContactNameWith(tx, deal.contactId);
+      // C — Une perte ne réécrit pas une signature acquise sur la même fiche.
+      // Le motif est tracé dans l'audit de la transition, et AUCUNE transition
+      // d'étape « contact perdu » n'est écrite : le prospect reste « signe ».
+      let contactStageSkipReason: string | null = null;
       if (deal.contactId && targetContactStage) {
-        try {
-          const contactTransition = await applyContactTransition({
-            contactId: deal.contactId,
-            to: targetContactStage,
-            actorId: input.actorId,
-            reason,
-            system: true,
-            tx,
-            emitEvent: false,
-          });
-          previousContactStage = contactTransition.previousStage;
-          contactStage = contactTransition.currentStage;
-          contactName = contactTransition.businessName;
-        } catch (error) {
-          if (error instanceof ContactTransitionError) {
-            throw refusal(409, 'invalid_transition', error.message, current);
+        const wouldEraseSignature =
+          targetContactStage === 'perdu' &&
+          (await contactHasOtherSignedDeal(tx, deal.contactId, input.dealId));
+        if (wouldEraseSignature) {
+          contactStageSkipReason = 'other_signed_deal';
+        } else {
+          try {
+            const contactTransition = await applyContactTransition({
+              contactId: deal.contactId,
+              to: targetContactStage,
+              actorId: input.actorId,
+              reason,
+              system: true,
+              tx,
+              emitEvent: false,
+            });
+            previousContactStage = contactTransition.previousStage;
+            contactStage = contactTransition.currentStage;
+            contactName = contactTransition.businessName;
+          } catch (error) {
+            if (error instanceof ContactTransitionError) {
+              throw refusal(409, 'invalid_transition', error.message, current);
+            }
+            throw error;
           }
-          throw error;
         }
       }
 
@@ -411,6 +462,9 @@ export async function applyDealTransition(
           contactStage,
           event: input.event,
           reason,
+          // C — null quand l'étape a réellement été appliquée ; sinon le motif
+          // pour lequel la fiche a été préservée (signature d'une autre affaire).
+          contactStageSkipReason,
         },
       });
 
