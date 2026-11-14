@@ -41,7 +41,7 @@ export function Card({
 
 export function CardHeader({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={cn('flex flex-col space-y-1.5 border-b border-border/70 bg-surface-raised/40 px-card py-4', className)} {...props}>
+    <div className={cn('flex flex-col space-y-1.5 rounded-t-card border-b border-border/70 bg-surface-raised/40 px-card py-4', className)} {...props}>
       {children}
     </div>
   );
@@ -56,5 +56,5 @@ export function CardDescription({ className = '', children, ...props }: React.HT
 }
 
 export function CardContent({ className = '', children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('p-card', className)} {...props}>{children}</div>;
+  return <div className={cn('rounded-b-card p-card', className)} {...props}>{children}</div>;
 }
