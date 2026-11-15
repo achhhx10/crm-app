@@ -5,6 +5,7 @@
     "buildCommand": "echo API-only-no-frontend-build"
   },
   "deploy": {
+    "preDeployCommand": "MIGRATE_ALLOW_REMOTE=1 npm run migrate",
     "startCommand": "npm run start",
     "healthcheckPath": "/api/health",
     "healthcheckTimeout": 120,
