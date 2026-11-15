@@ -68,6 +68,7 @@ describe('Présence — câblage global', () => {
     const sidebar = read('src/components/layout/Sidebar.tsx');
     expect(sidebar).toContain("from '../presence/PresenceMenu'");
     expect(sidebar).toContain('<PresenceMenu collapsed={collapsed} />');
+    expect(sidebar).toContain('Disponibilité');
   });
 
   it('« Aujourd’hui » n’a plus de sélecteur de présence local', () => {
@@ -83,6 +84,10 @@ describe('Présence — câblage global', () => {
     expect(source).toContain('usePresence()');
     expect(source).not.toContain('changePresence');
     expect(source).not.toContain('aria-label="Statut de présence"');
+    // Un seul indicateur dans la ligne : le statut d'appel, pas la présence.
+    expect(source).not.toContain('<PresenceIndicator');
+    expect(source).toContain('Statut de l’appel');
+    expect(source).toContain('Appel');
   });
 
   it('le menu expose les trois états et écrit via le hook partagé', () => {

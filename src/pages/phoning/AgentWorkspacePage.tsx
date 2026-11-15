@@ -59,7 +59,6 @@ import { CoachingTipsCard } from './CoachingTipsCard';
 import { DaySummaryCard } from './DaySummaryCard';
 import { DispositionPanel } from './DispositionPanel';
 import { DemoRequestPanel } from './DemoRequestPanel';
-import { PresenceIndicator } from '../../components/presence/PresenceIndicator';
 import { usePresence } from '../../hooks/usePresence';
 import { ScriptPanel } from './ScriptPanel';
 import {
@@ -1633,6 +1632,11 @@ export function AgentWorkspacePage() {
             : leadStatus === 'loading'
               ? 'Chargement'
               : 'Sans prospect';
+  const callStatusTitle = callActive
+    ? `Statut de l’appel : ${statusLabel.toLowerCase()}`
+    : leadStatus === 'ready'
+      ? 'Statut de l’appel : aucun appel en cours — prêt à appeler'
+      : `Statut de l’appel : ${statusLabel.toLowerCase()}`;
   const mobilePhoneHref = lead ? telHref(lead.contact.phone) : null;
   const mobileCallBlocked =
     !online ||
@@ -1697,7 +1701,15 @@ export function AgentWorkspacePage() {
         subtitle="Appelez, notez le résultat et enchaînez — sans quitter l’écran."
       />
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <div
+          className="flex items-center gap-2 text-sm text-muted-foreground"
+          title={callStatusTitle}
+        >
+          {/* Ce point suit l'APPEL, pas la présence (gérée dans la sidebar).
+              Le mot « Appel » évite de le confondre avec l'ancien doublon. */}
+          <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70">
+            Appel
+          </span>
           <span
             className={
               callActive
@@ -1731,9 +1743,6 @@ export function AgentWorkspacePage() {
               <Link to="/today">Quitter le poste</Link>
             </Button>
           )}
-          <div className="flex items-center gap-1.5" title="Présence — modifiable dans la barre latérale">
-            <PresenceIndicator status={presence} />
-          </div>
         </div>
       </div>
 

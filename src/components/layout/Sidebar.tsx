@@ -463,6 +463,9 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
               </div>
               <Settings className={cn('h-4 w-4 shrink-0 text-muted-foreground', collapsed && 'lg:hidden')} />
             </Link>
+            <p className={cn('px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground/70', collapsed && 'lg:hidden')}>
+              Disponibilité
+            </p>
             <PresenceMenu collapsed={collapsed} />
           </div>
 
