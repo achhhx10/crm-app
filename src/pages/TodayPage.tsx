@@ -9,10 +9,8 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
-import { Select } from '../components/ui/select';
 import { BriefCardView } from '../components/collab/BriefCard';
 import { OnboardingChecklist } from '../components/onboarding/OnboardingChecklist';
-import { PresenceIndicator } from '../components/presence/PresenceIndicator';
 import {
   api,
   type AgentBriefCard,
@@ -65,12 +63,6 @@ const KIND_META: Record<string, { label: string; icon: React.ComponentType<{ cla
   lead: { label: PROSPECT, icon: UserCheck, badge: 'outline' },
 };
 
-const PRESENCE_OPTIONS = [
-  { value: 'online', label: 'En poste' },
-  { value: 'pause', label: 'En pause' },
-  { value: 'off', label: 'Hors ligne' },
-];
-
 /** Lien profond d'un brief : `/today?brief=<id>`. */
 export const BRIEF_LINK_PARAM = 'brief';
 
@@ -111,7 +103,6 @@ function AgentTodayPage() {
   const [briefs, setBriefs] = useState<AgentBriefCard[]>([]);
   /** Nombre de briefs non lus — fourni par le serveur, jamais recompté ici. */
   const [pendingBriefs, setPendingBriefs] = useState<number | null>(null);
-  const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
   /**
    * Parcours N1 — lu au MÊME chargement que les actions. C'est la seule façon
    * pour le CTA « Reprendre ma formation » de pointer la prochaine leçon/quiz
@@ -135,15 +126,10 @@ function AgentTodayPage() {
       api.prospectingSessions.current().catch(() => null),
     ]);
 
-    // La présence fait partie du résumé : si le résumé a échoué, on la
-    // demande seule plutôt que d'afficher « hors ligne » en mensonge.
-    const presenceFallback = sum ? null : await api.presence().catch(() => null);
-
     setSummary(sum);
     setData(todayItems);
     setBriefs(briefRows.briefs || []);
     setPendingBriefs(briefRows.pending);
-    setPresence(((sum?.presence.status ?? presenceFallback?.status) as 'online' | 'pause' | 'off') || 'off');
     setTraining(catalog);
     setV2Certified(v2?.certified ?? null);
     setProspectingSession(prospecting);
@@ -156,16 +142,6 @@ function AgentTodayPage() {
     const t = setInterval(() => void load(), 120_000);
     return () => clearInterval(t);
   }, [load]);
-
-  const changePresence = async (value: string) => {
-    const next = value as 'online' | 'pause' | 'off';
-    setPresence(next); // optimiste : le statut est l'action la plus fréquente
-    try {
-      await api.setPresence(next);
-    } catch {
-      setPresence((p) => (p === next ? 'off' : p));
-    }
-  };
 
   const ackBrief = async (id: number) => {
     try {
@@ -207,11 +183,9 @@ function AgentTodayPage() {
       training={training}
       v2Certified={v2Certified}
       prospectingSession={prospectingSession}
-      presence={presence}
       error={error}
       deepLinkId={deepLinkId}
       onRetry={retry}
-      onChangePresence={(value) => void changePresence(value)}
       onAckBrief={ackBrief}
     />
   );
@@ -230,13 +204,11 @@ export interface AgentTodayViewProps {
   v2Certified: boolean | null;
   /** Session de prospection ouverte, pour le bandeau « Reprendre ». */
   prospectingSession?: ProspectingSessionCurrent | null;
-  presence: 'online' | 'pause' | 'off';
   error: string | null;
   deepLinkId: string | null;
   /** Relance le chargement après une erreur. Optionnel : les tests de rendu
    *  peuvent figer l'état d'échec sans brancher de réseau. */
   onRetry?: () => void;
-  onChangePresence: (value: string) => void;
   onAckBrief: (id: number) => void | Promise<void>;
 }
 
@@ -265,11 +237,9 @@ export function AgentTodayView({
   training,
   v2Certified,
   prospectingSession = null,
-  presence,
   error,
   deepLinkId,
   onRetry,
-  onChangePresence,
   onAckBrief,
 }: AgentTodayViewProps) {
   const today = summary?.kpis?.today ?? null;
@@ -294,19 +264,6 @@ export function AgentTodayView({
         title={firstName ? `Bonjour ${firstName}` : 'Bonjour'}
         icon={Sun}
         subtitle={dateLabel}
-        actions={
-          <div className="flex items-center gap-2">
-            <PresenceIndicator status={presence} />
-            <Select
-              className="w-auto"
-              value={presence}
-              onChange={(e) => onChangePresence(e.target.value)}
-              aria-label="Statut de présence"
-            >
-              {PRESENCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </Select>
-          </div>
-        }
       />
 
       {error ? (

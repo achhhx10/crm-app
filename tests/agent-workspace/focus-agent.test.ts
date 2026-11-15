@@ -236,10 +236,8 @@ const viewProps: AgentTodayViewProps = {
   briefs: [],
   pendingBriefs: 0,
   training: catalog,
-  presence: 'online',
   error: null,
   deepLinkId: null,
-  onChangePresence: () => undefined,
   onAckBrief: () => undefined,
 };
 

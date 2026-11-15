@@ -26,7 +26,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { ConfirmDialog } from '../../components/ui/confirm-dialog';
 import { FOCUS_RING } from '../../components/ui/focus';
 import { PageHeader } from '../../components/ui/page-header';
-import { Select } from '../../components/ui/select';
 import { Skeleton } from '../../components/ui/skeleton';
 import { useToast } from '../../components/ui/toast';
 import { cn } from '../../lib/utils';
@@ -61,6 +60,7 @@ import { DaySummaryCard } from './DaySummaryCard';
 import { DispositionPanel } from './DispositionPanel';
 import { DemoRequestPanel } from './DemoRequestPanel';
 import { PresenceIndicator } from '../../components/presence/PresenceIndicator';
+import { usePresence } from '../../hooks/usePresence';
 import { ScriptPanel } from './ScriptPanel';
 import {
   classifyLeadError,
@@ -290,10 +290,11 @@ export function AgentWorkspacePage() {
   const [kpiLoading, setKpiLoading] = useState(true);
   const [kpiError, setKpiError] = useState<string | null>(null);
   /**
-   * Présence du cockpit — même contrat que `/today`. Elle est affichée ici
-   * pour que l'agent n'ait pas à revenir sur la rampe pour se remettre en ligne.
+   * Présence globale — pilotée depuis la sidebar, lue ici pour le gate d'appel
+   * et l'indicateur du poste. Le changement se propage sans rechargement grâce
+   * au store partagé de `usePresence`.
    */
-  const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
+  const { status: presence, setStatus: setPresenceStatus } = usePresence();
   /**
    * DEMANDE DE DÉMO — une seule source, attachée au prospect affiché.
    *
@@ -349,32 +350,12 @@ export function AgentWorkspacePage() {
       // deux instants différents entre deux cartes.
       const summary = await api.me.summary();
       setKpis(summary.kpis);
-      const status = summary.presence?.status;
-      if (status === 'online' || status === 'pause' || status === 'off') {
-        setPresence(status);
-      }
     } catch (error) {
       setKpiError(errorMessage(error));
     } finally {
       setKpiLoading(false);
     }
   }, []);
-
-  const changePresence = useCallback(async (value: string) => {
-    const next = value as 'online' | 'pause' | 'off';
-    if (next === presence) return;
-    const previous = presence;
-    setPresence(next); // optimiste : geste fréquent, rollback si le serveur refuse
-    try {
-      await api.setPresence(next);
-      if (next === 'pause') {
-        toast('En pause : la distribution est suspendue.', 'info');
-      }
-    } catch (error) {
-      setPresence(previous);
-      toast(errorMessage(error), 'error');
-    }
-  }, [presence, toast]);
 
   /**
    * Charge la demande de démo active du prospect affiché.
@@ -588,8 +569,7 @@ export function AgentWorkspacePage() {
         setProspectingSession(result.session);
         setSessionStats(result.stats);
         setSessionCoaching(result.coaching ?? []);
-        setPresence('online');
-        void api.setPresence('online').catch(() => undefined);
+        void setPresenceStatus('online');
         toast(
           result.replayed ? 'Session existante reprise.' : 'Session de prospection démarrée.',
           'success',
@@ -603,7 +583,7 @@ export function AgentWorkspacePage() {
         setSessionBusy(false);
       }
     },
-    [toast],
+    [toast, setPresenceStatus],
   );
 
   const handleStartSession = useCallback(
@@ -643,10 +623,8 @@ export function AgentWorkspacePage() {
       setProspectingSession(result.session);
       setSessionStats(result.stats);
       setSessionCoaching(result.coaching ?? []);
-      setPresence('pause');
-      try {
-        await api.setPresence('pause');
-      } catch {
+      const presenceOk = await setPresenceStatus('pause');
+      if (!presenceOk) {
         toast('Session en pause, mais la présence n’a pas pu être mise à jour : vérifiez-la avant de reprendre.', 'error');
       }
       toast('Session en pause. Vous ne recevez plus de nouvelle fiche.', 'info');
@@ -655,7 +633,7 @@ export function AgentWorkspacePage() {
     } finally {
       setSessionBusy(false);
     }
-  }, [prospectingSession, sessionBusy, toast]);
+  }, [prospectingSession, sessionBusy, toast, setPresenceStatus]);
 
   const handleResumeSession = useCallback(async (): Promise<boolean> => {
     if (!prospectingSession || prospectingSession.status !== 'paused' || sessionBusy) return false;
@@ -665,10 +643,8 @@ export function AgentWorkspacePage() {
       setProspectingSession(result.session);
       setSessionStats(result.stats);
       setSessionCoaching(result.coaching ?? []);
-      setPresence('online');
-      try {
-        await api.setPresence('online');
-      } catch {
+      const presenceOk = await setPresenceStatus('online');
+      if (!presenceOk) {
         toast('Session reprise, mais la présence n’a pas pu être mise à jour.', 'error');
       }
       toast('Session reprise.', 'success');
@@ -680,7 +656,7 @@ export function AgentWorkspacePage() {
     } finally {
       setSessionBusy(false);
     }
-  }, [prospectingSession, sessionBusy, lead, loadNext, toast]);
+  }, [prospectingSession, sessionBusy, lead, loadNext, toast, setPresenceStatus]);
 
   const handleUpdateObjectives = useCallback(
     async (values: SessionObjectives): Promise<boolean> => {
@@ -1014,11 +990,10 @@ export function AgentWorkspacePage() {
     // Démarrer un appel remet l'agent en ligne : une présence « pause » ou
     // « hors ligne » qui resterait affichée pendant l'appel serait un mensonge.
     if (presence !== 'online') {
-      setPresence('online');
-      void api.setPresence('online').catch(() => undefined);
+      void setPresenceStatus('online');
     }
     return true;
-  }, [lead, trainingBlock, online, presence, clearCallError, startCall, toast, loadPreview]);
+  }, [lead, trainingBlock, online, presence, clearCallError, startCall, toast, loadPreview, setPresenceStatus]);
 
   /**
    * LA SESSION NE BLOQUE PLUS L'APPEL.
@@ -1756,20 +1731,8 @@ export function AgentWorkspacePage() {
               <Link to="/today">Quitter le poste</Link>
             </Button>
           )}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5" title="Présence — modifiable dans la barre latérale">
             <PresenceIndicator status={presence} />
-            <Select
-              className="w-auto"
-              value={presence}
-              onChange={(event) => void changePresence(event.target.value)}
-              disabled={callActive}
-              aria-label="Statut de présence"
-              title={callActive ? 'Présence verrouillée pendant l’appel' : 'Votre disponibilité'}
-            >
-              <option value="online">En ligne</option>
-              <option value="pause">En pause</option>
-              <option value="off">Hors ligne</option>
-            </Select>
           </div>
         </div>
       </div>

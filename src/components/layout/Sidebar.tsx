@@ -7,6 +7,7 @@ import { useAuth } from '../../lib/auth';
 import { navigationSectionsForRole, roleLabel, type NavEntry } from '../../lib/permissions';
 import { cn } from '../../lib/utils';
 import { BrandLogo } from '../brand/BrandLogo';
+import { PresenceMenu } from '../presence/PresenceMenu';
 import { FOCUS_RING } from '../ui/focus';
 import { CHAT_UNREAD_EVENT } from '../../hooks/useChat';
 import { chatBadgeLabel } from '../chat/mentions';
@@ -437,12 +438,12 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
 
           {/* Account block, above the navigation like a user-centric shell.
               Clicking it opens the self-service profile page (/settings). */}
-          <div className={cn('flex items-center gap-2 border-b border-border px-3 pb-3 pt-3', collapsed && 'lg:justify-center lg:px-0')}>
+          <div className={cn('flex flex-col gap-2 border-b border-border px-3 pb-3 pt-3', collapsed && 'lg:items-center lg:px-0')}>
             <Link
               to="/settings"
               onClick={handleNavClick}
               className={cn(
-                'flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60',
+                'flex min-h-11 min-w-0 w-full flex-1 items-center gap-3 rounded-lg p-1 -m-1 transition-colors duration-200 hover:bg-muted/60',
                 FOCUS_RING,
                 // Rail replié : le lien ne doit pas rester étiré par `flex-1`,
                 // sinon l'avatar se retrouve collé à gauche au lieu d'être
@@ -462,6 +463,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
               </div>
               <Settings className={cn('h-4 w-4 shrink-0 text-muted-foreground', collapsed && 'lg:hidden')} />
             </Link>
+            <PresenceMenu collapsed={collapsed} />
           </div>
 
           <nav className="flex-1 space-y-3 overflow-y-auto p-2.5">

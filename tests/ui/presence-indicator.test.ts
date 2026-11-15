@@ -63,19 +63,33 @@ describe('Présence — couleurs et libellés', () => {
   });
 });
 
-describe('Présence — câblage des écrans', () => {
-  it('« Aujourd’hui » remplace l’icône statique par l’indicateur partagé', () => {
-    const source = read('src/pages/TodayPage.tsx');
-    expect(source).toContain("import { PresenceIndicator } from '../components/presence/PresenceIndicator'");
-    expect(source).toContain('<PresenceIndicator status={presence} />');
-    expect(source).toMatch(/className="flex items-center gap-2"/);
-    expect(source).not.toContain('<Coffee className="h-4 w-4 text-muted-foreground"');
+describe('Présence — câblage global', () => {
+  it('la sidebar porte le menu de présence dans le bloc compte', () => {
+    const sidebar = read('src/components/layout/Sidebar.tsx');
+    expect(sidebar).toContain("from '../presence/PresenceMenu'");
+    expect(sidebar).toContain('<PresenceMenu collapsed={collapsed} />');
   });
 
-  it('le poste d’appel utilise le même indicateur, à côté du sélecteur', () => {
+  it('« Aujourd’hui » n’a plus de sélecteur de présence local', () => {
+    const source = read('src/pages/TodayPage.tsx');
+    expect(source).not.toContain('PresenceIndicator');
+    expect(source).not.toContain('onChangePresence');
+    expect(source).not.toContain('Statut de présence');
+  });
+
+  it('le poste d’appel lit le store partagé et ne rend plus de sélecteur', () => {
     const source = read('src/pages/phoning/AgentWorkspacePage.tsx');
-    expect(source).toContain("from '../../components/presence/PresenceIndicator'");
-    expect(source).toContain('<PresenceIndicator status={presence} />');
-    expect(source).toMatch(/className="flex flex-wrap items-center gap-3"/);
+    expect(source).toContain("from '../../hooks/usePresence'");
+    expect(source).toContain('usePresence()');
+    expect(source).not.toContain('changePresence');
+    expect(source).not.toContain('aria-label="Statut de présence"');
+  });
+
+  it('le menu expose les trois états et écrit via le hook partagé', () => {
+    const source = read('src/components/presence/PresenceMenu.tsx');
+    expect(source).toContain("const OPTIONS: PresenceStatus[] = ['online', 'pause', 'off']");
+    expect(source).toContain('setStatus(next)');
+    expect(source).toContain('aria-haspopup="menu"');
+    expect(source).toContain('usePresence()');
   });
 });
