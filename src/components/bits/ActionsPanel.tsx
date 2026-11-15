@@ -58,7 +58,7 @@ export function ActionsPanel({ items, thresholds }: ActionsPanelProps) {
   if (total === 0) return null;
 
   return (
-    <Card>
+    <Card className="overflow-hidden">
       <div className="flex flex-wrap items-baseline justify-between gap-2 p-5 pb-3">
         <div>
           <h2 className="text-lg font-semibold">À faire aujourd&apos;hui</h2>
