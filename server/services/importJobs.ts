@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import * as XLSX from 'xlsx';
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   contacts,
@@ -47,8 +47,14 @@ export const IMPORT_CHUNK_SIZE = 250;
 export const MAX_IMPORT_ROWS = 20_000;
 export const MAX_STORED_IMPORT_ERRORS = 100;
 export const MAX_IMPORT_ERROR_LENGTH = 500;
-/** Un job `running` plus vieux que 10 min est considéré comme interrompu. */
+/** Un job `running` sans heartbeat depuis 10 min est considéré comme interrompu. */
 export const STALE_IMPORT_JOB_MS = 10 * 60_000;
+/**
+ * Nombre maximal de reprises d'un job interrompu. Un job qui échoue ou est
+ * interrompu en boucle ne doit pas être relancé indéfiniment : au-delà, il est
+ * marqué `failed` pour que l'admin voie le problème au lieu d'un zombie.
+ */
+export const MAX_IMPORT_ATTEMPTS = 3;
 
 /** Champs d'un prospect issus d'une ligne Excel/CSV. */
 export interface MappedImportContact {
@@ -426,6 +432,7 @@ export function safeImportErrorMessage(error: unknown): string {
     'Le fichier est vide',
     'Fichier trop volumineux (max 20 000 lignes)',
     'Erreur de lecture du fichier',
+    'Nombre maximal de reprises atteint',
   ];
   if (allowed.includes(raw)) return raw;
   return "Erreur lors du traitement de l'import";
@@ -661,6 +668,9 @@ export async function processImportJob(
             errorCount,
             errors: storedErrors,
             errorsTruncated: truncated,
+            // HEARTBEAT : `recoverStaleImportJobs` mesure l'âge sur cette
+            // colonne, pas sur `started_at`. Un long import qui committe des
+            // lots reste donc vivant même après 10 minutes.
             updatedAt: new Date(),
           })
           .where(eq(importJobs.id, current.id))
@@ -704,10 +714,15 @@ export async function processImportJob(
  * - `queued` : laissés tels quels (ils n'ont jamais commencé) ;
  * - `running` + fichier présent : repassent `queued`, `attempts` conservé,
  *   message « reprise après redémarrage » ;
- * - `running` + fichier absent : `failed` immédiat (aucune reprise possible).
+ * - `running` + fichier absent : `failed` immédiat (aucune reprise possible) ;
+ * - `running` au-delà du plafond de reprises : `failed` (pas de zombie).
  *
- * L'âge se mesure sur `started_at` (ou `updated_at` si absent) : un job qui
- * tourne vraiment n'est pas volé sous les pieds du worker avant 10 minutes.
+ * L'ÂGE SE MESURE SUR `updated_at`, LE HEARTBEAT. `processImportJob` réécrit
+ * `updated_at` à chaque lot committé ; un import de 20 000 lignes qui progresse
+ * depuis 30 minutes n'est donc PAS volé, alors qu'un job dont le worker est
+ * mort il y a 10 minutes l'est. L'UPDATE de reprise re-vérifie le heartbeat
+ * sous le même cutoff : si le worker a écrit entre le SELECT et l'UPDATE, la
+ * ligne n'est pas reprise (aucune course avec un job vivant).
  */
 export async function recoverStaleImportJobs(
   now: Date = new Date(),
@@ -716,23 +731,42 @@ export async function recoverStaleImportJobs(
   const stale = await db
     .select()
     .from(importJobs)
-    .where(
-      and(
-        eq(importJobs.status, 'running'),
-        or(
-          lt(importJobs.startedAt, cutoff),
-          and(isNull(importJobs.startedAt), lt(importJobs.updatedAt, cutoff)),
-        ),
-      ),
-    );
+    .where(and(eq(importJobs.status, 'running'), lt(importJobs.updatedAt, cutoff)));
 
   let requeued = 0;
   let failed = 0;
 
+  /**
+   * Échoue une ligne encore réellement périmée. Le `lt(updatedAt, cutoff)` est
+   * essentiel : si le job a redonné signe de vie entre le SELECT et cet UPDATE,
+   * on ne le tue pas.
+   */
+  const failStale = async (job: ImportJob, message: string): Promise<boolean> => {
+    const [row] = await db
+      .update(importJobs)
+      .set({ status: 'failed', error: message, finishedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(importJobs.id, job.id),
+          eq(importJobs.status, 'running'),
+          lt(importJobs.updatedAt, cutoff),
+        ),
+      )
+      .returning();
+    if (!row) return false;
+    await removeImportFile(row.filePath);
+    await announceImportFinished(row);
+    return true;
+  };
+
   for (const job of stale) {
     if (!fs.existsSync(job.filePath)) {
-      const row = await failImportJob(job.id, new ImportJobError("Fichier d'import introuvable"));
-      if (row?.status === 'failed') failed += 1;
+      if (await failStale(job, "Fichier d'import introuvable")) failed += 1;
+      continue;
+    }
+
+    if (job.attempts >= MAX_IMPORT_ATTEMPTS) {
+      if (await failStale(job, 'Nombre maximal de reprises atteint')) failed += 1;
       continue;
     }
 
@@ -744,7 +778,13 @@ export async function recoverStaleImportJobs(
         finishedAt: null,
         updatedAt: now,
       })
-      .where(and(eq(importJobs.id, job.id), eq(importJobs.status, 'running')))
+      .where(
+        and(
+          eq(importJobs.id, job.id),
+          eq(importJobs.status, 'running'),
+          lt(importJobs.updatedAt, cutoff),
+        ),
+      )
       .returning();
     if (row) requeued += 1;
   }

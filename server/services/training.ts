@@ -4096,12 +4096,26 @@ export async function grantCertification(
   }
 
   /**
+   * RENOUVELLEMENT D'UNE CERTIFICATION EXPIRÉE.
+   *
+   * Une certification dont `expires_at` est passé ne doit jamais bloquer un
+   * nouveau grant : on la matérialise en `expired` AVANT le contrôle d'unicité
+   * et l'INSERT. Sans cette écriture, l'index partiel
+   * `training_certifications_active_user_uq` refuserait la nouvelle ligne et
+   * l'admin devrait révoquer manuellement une preuve déjà périmée.
+   */
+  await expireStaleCertificationsForUser(userId);
+
+  /**
    * UNE SEULE CERTIFICATION ACTIVE PAR UTILISATEUR.
    *
    * Le contrôle est fait ici pour renvoyer un 409 métier lisible ; l'index
    * unique partiel de la migration 0053 reste le filet de sécurité en cas de
-   * course entre deux grants. Une révocation préalable ne bloque pas : elle
-   * laisse `status = 'revoked'`, donc aucune ligne active.
+   * course entre deux grants. Une révocation ou une expiration préalable ne
+   * bloque pas : elle laisse `status = 'revoked'` / `'expired'`, donc aucune
+   * ligne active valide. La condition sur `expires_at` est une seconde
+   * barrière : même si l'UPDATE d'expiration venait à être contourné, une
+   * échéance passée n'est pas une certification valide.
    */
   const activeRows = await query<{ id: number }>(sql`
     SELECT id
@@ -4109,6 +4123,7 @@ export async function grantCertification(
      WHERE user_id = ${userId}
        AND status = 'active'
        AND revoked_at IS NULL
+       AND (expires_at IS NULL OR expires_at > NOW())
      LIMIT 1
   `);
   if (activeRows[0]) {
@@ -4228,6 +4243,98 @@ export async function revokeCertification(
   });
 
   return view;
+}
+
+/* ========================================================================= *
+ * EXPIRATION DES CERTIFICATIONS
+ * ========================================================================= */
+
+export interface ExpireCertificationsResult {
+  /** Nombre de lignes passées de `active` à `expired` par CET appel. */
+  expired: number;
+  ids: number[];
+}
+
+interface ExpiredCertificationRow {
+  id: number;
+  user_id: number;
+  level: string;
+  expires_at: unknown;
+}
+
+/**
+ * Matérialise en base les certifications dont l'échéance est passée.
+ *
+ * POURQUOI UNE ÉCRITURE ET PAS SEULEMENT UN TEST À LA LECTURE.
+ * Le gate sait déjà refuser une ligne `active` dont `expires_at` est dépassé
+ * (défense en profondeur), mais le statut restait `active` pour toujours :
+ * l'administrateur voyait « active » dans la console, l'index unique partiel
+ * `training_certifications_active_user_uq` bloquait un renouvellement, et
+ * aucune trace d'expiration n'existait. Le balayage rend l'état lisible et
+ * libère l'index pour une nouvelle certification.
+ *
+ * IDEMPOTENT : le prédicat est `status = 'active' AND expires_at <= now()`;
+ * une seconde exécution ne trouve plus ces lignes. Chaque transition est
+ * auditée (`action = 'expire'`, acteur NULL : décision du temps, pas d'un
+ * humain). Aucune ligne n'est supprimée.
+ */
+export async function expireStaleCertifications(
+  now: Date = new Date(),
+): Promise<ExpireCertificationsResult> {
+  return expireStaleCertificationsFor(undefined, now);
+}
+
+/**
+ * Variante ciblée utilisée avant un grant : on expire les lignes périmées DU
+ * COMPTE pour que le renouvellement ne soit pas bloqué par l'index unique ni
+ * par le contrôle `active_certification_exists`.
+ */
+export async function expireStaleCertificationsForUser(
+  userId: number,
+  now: Date = new Date(),
+): Promise<ExpireCertificationsResult> {
+  return expireStaleCertificationsFor(userId, now);
+}
+
+async function expireStaleCertificationsFor(
+  userId: number | undefined,
+  now: Date,
+): Promise<ExpireCertificationsResult> {
+  const userFilter = userId === undefined ? sql`` : sql`AND user_id = ${userId}`;
+  const rows = await query<ExpiredCertificationRow>(sql`
+    UPDATE training_certifications
+       SET status = 'expired'
+     WHERE status = 'active'
+       AND revoked_at IS NULL
+       AND expires_at IS NOT NULL
+       AND expires_at <= ${now}
+       ${userFilter}
+    RETURNING id, user_id, level, expires_at
+  `);
+
+  for (const row of rows) {
+    const expiresAt = toIso(row.expires_at);
+    await audit({
+      entity: 'training_certification',
+      entityId: toInt(row.id),
+      action: 'expire',
+      actorUserId: null,
+      before: {
+        userId: toInt(row.user_id),
+        level: String(row.level),
+        status: 'active',
+        expiresAt,
+      },
+      after: {
+        userId: toInt(row.user_id),
+        level: String(row.level),
+        status: 'expired',
+        expiresAt,
+      },
+    });
+  }
+
+  return { expired: rows.length, ids: rows.map((row) => toInt(row.id)) };
 }
 
 /* ========================================================================= *

@@ -1,5 +1,6 @@
 import { expireStaleClaims, type ExpiryResult } from '../services/queue.js';
 import { releaseExpiredCooldowns } from '../services/candidateTests.js';
+import { expireStaleCertifications } from '../services/training.js';
 
 /**
  * WORKER DE LA FILE (P1.1)
@@ -8,6 +9,12 @@ import { releaseExpiredCooldowns } from '../services/candidateTests.js';
  * Sans ce balayage, un agent qui ferme son téléphone en pleine prise en charge
  * bloquerait définitivement la fiche : personne ne pourrait la reprendre, et le
  * contact resterait attribué à quelqu'un qui ne travaille plus.
+ *
+ * Le même tick matérialise les certifications de formation échues
+ * (`training_certifications.status = 'expired'`). Le gate refusait déjà une
+ * ligne active dont `expires_at` est passé, mais le statut restait `active` :
+ * la console mentait et l'index unique partiel bloquait un renouvellement. Le
+ * balayage est idempotent et audité.
  *
  * MONO-INSTANCE ASSUMÉE (comme les workers P3 de server/index.ts). Le traitement
  * est idempotent (`released_at IS NULL AND expires_at <= NOW()`), donc deux
@@ -60,6 +67,10 @@ export async function runQueueMaintenance(
     // P12 — les cooldowns candidats échus (30 jours) retournent au pool. Le
     // compteur est loggé mais n'élargit pas le contrat `ExpiryResult`.
     const releasedCooldowns = await releaseExpiredCooldowns();
+    // Cycle de vie formation : les certifications actives échues passent à
+    // `expired` (idempotent, audité). Hors `ExpiryResult` pour ne pas changer
+    // la forme du statut worker exposé à l'observabilité.
+    const expiredCertifications = await expireStaleCertifications();
     lastRunAt = new Date();
     lastResult = result;
     lastError = null;
@@ -73,6 +84,11 @@ export async function runQueueMaintenance(
     }
     if (releasedCooldowns > 0) {
       logger(`[queue] ${releasedCooldowns} cooldown(s) candidat expiré(s), prospect(s) rendu(s) au pool`);
+    }
+    if (expiredCertifications.expired > 0) {
+      logger(
+        `[queue] ${expiredCertifications.expired} certification(s) de formation expirée(s)`,
+      );
     }
     return result;
   } catch (error) {

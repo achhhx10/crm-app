@@ -440,34 +440,75 @@ export async function maybeQueueDailyDigest(): Promise<void> {
   }
 }
 
+/** Fenêtres de rappel : veille (20-24 h) et H-1 (30-90 min). */
+const MEETING_REMINDER_WINDOWS: Array<{
+  key: string;
+  from: number;
+  to: number;
+  severity: 'info' | 'warn';
+}> = [
+  { key: 'veille', from: 20 * 3600_000, to: 24 * 3600_000, severity: 'info' },
+  { key: 'H-1', from: 30 * 60_000, to: 90 * 60_000, severity: 'warn' },
+];
+
+export interface MeetingReminderTier {
+  key: string;
+  severity: 'info' | 'warn';
+}
+
+/**
+ * Palier de rappel applicable à un rendez-vous, ou `null`.
+ *
+ * Fonction PURE : elle rend le comportement testable sans base (notamment une
+ * valeur `at` absente ou invalide — héritage ou donnée corrompue — qui ne doit
+ * jamais produire de rappel ni faire échouer le worker).
+ */
+export function resolveMeetingReminderTier(
+  at: string | Date | null | undefined,
+  now: number,
+): MeetingReminderTier | null {
+  if (at === null || at === undefined) return null;
+  const timestamp = at instanceof Date ? at.getTime() : new Date(at).getTime();
+  if (!Number.isFinite(timestamp)) return null;
+  const delta = timestamp - now;
+  for (const window of MEETING_REMINDER_WINDOWS) {
+    if (delta >= window.from && delta <= window.to) {
+      return { key: window.key, severity: window.severity };
+    }
+  }
+  return null;
+}
+
 /** Rappels de rendez-vous (veille + 1 h), idempotents par RDV et par palier. */
 export async function maybeRemindMeetings(): Promise<void> {
   try {
     const now = Date.now();
-    const windows: Array<{ key: string; from: number; to: number }> = [
-      { key: 'veille', from: 20 * 3600_000, to: 24 * 3600_000 },
-      { key: 'H-1', from: 30 * 60_000, to: 90 * 60_000 },
-    ];
+    // Fenêtre BORNÉE (24 h max), ordre DÉTERMINISTE (échéance puis id) et
+    // plafond : sans cela, 100 RDV lointains pouvaient affamer les rappels
+    // H-1, et deux RDV à la même heure sortaient dans un ordre arbitraire.
+    // `m.at > now()` exclut aussi toute valeur NULL ou invalide.
     const upcoming = await db.execute(sql`
       SELECT m.id, m.at, m.user_id, c.business_name
       FROM meetings m JOIN contacts c ON c.id = m.contact_id
-      WHERE m.status = 'planifie' AND c.archived_at IS NULL AND m.at > now()
+      WHERE m.status = 'planifie'
+        AND c.archived_at IS NULL
+        AND m.at > now()
+        AND m.at <= now() + interval '24 hours'
+      ORDER BY m.at ASC, m.id ASC
       LIMIT 100`);
     const rows = ((upcoming as unknown as { rows?: any[] })?.rows ?? []) as Array<{ id: number; at: string; user_id: number | null; business_name: string }>;
     for (const m of rows) {
-      const delta = new Date(m.at).getTime() - now;
-      for (const w of windows) {
-        if (delta <= w.to && delta >= w.from && m.user_id) {
-          await notify({
-            userId: m.user_id,
-            kind: 'meeting.reminder',
-            severity: w.key === 'H-1' ? 'warn' : 'info',
-            title: w.key === 'H-1' ? `RDV dans 1 h : ${m.business_name}` : `RDV demain : ${m.business_name}`,
-            link: '/today',
-            dedupeKey: `meeting.reminder:${m.id}:${w.key}`,
-          });
-        }
-      }
+      if (!m.user_id) continue;
+      const tier = resolveMeetingReminderTier(m.at, now);
+      if (!tier) continue;
+      await notify({
+        userId: m.user_id,
+        kind: 'meeting.reminder',
+        severity: tier.severity,
+        title: tier.key === 'H-1' ? `RDV dans 1 h : ${m.business_name}` : `RDV demain : ${m.business_name}`,
+        link: '/today',
+        dedupeKey: `meeting.reminder:${m.id}:${tier.key}`,
+      });
     }
   } catch (err: any) {
     console.error('rappels RDV:', err?.message ?? err);

@@ -24,6 +24,14 @@ import {
 } from './import.js';
 import { startBackupWorker, stopBackupWorker } from './backup.js';
 import {
+  ALERT_WORKER_INTERVAL_MS,
+  alertWorkerStatus,
+  runAlertMaintenance,
+  startAlertWorker,
+  stopAlertWorker,
+  type AlertWorkerStatus,
+} from './alerts.js';
+import {
   purgeOrphanChatAttachments,
   purgeStaleChatDrafts,
   purgeStaleChatReports,
@@ -45,6 +53,7 @@ import type { CadenceConfig } from '../services/calls.js';
  *   - purge des brouillons inactifs (30 j), des pièces jointes de chat
  *     orphelines (24 h, objet S3 inclus) et des signalements traités (365 j
  *     après décision), toutes les 6 h ;
+ *   - évaluation des règles d'alertes, toutes les 5 min (P0-2) ;
  *   - sauvegarde hors site chiffrée, déclenchée au plus une fois par 24 h
  *     (tick horaire, inactif sans configuration S3/clé).
  *
@@ -52,9 +61,10 @@ import type { CadenceConfig } from '../services/calls.js';
  * `server/index.ts` n'a qu'un seul import à gérer et l'arrêt reste symétrique.
  * Les fonctions spécifiques restent exportées pour les tests et la maintenance.
  *
- * La purge du chat reste volontairement HORS de `WorkerRegistryStatus` : elle
- * ne modifie ni `/api/health`, ni l'observabilité, ni la page Santé. Son état
- * est exposé séparément par `chatMaintenanceStatus()` pour les tests.
+ * La purge du chat et l'évaluation des alertes restent volontairement HORS de
+ * `WorkerRegistryStatus` : elles ne modifient ni `/api/health`, ni
+ * l'observabilité, ni la page Santé. Leur état est exposé séparément par
+ * `chatMaintenanceStatus()` et `alertWorkerStatus()` pour les tests.
  *
  * Le planificateur de sauvegarde suit la même règle : il démarre et s'arrête
  * avec les autres workers, mais n'ajoute aucun champ à `WorkerRegistryStatus`
@@ -205,6 +215,13 @@ export {
   stopImportWorker,
 } from './import.js';
 export {
+  ALERT_WORKER_INTERVAL_MS,
+  alertWorkerStatus,
+  runAlertMaintenance,
+  startAlertWorker,
+  stopAlertWorker,
+} from './alerts.js';
+export {
   BACKUP_WORKER_INTERVAL_MS,
   backupWorkerStatus,
   runBackupMaintenance,
@@ -224,6 +241,7 @@ export type {
   BackupWorkerStatus,
   BackupWorkerTickResult,
 } from './backup.js';
+export type { AlertWorkerOptions, AlertWorkerStatus } from './alerts.js';
 
 export interface WorkerRegistryOptions {
   intervalMs?: number;
@@ -240,7 +258,7 @@ export interface WorkerRegistryStatus {
   import: ImportWorkerStatus;
 }
 
-/** Démarre l'expiration des claims (P1.1), la cadence (P1.2), l'import (P4.1), la purge chat et la sauvegarde hors site. Idempotent. */
+/** Démarre l'expiration des claims (P1.1), la cadence (P1.2), l'import (P4.1), la purge chat, les alertes et la sauvegarde hors site. Idempotent. */
 export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
   startExpiryWorker({
     intervalMs: options.intervalMs,
@@ -277,6 +295,13 @@ export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
     logger: options.logger,
     runImmediately: options.runImmediately,
   });
+  // Alertes métier : cadence propre de 5 min. Auparavant, seule la route
+  // `POST /admin/alerts/evaluate` les déclenchait. L'évaluation est idempotente
+  // (dedupe_key) et protégée contre les ticks concurrents.
+  startAlertWorker({
+    logger: options.logger,
+    runImmediately: options.runImmediately,
+  });
 }
 
 /** Arrête tous les timers. Sans effet si rien n'a démarré. */
@@ -286,6 +311,7 @@ export function stopQueueWorker(): void {
   stopImportWorker();
   stopChatMaintenance();
   stopBackupWorker();
+  stopAlertWorker();
 }
 
 /** État des trois balayages, pour les logs de démarrage / la maintenance. */

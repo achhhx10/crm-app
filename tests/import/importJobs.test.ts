@@ -9,6 +9,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import * as schema from '../../server/db/schema/index.js';
 import { runMigrations } from '../../server/db/migrations/runner.js';
 import {
+  MAX_IMPORT_ATTEMPTS,
+  STALE_IMPORT_JOB_MS,
   buildImportErrorsCsv,
   cancelImportJob,
   claimNextImportJob,
@@ -352,6 +354,40 @@ describe('traitement par lots', () => {
     expect(rows.map((row: any) => row.businessName)).toEqual(['Alpha', 'Beta', 'Gamma', 'Delta']);
   });
 
+  it('met à jour le heartbeat updated_at après chaque lot', async () => {
+    const file = await writeCsv([
+      ['business_name'],
+      ['Alpha'],
+      ['Beta'],
+      ['Gamma'],
+      ['Delta'],
+    ]);
+    const job = await createImportJob(jobInput(file, 4));
+    // Job déjà `running`, avec un heartbeat très ancien : c'est le premier lot
+    // qui doit le rafraîchir, avant tout autre mécanisme.
+    const staleAt = new Date(Date.now() - 30 * 60_000);
+    await db.update(schema.importJobs).set({
+      status: 'running',
+      attempts: 1,
+      startedAt: staleAt,
+      updatedAt: staleAt,
+    }).where(eq(schema.importJobs.id, job.id));
+
+    const running = (await getImportJob(job.id))!;
+    const heartbeats: number[] = [];
+    const finished = await processImportJob(running, {
+      chunkSize: 2,
+      onChunkProcessed: async (current) => {
+        heartbeats.push(new Date(current.updatedAt as unknown as string).getTime());
+      },
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(heartbeats).toHaveLength(2);
+    const floor = Date.now() - 60_000;
+    expect(heartbeats.every((timestamp) => timestamp >= floor)).toBe(true);
+  });
+
   it('s’arrête proprement si le job est annulé entre deux lots', async () => {
     const file = await writeCsv([
       ['business_name'],
@@ -417,6 +453,7 @@ describe('reprise après redémarrage', () => {
       status: 'running',
       attempts: 2,
       startedAt: new Date(Date.now() - 20 * 60_000),
+      updatedAt: new Date(Date.now() - 20 * 60_000),
     }).where(eq(schema.importJobs.id, job.id));
 
     const result = await recoverStaleImportJobs();
@@ -439,6 +476,7 @@ describe('reprise après redémarrage', () => {
       status: 'running',
       attempts: 1,
       startedAt: new Date(Date.now() - 20 * 60_000),
+      updatedAt: new Date(Date.now() - 20 * 60_000),
     }).where(eq(schema.importJobs.id, job.id));
 
     const result = await recoverStaleImportJobs();
@@ -466,6 +504,64 @@ describe('reprise après redémarrage', () => {
     expect(result.requeued + result.failed).toBe(0);
     expect((await getImportJob(running.id))?.status).toBe('running');
     expect((await getImportJob(queued.id))?.status).toBe('queued');
+  });
+
+  it('ne vole pas un import long mais vivant : le heartbeat updated_at fait foi', async () => {
+    const file = await writeCsv([['business_name'], ['Alpha']]);
+    const job = await createImportJob(jobInput(file, 1));
+    // `started_at` est vieux de 30 min, mais le worker a écrit un heartbeat
+    // il y a quelques secondes : ce job progresse et ne doit pas être repris.
+    await db.update(schema.importJobs).set({
+      status: 'running',
+      attempts: 1,
+      startedAt: new Date(Date.now() - 30 * 60_000),
+      updatedAt: new Date(Date.now() - 5_000),
+    }).where(eq(schema.importJobs.id, job.id));
+
+    const result = await recoverStaleImportJobs();
+
+    expect(result.requeued).toBe(0);
+    expect(result.failed).toBe(0);
+    expect((await getImportJob(job.id))?.status).toBe('running');
+  });
+
+  it('récupère une seule fois un job réellement périmé (heartbeat ancien)', async () => {
+    const file = await writeCsv([['business_name'], ['Alpha']]);
+    const job = await createImportJob(jobInput(file, 1));
+    const staleAt = new Date(Date.now() - STALE_IMPORT_JOB_MS - 60_000);
+    await db.update(schema.importJobs).set({
+      status: 'running',
+      attempts: 1,
+      startedAt: staleAt,
+      updatedAt: staleAt,
+    }).where(eq(schema.importJobs.id, job.id));
+
+    const first = await recoverStaleImportJobs();
+    expect(first).toEqual({ requeued: 1, failed: 0 });
+    expect((await getImportJob(job.id))?.status).toBe('queued');
+
+    // La ligne n'est plus `running` : une seconde reprise ne la réclame pas.
+    const second = await recoverStaleImportJobs();
+    expect(second).toEqual({ requeued: 0, failed: 0 });
+  });
+
+  it('échoue un job périmé qui a atteint le plafond de reprises', async () => {
+    const file = await writeCsv([['business_name'], ['Alpha']]);
+    const job = await createImportJob(jobInput(file, 1));
+    const staleAt = new Date(Date.now() - STALE_IMPORT_JOB_MS - 60_000);
+    await db.update(schema.importJobs).set({
+      status: 'running',
+      attempts: MAX_IMPORT_ATTEMPTS,
+      startedAt: staleAt,
+      updatedAt: staleAt,
+    }).where(eq(schema.importJobs.id, job.id));
+
+    const result = await recoverStaleImportJobs();
+
+    expect(result).toEqual({ requeued: 0, failed: 1 });
+    const failed = await getImportJob(job.id);
+    expect(failed?.status).toBe('failed');
+    expect(failed?.error).toBe('Nombre maximal de reprises atteint');
   });
 });
 

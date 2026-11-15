@@ -395,7 +395,9 @@ router.get('/meetings', async (req: AuthRequest, res: Response) => {
       .from(meetings)
       .leftJoin(contacts, eq(contacts.id, meetings.contactId))
       .where(and(eq(meetings.userId, req.user!.userId), gte(meetings.at, from)))
-      .orderBy(asc(meetings.at))
+      // Tie-breaker `id` : deux RDV à la même heure doivent sortir dans un
+      // ordre stable, sinon la liste peut changer entre deux rafraîchissements.
+      .orderBy(asc(meetings.at), asc(meetings.id))
       .limit(50);
     res.json({ meetings: rows });
   } catch (error) {
