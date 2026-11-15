@@ -432,9 +432,30 @@ export function CommandPaletteDialog({ open, onClose, role }: CommandPaletteDial
 
   const pageItems = useMemo(() => buildPageItems(role), [role]);
   const normalizedQuery = normalizeSearch(query);
+  /**
+   * Actions globales proposées en plus des pages, UNIQUEMENT dès que la
+   * recherche est effective : sans cela, elles compteraient comme une page de
+   * plus et changeraient la fenêtre de cinq résultats du rôle.
+   */
+  const actionItems = useMemo<PaletteItem[]>(
+    () => (normalizedQuery.length >= MIN_SEARCH_LENGTH
+      ? [{
+        id: 'action:report-problem',
+        category: 'page' as const,
+        title: 'Signaler un problème',
+        detail: 'Bug, performance, incompréhension',
+        to: '#report-problem',
+        keywords: 'signaler problème bug anomalie performance incompréhension aide support',
+      }]
+      : []),
+    [normalizedQuery],
+  );
   const freshData = data.query === normalizedQuery;
   const dataItems = freshData ? data.items : [];
-  const allItems = useMemo(() => [...pageItems, ...dataItems], [pageItems, dataItems]);
+  const allItems = useMemo(
+    () => [...pageItems, ...actionItems, ...dataItems],
+    [pageItems, actionItems, dataItems],
+  );
   const groups = useMemo(() => groupItems(allItems, query), [allItems, query]);
   const flatItems = useMemo(() => groups.flatMap((group) => group.items), [groups]);
 
@@ -462,6 +483,14 @@ export function CommandPaletteDialog({ open, onClose, role }: CommandPaletteDial
   const select = useCallback(
     (item: PaletteItem) => {
       onClose();
+      // Action globale : elle n'a pas de destination, elle ouvre le dialogue
+      // de signalement monté dans l'en-tête. On ne navigue jamais vers `#`.
+      if (item.id === 'action:report-problem') {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('crm:report-problem'));
+        }
+        return;
+      }
       navigate(item.to);
     },
     [navigate, onClose],

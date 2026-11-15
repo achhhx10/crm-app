@@ -5,6 +5,7 @@ import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { pageTitleForPath } from '../../lib/permissions';
 import { NotificationBell } from '../NotificationBell';
+import { ReportProblemButton } from '../report/ReportProblemButton';
 import { SearchTrigger } from '../search/SearchTrigger';
 import { AppearanceMenu } from '../ui/dark-mode-toggle';
 
@@ -119,6 +120,7 @@ export function Header({
       {title && <h1 className="min-w-0 truncate font-display text-[17px] font-semibold tracking-[-0.025em]">{title}</h1>}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <SearchTrigger onClick={onSearch} />
+        <ReportProblemButton />
         <NotificationBell />
         {/* Thème + densité sans quitter l'écran courant. */}
         <AppearanceMenu />

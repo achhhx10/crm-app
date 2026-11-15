@@ -13,6 +13,7 @@ import { ErrorState } from '../components/ui/error-state';
 import { Dialog, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { useToast } from '../components/ui/toast';
 import { TeamLiveTable, TeamLiveTotals } from '../components/supervision/TeamLiveTable';
+import { DemoRequestsCard } from '../components/supervision/DemoRequestsCard';
 import { BriefReceiptList } from '../components/collab/BriefBanner';
 import { BriefCardView } from '../components/collab/BriefCard';
 import {
@@ -27,6 +28,7 @@ import {
   type AlertRow, type BriefPriority, type BriefReceipts, type BriefRow, type Team, type TeamUser,
 } from '../lib/api';
 import { useAuth } from '../lib/auth';
+import { reasonLabel } from '../lib/vocabulary';
 
 /**
  * Poste de commandement (cahier des charges §4 A-P0-1, P1).
@@ -176,6 +178,8 @@ export interface SupervisionViewProps {
   team: React.ReactNode;
   activity: React.ReactNode;
   alerts: React.ReactNode;
+  /** Démos à préparer — au-dessus des demandes internes. */
+  demos?: React.ReactNode;
   requests: React.ReactNode;
   communication: React.ReactNode;
   communicationOpen: boolean;
@@ -194,6 +198,7 @@ export function SupervisionView({
   team,
   activity,
   alerts,
+  demos,
   requests,
   communication,
   communicationOpen,
@@ -210,6 +215,8 @@ export function SupervisionView({
         <div className="lg:col-span-2" data-testid="supervision-activity">{activity}</div>
         <div data-testid="supervision-alerts">{alerts}</div>
       </div>
+
+      {demos && <div data-testid="supervision-demos">{demos}</div>}
 
       <div data-testid="supervision-requests">{requests}</div>
 
@@ -833,6 +840,7 @@ export function AdminLivePage() {
           </CardContent>
         </Card>
       )}
+      demos={<DemoRequestsCard />}
       requests={(
         <Card>
           <CardHeader>
@@ -857,9 +865,15 @@ export function AdminLivePage() {
                 {requests.map((r) => (
                   <li key={r.id} className="py-3">
                     <p className="text-sm">
-                      <span className="font-medium">{r.requestedByName ?? 'Rep'}</span> — {r.reasonCode}
+                      <span className="font-medium">{r.requestedByName ?? 'Rep'}</span> — {reasonLabel(r.reasonCode)}
                       {r.contactName ? ` · ${r.contactName}` : ''}
                     </p>
+                    {r.reasonCode === 'bug_report' && (r.context?.page || r.context?.role) && (
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        Contexte : {r.context?.page ?? '—'}
+                        {r.context?.role ? ` · rôle ${r.context.role}` : ''}
+                      </p>
+                    )}
                     {r.message && <p className="mt-1 text-sm text-muted-foreground">{r.message}</p>}
                     {replyFor === r.id ? (
                       <div className="mt-2 space-y-2">

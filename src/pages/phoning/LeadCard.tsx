@@ -19,10 +19,10 @@ import { Button } from '../../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { DncBadge, StageBadge } from '../../components/ui/status-badges';
 import { cn, formatDateTime } from '../../lib/utils';
-import type { AgentCallContact, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
+import type { AgentCallContact, DemoRequest, LeadReasoning, QueueCampaignBase, QueueItem } from '../../lib/api';
 import { allowedQueueItemEvents } from '../../lib/queueMachine';
 import { dispositionMeta } from './dispositions';
-import type { CallPhase } from '../../hooks/useCallSession';
+import { demoStatusLabel } from '../../lib/demos';import type { CallPhase } from '../../hooks/useCallSession';
 import { ContactEnrichmentPanel } from './ContactEnrichmentPanel';
 
 export interface CockpitLead {
@@ -88,6 +88,12 @@ interface LeadCardProps {
   onPrimaryChange?: (kind: 'phone' | 'email', value: string) => void;
   /** Nombre estimé de fiches encore disponibles après celle-ci. */
   queueRemaining?: number | null;
+  /**
+   * Demande de démo du prospect. Tant qu'elle n'est pas annulée, la fiche
+   * porte le badge « Démo demandée » : l'agent qui rappelle le prospect le
+   * voit immédiatement.
+   */
+  demoRequest?: DemoRequest | null;
 }
 
 /**
@@ -109,6 +115,7 @@ export function LeadCard({
   onRecoverClaim,
   onPrimaryChange,
   queueRemaining = null,
+  demoRequest = null,
 }: LeadCardProps) {
   const navigate = useNavigate();
   const { contact, item, campaign, reasoning } = lead;
@@ -140,6 +147,15 @@ export function LeadCard({
           <Badge variant="outline" title="Campagne source">
             {campaign.name}
           </Badge>
+          {demoRequest && demoRequest.status !== 'cancelled' && (
+            <Badge
+              variant="info"
+              data-testid="lead-demo-badge"
+              title={`${demoStatusLabel(demoRequest.status)} · ${demoRequest.note}`}
+            >
+              Démo demandée
+            </Badge>
+          )}
           {queueRemaining !== null && (
             <Badge variant="outline" title="Fiches encore disponibles dans votre file">
               {queueRemaining >= 100 ? '100+' : queueRemaining} restante

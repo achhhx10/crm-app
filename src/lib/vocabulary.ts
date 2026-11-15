@@ -120,6 +120,7 @@ export const REQUEST_REASON_LABELS: Record<string, string> = {
   lead_fraude: 'Prospect douteux / fraude',
   recherche_technique: 'Recherche technique',
   refus_appel: 'Refus d’être appelé',
+  bug_report: 'Bug / anomalie',
   autre: 'Autre',
 };
 

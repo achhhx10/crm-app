@@ -24,7 +24,7 @@ export function SearchTrigger({
       aria-label="Rechercher (raccourci Commande K)"
       aria-keyshortcuts="Meta+K Control+K"
       className={cn(
-        'flex min-h-[44px] items-center gap-2 rounded-lg border border-border bg-background/60 px-2.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:px-3',
+        'flex h-11 min-h-[44px] items-center gap-2 rounded-lg border border-border bg-background/60 px-2.5 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:px-3',
         className,
       )}
     >

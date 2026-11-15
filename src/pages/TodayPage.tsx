@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  ArrowRight, CalendarClock, CheckCircle2, CircleSlash, Coffee, Phone, Target, UserCheck, XCircle,
+  ArrowRight, CalendarClock, CheckCircle2, CircleSlash, Phone, Target, UserCheck, XCircle,
   Megaphone, GraduationCap, Headphones, PhoneCall, ListChecks, ClipboardList, TrendingUp, Users, MapPin, Sun,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -12,6 +12,7 @@ import { PageHeader } from '../components/ui/page-header';
 import { Select } from '../components/ui/select';
 import { BriefCardView } from '../components/collab/BriefCard';
 import { OnboardingChecklist } from '../components/onboarding/OnboardingChecklist';
+import { PresenceIndicator } from '../components/presence/PresenceIndicator';
 import {
   api,
   type AgentBriefCard,
@@ -295,7 +296,7 @@ export function AgentTodayView({
         subtitle={dateLabel}
         actions={
           <div className="flex items-center gap-2">
-            <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            <PresenceIndicator status={presence} />
             <Select
               className="w-auto"
               value={presence}

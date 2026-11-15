@@ -41,7 +41,13 @@ const EPHEMERAL_KEEP = 50;
 // Les hooks conservent leur repli polling : `onConnected(false)` l'active,
 // `onConnected(true)` l'arrête. Le protocole SSE côté serveur est inchangé.
 
-export type LiveStreamEventName = 'activity' | 'notification' | 'chat.typing' | 'chat.read';
+export type LiveStreamEventName =
+  | 'activity'
+  | 'notification'
+  | 'chat.typing'
+  | 'chat.read'
+  | 'demo.requested'
+  | 'demo.updated';
 
 const LIVE_STREAM_EVENTS: readonly LiveStreamEventName[] = [
   'activity',
@@ -49,6 +55,9 @@ const LIVE_STREAM_EVENTS: readonly LiveStreamEventName[] = [
   // Chat Lot 3 — signaux éphémères, sans `id:` SSE (aucun rejeu).
   'chat.typing',
   'chat.read',
+  // Demandes de démo — poussées en éphémère vers les admins abonnés.
+  'demo.requested',
+  'demo.updated',
 ];
 
 type LiveStreamHandler = (event: MessageEvent) => void;
@@ -64,6 +73,8 @@ const streamHandlers: Record<LiveStreamEventName, Set<LiveStreamHandler>> = {
   notification: new Set(),
   'chat.typing': new Set(),
   'chat.read': new Set(),
+  'demo.requested': new Set(),
+  'demo.updated': new Set(),
 };
 const connectionHandlers = new Set<(connected: boolean) => void>();
 

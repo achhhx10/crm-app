@@ -1218,6 +1218,77 @@ export interface PublishBriefInput {
   teamIds?: number[] | null;
 }
 
+/* ------------------------------------------------------------------ *
+ * Demandes de démo — contrat `POST /demos` (admin notifié en direct)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Cycle de vie d'une demande de démo.
+ *
+ * `requested` → `preparing` → `ready` → `done`, avec `cancelled` en sortie
+ * possible tant que la démo n'est pas terminée. Le serveur est seul juge :
+ * l'écran n'invente jamais un statut local, il affiche la ligne renvoyée.
+ */
+export type DemoRequestStatus = 'requested' | 'preparing' | 'ready' | 'done' | 'cancelled';
+
+/** Événements acceptés par `POST /demos/:id/transitions`. */
+export type DemoTransitionEvent = 'start' | 'ready' | 'done' | 'cancel';
+
+/** Ligne renvoyée par les routes `/demos` (contrat partagé avec l'admin). */
+export interface DemoRequest {
+  id: number;
+  contactId: number;
+  contactName?: string | null;
+  requestedBy: number | null;
+  requestedByName?: string | null;
+  callSessionId?: number | null;
+  note: string | null;
+  status: DemoRequestStatus;
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string | null;
+  readyAt?: string | null;
+  doneAt?: string | null;
+  cancelledAt?: string | null;
+  handledBy?: number | null;
+  handledByName?: string | null;
+}
+
+/**
+ * Contexte joint à un signalement de problème (bug).
+ *
+ * Il est construit dans le navigateur (page, rôle, version, agent) et envoyé
+ * tel quel dans `POST /requests` : l'admin doit pouvoir reproduire sans
+ * redemander « tu étais où ? ».
+ */
+export interface ReportContext {
+  page?: string | null;
+  role?: string | null;
+  appVersion?: string | null;
+  contactId?: number | null;
+  callSessionId?: number | null;
+  userAgent?: string | null;
+}
+
+/** Contexte relu par l'admin sur une demande (`GET /requests`). */
+export type AdminRequestContext = ReportContext;
+
+/** Demande rep → admin telle que listée pour l'admin. */
+export interface AdminRequestRow {
+  id: number;
+  contactId: number | null;
+  contactName: string | null;
+  reasonCode: string;
+  message: string | null;
+  status: string;
+  answer: string | null;
+  openedAt: string;
+  answeredAt: string | null;
+  requestedByName: string | null;
+  /** Présent pour les signalements (`reasonCode: 'bug_report'`). */
+  context?: AdminRequestContext | null;
+}
+
 /**
  * Réponse de `POST /auth/users/:id/reset-password`.
  *
@@ -7498,13 +7569,51 @@ export const api = {
 
   // ---- Boucle de communication (P3) ----
   requests: (status = 'open') =>
-    request<{ requests: Array<{ id: number; contactId: number | null; contactName: string | null; reasonCode: string; message: string | null; status: string; answer: string | null; openedAt: string; answeredAt: string | null; requestedByName: string | null }> }>(
-      `/requests?status=${status}`),
-  openRequest: (data: { contactId?: number | null; reasonCode: string; message?: string | null }) =>
+    request<{ requests: AdminRequestRow[] }>(`/requests?status=${status}`),
+  /**
+   * Ouvre une demande (ou un signalement de problème).
+   *
+   * `context` accompagne les bugs signalés depuis n'importe quel écran :
+   * page, rôle, version, prospect et session d'appel. Le serveur peut
+   * l'ignorer pour les motifs historiques ; l'envoi reste inoffensif.
+   */
+  openRequest: (data: {
+    contactId?: number | null;
+    reasonCode: string;
+    message?: string | null;
+    context?: ReportContext | null;
+  }) =>
     request<any>('/requests', { method: 'POST', body: JSON.stringify(data) }),
   answerRequest: (id: number, answer: string) =>
     request<any>(`/requests/${id}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
   closeRequest: (id: number) => request<any>(`/requests/${id}/close`, { method: 'POST' }),
+  /**
+   * Demandes de démo — préparation d'un site par l'admin pendant que l'agent
+   * reste au téléphone.
+   *
+   * `create` est idempotent côté serveur (`replayed: true` quand une demande
+   * active existait déjà) : rappuyer sur le bouton ne crée pas de doublon.
+   * `transition` porte un `expectedFrom` optionnel pour que deux admins qui
+   * cliquent en même temps ne se écrasent pas.
+   */
+  demos: {
+    create: (data: { contactId: number; note?: string | null; callSessionId?: number | null }) =>
+      request<{ request: DemoRequest; replayed: boolean }>('/demos', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    /** Admin uniquement : demandes non terminées, les plus récentes d'abord. */
+    active: (limit = 50) =>
+      request<{ requests: DemoRequest[] }>(`/demos?status=active&limit=${limit}`),
+    /** Demande active (ou dernière) d'un prospect, pour l'agent. */
+    forContact: (contactId: number) =>
+      request<{ request: DemoRequest | null }>(`/demos/contact/${contactId}`),
+    transition: (id: number, event: DemoTransitionEvent, expectedFrom?: DemoRequestStatus) =>
+      request<{ request: DemoRequest }>(`/demos/${id}/transitions`, {
+        method: 'POST',
+        body: JSON.stringify(expectedFrom ? { event, expectedFrom } : { event }),
+      }),
+  },
   briefs: (pending = false) =>
     request<{ briefs: BriefRow[] }>(`/briefs${pending ? '?pending=1' : ''}`),
   /** Compteur de briefs non acquittés (badge / bannière). */

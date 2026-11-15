@@ -14,7 +14,7 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { ErrorState } from '../components/ui/error-state';
-import { ActionsPanel, type ActionItem } from '../components/bits/ActionsPanel';
+import { ActionsPanel, type ActionItem, type DemoActionItem } from '../components/bits/ActionsPanel';
 import { api, userFacingErrorMessage, type TrainingAdminOverview } from '../lib/api';
 import type { Contact } from '../types';
 
@@ -32,12 +32,15 @@ export interface AdminTodayData {
   actions: ActionsPayload | null;
   training: TrainingAdminOverview | null;
   unassigned: UnassignedPayload | null;
+  /** Démos actives, affichées dans le quatrième groupe d'« À faire ». */
+  demos?: DemoActionItem[] | null;
 }
 
 export interface AdminTodayErrors {
   actions?: string;
   training?: string;
   unassigned?: string;
+  demos?: string;
 }
 
 export interface AdminTodayViewProps {
@@ -78,10 +81,11 @@ export function AdminTodayView({
   today,
 }: AdminTodayViewProps) {
   const { actions, training, unassigned } = data;
+  const demos = data.demos ?? [];
   const errorList = [errors.actions, errors.training, errors.unassigned].filter(
     (value): value is string => Boolean(value),
   );
-  const nothingLoaded = !actions && !training && !unassigned;
+  const nothingLoaded = !actions && !training && !unassigned && !data.demos;
   const lastUpdatedLabel = formatAdminTodayTimestamp(lastUpdated);
   const dateLabel = today ?? new Date().toLocaleDateString('fr-CH', {
     weekday: 'long',
@@ -104,7 +108,11 @@ export function AdminTodayView({
   const pendingRoleplays = training?.global.pendingRoleplays ?? null;
   const trainingUnavailable = Boolean(errors.training) && !training;
   const actionsUnavailable = Boolean(errors.actions) && !actions;
+  const demosUnavailable = Boolean(errors.demos) && !data.demos;
   const unassignedUnavailable = Boolean(errors.unassigned) && !unassigned;
+  const hasDemoWork = demos.length > 0;
+  const hasActionWork = Boolean(actions && actions.items.length > 0);
+  const showActionsPanel = hasActionWork || hasDemoWork;
 
   return (
     <div className="space-y-6" data-testid="admin-today">
@@ -137,15 +145,26 @@ export function AdminTodayView({
         />
       )}
 
-      {actionsUnavailable ? (
+      {showActionsPanel ? (
+        <>
+          {actionsUnavailable && (
+            <p role="alert" className="px-1 text-xs text-destructive">
+              Actions dues indisponibles : {errors.actions}
+            </p>
+          )}
+          <ActionsPanel
+            items={actions?.items ?? []}
+            thresholds={actions?.thresholds}
+            demos={demos}
+          />
+        </>
+      ) : actionsUnavailable && !hasDemoWork ? (
         <ErrorState
           variant="inline"
           title="Actions dues indisponibles"
           description={errors.actions}
           onRetry={onRetry}
         />
-      ) : actions && actions.items.length > 0 ? (
-        <ActionsPanel items={actions.items} thresholds={actions.thresholds} />
       ) : !loading && actions ? (
         <Card>
           <CardContent className="flex items-center gap-3 p-5 text-sm text-muted-foreground">
@@ -157,6 +176,15 @@ export function AdminTodayView({
         </Card>
       ) : (
         <p className="text-sm text-muted-foreground">Chargement des actions dues…</p>
+      )}
+
+      {demosUnavailable && (
+        <ErrorState
+          variant="inline"
+          title="Démos indisponibles"
+          description={errors.demos}
+          onRetry={onRetry}
+        />
       )}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -315,6 +343,7 @@ export function AdminTodayPage() {
   const [actions, setActions] = useState<ActionsPayload | null>(null);
   const [training, setTraining] = useState<TrainingAdminOverview | null>(null);
   const [unassigned, setUnassigned] = useState<UnassignedPayload | null>(null);
+  const [demos, setDemos] = useState<DemoActionItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [errors, setErrors] = useState<AdminTodayErrors>({});
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -329,7 +358,7 @@ export function AdminTodayPage() {
     // Un réessai repart proprement : les erreurs de la tentative précédente
     // ne restent pas affichées pendant que la nouvelle lecture court.
     setErrors({});
-    const [due, overview, unassignedPage] = await Promise.allSettled([
+    const [due, overview, unassignedPage, demoPage] = await Promise.allSettled([
       api.dashboard.actions(),
       api.adminTraining.overview(),
       api.contacts.list({
@@ -339,6 +368,7 @@ export function AdminTodayPage() {
         archived: 'exclude',
         dnc: 'exclude',
       }),
+      api.demos.active(),
     ]);
 
     const nextErrors: AdminTodayErrors = {};
@@ -360,8 +390,25 @@ export function AdminTodayPage() {
       );
     }
 
+    if (demoPage.status === 'fulfilled') {
+      setDemos(
+        (demoPage.value.requests ?? []).map((request) => ({
+          id: request.id,
+          contactId: request.contactId,
+          contactName: request.contactName ?? null,
+          note: request.note ?? '',
+          status: request.status,
+          requestedByName: request.requestedByName ?? null,
+          createdAt: request.createdAt,
+          link: `/contacts/${request.contactId}`,
+        })),
+      );
+    } else {
+      nextErrors.demos = userFacingErrorMessage(demoPage.reason, 'Impossible de charger les démos à préparer.');
+    }
+
     setErrors(nextErrors);
-    if ([due, overview, unassignedPage].some((result) => result.status === 'fulfilled')) {
+    if ([due, overview, unassignedPage, demoPage].some((result) => result.status === 'fulfilled')) {
       setLastUpdated(new Date().toISOString());
     }
     setLoading(false);
@@ -377,7 +424,7 @@ export function AdminTodayPage() {
 
   return (
     <AdminTodayView
-      data={{ actions, training, unassigned }}
+      data={{ actions, training, unassigned, demos }}
       errors={errors}
       loading={loading}
       lastUpdated={lastUpdated}

@@ -6,7 +6,6 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
-  Coffee,
   GraduationCap,
   Loader2,
   Lock,
@@ -37,6 +36,7 @@ import {
   type AgentClaim,
   type CallDisposition,
   type CallSessionRow,
+  type DemoRequest,
   type KpiPeriod,
   type PersonalKpis,
   type ProspectingSessionDebrief,
@@ -59,6 +59,8 @@ import { SessionDebriefDialog } from './SessionDebriefDialog';
 import { CoachingTipsCard } from './CoachingTipsCard';
 import { DaySummaryCard } from './DaySummaryCard';
 import { DispositionPanel } from './DispositionPanel';
+import { DemoRequestPanel } from './DemoRequestPanel';
+import { PresenceIndicator } from '../../components/presence/PresenceIndicator';
 import { ScriptPanel } from './ScriptPanel';
 import {
   classifyLeadError,
@@ -293,6 +295,19 @@ export function AgentWorkspacePage() {
    */
   const [presence, setPresence] = useState<'online' | 'pause' | 'off'>('off');
   /**
+   * DEMANDE DE DÉMO — une seule source, attachée au prospect affiché.
+   *
+   * Elle est relue à chaque changement de fiche : le même prospect peut avoir
+   * une demande ouverte (demandée hier) ou une demande terminée. L'écran ne
+   * garde jamais le statut d'un autre prospect.
+   */
+  const [demoRequest, setDemoRequest] = useState<DemoRequest | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoBusy, setDemoBusy] = useState(false);
+  /** Numéro de la dernière lecture démo : une réponse ancienne est ignorée. */
+  const demoRequestSeq = useRef(0);
+  /**
    * SESSION DE PROSPECTION — persistance serveur (Lot 2).
    *
    * `prospectingSession` est la session ouverte ; `sessionStats` est recalculé
@@ -360,6 +375,30 @@ export function AgentWorkspacePage() {
       toast(errorMessage(error), 'error');
     }
   }, [presence, toast]);
+
+  /**
+   * Charge la demande de démo active du prospect affiché.
+   *
+   * Un échec réseau n'est pas bloquant : l'agent peut quand même demander une
+   * démo (le POST rejouera ou créera), et le panneau affiche l'erreur sans
+   * masquer le bouton.
+   */
+  const loadDemoRequest = useCallback(async (contactId: number) => {
+    const seq = ++demoRequestSeq.current;
+    setDemoLoading(true);
+    setDemoError(null);
+    try {
+      const result = await api.demos.forContact(contactId);
+      if (seq !== demoRequestSeq.current) return;
+      setDemoRequest(result.request ?? null);
+    } catch (error) {
+      if (seq !== demoRequestSeq.current) return;
+      setDemoRequest(null);
+      setDemoError(errorMessage(error));
+    } finally {
+      if (seq === demoRequestSeq.current) setDemoLoading(false);
+    }
+  }, []);
 
   const loadMine = useCallback(async () => {
     try {
@@ -885,6 +924,20 @@ export function AgentWorkspacePage() {
     setActivePanel('prospect');
   }, [lead?.item.id, lead?.contact.id]);
 
+  // Chaque fiche porte SA demande : on repart de zéro puis on lit le serveur.
+  useEffect(() => {
+    const contactId = lead?.contact.id;
+    if (!contactId) {
+      demoRequestSeq.current += 1;
+      setDemoRequest(null);
+      setDemoError(null);
+      setDemoLoading(false);
+      return;
+    }
+    setDemoRequest(null);
+    void loadDemoRequest(contactId);
+  }, [lead?.contact.id, loadDemoRequest]);
+
   // Le résultat s'ouvre de lui-même dès que la conversation est terminée :
   // l'agent n'a plus à chercher le panneau de saisie pendant qu'il est au
   // téléphone.
@@ -1070,6 +1123,57 @@ export function AgentWorkspacePage() {
       };
     });
   }, []);
+
+  const createDemoRequest = useCallback(
+    async (note: string): Promise<boolean> => {
+      const contactId = lead?.contact.id;
+      if (!contactId) return false;
+      setDemoBusy(true);
+      setDemoError(null);
+      try {
+        const result = await api.demos.create({
+          contactId,
+          note,
+          callSessionId: call.session?.id ?? null,
+        });
+        setDemoRequest(result.request);
+        toast(
+          result.replayed
+            ? 'Une demande de démo existait déjà pour ce prospect : elle est conservée.'
+            : 'Démo demandée — l’admin est notifié en temps réel.',
+          'success',
+        );
+        return true;
+      } catch (error) {
+        const message = errorMessage(error);
+        setDemoError(message);
+        toast(`Démo non demandée : ${message}`, 'error');
+        return false;
+      } finally {
+        setDemoBusy(false);
+      }
+    },
+    [lead?.contact.id, call.session?.id, toast],
+  );
+
+  const cancelDemoRequest = useCallback(async (): Promise<boolean> => {
+    if (!demoRequest) return false;
+    setDemoBusy(true);
+    setDemoError(null);
+    try {
+      const result = await api.demos.transition(demoRequest.id, 'cancel', 'requested');
+      setDemoRequest(result.request);
+      toast('Demande de démo annulée.', 'info');
+      return true;
+    } catch (error) {
+      const message = errorMessage(error);
+      setDemoError(message);
+      toast(`Annulation impossible : ${message}`, 'error');
+      return false;
+    } finally {
+      setDemoBusy(false);
+    }
+  }, [demoRequest, toast]);
 
   const handleConnect = useCallback(async () => {
     if (!online) {
@@ -1653,7 +1757,7 @@ export function AgentWorkspacePage() {
             </Button>
           )}
           <div className="flex items-center gap-1.5">
-            <Coffee className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            <PresenceIndicator status={presence} />
             <Select
               className="w-auto"
               value={presence}
@@ -1837,6 +1941,7 @@ export function AgentWorkspacePage() {
               onRecoverClaim={() => void handleRecover()}
               onPrimaryChange={handlePrimaryChange}
               queueRemaining={queueRemaining}
+              demoRequest={demoRequest}
             />
           )}
         </section>
@@ -1880,6 +1985,16 @@ export function AgentWorkspacePage() {
           )}
         >
           <ZoneLabel index={3} title={`${RESULTAT_APPEL} & suite`} hint="Issue, prochaine action" />
+          {lead && leadStatus === 'ready' && (
+            <DemoRequestPanel
+              request={demoRequest}
+              loading={demoLoading}
+              error={demoError}
+              busy={demoBusy}
+              onCreate={createDemoRequest}
+              onCancel={cancelDemoRequest}
+            />
+          )}
           {wrapUpVisible ? (
             <DispositionPanel
               draft={draft}
