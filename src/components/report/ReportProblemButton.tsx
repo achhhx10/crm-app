@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { LifeBuoy } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../lib/auth';
@@ -40,11 +41,23 @@ export function ReportProblemButton() {
       >
         <LifeBuoy className="h-5 w-5" aria-hidden="true" />
       </button>
-      <ReportProblemDialog
-        open={open}
-        onClose={() => setOpen(false)}
-        role={role ?? user?.role ?? null}
-      />
+      {/*
+        Le header porte `backdrop-blur-xl`, qui crée un containing block pour
+        les descendants `position: fixed`. Sans portal, l'overlay du dialogue
+        se positionne par rapport aux 64 px du header et le panneau est coupé.
+        On le monte donc dans `document.body`, tout en gardant le bouton dans
+        le header. Le garde `document` rend le composant SSR-safe.
+      */}
+      {typeof document !== 'undefined'
+        ? createPortal(
+            <ReportProblemDialog
+              open={open}
+              onClose={() => setOpen(false)}
+              role={role ?? user?.role ?? null}
+            />,
+            document.body,
+          )
+        : null}
     </>
   );
 }
