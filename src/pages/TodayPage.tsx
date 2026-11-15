@@ -867,7 +867,7 @@ export function PriorityActions({ items, loading, data = null }: PriorityActions
 
   return (
     <section aria-labelledby="today-priorities-title" data-testid="today-priorities">
-      <Card>
+      <Card className="overflow-hidden">
         <CardHeader className="pb-3">
           <CardTitle id="today-priorities-title" className="flex items-center gap-2">
             <ListChecks className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -965,7 +965,7 @@ export function QueueCard({
   error: string | null;
 }) {
   return (
-    <Card id="file" className="border-0 shadow-none">
+    <Card id="file" className="overflow-hidden border-0 shadow-none">
       <CardHeader className="px-1 pt-1">
         <CardTitle>File de priorité</CardTitle>
         <CardDescription>RDV à préparer, puis relances échues, devis et {PROSPECT.toLowerCase()}s sans site.</CardDescription>
