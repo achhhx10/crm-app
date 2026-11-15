@@ -11,6 +11,7 @@ import {
   chatLeaveRequests,
   chatMessageBookmarks,
   chatMessageReactions,
+  chatMessageReports,
   chatMessages,
   chatReads,
   chatThreadReads,
@@ -2924,6 +2925,61 @@ export async function editMessage(
 }
 
 /**
+ * Clôt TOUS les signalements pending d'un message supprimé, dans la
+ * transaction du tombstone. Le statut distingue la modération de l'auteur :
+ *   • admin (non auteur) → `resolved` : la suppression est la décision ;
+ *   • auteur              → `dismissed` : le retrait n'est pas un arbitrage.
+ *
+ * Sans cette clôture, des lignes `pending` survivaient à `deleted_at` et la
+ * console admin affichait éternellement des signalements d'un message dont le
+ * corps n'existe plus. Les audits sont écrits APRÈS le commit par
+ * `auditClosedReports`, comme les autres audits chat.
+ */
+async function closePendingReportsForMessageInTx(
+  tx: any,
+  input: { messageId: number; actor: ChatActor; moderation: boolean },
+): Promise<Array<{ id: number; status: string }>> {
+  const status = input.moderation ? 'resolved' : 'dismissed';
+  const resolutionNote = input.moderation
+    ? 'Message supprimé par un administrateur'
+    : 'Message supprimé par son auteur';
+  return tx
+    .update(chatMessageReports)
+    .set({
+      status,
+      resolvedAt: sql`NOW()`,
+      resolvedBy: input.actor.userId,
+      resolutionNote,
+    })
+    .where(and(
+      eq(chatMessageReports.messageId, input.messageId),
+      eq(chatMessageReports.status, 'pending'),
+    ))
+    .returning({ id: chatMessageReports.id, status: chatMessageReports.status });
+}
+
+async function auditClosedReports(
+  reports: Array<{ id: number; status: string }>,
+  input: { messageId: number; actor: ChatActor },
+): Promise<void> {
+  for (const report of reports) {
+    await audit({
+      entity: 'chat_message_report',
+      entityId: report.id,
+      action: report.status === 'resolved' ? 'resolve' : 'dismiss',
+      actorUserId: input.actor.userId,
+      before: { status: 'pending' },
+      after: {
+        status: report.status,
+        resolvedBy: input.actor.userId,
+        messageId: input.messageId,
+        source: 'message_delete',
+      },
+    });
+  }
+}
+
+/**
  * SUPPRIMER UN MESSAGE — tombstone, jamais de DELETE physique.
  *
  * L'auteur peut retirer son propre message ; un admin peut modérer n'importe
@@ -2949,7 +3005,7 @@ export async function deleteMessage(
     // et les réactions disparaissent physiquement : aucun octet orphelin ne
     // survit à la suppression. Les DELETE et l'UPDATE sont atomiques ; les
     // objets S3 sont supprimés APRÈS le commit, en best-effort.
-    const { updated, removedAttachments } = await db.transaction(async (tx) => {
+    const { updated, removedAttachments, closedReports } = await db.transaction(async (tx) => {
       const removedAttachments = await tx
         .select({
           storageDriver: chatAttachments.storageDriver,
@@ -2973,10 +3029,19 @@ export async function deleteMessage(
         })
         .where(eq(chatMessages.id, messageId))
         .returning();
-      return { updated, removedAttachments };
+      // Le message disparaît : tous ses signalements pending sont clos dans la
+      // même transaction (resolve si modération admin, dismiss si auteur).
+      const closedReports = await closePendingReportsForMessageInTx(tx, {
+        messageId,
+        actor: user,
+        moderation: !isAuthor,
+      });
+      return { updated, removedAttachments, closedReports };
     });
 
     await deleteChatAttachmentObjects(removedAttachments, options);
+
+    await auditClosedReports(closedReports, { messageId, actor: user });
 
     await audit({
       entity: 'chat_message',
@@ -3027,7 +3092,7 @@ export async function deleteMessage(
   // Rejouer la suppression reste idempotent : on nettoie aussi les octets,
   // réactions et épingles d'un tombstone créé par une version antérieure, sans
   // nouvel audit ni nouvel événement.
-  const replayedAttachments = await db.transaction(async (tx) => {
+  const { removedAttachments: replayedAttachments, closedReports: replayedClosedReports } = await db.transaction(async (tx) => {
     const removedAttachments = await tx
       .select({
         storageDriver: chatAttachments.storageDriver,
@@ -3039,9 +3104,17 @@ export async function deleteMessage(
     await tx.delete(chatAttachments).where(eq(chatAttachments.messageId, messageId));
     await tx.delete(chatMessageReactions).where(eq(chatMessageReactions.messageId, messageId));
     await tx.delete(chatChannelPins).where(eq(chatChannelPins.messageId, messageId));
-    return removedAttachments;
+    // Guérison des tombstones antérieurs : un signalement encore pending sur
+    // un message déjà supprimé est clos ici, sans nouvel audit de message.
+    const closedReports = await closePendingReportsForMessageInTx(tx, {
+      messageId,
+      actor: user,
+      moderation: !isAuthor,
+    });
+    return { removedAttachments, closedReports };
   });
   await deleteChatAttachmentObjects(replayedAttachments, options);
+  await auditClosedReports(replayedClosedReports, { messageId, actor: user });
 
   const bookmarkedIds = await bookmarkedMessageIds(user.userId, [messageId]);
   const forwardedNames = await forwardedAuthorNames([message]);

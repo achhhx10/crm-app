@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   chatAttachments,
@@ -675,8 +675,33 @@ export async function tombstoneReportedMessage(
       .where(eq(chatMessageReports.id, reportId))
       .returning();
 
+    /**
+     * Le message n'existe plus : TOUS les signalements pending qui le visaient
+     * sont clos dans la MÊME transaction. Sans cela, les autres signalements
+     * restaient `pending` avec `messageDeleted = true` et les compteurs de la
+     * console invitaient l'admin à traiter un message déjà supprimé.
+     *
+     * Les signalements frères reçoivent la note générique de tombstone (la
+     * note saisie par l'admin est propre à la décision qu'il vient de prendre).
+     */
+    const siblingReports = await tx
+      .update(chatMessageReports)
+      .set({
+        status: 'resolved',
+        resolvedAt: sql`NOW()`,
+        resolvedBy: actor.userId,
+        resolutionNote: CHAT_REPORT_TOMBSTONE_NOTE,
+      })
+      .where(and(
+        eq(chatMessageReports.messageId, message.id),
+        eq(chatMessageReports.status, 'pending'),
+        ne(chatMessageReports.id, reportId),
+      ))
+      .returning({ id: chatMessageReports.id });
+
     return {
       report: updatedReport,
+      siblingReports,
       message: {
         id: message.id,
         channelId: message.channelId,
@@ -722,6 +747,25 @@ export async function tombstoneReportedMessage(
       source: 'tombstone',
     },
   });
+
+  // Chaque signalement frère clos par le tombstone laisse sa propre preuve.
+  // Aucun corps, aucune note de signalement recopiée.
+  for (const sibling of outcome.siblingReports) {
+    await audit({
+      entity: 'chat_message_report',
+      entityId: sibling.id,
+      action: 'resolve',
+      actorUserId: actor.userId,
+      before: { status: 'pending' },
+      after: {
+        status: 'resolved',
+        resolvedBy: actor.userId,
+        messageId: outcome.message.id,
+        source: 'tombstone',
+        siblingOf: reportId,
+      },
+    });
+  }
 
   // SSE : uniquement les membres réels du canal. Pour un DM, `channelMembers`
   // renvoie STRICTEMENT les deux participants — l'admin modérateur non

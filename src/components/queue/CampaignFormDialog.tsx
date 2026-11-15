@@ -6,6 +6,7 @@ import { Input } from '../ui/input';
 import { Select } from '../ui/select';
 import { Textarea } from '../ui/textarea';
 import { api, type AssignmentStrategy, type CampaignInput, type CampaignStatus, type QueueCampaign, type QueueCampaignBase, type Team } from '../../lib/api';
+import { CAMPAIGN_INITIAL_STATES, allowedCampaignTargets } from '../../lib/campaignMachine';
 import { cn } from '../../lib/utils';
 import { CAMPAIGN_STATUS_LABELS, STRATEGY_LABELS } from './queue-ui';
 
@@ -72,6 +73,15 @@ export function CampaignFormDialog({ open, initial, teams, onClose, onSaved }: C
   const [strategy, setStrategy] = useState<AssignmentStrategy>('round_robin');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  /**
+   * Le serveur refuse toute transition absente de la matrice. Le menu ne
+   * propose donc que : les états initiaux à la création, puis l'état courant
+   * et ses cibles légales à l'édition. `closed` n'expose aucune réouverture.
+   */
+  const statusOptions: CampaignStatus[] = initial
+    ? Array.from(new Set<CampaignStatus>([initial.status, ...allowedCampaignTargets(initial.status)]))
+    : [...CAMPAIGN_INITIAL_STATES];
 
   useEffect(() => {
     if (!open) return;
@@ -169,9 +179,16 @@ export function CampaignFormDialog({ open, initial, teams, onClose, onSaved }: C
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Statut">
+          <Field
+            label="Statut"
+            hint={
+              initial
+                ? 'Seules les transitions autorisées par le cycle sont proposées.'
+                : 'Une campagne démarre en brouillon ou active.'
+            }
+          >
             <Select value={status} onChange={(e) => setStatus(e.target.value as CampaignStatus)}>
-              {(Object.keys(CAMPAIGN_STATUS_LABELS) as CampaignStatus[]).map((value) => (
+              {statusOptions.map((value) => (
                 <option key={value} value={value}>{CAMPAIGN_STATUS_LABELS[value]}</option>
               ))}
             </Select>

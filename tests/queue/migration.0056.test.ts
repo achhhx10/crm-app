@@ -180,7 +180,10 @@ beforeAll(async () => {
 
   // 5. LA MIGRATION RÉELLE.
   const result = await runMigrations(db, { lock: false });
-  expect(result.applied).toEqual(['0056_queue_call_state_machines']);
+  expect(result.applied).toEqual([
+    '0056_queue_call_state_machines',
+    '0057_contact_queue_cleanup_reasons',
+  ]);
 }, MIGRATION_TIMEOUT);
 
 afterAll(async () => {

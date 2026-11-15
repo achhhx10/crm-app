@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import {
   agentQuotas,
   assignmentRules,
+  auditLog,
   callSessions,
   calls,
   campaigns,
@@ -35,6 +36,14 @@ import {
   type QueueItemEvent,
   type QueueItemState,
 } from '../domain/queue.machine.js';
+import {
+  CAMPAIGN_STATES,
+  allowedCampaignEvents,
+  findCampaignTransitionTo,
+  isCampaignInitialState,
+  isCampaignState,
+  type CampaignState,
+} from '../domain/campaign.machine.js';
 import {
   appendCallSessionTransition,
   appendQueueItemTransition,
@@ -72,11 +81,16 @@ import type { CallSessionState } from '../domain/call.machine.js';
  */
 
 export const QUEUE_ITEM_STATUSES = QUEUE_ITEM_STATES;
-export const CAMPAIGN_STATUSES = ['draft', 'active', 'paused', 'closed'] as const;
+/**
+ * Statuts de campagne : la liste vient de la machine (`campaign.machine.ts`).
+ * Aucun `status` libre n'est accepté par l'API ; le service valide chaque
+ * valeur et chaque transition contre la matrice.
+ */
+export const CAMPAIGN_STATUSES = CAMPAIGN_STATES;
 export const ASSIGNMENT_STRATEGIES = ['round_robin', 'scoring', 'manual'] as const;
 
 export type QueueItemStatus = QueueItemState;
-export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+export type CampaignStatus = CampaignState;
 export type AssignmentStrategy = (typeof ASSIGNMENT_STRATEGIES)[number];
 
 /** 15 minutes : assez pour un appel + notes, assez court pour récupérer un abandon. */
@@ -415,6 +429,13 @@ export interface CreateCampaignInput {
 
 export async function createCampaign(input: CreateCampaignInput): Promise<{ campaign: Campaign; rule: AssignmentRule }> {
   if (!input.name?.trim()) throw new QueueError(400, 'invalid_campaign', 'Le nom de la campagne est requis');
+  if (input.status !== undefined && !isCampaignInitialState(input.status)) {
+    throw new QueueError(
+      400,
+      'invalid_initial_status',
+      'Une campagne ne peut être créée qu’en brouillon ou active',
+    );
+  }
   if (input.startAt && input.endAt && input.endAt < input.startAt) {
     throw new QueueError(400, 'invalid_dates', 'La date de fin doit être postérieure à la date de début');
   }
@@ -462,37 +483,117 @@ export interface UpdateCampaignInput {
   teamId?: number | null;
 }
 
-export async function updateCampaign(campaignId: number, patch: UpdateCampaignInput): Promise<Campaign> {
-  await getCampaign(campaignId);
-  if (patch.status && !CAMPAIGN_STATUSES.includes(patch.status)) {
+/**
+ * Met à jour une campagne. Le statut n'est JAMAIS écrit librement :
+ *   • une valeur inconnue est refusée (400) ;
+ *   • un changement de statut est traduit en ÉVÉNEMENT et validé par la
+ *     matrice (`server/domain/campaign.machine.ts`) dans la MÊME transaction
+ *     que les autres champs ;
+ *   • `closed` est terminal : le PATCH ne peut pas rouvrir une campagne ;
+ *   • la fermeture pose `endAt = maintenant` et écrit une ligne d'audit, y
+ *     compris depuis le PATCH générique.
+ *
+ * Le verrou `FOR UPDATE` ferme la fenêtre entre la lecture du statut et
+ * l'écriture : deux PATCH concurrents ne peuvent pas produire deux transitions
+ * contradictoires.
+ */
+export async function updateCampaign(
+  campaignId: number,
+  patch: UpdateCampaignInput,
+  actorUserId: number | null = null,
+): Promise<Campaign> {
+  if (patch.status !== undefined && !isCampaignState(patch.status)) {
     throw new QueueError(400, 'invalid_status', 'Statut de campagne invalide');
   }
   if (patch.name !== undefined && !patch.name.trim()) {
     throw new QueueError(400, 'invalid_campaign', 'Le nom de la campagne ne peut pas être vide');
   }
 
-  const [row] = await db
-    .update(campaigns)
-    .set({
-      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.startAt !== undefined ? { startAt: patch.startAt } : {}),
-      ...(patch.endAt !== undefined ? { endAt: patch.endAt } : {}),
-      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-      ...(patch.scoringConfig !== undefined
-        ? { scoringConfig: (patch.scoringConfig ?? {}) as Record<string, unknown> }
-        : {}),
-      ...(patch.teamId !== undefined ? { teamId: patch.teamId } : {}),
-      updatedAt: new Date(),
-    })
-    .where(eq(campaigns.id, campaignId))
-    .returning();
-  return row;
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select()
+      .from(campaigns)
+      .where(eq(campaigns.id, campaignId))
+      .limit(1)
+      .for('update');
+    if (!current) {
+      throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
+    }
+
+    const transition =
+      patch.status !== undefined && patch.status !== current.status
+        ? findCampaignTransitionTo(current.status as CampaignState, patch.status)
+        : null;
+
+    if (patch.status !== undefined && patch.status !== current.status && !transition) {
+      throw new QueueError(
+        409,
+        'invalid_transition',
+        `Transition de campagne refusée : ${current.status} → ${patch.status}`,
+        {
+          current: current.status,
+          allowedEvents: allowedCampaignEvents(current.status),
+        },
+      );
+    }
+
+    // Fermer une campagne fige sa date de fin réelle, même si une date
+    // prévisionnelle existait : `endAt` est la preuve de la fermeture.
+    const nextEndAt =
+      transition?.to === 'closed'
+        ? new Date()
+        : patch.endAt !== undefined
+          ? patch.endAt
+          : undefined;
+
+    const [row] = await tx
+      .update(campaigns)
+      .set({
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(transition ? { status: transition.to } : {}),
+        ...(patch.startAt !== undefined ? { startAt: patch.startAt } : {}),
+        ...(nextEndAt !== undefined ? { endAt: nextEndAt } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.scoringConfig !== undefined
+          ? { scoringConfig: (patch.scoringConfig ?? {}) as Record<string, unknown> }
+          : {}),
+        ...(patch.teamId !== undefined ? { teamId: patch.teamId } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(campaigns.id, campaignId))
+      .returning();
+
+    if (transition) {
+      await tx.insert(auditLog).values({
+        entity: 'campaign',
+        entityId: campaignId,
+        action: transition.event,
+        actorUserId,
+        before: { status: current.status, endAt: current.endAt },
+        after: {
+          status: transition.to,
+          endAt: row.endAt,
+          event: transition.event,
+        },
+      });
+    }
+
+    return row;
+  });
 }
 
-export async function setCampaignStatus(campaignId: number, status: CampaignStatus): Promise<Campaign> {
-  return updateCampaign(campaignId, { status });
+/**
+ * Exécuteur unique des transitions de campagne (pause/resume/close et PATCH).
+ * `actorUserId` alimente l'audit ; `null` reste valide pour les appels système
+ * et les tests, mais les routes admin le renseignent toujours.
+ */
+export async function setCampaignStatus(
+  campaignId: number,
+  status: CampaignStatus,
+  actorUserId: number | null = null,
+): Promise<Campaign> {
+  return updateCampaign(campaignId, { status }, actorUserId);
 }
 
 /**
@@ -2965,6 +3066,104 @@ export async function skipQueueItemInTx(
     idempotencyKey: input.idempotencyKey ?? null,
     force: input.force,
   });
+}
+
+export interface ContactQueueCleanupResult {
+  contactIds: number[];
+  skippedItems: number;
+  releasedClaims: number;
+}
+
+/**
+ * NETTOIE LA FILE D'UN PROSPECT QUI SORT DU PÉRIMÈTRE ACTIF.
+ *
+ * Appelé par l'archivage (unitaire/groupé) et la fusion, DANS leur transaction.
+ * Un prospect archivé ou fusionné ne doit plus être claimable : ses claims
+ * actifs sont libérés avec un motif système (`archived` / `merged`) et chaque
+ * item encore actionnable sort par l'EXÉCUTEUR de la machine (`skip` système),
+ * jamais par un UPDATE de statut brut. Les items `done`/`skipped` restent
+ * l'historique et ne sont pas réécrits.
+ *
+ * L'ordre suit `aggregateLock.ts` : verrou d'agrégat (réentrant si l'appelant
+ * l'a déjà pris) → claims → items. Une erreur de transition remonte et annule
+ * la transaction d'archivage : on ne peut pas laisser un prospect invisible
+ * avec une fiche encore claimable.
+ */
+export async function cleanupContactQueueInTx(
+  tx: any,
+  input: {
+    contactIds: readonly number[];
+    actorUserId: number | null;
+    /** Motif système stable : `archived`, `merged`, `anonymized`… */
+    reason: string;
+    outcome?: string | null;
+  },
+): Promise<ContactQueueCleanupResult> {
+  const contactIds = [...new Set(
+    input.contactIds.filter((id) => Number.isInteger(id) && id > 0),
+  )].sort((left, right) => left - right);
+
+  if (contactIds.length === 0) {
+    return { contactIds: [], skippedItems: 0, releasedClaims: 0 };
+  }
+
+  await acquireContactAggregateLocksInTx(tx, contactIds);
+
+  const activeItems = await tx
+    .select({ id: queueItems.id })
+    .from(queueItems)
+    .where(and(
+      inArray(queueItems.contactId, contactIds),
+      inArray(queueItems.status, ['pending', 'claimed', 'in_progress']),
+    ))
+    .orderBy(queueItems.id);
+
+  if (activeItems.length === 0) {
+    return { contactIds, skippedItems: 0, releasedClaims: 0 };
+  }
+
+  const itemIds = activeItems.map((item: { id: number }) => item.id);
+
+  // Les claims sont libérés AVANT le skip : l'index « un seul claim actif par
+  // fiche » reste vrai à tout instant, et le motif métier n'est pas écrasé par
+  // le `skipped` générique de l'exécuteur.
+  const releasedClaims = await tx
+    .update(queueClaims)
+    .set({ releasedAt: sql`now()`, releaseReason: input.reason })
+    .where(and(
+      inArray(queueClaims.queueItemId, itemIds),
+      isNull(queueClaims.releasedAt),
+    ))
+    .returning({ id: queueClaims.id });
+
+  for (const item of activeItems) {
+    const skipped = await skipQueueItemInTx(tx, {
+      itemId: item.id,
+      userId: input.actorUserId,
+      system: true,
+      force: true,
+      reason: input.reason,
+      outcome: input.outcome ?? input.reason,
+      idempotencyKey: `contact_queue_cleanup:${input.reason}:${item.id}`,
+    });
+    if (!skipped.ok) {
+      throw new QueueError(
+        409,
+        skipped.code ?? 'queue_cleanup_failed',
+        `Nettoyage de la file impossible pour l’item #${item.id}`,
+        {
+          current: skipped.current ?? null,
+          allowedEvents: skipped.allowedEvents ?? [],
+        },
+      );
+    }
+  }
+
+  return {
+    contactIds,
+    skippedItems: activeItems.length,
+    releasedClaims: releasedClaims.length,
+  };
 }
 
 /** Expire un item (balayage système). */

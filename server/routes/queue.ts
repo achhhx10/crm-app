@@ -828,7 +828,7 @@ router.patch(
       ...(body.priority !== undefined ? { priority: body.priority } : {}),
       ...(body.scoringConfig !== undefined ? { scoringConfig: body.scoringConfig ?? null } : {}),
       ...(body.teamId !== undefined ? { teamId: body.teamId ?? null } : {}),
-    });
+    }, req.user!.userId);
     res.json({ campaign });
   }),
 );
@@ -850,7 +850,7 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
-    res.json({ campaign: await setCampaignStatus(id, 'paused') });
+    res.json({ campaign: await setCampaignStatus(id, 'paused', req.user!.userId) });
   }),
 );
 
@@ -860,7 +860,7 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
-    res.json({ campaign: await setCampaignStatus(id, 'active') });
+    res.json({ campaign: await setCampaignStatus(id, 'active', req.user!.userId) });
   }),
 );
 
@@ -870,7 +870,7 @@ router.post(
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'campaign_not_found', 'Campagne introuvable');
-    res.json({ campaign: await setCampaignStatus(id, 'closed') });
+    res.json({ campaign: await setCampaignStatus(id, 'closed', req.user!.userId) });
   }),
 );
 

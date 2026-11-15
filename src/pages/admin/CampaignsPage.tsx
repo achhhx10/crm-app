@@ -380,7 +380,7 @@ export function CampaignsPage() {
       icon: <Pencil aria-hidden="true" className="h-4 w-4" />,
       onSelect: openEdit,
     });
-    if (campaign.status !== 'closed') {
+    if (campaign.status === 'active' || campaign.status === 'paused') {
       actionItems.push({
         id: 'close',
         label: 'Fermer la campagne',

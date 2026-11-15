@@ -274,6 +274,9 @@ beforeAll(async () => {
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   modChannelId = created.body.channel.id;
+  // Dave est membre de ce canal : les scénarios de signalements multiples ont
+  // besoin d'un troisième reporter distinct (auteur = Bob).
+  await db.insert(schema.chatChannelMembers).values({ channelId: modChannelId, userId: daveId });
   generalId = await channelIdBySlug(adminToken, 'general');
 });
 
@@ -722,6 +725,123 @@ describe('R — tombstone de modération', () => {
     ).send({});
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('already_decided');
+  });
+});
+
+describe('R — suppression du message et signalements pending', () => {
+  it('un tombstone ferme TOUS les signalements pending du message', async () => {
+    const messageId = await sendMessage(bobToken, modChannelId, 'Message à signaler trois fois');
+
+    const aliceReport = await reportMessage(aliceToken, messageId, { reason: 'spam' });
+    expect(aliceReport.status, JSON.stringify(aliceReport.body)).toBe(201);
+    const daveReport = await reportMessage(daveToken, messageId, { reason: 'offensive' });
+    expect(daveReport.status, JSON.stringify(daveReport.body)).toBe(201);
+    const adminReport = await reportMessage(adminToken, messageId, { reason: 'other' });
+    expect(adminReport.status, JSON.stringify(adminReport.body)).toBe(201);
+
+    const reportIds = [aliceReport.body.report.id, daveReport.body.report.id, adminReport.body.report.id];
+    const tombstone = await auth(
+      request(app).post(`/api/admin/chat/reports/${reportIds[0]}/tombstone`),
+      adminToken,
+    ).send({ resolutionNote: 'Message retiré' });
+    expect(tombstone.status, JSON.stringify(tombstone.body)).toBe(200);
+
+    const rows = await db
+      .select()
+      .from(schema.chatMessageReports)
+      .where(eq(schema.chatMessageReports.messageId, messageId))
+      .orderBy(schema.chatMessageReports.id);
+
+    expect(rows).toHaveLength(3);
+    expect(rows.every((row: any) => row.status === 'resolved')).toBe(true);
+    expect(rows.every((row: any) => row.resolvedBy === adminId)).toBe(true);
+    expect(rows.find((row: any) => row.id === reportIds[0])?.resolutionNote).toBe('Message retiré');
+    expect(rows.find((row: any) => row.id === reportIds[1])?.resolutionNote).toBe(
+      'Message supprimé par la modération',
+    );
+    expect(rows.find((row: any) => row.id === reportIds[2])?.resolutionNote).toBe(
+      'Message supprimé par la modération',
+    );
+
+    // Aucun signalement pending orphelin sur un message supprimé.
+    const pending = await db
+      .select({ id: schema.chatMessageReports.id })
+      .from(schema.chatMessageReports)
+      .where(and(
+        eq(schema.chatMessageReports.messageId, messageId),
+        eq(schema.chatMessageReports.status, 'pending'),
+      ));
+    expect(pending).toHaveLength(0);
+
+    for (const reportId of reportIds) {
+      const audit = await reportAudit(reportId, 'resolve');
+      expect(audit).toBeTruthy();
+      expect(audit!.after).toMatchObject({ status: 'resolved', source: 'tombstone' });
+    }
+
+    // Le signalement frère est déjà traité : une seconde décision est un 409.
+    const second = await auth(
+      request(app).post(`/api/admin/chat/reports/${reportIds[1]}/resolve`),
+      adminToken,
+    ).send({});
+    expect(second.status).toBe(409);
+    expect(second.body.code).toBe('already_decided');
+  });
+
+  it('une suppression par l’auteur rejette tous les signalements pending', async () => {
+    const messageId = await sendMessage(bobToken, modChannelId, 'Message que son auteur retire');
+    const aliceReport = await reportMessage(aliceToken, messageId, { reason: 'harassment' });
+    expect(aliceReport.status).toBe(201);
+    const daveReport = await reportMessage(daveToken, messageId, { reason: 'spam' });
+    expect(daveReport.status).toBe(201);
+
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${messageId}`),
+      bobToken,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+
+    const rows = await db
+      .select()
+      .from(schema.chatMessageReports)
+      .where(eq(schema.chatMessageReports.messageId, messageId))
+      .orderBy(schema.chatMessageReports.id);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row: any) => row.status === 'dismissed')).toBe(true);
+    expect(rows.every((row: any) => row.resolvedBy === bobId)).toBe(true);
+    expect(rows.every((row: any) => row.resolutionNote === 'Message supprimé par son auteur')).toBe(true);
+
+    for (const reportId of [aliceReport.body.report.id, daveReport.body.report.id]) {
+      const audit = await reportAudit(reportId, 'dismiss');
+      expect(audit).toBeTruthy();
+      expect(audit!.after).toMatchObject({ status: 'dismissed', source: 'message_delete' });
+    }
+
+    // Le signalement n'est plus pending : un nouveau report se heurte au
+    // tombstone du message, pas à `already_reported`.
+    const again = await reportMessage(aliceToken, messageId, { reason: 'spam' });
+    expect(again.status).toBe(409);
+    expect(again.body.code).toBe('message_deleted');
+  });
+
+  it('une suppression par un admin non auteur résout les signalements pending', async () => {
+    const messageId = await sendMessage(bobToken, modChannelId, 'Message modéré hors signalement');
+    const report = await reportMessage(adminToken, messageId, { reason: 'offensive' });
+    expect(report.status).toBe(201);
+
+    const deleted = await auth(
+      request(app).delete(`/api/chat/messages/${messageId}`),
+      adminToken,
+    );
+    expect(deleted.status, JSON.stringify(deleted.body)).toBe(200);
+
+    const [row] = await db
+      .select()
+      .from(schema.chatMessageReports)
+      .where(eq(schema.chatMessageReports.id, report.body.report.id));
+    expect(row.status).toBe('resolved');
+    expect(row.resolvedBy).toBe(adminId);
+    expect(row.resolutionNote).toBe('Message supprimé par un administrateur');
   });
 });
 

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ipKeyGenerator } from 'express-rate-limit';
 import { db } from '../db/index.js';
 import { parseId } from '../utils/paramId.js';
-import { contacts, users, calls, contactStageHistory, contactPreferences, contactSavedViews, contactNotes, callReviews, queueItems, campaigns, briefs, contactAssignments, contactAssignmentBatches } from '../db/schema.js';
+import { contacts, users, calls, contactStageHistory, contactPreferences, contactSavedViews, contactNotes, callReviews, queueItems, campaigns, briefs, contactAssignments, contactAssignmentBatches, auditLog } from '../db/schema.js';
 import { eq, desc, asc, gt, sql, and, count, or, isNull, isNotNull, inArray, SQL } from 'drizzle-orm';
 import { authMiddleware, requireRole, AuthRequest } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
@@ -13,6 +13,7 @@ import { audit } from '../utils/audit.js';
 import { emitEvent } from '../utils/events.js';
 import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGENT_ROLES } from '../utils/ownership.js';
 import { syncQueueReservationsForContacts } from '../services/ownership.js';
+import { cleanupContactQueueInTx } from '../services/queue.js';
 import { acquireContactAggregateLocksInTx } from '../services/aggregateLock.js';
 import {
   applyCityAlias,
@@ -3864,25 +3865,65 @@ router.put('/bulk-archive', authMiddleware, requireRole('admin'), async (req: Au
       res.status(400).json({ error: 'ids invalides' });
       return;
     }
-    // Même verrou que l'UPDATE ci-dessous (`archived_at IS NULL`) : on ne peut
-    // journaliser que des lignes que l'on archive RÉELLEMENT, sinon un
-    // archivage concurrent laisserait une trace d'un archivage qui n'a pas eu
-    // lieu.
-    const archivable = await db.select().from(contacts)
-      .where(and(inArray(contacts.id, numericIds), isNull(contacts.archivedAt)));
-    const now = new Date();
-    const archived = await db.update(contacts)
-      .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
-      .where(and(inArray(contacts.id, numericIds), isNull(contacts.archivedAt)))
-      .returning({ id: contacts.id });
-    const archivedIds = new Set(archived.map((r) => r.id));
-    await auditEachContact(archivable.filter((r) => archivedIds.has(r.id)).map((r) => ({
-      entityId: r.id,
-      action: 'archive',
-      before: contactAuditSnapshot(r),
-      after: contactAuditSnapshot({ ...r, archivedAt: now, archivedBy: req.user!.userId }),
-    })), req.user!.userId);
-    res.json({ success: true, archived: archived.length });
+    // Tout le lot est archivé ET nettoyé dans UNE transaction. Le verrou
+    // d'agrégat précède les verrous de ligne (`aggregateLock.ts`) ; le même
+    // prédicat `archived_at IS NULL` sert à sélectionner et à mettre à jour,
+    // donc l'audit ne journalise que des lignes réellement archivées.
+    const outcome = await db.transaction(async (tx) => {
+      await acquireContactAggregateLocksInTx(tx, numericIds);
+
+      const archivable = await tx
+        .select()
+        .from(contacts)
+        .where(and(inArray(contacts.id, numericIds), isNull(contacts.archivedAt)))
+        .for('update');
+      if (archivable.length === 0) {
+        return { archived: [] as Array<{ id: number }>, cleanup: { contactIds: [], skippedItems: 0, releasedClaims: 0 } };
+      }
+
+      const now = new Date();
+      const archived = await tx.update(contacts)
+        .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
+        .where(and(
+          inArray(contacts.id, archivable.map((row) => row.id)),
+          isNull(contacts.archivedAt),
+        ))
+        .returning({ id: contacts.id });
+
+      // Un prospect archivé ne doit plus être claimable : claims libérés et
+      // items actionnables sortis par l'exécuteur système, dans cette même
+      // transaction. Les items done/skipped restent l'historique.
+      const cleanup = await cleanupContactQueueInTx(tx, {
+        contactIds: archived.map((row) => row.id),
+        actorUserId: req.user!.userId,
+        reason: 'archived',
+        outcome: 'archived',
+      });
+
+      const archivedIds = new Set(archived.map((row) => row.id));
+      for (const existing of archivable) {
+        if (!archivedIds.has(existing.id)) continue;
+        await tx.insert(auditLog).values({
+          entity: 'contact',
+          entityId: existing.id,
+          action: 'archive',
+          actorUserId: req.user!.userId,
+          before: contactAuditSnapshot(existing),
+          after: {
+            ...contactAuditSnapshot({ ...existing, archivedAt: now, archivedBy: req.user!.userId }),
+            queueCleanup: cleanup,
+          },
+        });
+      }
+
+      return { archived, cleanup };
+    });
+
+    res.json({
+      success: true,
+      archived: outcome.archived.length,
+      queueCleanup: outcome.cleanup,
+    });
   } catch (error) {
     console.error('Bulk archive error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
@@ -4196,36 +4237,64 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
 router.post('/:id/archive', authMiddleware, requireRole('admin'), async (req: AuthRequest, res: Response) => {
   try {
     const id = parseId(req.params.id)!;
-    const existing = (await db.select().from(contacts).where(eq(contacts.id, id)))[0];
-    if (!existing) {
+    const outcome = await db.transaction(async (tx) => {
+      await acquireContactAggregateLocksInTx(tx, id);
+
+      const [existing] = await tx
+        .select()
+        .from(contacts)
+        .where(eq(contacts.id, id))
+        .limit(1)
+        .for('update');
+      if (!existing) return { kind: 'missing' as const };
+      if (existing.archivedAt) return { kind: 'already' as const };
+
+      const now = new Date();
+      const [row] = await tx.update(contacts)
+        .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
+        .where(and(eq(contacts.id, id), isNull(contacts.archivedAt)))
+        .returning({ id: contacts.id });
+
+      const cleanup = await cleanupContactQueueInTx(tx, {
+        contactIds: [id],
+        actorUserId: req.user!.userId,
+        reason: 'archived',
+        outcome: 'archived',
+      });
+
+      // L'audit est dans la transaction : une archive sans preuve n'existe pas.
+      await tx.insert(auditLog).values({
+        entity: 'contact',
+        entityId: id,
+        action: 'archive',
+        actorUserId: req.user!.userId,
+        before: contactAuditSnapshot(existing),
+        after: {
+          ...contactAuditSnapshot({ ...existing, archivedAt: now, archivedBy: req.user!.userId }),
+          queueCleanup: cleanup,
+        },
+      });
+
+      return { kind: 'archived' as const, row, existing, cleanup };
+    });
+
+    if (outcome.kind === 'missing') {
       res.status(404).json({ error: 'Prospect non trouvé' });
       return;
     }
-    if (existing.archivedAt) {
+    if (outcome.kind === 'already') {
       res.status(409).json({ error: 'Prospect déjà archivé' });
       return;
     }
-    const now = new Date();
-    const [row] = await db.update(contacts)
-      .set({ archivedAt: now, archivedBy: req.user!.userId, updatedAt: now })
-      .where(eq(contacts.id, id))
-      .returning({ id: contacts.id });
-    await audit({
-      entity: 'contact',
-      entityId: id,
-      action: 'archive',
-      actorUserId: req.user!.userId,
-      before: contactAuditSnapshot(existing),
-      after: contactAuditSnapshot({ ...existing, archivedAt: now, archivedBy: req.user!.userId }),
-    });
+
     await emitEvent({
       req,
       kind: 'contact.updated',
       contactIds: [id],
-      summary: `Archivé — « ${existing.businessName} »`,
-      payload: { archived: true },
+      summary: `Archivé — « ${outcome.existing.businessName} »`,
+      payload: { archived: true, queueCleanup: outcome.cleanup },
     });
-    res.json({ success: true, archived: row });
+    res.json({ success: true, archived: outcome.row, queueCleanup: outcome.cleanup });
   } catch (error) {
     console.error('Archive contact error:', error);
     res.status(500).json({ error: 'Erreur serveur' });

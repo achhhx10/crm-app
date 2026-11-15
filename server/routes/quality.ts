@@ -24,6 +24,8 @@ import {
   listCityAliases,
   upsertCityAlias,
 } from '../services/city.js';
+import { cleanupContactQueueInTx } from '../services/queue.js';
+import { acquireContactAggregateLocksInTx } from '../services/aggregateLock.js';
 
 /**
  * Pilotage & qualité (cahier des charges §4 A-P0-5/A-P1-7/8/9, P4) :
@@ -394,9 +396,14 @@ router.post('/admin/data-quality/merge', ...admin, validate(mergeSchema), async 
     if (!survivor.notes && dup.notes) patch.notes = dup.notes;
 
     let after = survivor;
+    let queueCleanup = { contactIds: [] as number[], skippedItems: 0, releasedClaims: 0 };
     try {
-      after = await db.transaction(async (tx) => {
+      const merged = await db.transaction(async (tx) => {
         const now = new Date();
+
+        // Verrou d'agrégat AVANT les verrous de ligne : la fusion touche le
+        // doublon, sa file et ses claims, exactement comme l'archivage.
+        await acquireContactAggregateLocksInTx(tx, [contactId, survivorId]);
 
         // Le doublon pointe vers le survivant : toute requête future sait qui
         // est qui. La clause `IS NULL` referme la fenêtre entre le SELECT de
@@ -413,6 +420,18 @@ router.post('/admin/data-quality/merge', ...admin, validate(mergeSchema), async 
         if (touched.length === 0) {
           throw new MergeRefused('Ce prospect a été archivé ou fusionné entre-temps : fusion annulée');
         }
+
+        // Le doublon sort du périmètre actif : claims libérés et items
+        // actionnables passés par l'exécuteur système (`skip`), dans la même
+        // transaction. Fait AVANT le second contrôle d'historique : si la
+        // clôture d'une session active produit un appel, la fusion est refusée
+        // et le ROLLBACK annule aussi ce nettoyage.
+        const cleanup = await cleanupContactQueueInTx(tx, {
+          contactIds: [contactId],
+          actorUserId: req.user!.userId,
+          reason: 'merged',
+          outcome: 'merged',
+        });
 
         // F3 : second contrôle, cette fois DANS la transaction. Le premier
         // (avant) sert à renvoyer un 409 lisible ; celui-ci garantit que rien
@@ -443,10 +462,17 @@ router.post('/admin/data-quality/merge', ...admin, validate(mergeSchema), async 
           action: 'merge',
           actorUserId: req.user!.userId,
           before: before as any,
-          after: { survivor: updated, merged: contactId, inheritedFields: Object.keys(patch) } as any,
+          after: {
+            survivor: updated,
+            merged: contactId,
+            inheritedFields: Object.keys(patch),
+            queueCleanup: cleanup,
+          } as any,
         });
-        return updated;
+        return { updated, cleanup };
       });
+      after = merged.updated;
+      queueCleanup = merged.cleanup;
     } catch (err) {
       if (err instanceof MergeRefused) {
         res.status(409).json({ error: err.message, ...(err.conflict ?? {}) });
@@ -465,9 +491,15 @@ router.post('/admin/data-quality/merge', ...admin, validate(mergeSchema), async 
       kind: 'contact.updated',
       contactIds: [survivorId],
       summary: `Doublon fusionné : « ${dup.businessName} » → « ${survivor.businessName} »`,
-      payload: { mergedId: contactId, survivorId },
+      payload: { mergedId: contactId, survivorId, queueCleanup },
     });
-    res.json({ ok: true, survivor: after, mergedId: contactId, inherited: Object.keys(patch) });
+    res.json({
+      ok: true,
+      survivor: after,
+      mergedId: contactId,
+      inherited: Object.keys(patch),
+      queueCleanup,
+    });
   } catch (error) {
     console.error('Merge error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
