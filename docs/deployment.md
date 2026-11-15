@@ -94,7 +94,7 @@ est celle qui est testée et documentée ici.
 | `TRAINING_GATE_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates de formation legacy. |
 | `TRAINING_GATE_V2_CACHE_TTL_MS` | Non | valeur du code | Ajustement du cache des gates Formation V2. |
 | `MIGRATION_DATABASE_URL` | Non | `DATABASE_URL` | Connexion du rôle **DDL** (`crm_migrator`) utilisée par `npm run migrate` et par les migrations au boot. Prioritaire sur `DATABASE_URL`. Voir §16. |
-| `MIGRATE_ON_START` | Non | `true` | `false` délègue TOUTES les migrations à la commande de release. Seule la valeur exacte `false` (insensible à la casse) désactive le DDL au boot ; toute autre valeur le laisse actif. |
+| `MIGRATE_ON_START` | Non | `true` | **Laisser à `true` en production** : le boot applique les migrations avec `MIGRATION_DATABASE_URL` avant d'écouter. `false` délègue TOUT le DDL à une commande de release ; seule la valeur exacte `false` (insensible à la casse) le désactive. Le boot sort si une migration échoue, donc Railway ne route pas vers une instance au schéma incomplet. |
 | `MIGRATE_ALLOW_REMOTE` | Non | — | `1` uniquement pour la commande de release `npm run migrate` vers une base Railway (le CLI refuse tout hôte non local sans ce garde-fou). |
 | `RAILWAY_ENVIRONMENT`, `DATABASE_PUBLIC_URL`, `BACKUP_DATABASE_URL`, `BACKUP_ROOT`, `BACKUP_KEEP`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | Non | — | Réservées aux scripts de sauvegarde/restauration, pas à l'API. |
 | `BACKUP_S3_*`, `BACKUP_ENCRYPTION_KEY`, `BACKUP_ENCRYPTION_KEY_ID`, `BACKUP_RETENTION_DAYS`, `BACKUP_HEARTBEAT_URL` | Non | — | Archive chiffrée hors site (`scripts/backup-offsite.mjs`). `BACKUP_ENCRYPTION_KEY` est une clé AES-256 base64 de 32 octets ; ne jamais la perdre, sinon l'archive est irrestaurable. Voir §15. |
@@ -299,8 +299,10 @@ process sort et Railway ne route pas vers l'instance.
 2. Rôles PostgreSQL préparés (`crm_app` / `crm_migrator`, §16) et variables API
    posées (`DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `CORS_ORIGIN`,
    `PUBLIC_APP_URL`, `SMTP_*`, `OPS_HEALTH_TOKEN`, etc.).
-3. Migrations appliquées (release command avec `MIGRATION_DATABASE_URL`) ou
-   laissées au boot ; `MIGRATE_ON_START=false` après le cutover des rôles.
+3. Migrations appliquées au boot avec `MIGRATE_ON_START=true` et
+   `MIGRATION_DATABASE_URL` (`crm_migrator`). `railway.json` déclare aussi
+   `preDeployCommand`, mais le boot reste la garantie : le process sort si une
+   migration échoue, avant d'écouter.
 4. API déployée ; `/api/health` et `/api/health/ready` verts.
 5. Front Cloudflare Pages construit avec `VITE_API_URL` correct.
 6. Domaine Pages ajouté à `CORS_ORIGIN`, puis redéploiement API si la valeur a
@@ -341,7 +343,7 @@ process sort et Railway ne route pas vers l'instance.
 - [ ] `GET /api/health/ops` répond 401 sans jeton et 200 avec
       `X-Ops-Token` (ou 404 si `OPS_HEALTH_TOKEN` est volontairement absent).
 - [ ] Rôles `crm_app` / `crm_migrator` en place, `npm run verify:db-roles`
-      vert, `MIGRATE_ON_START=false` si les migrations sont en release.
+      vert, `MIGRATE_ON_START=true` et `MIGRATION_DATABASE_URL` en `crm_migrator`.
 - [ ] Archive chiffrée hors site configurée et **exercice de restauration
       mensuel** vert (section 15).
 - [ ] Sauvegarde PostgreSQL planifiée et restauration testée.
@@ -860,9 +862,9 @@ node scripts/verify-db-roles.mjs
 ```
 
 Après le cutover : `DATABASE_URL` → `crm_app`, `MIGRATION_DATABASE_URL` →
-`crm_migrator`, `MIGRATE_ON_START=false` si les migrations passent en commande
-de release. `npm run typecheck` et la suite DB restent les mêmes ; le code
-applicatif ne doit jamais exécuter de DDL.
+`crm_migrator`, `MIGRATE_ON_START=true`. Le pool applicatif reste en `crm_app` ;
+le pool de migration est séparé et utilise `crm_migrator` uniquement au boot.
+`npm run typecheck` et la suite DB restent les mêmes.
 
 Rollback : remettre temporairement l'ancien `DATABASE_URL` (rôle historique
 propriétaire) et redémarrer. Les GRANT de `crm_app` restent en place ; rejouer

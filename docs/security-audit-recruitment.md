@@ -185,8 +185,9 @@ applique aussi les migrations au démarrage, ce qui exige aujourd’hui ces droi
 1. créer un rôle `crm_app` avec `LOGIN`, `CONNECT`, `USAGE` sur le schéma,
    `SELECT/INSERT/UPDATE/DELETE` sur les tables et `USAGE/SELECT` sur les
    séquences ;
-2. ajouter `MIGRATE_ON_START=false` et faire tourner les migrations avec un
-   rôle séparé (`crm_migrator`) en commande de release ;
+2. ajouter `MIGRATION_DATABASE_URL` avec un rôle séparé (`crm_migrator`) et
+   laisser `MIGRATE_ON_START=true` : le pool applicatif reste `crm_app`, le pool
+   de migration utilise `crm_migrator` uniquement au boot ;
 3. basculer `DATABASE_URL` de l’API vers `crm_app`, redéployer, vérifier
    `/api/health` et un parcours authentifié ;
 4. conserver `crm_migrator` uniquement pour les releases.

@@ -111,7 +111,8 @@
 6. Recopie des 30 variables (hors URLs DB).
 7. Premier déploiement avec le rôle admin PostgreSQL + migrations au boot.
 8. Création de `crm_migrator` / `crm_app`, rejeu des GRANT, vérification.
-9. Bascule des URLs DB vers `crm_app` / `crm_migrator` ; `MIGRATE_ON_START=false`.
+9. Bascule des URLs DB vers `crm_app` / `crm_migrator` ; `MIGRATE_ON_START=true`
+   (le boot applique le DDL avec `crm_migrator` avant d'écouter).
 10. Import admin-only dans la nouvelle base.
 11. Vérification login + TOTP + recovery.
 12. Mise à jour du front Cloudflare Pages (`VITE_API_URL`), rebuild.
@@ -364,7 +365,7 @@ printf '%s' "$CRM_MIGRATOR_DSN" | railway variable set MIGRATION_DATABASE_URL --
   --service crm-app --skip-deploys
 unset CRM_MIGRATOR_DSN
 
-railway variable set MIGRATE_ON_START=false --service crm-app --skip-deploys
+railway variable set MIGRATE_ON_START=true --service crm-app --skip-deploys
 railway variable delete ADMIN_DATABASE_URL --service crm-app
 railway up --service crm-app --detach
 ```
@@ -553,7 +554,7 @@ Checklist :
 - [ ] `/api/health/ops` 200 ; motifs `degraded` connus et acceptés.
 - [ ] 48 migrations appliquées, 0 en attente.
 - [ ] `verify-db-roles.mjs` : 22/22 OK ; `DATABASE_URL` = `crm_app`,
-      `MIGRATION_DATABASE_URL` = `crm_migrator`, `MIGRATE_ON_START=false`.
+      `MIGRATION_DATABASE_URL` = `crm_migrator`, `MIGRATE_ON_START=true`.
 - [ ] `ADMIN_DATABASE_URL` absent du service API.
 - [ ] Login admin + TOTP OK ; codes de récupération non consommés.
 - [ ] Front Pages reconstruit avec le nouveau `VITE_API_URL` ; appels API OK
