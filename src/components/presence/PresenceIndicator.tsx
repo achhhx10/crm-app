@@ -49,6 +49,8 @@ export interface PresenceIndicatorProps {
   /** Affiche le libellé à côté de l'icône (par défaut : icône + texte lecteur d'écran). */
   showLabel?: boolean;
   className?: string;
+  /** Permet de masquer le libellé uniquement dans le rail desktop replié. */
+  labelClassName?: string;
 }
 
 /**
@@ -58,7 +60,12 @@ export interface PresenceIndicatorProps {
  * déjà connu. `data-presence` permet aux tests et aux captures de vérifier la
  * couleur sans dépendre d'une classe Tailwind calculée.
  */
-export function PresenceIndicator({ status, showLabel = false, className }: PresenceIndicatorProps) {
+export function PresenceIndicator({
+  status,
+  showLabel = false,
+  className,
+  labelClassName,
+}: PresenceIndicatorProps) {
   const meta = PRESENCE_META[status] ?? PRESENCE_META.off;
   const Icon = meta.Icon;
 
@@ -72,7 +79,7 @@ export function PresenceIndicator({ status, showLabel = false, className }: Pres
       <span className={cn('inline-block h-2 w-2 shrink-0 rounded-full', meta.dotClass)} aria-hidden="true" />
       <Icon className={cn('h-4 w-4 shrink-0', meta.iconClass)} aria-hidden="true" />
       {showLabel ? (
-        <span className="text-xs font-medium text-muted-foreground">{meta.label}</span>
+        <span className={cn('text-xs font-medium text-muted-foreground', labelClassName)}>{meta.label}</span>
       ) : (
         <span className="sr-only">Présence : {meta.label}</span>
       )}

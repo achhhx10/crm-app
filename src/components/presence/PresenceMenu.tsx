@@ -76,13 +76,20 @@ export function PresenceMenu({
         aria-expanded={open}
         title={`Présence : ${PRESENCE_META[status].label}`}
         className={cn(
-          'inline-flex items-center gap-2 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
+          'inline-flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
           FOCUS_RING,
-          collapsed ? 'h-11 w-11 justify-center' : 'w-full justify-start px-2 py-1.5',
+          collapsed && 'lg:h-11 lg:w-11 lg:justify-center lg:px-0',
         )}
       >
-        <PresenceIndicator status={status} showLabel={!collapsed} />
-        {!collapsed && <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+        <PresenceIndicator
+          status={status}
+          showLabel
+          labelClassName={collapsed ? 'lg:hidden' : undefined}
+        />
+        <ChevronDown
+          className={cn('ml-auto h-3.5 w-3.5 shrink-0', collapsed && 'lg:hidden')}
+          aria-hidden="true"
+        />
       </button>
 
       {open && (
@@ -90,8 +97,9 @@ export function PresenceMenu({
           role="menu"
           aria-label="Choisir la présence"
           className={cn(
-            'absolute z-50 w-48 rounded-lg border border-border bg-card p-1 shadow-card-hover',
-            collapsed ? 'left-full top-0 ml-2' : 'left-0 right-0 top-full mt-1',
+            'absolute z-50 rounded-lg border border-border bg-card p-1 shadow-card-hover',
+            'left-0 right-0 top-full mt-1',
+            collapsed && 'lg:left-full lg:right-auto lg:top-0 lg:ml-2 lg:mt-0 lg:w-48',
           )}
         >
           {OPTIONS.map((option) => {
