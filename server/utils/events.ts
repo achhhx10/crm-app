@@ -42,6 +42,11 @@ export type EventKind =
   | 'import.failed'
   | 'request.opened'
   | 'request.answered'
+  // Démonstrations produit (0058) : demande créée puis transitions d'état.
+  // La charge utile ne porte que des identifiants et le statut ; l'UI recharge
+  // la demande autorisée depuis /api/demos.
+  | 'demo.requested'
+  | 'demo.updated'
   | 'brief.published'
   | 'alert.triggered'
   | 'presence.changed'

@@ -9,9 +9,11 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { users } from './users';
 import { contacts } from './contacts';
+import { callSessions } from './calls';
 import { deals } from './deals';
 
 /**
@@ -92,12 +94,64 @@ export const adminRequests = pgTable('admin_requests', {
   reasonCode: text('reason_code').default('autre'),
   message: text('message'),
   status: text('status').default('open'),
+  /** Contexte technique d'un signalement (bug report) — JSON libre, borné côté route. */
+  context: jsonb('context'),
   assignedTo: integer('assigned_to').references(() => users.id, { onDelete: 'set null' }),
   answer: text('answer'),
   openedAt: timestamp('opened_at').defaultNow(),
   answeredAt: timestamp('answered_at'),
   answeredBy: integer('answered_by').references(() => users.id, { onDelete: 'set null' }),
 });
+
+// Démonstrations produit demandées par un rep (migration 0058).
+//
+// Le cycle de vie est fermé (`server/domain/demo.machine.ts`) :
+//   requested -> preparing -> ready -> done
+//   requested|preparing|ready -> cancelled
+//
+// `demo_requests_active_contact_uq` porte l'invariant « une seule demande
+// active par prospect » : la création rejouée renvoie la demande existante au
+// lieu d'empiler des doublons. `handled_by` trace l'admin qui a préparé/terminé
+// sans jamais remplacer `requested_by` (l'auteur d'origine reste lisible).
+export const demoRequests = pgTable(
+  'demo_requests',
+  {
+    id: serial('id').primaryKey(),
+    contactId: integer('contact_id')
+      .notNull()
+      .references(() => contacts.id, { onDelete: 'cascade' }),
+    requestedBy: integer('requested_by').references(() => users.id, { onDelete: 'set null' }),
+    callSessionId: integer('call_session_id').references(() => callSessions.id, {
+      onDelete: 'set null',
+    }),
+    note: text('note'),
+    status: text('status').notNull().default('requested'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    readyAt: timestamp('ready_at', { withTimezone: true }),
+    doneAt: timestamp('done_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    handledBy: integer('handled_by').references(() => users.id, { onDelete: 'set null' }),
+  },
+  (table) => ({
+    statusCheck: check(
+      'demo_requests_status_check',
+      sql`${table.status} IN ('requested', 'preparing', 'ready', 'done', 'cancelled')`,
+    ),
+    activeContactUq: uniqueIndex('demo_requests_active_contact_uq')
+      .on(table.contactId)
+      .where(sql`${table.status} IN ('requested', 'preparing', 'ready')`),
+    statusCreatedIdx: index('demo_requests_status_created_idx').on(
+      table.status,
+      table.createdAt,
+    ),
+    contactCreatedIdx: index('demo_requests_contact_created_idx').on(
+      table.contactId,
+      sql`${table.createdAt} DESC`,
+    ),
+  }),
+);
 
 // P2 — présence déclarée du rep (visible par l'admin en direct).
 export const repPresence = pgTable('rep_presence', {

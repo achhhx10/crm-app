@@ -52,7 +52,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 91 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres + journaux SM3) via schema.ts', () => {
+  it('conserve les 92 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres + journaux SM3) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -100,6 +100,7 @@ describe('schéma modulaire', () => {
         'contacts',
         'deal_line_items',
         'deals',
+        'demo_requests',
         'departments',
         'email_outbox',
         'import_jobs',
@@ -371,7 +372,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(91);
+    expect(seen.size).toBe(92);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -680,11 +681,11 @@ describe('schéma modulaire', () => {
     expect(retentionIndex?.config.where).toBeDefined();
 
     // Le Lot 4c ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (91 depuis 0056).
+    // migrations antérieures (92 depuis 0058).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(91);
+    expect(names).toHaveLength(92);
   });
 
   it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
@@ -724,11 +725,11 @@ describe('schéma modulaire', () => {
     expect(storageKeyIndex?.config.where).toBeDefined();
 
     // Le Lot 4d ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (91 depuis 0056).
+    // migrations antérieures (92 depuis 0058).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(91);
+    expect(names).toHaveLength(92);
   });
 
   it('expose l’authentification forte et le journal des sauvegardes (0044–0046)', () => {

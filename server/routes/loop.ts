@@ -37,11 +37,12 @@ import {
  */
 const router = Router();
 
-const REASONS = ['lead_fraude', 'recherche_technique', 'refus_appel', 'autre'] as const;
+const REASONS = ['lead_fraude', 'recherche_technique', 'refus_appel', 'bug_report', 'autre'] as const;
 const REASON_LABELS: Record<string, string> = {
   lead_fraude: 'Lead douteux / fraude',
   recherche_technique: 'Recherche technique',
   refus_appel: 'Refus d\'être appelé',
+  bug_report: 'Bug / anomalie',
   autre: 'Autre',
 };
 
@@ -64,15 +65,56 @@ const REQUEST_TRANSITIONS: Record<string, readonly string[]> = {
 
 // ---------- Demandes rep → admin ----------
 
+/**
+ * Contexte technique d'un signalement (bug report). Chaque champ est borné :
+ * `context` est du JSONB libre en base, donc le seul rempart contre une charge
+ * involontairement énorme (user-agent, page paramétrée) est ici. `.strict()`
+ * refuse les clés inconnues plutôt que de stocker n'importe quoi.
+ */
+const requestContextSchema = z.object({
+  page: z.string().max(200).optional().nullable(),
+  role: z.string().max(40).optional().nullable(),
+  appVersion: z.string().max(40).optional().nullable(),
+  userAgent: z.string().max(300).optional().nullable(),
+  contactId: z.number().int().positive().optional().nullable(),
+  callSessionId: z.number().int().positive().optional().nullable(),
+}).strict();
+
 const requestSchema = z.object({
   contactId: z.number().int().positive().optional().nullable(),
   reasonCode: z.enum(REASONS).default('autre'),
   message: z.string().max(1000).optional().nullable(),
+  context: requestContextSchema.optional().nullable(),
 });
+
+/** Longueur minimale d'un signalement de bug : « ça marche pas » n'aide pas. */
+const BUG_REPORT_MESSAGE_MIN = 5;
 
 router.post('/requests', authMiddleware, validate(requestSchema), async (req: AuthRequest, res: Response) => {
   try {
-    const { contactId, reasonCode, message } = req.body as { contactId?: number | null; reasonCode: string; message?: string | null };
+    const { contactId, reasonCode, message, context } = req.body as {
+      contactId?: number | null;
+      reasonCode: string;
+      message?: string | null;
+      context?: {
+        page?: string | null;
+        role?: string | null;
+        appVersion?: string | null;
+        userAgent?: string | null;
+        contactId?: number | null;
+        callSessionId?: number | null;
+      } | null;
+    };
+
+    const normalizedMessage = typeof message === 'string' ? message.trim() : '';
+    if (reasonCode === 'bug_report' && normalizedMessage.length < BUG_REPORT_MESSAGE_MIN) {
+      res.status(400).json({
+        error: `Décris le problème en ${BUG_REPORT_MESSAGE_MIN} caractères minimum`,
+        code: 'message_required',
+      });
+      return;
+    }
+
     if (contactId) {
       const c = (await db.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, contactId)))[0];
       if (!c) {
@@ -84,8 +126,23 @@ router.post('/requests', authMiddleware, validate(requestSchema), async (req: Au
       contactId: contactId ?? null,
       requestedBy: req.user!.userId,
       reasonCode,
-      message: message || null,
+      message: normalizedMessage || null,
+      context: context ?? null,
     }).returning();
+
+    // Trace de la création : le contenu du signalement est dans la ligne ; le
+    // journal garde l'intention (motif, prospect) sans dupliquer le texte.
+    await audit({
+      entity: 'admin_request',
+      entityId: row.id,
+      action: 'create',
+      actorUserId: req.user!.userId,
+      after: {
+        reasonCode,
+        contactId: contactId ?? null,
+        hasContext: Boolean(context && Object.keys(context).length > 0),
+      },
+    });
 
     // L'admin reçoit l'alerte en temps réel (notif + événement).
     const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, 'admin'));
@@ -94,8 +151,10 @@ router.post('/requests', authMiddleware, validate(requestSchema), async (req: Au
         userId: a.id,
         kind: 'request.opened',
         severity: 'warn',
-        title: `Demande de ${req.user!.email} — ${REASON_LABELS[reasonCode] ?? reasonCode}`,
-        body: message || null,
+        title: reasonCode === 'bug_report'
+          ? `Problème signalé — ${REASON_LABELS[reasonCode] ?? reasonCode}`
+          : `Demande de ${req.user!.email} — ${REASON_LABELS[reasonCode] ?? reasonCode}`,
+        body: normalizedMessage || null,
         link: contactId ? `/contacts/${contactId}` : '/admin/live',
         dedupeKey: `request.open:${row.id}:${a.id}`,
       });
@@ -104,7 +163,9 @@ router.post('/requests', authMiddleware, validate(requestSchema), async (req: Au
       req,
       kind: 'request.opened',
       contactIds: contactId ? [contactId] : [],
-      summary: `Demande à l'admin — ${REASON_LABELS[reasonCode] ?? reasonCode}`,
+      summary: reasonCode === 'bug_report'
+        ? `Problème signalé — ${REASON_LABELS[reasonCode] ?? reasonCode}`
+        : `Demande à l'admin — ${REASON_LABELS[reasonCode] ?? reasonCode}`,
       payload: { requestId: row.id, reasonCode },
     });
     res.status(201).json(row);
@@ -129,6 +190,7 @@ router.get('/requests', authMiddleware, async (req: AuthRequest, res: Response) 
         contactName: contacts.businessName,
         reasonCode: adminRequests.reasonCode,
         message: adminRequests.message,
+        context: adminRequests.context,
         status: adminRequests.status,
         answer: adminRequests.answer,
         openedAt: adminRequests.openedAt,

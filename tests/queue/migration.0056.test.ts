@@ -183,6 +183,7 @@ beforeAll(async () => {
   expect(result.applied).toEqual([
     '0056_queue_call_state_machines',
     '0057_contact_queue_cleanup_reasons',
+    '0058_demo_requests',
   ]);
 }, MIGRATION_TIMEOUT);
 

@@ -30,6 +30,7 @@ import meRoutes from './routes/me.js';
 import { prospectingSessionsRoutes } from './routes/prospectingSessions.js';
 import contactExtrasRoutes from './routes/contactExtras.js';
 import loopRoutes from './routes/loop.js';
+import demosRoutes from './routes/demos.js';
 import qualityRoutes from './routes/quality.js';
 import candidateTestsRoutes from './routes/candidateTests.js';
 import modulesRoutes from './routes/modules.js';
@@ -324,6 +325,10 @@ app.use('/api/me/prospecting-sessions', prospectingSessionsRoutes);
 app.use('/api/me', meRoutes);
 // Boucle de communication : demandes, briefs, notifications, digest.
 app.use('/api', loopRoutes);
+// Démonstrations produit (0058) : demande rep → préparation admin → prête.
+// La route porte les contrôles d'accès prospect ; le service est le seul
+// exécuteur des transitions.
+app.use('/api/demos', demosRoutes);
 // Pilotage & qualité : console données, prévisionnel, conformité, rétention.
 app.use('/api', qualityRoutes);
 // V2.3 D16/D17 — tests candidats (admin) : lot de prospects, décision manuelle.

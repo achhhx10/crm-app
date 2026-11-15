@@ -99,7 +99,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0010_import_jobs');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = migration!.sql
       .split('\n')
@@ -124,7 +124,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0011_perf_indexes');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Commentaires retirés : ils citent volontairement les noms d'index et les
     // règles d'idempotence, et ne doivent pas fausser les assertions.
@@ -149,7 +149,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0012_contact_anonymization');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = migration!.sql
       .split('\n')
@@ -179,7 +179,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const training = migrations.find((migration) => migration.version === '0013_training');
     expect(training).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = training!.sql
       .split('\n')
@@ -241,7 +241,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0014_contact_preferences');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = last.sql
       .split('\n')
@@ -274,7 +274,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0015_chat_direct');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = migration!.sql
       .split('\n')
@@ -315,7 +315,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const last = migrations.find((migration) => migration.version === '0016_brief_sections');
     expect(last).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const statements = last!.sql
       .split('\n')
@@ -472,7 +472,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0039_chat_lot3');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Une seule déclaration, immédiatement après 0038.
     const versions = migrations.map((item) => item.version);
@@ -549,7 +549,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0040_chat_lot4a');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Une seule déclaration, immédiatement après 0039.
     const versions = migrations.map((item) => item.version);
@@ -620,7 +620,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0041_chat_lot4b');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Une seule déclaration, immédiatement après 0040.
     const versions = migrations.map((item) => item.version);
@@ -694,7 +694,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0042_chat_lot4c');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Une seule déclaration, immédiatement après 0041.
     const versions = migrations.map((item) => item.version);
@@ -758,7 +758,7 @@ describe('runner de migrations — fonctions pures', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0043_chat_lot4d');
     expect(migration).toBeDefined();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Une seule déclaration, immédiatement après 0042.
     const versions = migrations.map((item) => item.version);
@@ -1060,7 +1060,7 @@ describe('Authentification forte et exploitation — migrations 0044 à 0046', (
 
   it('0044_mfa crée le secret TOTP et les codes de récupération à usage unique', async () => {
     const migrations = await loadMigrations();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     // Trois fichiers uniques, dans l'ordre, après 0043.
     const versions = migrations.map((item) => item.version);
@@ -1109,7 +1109,7 @@ describe('Authentification forte et exploitation — migrations 0044 à 0046', (
 
   it('0045_password_reset crée des jetons hachés, bornés et purgeables', async () => {
     const migrations = await loadMigrations();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const versions = migrations.map((item) => item.version);
     expect(versions.filter((version) => version === '0045_password_reset')).toHaveLength(1);
@@ -1144,7 +1144,7 @@ describe('Authentification forte et exploitation — migrations 0044 à 0046', (
 
   it('0046_ops_backup_runs journalise sauvegardes et exercices de restauration', async () => {
     const migrations = await loadMigrations();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const versions = migrations.map((item) => item.version);
     expect(versions.filter((version) => version === '0046_ops_backup_runs')).toHaveLength(1);
@@ -1195,7 +1195,7 @@ describe('Attribution par filtres — migration 0047', () => {
 
   it('0047_assignment_batches journalise les lots et relie batch_id', async () => {
     const migrations = await loadMigrations();
-    expect(migrations).toHaveLength(58);
+    expect(migrations).toHaveLength(59);
 
     const versions = migrations.map((item) => item.version);
     expect(versions.filter((version) => version === '0047_assignment_batches')).toHaveLength(1);
@@ -1252,7 +1252,7 @@ describe('Membres d’équipe — migration 0048', () => {
     const migrations = await loadMigrations();
     const migration = migrations.find((item) => item.version === '0048_team_members_backfill');
     expect(migration).toBeDefined();
-    expect(migrations.at(-1)?.version).toBe('0057_contact_queue_cleanup_reasons');
+    expect(migrations.at(-1)?.version).toBe('0058_demo_requests');
 
     const statements = migration!.sql
       .split('\n')
@@ -1268,6 +1268,46 @@ describe('Membres d’équipe — migration 0048', () => {
     expect(statements).toContain('ON CONFLICT (team_id, user_id) DO NOTHING');
     // Additive : rien n'est supprimé ni renommé.
     expect(statements).not.toMatch(/\bDELETE\b/i);
+    expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
+    expect(statements).not.toMatch(/\bTRUNCATE\b/i);
+  });
+});
+
+describe('Démos et contexte de signalement — migration 0058', () => {
+  it('ajoute le contexte admin et la table demo_requests de façon additive et rejouable', async () => {
+    const migrations = await loadMigrations();
+    const migration = migrations.find((item) => item.version === '0058_demo_requests');
+    expect(migration).toBeDefined();
+    expect(migrations.at(-1)?.version).toBe('0058_demo_requests');
+
+    const statements = migration!.sql
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+
+    // 1. Contexte JSONB nullable sur les demandes existantes.
+    expect(statements).toContain('ALTER TABLE admin_requests');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS context JSONB');
+
+    // 2. Table démo, clés étrangères et horodatages temps réel.
+    expect(statements).toContain('CREATE TABLE IF NOT EXISTS demo_requests');
+    expect(statements).toContain('REFERENCES contacts(id) ON DELETE CASCADE');
+    expect(statements).toContain('REFERENCES call_sessions(id) ON DELETE SET NULL');
+    expect(statements).toContain('TIMESTAMPTZ NOT NULL DEFAULT NOW()');
+
+    // 3. Vocabulaire fermé.
+    expect(statements).toContain("CHECK (status IN ('requested', 'preparing', 'ready', 'done', 'cancelled'))");
+
+    // 4. Unicité des demandes ACTIVES seulement (l'historique reste complet).
+    expect(statements).toContain('CREATE UNIQUE INDEX IF NOT EXISTS demo_requests_active_contact_uq');
+    expect(statements).toContain("WHERE status IN ('requested', 'preparing', 'ready')");
+
+    // 5. Index de lecture : file admin et historique prospect.
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS demo_requests_status_created_idx');
+    expect(statements).toContain('CREATE INDEX IF NOT EXISTS demo_requests_contact_created_idx');
+
+    // Additive : aucune donnée ni structure existante supprimée.
+    expect(statements).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(statements).not.toMatch(/\bDROP\s+(TABLE|COLUMN|INDEX)\b/i);
     expect(statements).not.toMatch(/\bTRUNCATE\b/i);
   });
