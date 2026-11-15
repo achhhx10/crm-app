@@ -16,6 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { ErrorState } from '../components/ui/error-state';
 import { ActionsPanel, type ActionItem, type DemoActionItem } from '../components/bits/ActionsPanel';
 import { api, userFacingErrorMessage, type TrainingAdminOverview } from '../lib/api';
+import { subscribeLiveStream } from '../hooks/useLiveEvents';
 import type { Contact } from '../types';
 
 type ActionsPayload = {
@@ -419,7 +420,26 @@ export function AdminTodayPage() {
     // La file et les certifications bougent pendant la journée. Un
     // rafraîchissement discret évite de devoir recharger la page.
     const timer = setInterval(() => void load(), 120_000);
-    return () => clearInterval(timer);
+    // Une demande de démo doit apparaître dans « À faire » sans attendre le
+    // prochain tick : le SSE porte le même kind que la carte Supervision.
+    const off = subscribeLiveStream({
+      events: {
+        activity: (event) => {
+          try {
+            const payload = JSON.parse(event.data) as { kind?: string };
+            if (payload.kind === 'demo.requested' || payload.kind === 'demo.updated') {
+              void load();
+            }
+          } catch {
+            /* charge utile illisible : le polling reprend */
+          }
+        },
+      },
+    });
+    return () => {
+      clearInterval(timer);
+      off();
+    };
   }, [load]);
 
   return (

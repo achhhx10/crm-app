@@ -277,6 +277,9 @@ export async function createDemoRequest(input: {
       kind: 'demo.requested',
       actor: { userId: input.requestedBy },
       contactIds: [request.contactId],
+      // Tous les admins actifs (pas seulement l'acteur) doivent voir l'événement
+      // dans le fil de supervision ; le demandeur garde la trace de sa demande.
+      visibleUserIds: [...new Set([input.requestedBy, ...admins.map((admin) => admin.id)])],
       summary: `Démo demandée — ${request.contactName ?? 'prospect sans nom'}`,
       payload: {
         demoId: request.id,
@@ -434,10 +437,20 @@ export async function transitionDemoRequest(input: {
     });
   }
 
+  const admins = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
+  const visibleUserIds = [...new Set([
+    ...(request.requestedBy ? [request.requestedBy] : []),
+    ...admins.map((admin) => admin.id),
+  ])];
+
   await emitEvent({
     kind: 'demo.updated',
     actor: { userId: input.actorId, role: input.actorRole },
     contactIds: [request.contactId],
+    visibleUserIds,
     summary: `Démo ${DEMO_STATE_LABELS[outcome.updated.status as DemoState]} — ${businessName}`,
     payload: {
       demoId: request.id,

@@ -163,6 +163,9 @@ router.post('/requests', authMiddleware, validate(requestSchema), async (req: Au
       req,
       kind: 'request.opened',
       contactIds: contactId ? [contactId] : [],
+      // Tous les admins doivent voir la demande dans le fil de supervision,
+      // pas seulement l'acteur qui l'a créée.
+      visibleUserIds: [...new Set([req.user!.userId, ...admins.map((admin) => admin.id)])],
       summary: reasonCode === 'bug_report'
         ? `Problème signalé — ${REASON_LABELS[reasonCode] ?? reasonCode}`
         : `Demande à l'admin — ${REASON_LABELS[reasonCode] ?? reasonCode}`,
