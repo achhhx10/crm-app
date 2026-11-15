@@ -42,6 +42,36 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        /**
+         * Découpage des dépendances STABLES hors du chunk d'entrée.
+         *
+         * Sans cela, react-dom (~200 kB min) et motion changeaient de hash à
+         * chaque déploiement : un onglet déjà ouvert — et la PWA — devaient
+         * retélécharger tout le socle pour une seule ligne de code métier.
+         * Ici, chaque famille garde son chunk : un déploiement qui ne touche
+         * pas aux dépendances ne réinvalide que le code applicatif.
+         *
+         * On ne regroupe QUE ces familles-là : un fourre-tout « vendor »
+         * unique aspirerait recharts/xlsx/@dnd-kit, utilisés seulement par des
+         * pages chargées à la demande, et les ramènerait dans le chargement
+         * initial — exactement ce qu'on cherche à éviter.
+         * `gsap` est importé dynamiquement (voir `useCardEntrance.tsx`) : son
+         * chunk reste chargé à la demande malgré ce nom explicite.
+         */
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
+          if (/node_modules\/react-router(-dom)?\//.test(id)) return 'vendor-router';
+          if (/node_modules\/(motion|framer-motion|motion-dom|motion-utils)\//.test(id)) return 'vendor-motion';
+          if (/node_modules\/gsap\//.test(id)) return 'vendor-gsap';
+          return undefined;
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
