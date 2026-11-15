@@ -232,7 +232,7 @@ npm run typecheck
   démarrage (`dbReady`). Un code déployé avant sa migration peut écrire un état
   que l'ancien CHECK refuse, ou lire un index absent.
 - Vérifier après déploiement : `GET /api/health/ops` doit renvoyer
-  `migrations.ok: true`, `applied = expected = 57`, `pending: 0`, `unknown: 0`.
+  `migrations.ok: true`, `applied = expected = 58`, `pending: 0`, `unknown: 0`.
 - **Ne jamais modifier une migration appliquée** (checksum) ; corriger un
   fichier **non appliqué** est permis, sinon créer une migration corrective.
 - Rollback : pas de `down`. Restaurer la sauvegarde (§8 de
@@ -248,3 +248,64 @@ npm run typecheck
   un item terminal renvoie `invalid_transition` ou un succès idempotent.
 - `recruitment_candidates.status = 'email_confirmed'` reste dans le CHECK et
   l'UI, mais le parcours actuel passe de `invited` à `pending_admin`.
+
+## 9. Inventaire résiduel (audit du 15 novembre 2026)
+
+Cet inventaire couvre les cycles de vie **hors** des quatre manifestes complets
+(Prospect, Vente, File, Appel). « Gardé » signifie qu'une matrice locale ou un
+CHECK existe ; « implicite » signifie que l'état est écrit sans machine dédiée.
+
+| Agrégat | États | Statut | Écart restant |
+| --- | --- | --- | --- |
+| Compte / session | actif, désactivé ; jeton valide/révoqué/expiré | gardé + corrigé | changement de rôle/mot de passe révoque désormais les sessions ; pas d'état « archivé » distinct |
+| MFA | désactivé, enrôlement, actif, verrouillé | gardé | désactiver MFA ne révoque pas les autres sessions ; régénération de codes accessible avec une simple session |
+| Reset mot de passe | jamais utilisé, utilisé, expiré | gardé + corrigé | un mot de passe posé par admin invalide les liens en circulation |
+| Recrutement | invited, email_confirmed, pending_admin, approved, account_created, rejected, expired | gardé | `email_confirmed` jamais écrit ; set-password/cancel non audités |
+| Message chat | actif, édité, tombstone | implicite | édition sans CAS `deleted_at IS NULL` ; mentions non recalculées |
+| Signalement chat | pending, resolved, dismissed | gardé + corrigé | un tombstone/une suppression clôt tous les pending du message |
+| Canal / départ | actif, archivé ; demande pending/approved/rejected | gardé | deux chemins de départ incompatibles (direct vs approbation) ; demandes orphelines |
+| Paiement | pending, verified, rejected ; contre-passation négative | gardé | pas d'état `reversed` ; référence `REV-<id>` non protégée |
+| Production | à faire, en cours, livré, maintenance | gardé | pas de notification à la transition |
+| Campagne | draft, active, paused, closed | **manifeste + corrigé** | `closed` terminal ; audit et `endAt` à la fermeture ; les claims actifs ne sont pas libérés à la fermeture (décision produit) |
+| Import | queued, running, completed, failed, cancelled | gardé + corrigé | heartbeat `updated_at`, plafond de reprises |
+| Outbox email | pending, sent, failed | gardé | pas de CHECK DB ; `failed` permanent sans endpoint de reprise |
+| Sauvegarde | running, success, failed | implicite | une ligne `running` bloquée n'est jamais réparée en `failed` |
+| Alerte | open, acked, closed | gardé + corrigé | évaluation automatique toutes les 5 min ; pas de CHECK DB |
+| Rendez-vous | planifie, honore, annule, manque | gardé + corrigé | rappels bornés/ordonnés ; pas de synchro d'étape à la création |
+| Demande admin | open, answered, closed | gardé | `assigned_to` jamais écrit ; création non auditée |
+| Référent | contacte, en_attente, signe, perdu | implicite | transitions libres, pas d'audit, réouverture terminale possible |
+| Test candidat | active, accepted, rejected | gardé | purge utilisateur bloquée proprement (409) ; FK RESTRICT conservée |
+| Revue d'appel | draft, published | implicite | publication non auditée ; contenu publié encore éditable |
+| Session de prospection | active, paused, ended | gardé | `GET /current` mute et ferme les sessions périmées sans audit |
+| UI locale | call phase, panneaux, filtres, sélection, offline, PWA | implicite | la file offline réessaie indéfiniment ; sélection conservée après changement de filtre |
+
+### Corrections livrées dans cette passe
+
+1. Révocation des sessions sur changement de rôle/mot de passe et invalidation
+   des liens de reset.
+2. Création de vente verrouillée à `en_cours` ; une perte ne réécrit plus une
+   autre vente signée.
+3. Alertes évaluées automatiquement ; certifications expirées matérialisées et
+   renouvelables ; rappels de RDV bornés ; imports avec heartbeat et plafond.
+4. Campagnes : matrice explicite, audit, `endAt`, pas de réouverture.
+5. Chat : tous les signalements pending sont clos à la suppression/tombstone.
+6. Archivage/fusion : claims libérés et items skippés par l'exécuteur, avec
+   migration `0057`.
+7. Performance : routes lourdes déjà lazy, GSAP différé, vendors séparés ;
+   charge initiale réduite.
+
+## 10. Décisions produit encore ouvertes
+
+- **Plusieurs ventes par prospect** : l'étape doit-elle refléter « au moins une
+  vente signée » (comportement actuel après correction) ou la dernière vente ?
+- **Départ d'un canal custom** : conserver le départ direct et supprimer le
+  circuit d'approbation, ou imposer l'approbation et migrer les demandes ?
+- **Fermeture de campagne** : libérer immédiatement les claims/items actifs, ou
+  les laisser pour une reprise ? `closed` est déjà terminal.
+- **Purge RGPD d'un ancien candidat** : conserver l'historique de test (409
+  actuel) ou l'anonymiser pour permettre la suppression.
+- **Paiement rejeté / contre-passation** : autoriser une nouvelle vérification
+  ou introduire un état `reversed` et une identité de contre-passation.
+- **MFA** : la désactivation doit-elle révoquer toutes les sessions et les
+  codes de récupération ?
+- **File offline** : plafond de tentatives et état terminal « abandonné ».
