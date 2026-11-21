@@ -149,7 +149,14 @@ describe('⌘K — pages du rôle courant (NAV_MATRIX)', () => {
   });
 
   it('un manager reste dans son périmètre', () => {
-    expect(buildPageItems('manager').map((item) => item.to)).toEqual(['/manager', '/chat']);
+    expect(buildPageItems('manager').map((item) => item.to)).toEqual([
+      '/today',
+      '/phoning',
+      '/contacts',
+      '/affaires',
+      '/manager',
+      '/chat',
+    ]);
     expect(buildPageItems(null)).toEqual([]);
   });
 

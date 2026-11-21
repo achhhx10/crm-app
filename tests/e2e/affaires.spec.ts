@@ -289,10 +289,10 @@ describe('P4 — kanban des étapes réelles', () => {
     const html = renderKanban();
     expect(html).toContain('draggable="true"');
     expect(html).toContain('Faire avancer « Boulangerie Léman » vers Intéressé');
-    expect(html).toContain('Marquer signée « Boulangerie Léman »');
+    expect(html).toContain('Signer « Boulangerie Léman »');
     expect(html).toContain('Marquer perdue « Boulangerie Léman »');
-    expect(html).toContain('Rouvrir « Studio Martin » vers Proposition envoyée');
-    expect(html).toContain('Rouvrir « Garage Perrin » vers RDV programmé');
+    expect(html).toContain('Vente signée · aucune action de statut.');
+    expect(html).toContain('Vente perdue · aucune action de statut.');
   });
 
   it('aucun bouton n’est imbriqué dans un lien', () => {

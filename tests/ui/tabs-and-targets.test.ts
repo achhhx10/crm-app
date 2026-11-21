@@ -305,7 +305,7 @@ describe('cibles tactiles calculées', () => {
   it('les liens de navigation de la Sidebar atteignent 44 px', () => {
     const sidebar = read('src/components/layout/Sidebar.tsx');
     expect(sidebar).toMatch(/group relative flex min-h-11 items-center/);
-    expect(sidebar).toMatch(/min-h-11 min-w-0 flex-1 items-center/);
+    expect(sidebar).toMatch(/min-h-11 min-w-0 w-full flex-1 items-center/);
     expect(sidebar).toMatch(/mb-1\.5 flex min-h-11 w-full items-center/);
   });
 

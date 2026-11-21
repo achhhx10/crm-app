@@ -11,9 +11,8 @@ dist
 .DS_Store
 
 # The Railway service builds and runs the Express API only; the React app is
-# deployed to Vercel and the mobile PWA is built separately.
+# deployed to Cloudflare Pages.
 src
-mobile
 data
 backups
 public

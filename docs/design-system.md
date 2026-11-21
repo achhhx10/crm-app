@@ -1,6 +1,6 @@
 # Design system Aigency — Warm Graphite
 
-> Référence : le CRM est la source de vérité. Le kit `aigency_dashboard_kit/` est une inspiration visuelle, pas une couche CSS à importer.
+> Référence : le CRM est la source de vérité. Aucun kit externe n'est importé comme couche CSS.
 
 ## 1. Intention
 

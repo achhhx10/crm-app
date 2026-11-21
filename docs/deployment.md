@@ -47,7 +47,7 @@ est celle qui est testée et documentée ici.
 ## 2. Prérequis
 
 - Node.js **>= 20** (`package.json` → `engines`).
-- Un dépôt Git suivi (branche `v2` pour la version auditée).
+- Un dépôt Git suivi (branche `main` pour la version auditée).
 - Un projet Railway avec le plugin **PostgreSQL**.
 - Un projet **Cloudflare Pages** pour le front (nom du projet = préfixe du
   domaine `*.pages.dev` ; ici `app-aigency` → `app-aigency.pages.dev`).

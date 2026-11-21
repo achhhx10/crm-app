@@ -193,7 +193,13 @@ describe('P1.4 admin campagnes — création, édition, cycle de vie', () => {
     expect(detail.body.stats.total).toBe(0);
   });
 
-  it('pause, reprise puis activation, et refus des routes admin pour un agent', async () => {
+  it('activation, pause, reprise, et refus des routes admin pour un agent', async () => {
+    const activated = await auth(request(app).patch(`/api/queue/campaigns/${campaignId}`)).send({
+      status: 'active',
+    });
+    expect(activated.status, JSON.stringify(activated.body)).toBe(200);
+    expect(activated.body.campaign.status).toBe('active');
+
     const paused = await auth(request(app).post(`/api/queue/campaigns/${campaignId}/pause`));
     expect(paused.status).toBe(200);
     expect(paused.body.campaign.status).toBe('paused');
