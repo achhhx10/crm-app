@@ -14,7 +14,7 @@ open design/index.html
 Pour éviter les restrictions `file://` et charger les Google Fonts proprement :
 
 ```bash
-cd /Users/devops/Desktop/business/websites/crm-app
+cd /Users/devops/Desktop/Projects/01-production/crm-app
 python3 -m http.server 4173
 # Galerie      : http://localhost:4173/design/
 # Captures     : http://localhost:4173/design/screenshots/

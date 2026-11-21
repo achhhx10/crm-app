@@ -1,6 +1,6 @@
 # Implémentation B — Graphite
 
-**Dépôt canonique** : `~/Desktop/business/websites/crm-app`
+**Dépôt canonique** : `~/Desktop/Projects/01-production/crm-app`
 **Branche** : `main` — commit `1eec5c6` (refonte Graphite + prospection + enrichissement).
 **Ancienne version** : tag `legacy/pre-refonte-b1dd141` (+ `legacy/pre-refonte-main`), conservée dans les sauvegardes.
 **Baseline Git copie** : `63b5bea`
@@ -282,7 +282,7 @@
 
 ## Consolidation finale — 27 octobre 2026
 
-- **Dossier canonique** : `~/Desktop/business/websites/crm-app` (la refonte).
+- **Dossier canonique** : `~/Desktop/Projects/01-production/crm-app` (la refonte).
 - **Ancien dossier** : supprimé après archivage ; tags Git
   `legacy/pre-refonte-b1dd141` et `legacy/pre-refonte-main`.
 - **GitHub** : `main` réécrit avec l’historique refonte et des auteurs
@@ -351,7 +351,7 @@ Les points fonctionnels restants :
 ## Lancer l'app
 
 ```bash
-cd ~/Desktop/business/websites/crm-app
+cd ~/Desktop/Projects/01-production/crm-app
 npm install
 # API locale (exemple)
 PORT=3006 DATABASE_URL='postgresql://postgres:postgres@localhost:5433/crm' \

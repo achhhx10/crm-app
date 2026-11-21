@@ -194,7 +194,7 @@ de contenu.
 
 ```bash
 # 1) serveur local (jamais .env)
-cd /Users/devops/Desktop/business/websites/crm-app
+cd /Users/devops/Desktop/Projects/01-production/crm-app
 DATABASE_URL="postgresql://postgres:postgres@localhost:5433/crm" \
 PORT=3002 \
 JWT_SECRET="<secret local ≥ 32 caractères>" \
