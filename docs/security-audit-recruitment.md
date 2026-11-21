@@ -1,7 +1,7 @@
 # Audit sécurité — marque, recrutement et exposition PostgreSQL
 
 **Date** : 27 octobre 2026  
-**Périmètre** : dépôt `crm-app`, API Express/Railway, front Vercel, base PostgreSQL Railway.  
+**Périmètre** : dépôt `crm-app`, API Express/Railway, front Cloudflare Pages, base PostgreSQL Railway.  
 **Mode** : revue statique du code + vérifications NON destructives en production.
 Aucune exploitation intrusive, aucun test de charge, aucune écriture en production
 en dehors de la migration `0036` autorisée.
@@ -23,7 +23,7 @@ l’ordre de déploiement :
 |---|---|---|---|
 | 1 | **Critique** | Proxy TCP public PostgreSQL ouvert sur Internet | Corrigé après migration — `railway tcp-proxy delete` |
 | 2 | **Élevé** | L’application se connecte avec le rôle `postgres` (superuser) | Résiduel — plan de remédiation documenté |
-| 3 | Moyen | Absence de CSP / anti-clickjacking sur le front Vercel | Corrigé dans `vercel.json` |
+| 3 | Moyen | Absence de CSP / anti-clickjacking sur le front | Corrigé dans `public/_headers` |
 | 4 | Moyen | Un agent pouvait apprendre qu’un pair avait invité la même adresse | Corrigé — refus générique |
 | 5 | Moyen | Note interne admin renvoyée à l’agent invitant | Corrigé — `adminNote: null` |
 | 6 | Moyen | Approbation possible avant confirmation de la recrue | Corrigé — statut `pending_admin` exigé |
@@ -43,7 +43,7 @@ l’ordre de déploiement :
    - `server/index.ts` (montage, worker de rétention)
    - `src/pages/InvitationPage.tsx`, `src/pages/SetPasswordPage.tsx`
    - `src/components/recruitment/*`, `src/components/admin/RecruitmentPanel.tsx`
-   - `vercel.json`, `index.html`, `public/theme-init.js`
+   - `public/_headers`, `index.html`, `public/theme-init.js`
 2. **Tests automatisés** : parcours complet sur PGlite (19 tests recrutement,
    3 E2E), migrations/schéma, UI de marque, suite complète
    (**115 fichiers / 1 387 tests**) et suite E2E.
@@ -94,7 +94,7 @@ d’invitation ajoute le gate N1.
 
 > **Choix assumé** : le token circule dans l’URL (nécessaire pour un lien
 > email). Le front envoie `Referrer-Policy: no-referrer` et l’API également ;
-> les liens sont à usage unique et expirent. Les journaux d’accès Vercel/Railway
+> les liens sont à usage unique et expirent. Les journaux d’accès Cloudflare/Railway
 > peuvent toujours contenir l’URL : ils doivent être protégés comme des données
 > sensibles.
 
@@ -142,7 +142,7 @@ Les réponses 429 exposent `Retry-After`, et le front respecte la fenêtre.
 `Cross-Origin-Resource-Policy`, `X-Permitted-Cross-Domain-Policies: none`.
 CORS : allowlist explicite, `credentials: true`.
 
-**Front Vercel** — ajouté dans `vercel.json` :
+**Front Cloudflare Pages** — ajouté dans `public/_headers` :
 
 - `Content-Security-Policy` avec `script-src 'self'` (le script de thème a été
   déplacé de l’inline vers `/theme-init.js`) ;
@@ -203,12 +203,12 @@ mélanger durcissement et changement d’exploitation.
 Commandes exécutées :
 
 ```bash
-curl -sS -D - https://crm-app-production-9a59.up.railway.app/api/health
+curl -sS -D - https://crm-app-production-f268.up.railway.app/api/health
 curl -sS -o /dev/null -w '%{http_code}' \
-  https://crm-app-production-9a59.up.railway.app/api/admin/recruitment
+  https://crm-app-production-f268.up.railway.app/api/admin/recruitment
 curl -sS -o /dev/null -w '%{http_code}' \
-  https://crm-app-production-9a59.up.railway.app/api/public/recruitment/invitation/not-a-token
-curl -sS -I https://crm-app-beige-iota.vercel.app/login
+  https://crm-app-production-f268.up.railway.app/api/public/recruitment/invitation/not-a-token
+curl -sS -I https://app-aigency.pages.dev/login
 railway tcp-proxy list --service Postgres
 ```
 

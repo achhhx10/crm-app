@@ -42,12 +42,26 @@ const read = (relative: string) => readFileSync(join(ROOT, relative), 'utf8');
 const composerSource = read('src/components/chat/MessageComposer.tsx');
 const previewSource = read('src/components/chat/AttachmentPreview.tsx');
 const serverSource = read('server/index.ts');
-const vercelConfig = JSON.parse(read('vercel.json')) as {
-  headers: Array<{
-    source: string;
-    headers: Array<{ key: string; value: string }>;
-  }>;
-};
+const headersSource = read('public/_headers');
+
+/** En-têtes Cloudflare Pages d'une section (`/*`, `/sw.js`…). */
+function headersFor(source: string): Map<string, string> {
+  const headers = new Map<string, string>();
+  let active = false;
+  for (const line of headersSource.split('\n')) {
+    if (!line.trim() || line.trim().startsWith('#')) continue;
+    if (!/^\s/.test(line)) {
+      active = line.trim() === source;
+      continue;
+    }
+    if (!active) continue;
+    const separator = line.indexOf(':');
+    if (separator > 0) {
+      headers.set(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
+    }
+  }
+  return headers;
+}
 
 const renderComposer = () =>
   renderToStaticMarkup(
@@ -298,23 +312,18 @@ describe('Lot 4c — lecture audio reçue', () => {
 });
 
 describe('Lot 4c — CSP et permission micro', () => {
-  it('autorise les object URLs audio dans Helmet et dans Vercel', () => {
+  it('autorise les object URLs audio dans Helmet et dans Cloudflare', () => {
     expect(serverSource).toContain('mediaSrc: ["\'self\'", \'blob:\']');
 
-    const globalHeaders = vercelConfig.headers.find((entry) => entry.source === '/(.*)');
-    expect(globalHeaders).toBeTruthy();
-    const csp = globalHeaders!.headers.find(
-      (header) => header.key === 'Content-Security-Policy',
-    )?.value;
+    const globalHeaders = headersFor('/*');
+    expect(globalHeaders.size).toBeGreaterThan(0);
+    const csp = globalHeaders.get('Content-Security-Policy');
     expect(csp).toContain("media-src 'self' blob:");
     expect(csp).toContain("img-src 'self' data: blob: https:");
   });
 
   it('autorise le microphone same-origin sans ouvrir caméra ni géoloc', () => {
-    const globalHeaders = vercelConfig.headers.find((entry) => entry.source === '/(.*)');
-    const permissions = globalHeaders!.headers.find(
-      (header) => header.key === 'Permissions-Policy',
-    )?.value;
+    const permissions = headersFor('/*').get('Permissions-Policy');
     expect(permissions).toBe('camera=(), microphone=(self), geolocation=()');
     expect(permissions).not.toContain('microphone=()');
   });

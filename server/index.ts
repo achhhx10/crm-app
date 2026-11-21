@@ -84,7 +84,7 @@ export function createApp(): express.Express {
   // politique qui bloque ses propres appels.
   //
   // CORS_ORIGIN accepte plusieurs origines séparées par des virgules. Elles
-  // sont normalisées (espaces et slash final retirés) : `https://app.vercel.app/`
+  // sont normalisées (espaces et slash final retirés) : `https://app.example.com/`
   // ne matcherait jamais l'en-tête `Origin` d'un navigateur, qui n'a pas de
   // slash final. Les entrées vides sont ignorées.
   const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
@@ -113,7 +113,7 @@ export function createApp(): express.Express {
   //     progression, thèmes) et Tailwind en produit ; sans cette autorisation
   //     l'UI casse silencieusement ;
   //   - connect-src : l'origine de l'API (same-origin) + les origines CORS
-  //     autorisées pour les déploiements front séparés (Vercel → Railway) ;
+  //     autorisées pour les déploiements front séparés (Cloudflare Pages → Railway) ;
   //   - upgrade-insecure-requests est désactivé : il transformerait les appels
   //     http://localhost en https:// en développement local, sans TLS.
   const cspConnect = ["'self'", ...allowedOrigins];
@@ -207,13 +207,13 @@ if (plainHttpLogs) {
 
 // CORS
 //
-// Le front est hébergé sur Vercel et l'API sur Railway : les appels sont donc
+// Le front est hébergé sur Cloudflare Pages et l'API sur Railway : les appels sont donc
 // cross-origin, et la politique d'origines ci-dessous reste la seule barrière
 // (liste blanche CORS_ORIGIN). Les deux contextes sont couverts :
 //   - développement : le proxy Vite (/api -> :3001) sert le front, les requêtes
 //     sont same-origin et CORS n'intervient pas ; en accès direct
 //     (VITE_API_URL), localhost:5173 est déjà dans la liste.
-//   - production : Vercel -> Railway, cross-origin, liste blanche d'origines.
+//   - production : Cloudflare Pages -> Railway, cross-origin, liste blanche d'origines.
 // exposedHeaders ne dit rien de ce qu'une origine a le droit de demander : un
 // en-tête exposé rend simplement visible au JavaScript un en-tête déjà envoyé.
 // Rien n'est élargi ici, aucune protection n'est retirée.
@@ -234,7 +234,7 @@ app.use(cors({
   // X-Import-Errors-Truncated : l'UI d'import (P4.1) signale que le rapport
   // d'erreurs CSV a été coupé à 100 lignes, sans relire tout le job.
   // X-Queue-Reason : explique un 204 de `/queue/next` (quota, distribution
-  // manuelle, file vide). Sans exposition CORS, le front Vercel ne pouvait pas
+  // manuelle, file vide). Sans exposition CORS, le front Cloudflare ne pouvait pas
   // lire l'en-tête depuis l'API Railway et affichait toujours « file vide ».
   // X-Request-Id : identifiant de corrélation posé par les logs structurés,
   // lisible par le front pour le joindre à un signalement d'incident.
@@ -419,7 +419,7 @@ app.use('/api', (_req, res) => {
 });
 
 // Serve frontend (same-origin mode; when the frontend is hosted separately
-// e.g. Vercel, dist/ simply isn't present and the API runs standalone)
+// e.g. Cloudflare Pages, dist/ simply isn't present and the API runs standalone)
 const distPath = path.join(__dirname, '../dist');
 if (fs.existsSync(distPath)) {
   // Long-cache hashed assets, but never index.html / offline.html / manifest.

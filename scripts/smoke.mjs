@@ -100,7 +100,7 @@ async function check(label, path, { expect = [200], shape, method = 'GET', body:
     return false;
   }
 
-  // Both Railway and Vercel answer unknown API paths with the SPA index.html
+  // Both Railway and Cloudflare Pages answer unknown API paths with the SPA index.html
   // and HTTP 200. A status-only check happily calls that a success, so reject
   // any HTML payload before looking at the expected status.
   // allowHtml : page PUBLIQUE servie en HTML à dessein (devis client). Sans

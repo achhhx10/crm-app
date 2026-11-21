@@ -155,7 +155,7 @@ if (!isTest) {
 
   if (!process.env.CORS_ORIGIN?.trim()) {
     console.warn(
-      'WARNING: CORS_ORIGIN n’est pas défini. Le front séparé (Vercel) sera bloqué ' +
+      'WARNING: CORS_ORIGIN n’est pas défini. Le front séparé (Cloudflare Pages) sera bloqué ' +
         'par le navigateur ; la valeur de repli est http://localhost:5173.',
     );
   }

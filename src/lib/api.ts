@@ -3564,7 +3564,7 @@ export async function uploadChatAttachment(
  * Récupère les octets d'une pièce jointe AVEC le jeton (fetch + Blob).
  *
  * Un `<img src="/api/chat/attachments/…">` ne porte pas l'en-tête
- * Authorization et casserait derrière Vercel → Railway. L'appelant crée ensuite
+ * Authorization et casserait derrière Cloudflare Pages → Railway. L'appelant crée ensuite
  * un object URL et le révoque au démontage.
  *
  * `kind` allonge le délai pour les documents : un PDF de 10 Mio n'a pas le
