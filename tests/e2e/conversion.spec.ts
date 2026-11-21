@@ -156,7 +156,7 @@ describe('P3.1 conversion — API + onglet admin', () => {
     expect(html).toContain('Goulot');
     // Graphite affiche le montant en euros avec le symbole € (et non « EUR »).
     // `renderToStaticMarkup` échappe l'apostrophe suisse en `&#x27;`.
-    expect(html).toMatch(/1(?:&#x27;|['’])500[\s\u00a0\u202f]€/);
+    expect(html).toMatch(/1(?:&#x27;|['’]|[\s\u00a0\u202f])500[\s\u00a0\u202f]€/);
     expect(html).toContain('Mois courant');
     expect(html).toContain('30 derniers jours');
     expect(html).toContain('Trimestre');

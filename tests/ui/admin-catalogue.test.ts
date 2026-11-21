@@ -59,7 +59,8 @@ describe('V1-H — prix toujours à deux décimales', () => {
   });
 
   it('garde les centimes et le séparateur suisse', () => {
-    expect(formatOfferPrice(1234.5)).toBe("1'234,50 EUR HT");
+    // ICU choisit l'apostrophe ou une espace fine insécable selon la version.
+    expect(formatOfferPrice(1234.5)).toMatch(/^1[\u202f\u00a0 ']234,50 EUR HT$/);
     expect(formatOfferPrice(99.9)).toBe('99,90 EUR HT');
   });
 
