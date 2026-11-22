@@ -23,6 +23,7 @@ import {
   type ImportWorkerStatus,
 } from './import.js';
 import { startBackupWorker, stopBackupWorker } from './backup.js';
+import { startPortfolioWorker, stopPortfolioWorker } from './portfolio.js';
 import {
   ALERT_WORKER_INTERVAL_MS,
   alertWorkerStatus,
@@ -228,6 +229,13 @@ export {
   startBackupWorker,
   stopBackupWorker,
 } from './backup.js';
+export {
+  PORTFOLIO_WORKER_INTERVAL_MS,
+  portfolioWorkerStatus,
+  runPortfolioMaintenance,
+  startPortfolioWorker,
+  stopPortfolioWorker,
+} from './portfolio.js';
 export type { QueueWorkerOptions, QueueWorkerStatus } from './queue.js';
 export type { CadenceWorkerOptions, CadenceWorkerStatus } from './cadence.js';
 export type {
@@ -302,6 +310,13 @@ export function startQueueWorker(options: WorkerRegistryOptions = {}): void {
     logger: options.logger,
     runImmediately: options.runImmediately,
   });
+  // Portefeuilles : règles de rétention des lots (R1-R5), cadence horaire.
+  // Pas de premier passage au démarrage : un redémarrage ne doit pas déclencher
+  // une reprise de fiches avant que les données du jour soient stabilisées.
+  startPortfolioWorker({
+    logger: options.logger,
+    runImmediately: false,
+  });
 }
 
 /** Arrête tous les timers. Sans effet si rien n'a démarré. */
@@ -312,6 +327,7 @@ export function stopQueueWorker(): void {
   stopChatMaintenance();
   stopBackupWorker();
   stopAlertWorker();
+  stopPortfolioWorker();
 }
 
 /** État des trois balayages, pour les logs de démarrage / la maintenance. */

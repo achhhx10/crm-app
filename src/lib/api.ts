@@ -8520,4 +8520,110 @@ export const api = {
         { method: 'POST' },
       ),
   },
+
+  /**
+   * PORTEFEUILLES — lots à échéance, couverture, congés.
+   *
+   * Lecture seule côté agent (`me`), pilotage côté manager/admin (`overview`,
+   * `createBatch`), décisions de congé côté encadrement.
+   */
+  portfolio: {
+    me: () => request<PortfolioSummaryView & { rules: PortfolioRules }>('/portfolio/me'),
+
+    overview: () =>
+      request<{ agents: Array<PortfolioSummaryView & { name: string; email: string; role: string }>; rules: PortfolioRules }>(
+        '/portfolio/overview',
+      ),
+
+    createBatch: (input: {
+      targetUserId: number;
+      contactIds?: number[];
+      filters?: Record<string, unknown>;
+      dueInDays?: number;
+      note?: string;
+      limit?: number;
+    }) =>
+      request<{ batchId: string; matched: number; changed: number; dueAt: string }>('/portfolio/batches', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+
+    agents: () =>
+      request<{ agents: Array<{ id: number; name: string; email: string; role: string }> }>(
+        '/portfolio/agents',
+      ),
+
+    leaves: {
+      list: () => request<{ leaves: LeaveRequestView[] }>('/portfolio/leaves'),
+      create: (input: { startDate: string; endDate: string; reason?: string }) =>
+        request<{ id: number }>('/portfolio/leaves', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }),
+      decide: (id: number, decision: 'approved' | 'refused', note?: string) =>
+        request<{ extendedBatches: number }>(`/portfolio/leaves/${id}/decision`, {
+          method: 'PATCH',
+          body: JSON.stringify({ decision, note }),
+        }),
+      cancel: (id: number) =>
+        request<{ ok: boolean }>(`/portfolio/leaves/${id}/cancel`, { method: 'POST' }),
+    },
+
+    stats: () =>
+      request<{
+        threshold: number | null;
+        minCalls: number;
+        median: number;
+        quartile: number;
+        agents: Array<{ userId: number; name: string; calls: number; answered: number; rdv: number; rate: number }>;
+      }>('/portfolio/stats'),
+  },
 };
+
+export interface PortfolioRules {
+  activationDays: number;
+  activationWindowDays: number;
+  activationMinCalls: number;
+  weeklyMinCalls: number;
+  weeklyTargetCalls: number;
+  batchDays: number;
+  coverageTarget: number;
+  silenceBusinessDays: number;
+  absenceDays: number;
+}
+
+export interface PortfolioBatchView {
+  id: string;
+  dueAt: string | null;
+  createdAt: string;
+  closedAt: string | null;
+  closedReason: string | null;
+  total: number;
+  worked: number;
+  coverage: number;
+}
+
+export interface PortfolioSummaryView {
+  userId: number;
+  activeContacts: number;
+  weeklyCalls: number;
+  weeklyMinCalls: number;
+  weeklyTargetCalls: number;
+  onLeave: boolean;
+  leave: { id: number; startDate: string; endDate: string } | null;
+  lastActivityAt: string | null;
+  batches: PortfolioBatchView[];
+  risk: 'ok' | 'warning' | 'critical';
+}
+
+export interface LeaveRequestView {
+  id: number;
+  userId: number;
+  userName?: string;
+  startDate: string;
+  endDate: string;
+  reason: string | null;
+  status: 'pending' | 'approved' | 'refused' | 'cancelled';
+  createdAt: string;
+  decidedAt: string | null;
+}

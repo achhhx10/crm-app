@@ -303,7 +303,9 @@ export type AssignmentReason =
   | 'queue_reassign'
   | 'queue_claim'
   | 'queue_claim_transfer'
-  | 'manager_reassign';
+  | 'manager_reassign'
+  /** Reprise automatique par une règle de portefeuille (R1-R5). */
+  | 'portfolio_rule';
 
 export interface ContactOwnershipChange {
   contactId: number;

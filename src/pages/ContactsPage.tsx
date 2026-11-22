@@ -22,6 +22,7 @@ import { Badge } from '../components/ui/badge';
 import { ErrorState } from '../components/ui/error-state';
 import { Skeleton } from '../components/ui/skeleton';
 import { ContactEditDialog } from '../components/contacts/ContactEditDialog';
+import { CreateLotDialog } from '../components/contacts/CreateLotDialog';
 import { PortfolioEmptyNotice } from '../components/contacts/portfolio-empty-notice';
 import { ProspectDrawer, ProspectNameButton, type ProspectDrawerTab } from '../components/contacts/ProspectDrawer';
 import { ContactCard } from '../components/contacts/ContactCard';
@@ -2176,6 +2177,7 @@ export function ContactsPage() {
   // A5 — barre de sélection : périmètre « page » (ids cochés) ou « filtré »
   // (aperçu serveur), confirmation obligatoire, annulation du lot filtré.
   const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
+  const [lotOpen, setLotOpen] = useState(false);
   const [filterSelectionScope, setFilterSelectionScope] = useState<BulkSelectionScope>('page');
   const [filterSelectionPreview, setFilterSelectionPreview] = useState<BulkAssignFilterPreview | null>(null);
   const [filterSelectionPreviewing, setFilterSelectionPreviewing] = useState(false);
@@ -3558,6 +3560,17 @@ export function ContactsPage() {
               </Button>
             )}
             {isAdmin && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setLotOpen(true)}
+                disabled={selectedIds.size === 0}
+                title="Créer un lot daté avec une échéance de couverture"
+              >
+                Créer un lot…
+              </Button>
+            )}
+            {isAdmin && (
               <Button size="sm" variant="outline" onClick={handleBulkArchive}>
                 <Archive className="h-3 w-3 mr-1" /> Archiver
               </Button>
@@ -3938,6 +3951,22 @@ export function ContactsPage() {
           agents={assignableAgents}
           omittedFilters={attributionScope.omitted}
           onApplied={handleBulkSelectionApplied}
+        />
+      )}
+
+      {isAdmin && (
+        <CreateLotDialog
+          open={lotOpen}
+          contactIds={[...selectedIds]}
+          onClose={() => setLotOpen(false)}
+          onCreated={(result) => {
+            toast(
+              `${result.matched} prospect(s) dans le lot — échéance ${new Date(result.dueAt).toLocaleDateString('fr-CH')}.`,
+              'success',
+            );
+            setSelectedIds(new Set());
+            loadContacts();
+          }}
         />
       )}
 

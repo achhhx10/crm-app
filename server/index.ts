@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import authRoutes from './routes/auth.js';
 import passwordResetRoutes from './routes/passwordReset.js';
 import contactsRoutes from './routes/contacts.js';
+import portfolioRoutes from './routes/portfolio.js';
 import callsRoutes from './routes/calls.js';
 import {
   recruitmentAdminRouter,
@@ -294,6 +295,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/recruitment', recruitmentAgentRouter);
 app.use('/api/admin/recruitment', recruitmentAdminRouter);
 app.use('/api/contacts', contactsRoutes);
+app.use('/api/portfolio', portfolioRoutes);
 app.use('/api/calls', callsRoutes);
 app.use('/api/deals', dealsRoutes);
 app.use('/api/referrals', referralsRoutes);

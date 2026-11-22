@@ -2105,16 +2105,23 @@ async function resoudreCibleAffectation(body: any): Promise<ResolutionCible> {
       return { ok: false, status: 400, corps: { error: 'assignedTo invalide' } };
     }
     const owner = (await db
-      .select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+      .select({ id: users.id, name: users.name, role: users.role, disabledAt: users.disabledAt })
       .from(users)
       .where(eq(users.id, ownerId)))[0];
     if (!owner) {
       return { ok: false, status: 400, corps: { error: 'Utilisateur inconnu' } };
     }
+    if (owner.disabledAt || !(ATTRIBUTION_TARGET_ROLES as readonly string[]).includes(owner.role)) {
+      return {
+        ok: false,
+        status: 400,
+        corps: { error: 'assignedTo doit désigner un agent ou un manager actif' },
+      };
+    }
     ownerName = owner.name;
-    // Un rep désactivé reste assignable (la route historique le fait aussi,
-    // pour ne pas casser un contrat existant) — mais l'aperçu le dit.
-    cibleDesactivee = Boolean(owner.disabledAt);
+    // La cible est active : le drapeau d'aperçu ne sert plus qu'aux cibles
+    // historiques acceptées avant ce contrôle.
+    cibleDesactivee = false;
   }
 
   // Silence interdit : si AUCUNE ville demandée n'existe, on refuse, on ne
@@ -2314,9 +2321,13 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
           res.status(400).json({ error: 'assignedTo invalide' });
           return;
         }
-        const owner = (await db.select({ id: users.id, name: users.name }).from(users).where(eq(users.id, ownerId)))[0];
+        const owner = (await db.select({ id: users.id, name: users.name, role: users.role, disabledAt: users.disabledAt }).from(users).where(eq(users.id, ownerId)))[0];
         if (!owner) {
           res.status(400).json({ error: 'Utilisateur inconnu' });
+          return;
+        }
+        if (owner.disabledAt || !(ATTRIBUTION_TARGET_ROLES as readonly string[]).includes(owner.role)) {
+          res.status(400).json({ error: 'assignedTo doit désigner un agent ou un manager actif' });
           return;
         }
         ownerName = owner.name;
@@ -2343,7 +2354,12 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
           .where(inArray(contacts.id, numericIds))
           .for('update');
 
-        const touchedRows = await tx.update(contacts).set({ assignedTo: ownerId, updatedAt: new Date() })
+        const touchedRows = await tx.update(contacts).set({
+          assignedTo: ownerId,
+          portfolioBatchId: null,
+          assignedAt: ownerId ? new Date() : null,
+          updatedAt: new Date(),
+        })
           .where(inArray(contacts.id, numericIds))
           .returning({ id: contacts.id });
         const touchedIds = new Set(touchedRows.map((r) => r.id));
@@ -2535,7 +2551,12 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
           await acquireContactAggregateLocksInTx(tx, lot.map((r: any) => r.id));
 
           const touches = await tx.update(contacts)
-            .set({ assignedTo: ownerId, updatedAt: maintenant })
+            .set({
+              assignedTo: ownerId,
+              portfolioBatchId: null,
+              assignedAt: ownerId ? maintenant : null,
+              updatedAt: maintenant,
+            })
             .where(and(inArray(contacts.id, lot.map((r: any) => r.id)), perimetre))
             .returning({ id: contacts.id });
           const touchesIds = new Set(touches.map((r: any) => r.id));
@@ -3289,7 +3310,12 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
 
       const updated = await tx
         .update(contacts)
-        .set({ assignedTo: cible.id, updatedAt: maintenant })
+        .set({
+          assignedTo: cible.id,
+          portfolioBatchId: null,
+          assignedAt: cible.id ? maintenant : null,
+          updatedAt: maintenant,
+        })
         .where(and(inArray(contacts.id, ids), perimetre))
         .returning({ id: contacts.id });
       const updatedIds = updated.map((ligne: any) => ligne.id);
@@ -3555,7 +3581,12 @@ router.post('/bulk-assign/:batchId/undo', authMiddleware, requireRole('admin'), 
       for (const [owner, groupeIds] of parProprietaire) {
         await tx
           .update(contacts)
-          .set({ assignedTo: owner, updatedAt: maintenant })
+          .set({
+            assignedTo: owner,
+            portfolioBatchId: null,
+            assignedAt: owner ? maintenant : null,
+            updatedAt: maintenant,
+          })
           .where(inArray(contacts.id, groupeIds));
         // Mêmes règles qu'à l'application : seules les réservations `pending`
         // sans claim actif suivent le contact. Un claim en cours reste au nom

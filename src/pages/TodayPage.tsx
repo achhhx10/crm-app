@@ -11,6 +11,7 @@ import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
 import { BriefCardView } from '../components/collab/BriefCard';
 import { OnboardingChecklist } from '../components/onboarding/OnboardingChecklist';
+import { PortfolioCard } from '../components/portfolio/PortfolioCard';
 import {
   api,
   type AgentBriefCard,
@@ -278,6 +279,9 @@ export function AgentTodayView({
           {prospectingSession?.session && (
             <ActiveProspectingSessionBanner data={prospectingSession} />
           )}
+
+          {/* 0. Le contrat du lot : ce que l'agent doit savoir avant d'appeler. */}
+          <PortfolioCard />
 
           {/* 1. LA priorité : un chiffre, un bouton. */}
           <TodayPriorityCard

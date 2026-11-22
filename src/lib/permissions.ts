@@ -385,6 +385,14 @@ export const NAV_MATRIX: readonly NavEntry[] = [
     to: ADMIN_DISTRIBUTION_PATH,
     label: 'Répartition',
   },
+  // Les lots et les charges : le stock, là où /contacts fait la sélection fine.
+  {
+    key: 'admin-portfolios',
+    role: 'admin',
+    section: 'Piloter',
+    to: '/admin/portefeuilles',
+    label: 'Portefeuilles',
+  },
   // La clé historique `admin-prospection` est conservée : elle porte l'icône
   // GitBranch de la barre latérale. Le libellé et la cible, eux, sont ceux de
   // l'écran unique des affaires.
@@ -459,6 +467,7 @@ export const NON_NAV_TITLES: Readonly<Record<string, string>> = {
   '/calls': 'Appels',
   '/referrals': 'Recommandations',
   '/terrain': 'Terrain',
+  '/regles-portefeuille': 'Règles de portefeuille',
   '/settings': 'Mon compte',
   '/admin/health': 'Santé du service',
   '/admin/agents/:id': 'Vue agent — lecture seule',

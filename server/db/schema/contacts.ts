@@ -28,6 +28,10 @@ export const contacts = pgTable('contacts', {
   detailUrl: text('detail_url'),
   stage: text('stage').default('identifie'),
   assignedTo: integer('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+  /** Lot de portefeuille courant. NULL = affectation historique, non suivie. */
+  portfolioBatchId: uuid('portfolio_batch_id').references(() => contactAssignmentBatches.id, { onDelete: 'set null' }),
+  /** Date d'attribution : borne basse de la couverture (« appels depuis »). */
+  assignedAt: timestamp('assigned_at', { withTimezone: true }),
   objection: text('objection'),
   notes: text('notes'),
   // Opt-out: the business asked not to be called again. Honoured by the calling
@@ -105,10 +109,19 @@ export const contactAssignmentBatches = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     undoneAt: timestamp('undone_at', { withTimezone: true }),
     undoneBy: integer('undone_by').references(() => users.id, { onDelete: 'set null' }),
+    /** Échéance du lot. NULL = lot historique, sans règle de consommation. */
+    dueAt: timestamp('due_at', { withTimezone: true }),
+    /** assignment = opération historique ; batch = lot de portefeuille suivi. */
+    kind: text('kind').default('assignment').notNull(),
+    note: text('note'),
+    /** Clôture logique : plus de règle R3 calculée sur ce lot. */
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    closedReason: text('closed_reason'),
   },
   (table) => ({
     created: index('idx_contact_assignment_batches_created').on(table.createdAt),
     target: index('idx_contact_assignment_batches_target').on(table.targetUserId, table.createdAt),
+    due: index('idx_contact_assignment_batches_due').on(table.dueAt),
   }),
 );
 

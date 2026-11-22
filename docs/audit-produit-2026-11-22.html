@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audit produit &amp; technique — CRM Aigency</title>
+<style>
+  :root{
+    --bg:#0f1110; --panel:#161a18; --panel2:#1c211e; --line:#2a322e;
+    --ink:#e8ebe9; --muted:#9aa5a0; --accent:#c8f169; --accent2:#8fd6b4;
+    --warn:#f0b46b; --danger:#ef7a7a;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.65 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
+       -webkit-font-smoothing:antialiased}
+  .wrap{max-width:960px;margin:0 auto;padding:64px 28px 96px}
+  header{border-bottom:1px solid var(--line);padding-bottom:32px;margin-bottom:40px}
+  .kicker{font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;
+          text-transform:uppercase;color:var(--accent);margin-bottom:18px}
+  h1{font-size:clamp(30px,4.4vw,46px);line-height:1.08;letter-spacing:-.02em;margin:0 0 14px;font-weight:640}
+  .sub{color:var(--muted);max-width:62ch;margin:0}
+  .meta{display:flex;gap:22px;flex-wrap:wrap;margin-top:22px;font-size:12.5px;color:var(--muted)}
+  .meta b{color:var(--ink);font-weight:600}
+  h2{font-size:22px;letter-spacing:-.01em;margin:56px 0 8px;font-weight:620}
+  h2 .n{font:600 12px/1 ui-monospace,monospace;color:var(--accent);margin-right:12px;vertical-align:2px}
+  h3{font-size:16px;margin:34px 0 8px;font-weight:620;color:#fff}
+  p{margin:10px 0}
+  .lead{color:var(--muted)}
+  ul{margin:10px 0 10px 20px;padding:0}
+  li{margin:6px 0}
+  code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#222a26;
+       border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:#dfe9e3}
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));margin:18px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card h4{margin:0 0 6px;font-size:13px;letter-spacing:.02em}
+  .card p{margin:0;font-size:13.5px;color:var(--muted)}
+  .card .big{font-size:26px;font-weight:640;color:var(--accent);letter-spacing:-.02em}
+  .item{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);
+        border-radius:10px;padding:18px 20px;margin:16px 0}
+  .item.p1{border-left-color:var(--accent2)}
+  .item.p2{border-left-color:var(--warn)}
+  .item h3{margin:0 0 8px}
+  .tag{display:inline-block;font:600 10.5px/1 ui-monospace,monospace;letter-spacing:.1em;
+       text-transform:uppercase;padding:5px 8px;border-radius:5px;margin-bottom:10px;
+       background:#243026;color:var(--accent);border:1px solid #33422f}
+  .item.p1 .tag{background:#1d2b26;color:var(--accent2);border-color:#2e443c}
+  .item.p2 .tag{background:#2b2620;color:var(--warn);border-color:#443a2c}
+  table{width:100%;border-collapse:collapse;margin:18px 0;font-size:13.5px}
+  th,td{text-align:left;padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:600 11px/1.3 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
+  td:first-child{white-space:nowrap;color:var(--accent);font-weight:600}
+  blockquote{margin:26px 0;padding:16px 20px;background:var(--panel2);border-radius:10px;
+             border:1px solid var(--line);color:var(--muted);font-size:14px}
+  ol{margin:12px 0 0 20px;padding:0}
+  ol li{margin:10px 0}
+  .q{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:10px 0}
+  .q b{color:#fff}
+  footer{margin-top:64px;padding-top:22px;border-top:1px solid var(--line);
+         color:var(--muted);font-size:12.5px}
+  @media print{body{background:#fff;color:#111}.card,.item,.q,blockquote{background:#fff;border-color:#ddd}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">Revue de produit</div>
+  <h1>CRM Aigency — ce qui manque</h1>
+  <p class="sub">Lecture du dépôt au 22 novembre 2026. Les manques listés sont des manques de périmètre, pas des défauts de finition : le socle technique est déjà au-dessus de la moyenne.</p>
+  <div class="meta">
+    <span><b>353</b> fichiers TS/TSX</span>
+    <span><b>35</b> migrations</span>
+    <span><b>186</b> fichiers de test</span>
+    <span><b>164 525</b> lignes</span>
+  </div>
+</header>
+
+<h2><span class="n">01</span>Ce qui est déjà solide</h2>
+<div class="grid">
+  <div class="card"><h4>Exploitation</h4><p>Sondes live / ready / ops séparées, workers idempotents, sauvegardes chiffrées hors site, restauration testée en CI.</p></div>
+  <div class="card"><h4>Sécurité</h4><p>Helmet + CSP par environnement, rate limiting par empreinte de jeton, MFA TOTP chiffrée au repos, contrat d'auth écrit.</p></div>
+  <div class="card"><h4>Qualité</h4><p>PGlite pour tester sans Docker, typecheck + tests + e2e serveur + build en CI, audit statique du câblage UI.</p></div>
+  <div class="card"><h4>Produit</h4><p>Permissions centralisées, design system, accessibilité traitée, erreurs distinguées du zéro métier.</p></div>
+</div>
+<p class="lead">Conséquence : le risque de ce produit n'est pas la qualité du code. Il est dans sa <b>surface fonctionnelle</b> — ce qu'il ne sait pas encore observer ni automatiser.</p>
+
+<h2><span class="n">02</span>Les manques, par impact</h2>
+
+<div class="item">
+  <div class="tag">P0 · structurant</div>
+  <h3>Aucune couche téléphonie</h3>
+  <p>L'appel se fait par un lien <code>tel:</code>. Tout le reste en découle :</p>
+  <ul>
+    <li>la durée d'appel est <b>estimée</b>, jamais mesurée (<code>calls.duration</code>) ;</li>
+    <li>un appel passé depuis un mobile personnel ne laisse <b>aucune trace réelle</b> ;</li>
+    <li>aucun enregistrement, aucune transcription : le coaching repose sur la mémoire ;</li>
+    <li>pas de détection d'appel manqué, pas de messagerie vocale, pas de numérotation parallèle.</li>
+  </ul>
+  <p><b>Recommandation :</b> softphone WebRTC (Aircall, Ovon, Ringover, Twilio Voice) + webhooks. Le CRM devient la source de vérité de l'appel : session ouverte automatiquement, durée et issue importées, enregistrement sur R2/S3, transcription + résumé IA, disposition pré-remplie à valider. Sans cela, vous mesurez la <i>déclaration</i> de l'agent, pas son activité.</p>
+</div>
+
+<div class="item">
+  <div class="tag">P0 · fiabilité</div>
+  <h3>Aucune télémétrie client</h3>
+  <p><code>ErrorBoundary</code> n'envoie rien : une erreur React blanche en production ne remonte nulle part. Pas de Sentry, pas d'OpenTelemetry, pas de Web Vitals. Côté serveur, la journalisation est textuelle et maison, sans corrélation de requête.</p>
+  <p><b>Effet :</b> vous découvrez les bugs par les utilisateurs, et vous ne pouvez pas répondre à « quel pourcentage de sessions échoue sur <code>/phoning</code> ? ».</p>
+</div>
+
+<div class="item">
+  <div class="tag">P0 · filet</div>
+  <h3>Pas d'E2E navigateur en CI</h3>
+  <p>La CI désactive Chromium (<code>PUPPETEER_SKIP_DOWNLOAD</code>) et Playwright n'est pas installé. Les écrans critiques pèsent 1 500 à 4 000 lignes (<code>ContactsPage.tsx</code> : 3 995). Rien ne vérifie qu'un bouton « Appeler » fonctionne encore après un refactor.</p>
+  <p><b>Minimum :</b> 3 scénarios — login → today → phoning → disposition ; import → fiche ; affaires.</p>
+</div>
+
+<div class="item p1">
+  <div class="tag">P1</div>
+  <h3>Aucun calendrier</h3>
+  <p>Les RDV vivent dans <code>calls.next_step_at</code> et <code>deals</code>. Pas d'ICS, pas de Google/Outlook. L'agent tient deux agendas, et le commercial recopie l'adresse et l'heure à la main.</p>
+</div>
+
+<div class="item p1">
+  <div class="tag">P1</div>
+  <h3>Monocanal sortant</h3>
+  <p>Le SMTP ne sert qu'au transactionnel (reset, invitation) et l'API Brevo qu'au digest quotidien. Ni séquence e-mail, ni template éditable, ni suivi de réponse, ni parsing entrant. La promesse « relances &amp; suivi » est en réalité 100 % téléphonique.</p>
+</div>
+
+<div class="item p1">
+  <div class="tag">P1 · juridique</div>
+  <h3>Ni enrichissement, ni validation, ni listes d'opposition</h3>
+  <p>Aucun appel à Sirene, Pappers ou Google Places : les fiches ne s'enrichissent jamais. <code>normalizePhone</code> existe mais ne valide ni la plage (mobile/fixe), ni la portabilité. Le drapeau <code>dnc</code> existe, mais <b>aucune ingestion</b> de Bloctel ou Sterne : l'opposition est une saisie manuelle.</p>
+</div>
+
+<div class="item p1">
+  <div class="tag">P1</div>
+  <h3>Jeton en <code>localStorage</code>, 7 jours</h3>
+  <p>Choix documenté, mais un XSS lit le jeton ; pas de rotation par cookie <code>httpOnly</code>, pas d'écran « mes appareils », MFA obligatoire seulement pour les admins.</p>
+</div>
+
+<div class="item p2">
+  <div class="tag">P2 · stratégique</div>
+  <h3>Architecture mono-tenant</h3>
+  <p>Aucune colonne <code>organization_id</code>. Si l'objectif est de revendre le CRM à d'autres centres d'appels, c'est un refactor de schéma, d'index, de toutes les requêtes et du RBAC — pas une fonctionnalité. À trancher maintenant, même pour dire « jamais ».</p>
+</div>
+
+<div class="item p2">
+  <div class="tag">P2</div>
+  <h3>Pas d'i18n</h3>
+  <p>Chaînes françaises en dur, aucun système de traduction. Le pack de formation contient pourtant <code>de-DE</code>, et les marchés déclarés sont FR + CH.</p>
+</div>
+
+<div class="item p2">
+  <div class="tag">P2 · conformité</div>
+  <h3>Rétention et preuve incomplètes</h3>
+  <p>La purge planifiée ne couvre que le recrutement. Pas de purge des prospects inactifs, des appels ni du journal d'audit. Manquent aussi la source et la base légale de chaque fiche, et un export « preuve de consentement » exploitable en contrôle.</p>
+</div>
+
+<div class="item p2">
+  <div class="tag">P2</div>
+  <h3>Pas d'API publique ni de webhooks</h3>
+  <p>Ni clé d'API, ni webhook sortant : toute intégration passe par un import manuel.</p>
+</div>
+
+<h2><span class="n">03</span>Ce que je changerais dans l'existant</h2>
+<ul>
+  <li><b>Découper</b> <code>ContactsPage</code> et <code>AffairesPage</code> en conteneur + sous-vues.</li>
+  <li><b>Journalisation JSON structurée</b> (pino) avec <code>request_id</code>, <code>user_id</code>, <code>latency</code> — prérequis de toute alerte sérieuse.</li>
+  <li><b>Figer la recherche</b> : tout est en <code>ILIKE '%x%'</code> avec repli si <code>pg_trgm</code> manque. En production, la migration devrait exiger l'extension.</li>
+  <li><b>Dette de dates</b> : des timestamps naïfs comparés à <code>date_trunc('day', NOW())</code> décalent les compteurs du jour autour de minuit si la session n'est pas en UTC.</li>
+  <li><b>Mesurer l'onboarding</b> : temps jusqu'au premier appel, jusqu'à la première N1. C'est l'indicateur qui prédit la rétention d'un agent, et il n'existe pas.</li>
+</ul>
+
+<h2><span class="n">04</span>Séquence proposée</h2>
+<table>
+  <thead><tr><th>Priorité</th><th>Chantier</th><th>Effort</th><th>Effet</th></tr></thead>
+  <tbody>
+    <tr><td>P0</td><td>Softphone WebRTC + webhooks durée / enregistrement</td><td>4–6 sem.</td><td>Mesure réelle de l'activité, base du coaching IA</td></tr>
+    <tr><td>P0</td><td>Sentry front + back, logs JSON</td><td>3–5 j</td><td>Fin des bugs découverts par les utilisateurs</td></tr>
+    <tr><td>P0</td><td>Playwright : 3 parcours en CI</td><td>3–4 j</td><td>Filet sur les écrans critiques</td></tr>
+    <tr><td>P1</td><td>ICS + Google/Outlook</td><td>2 sem.</td><td>Un seul agenda</td></tr>
+    <tr><td>P1</td><td>Templates e-mail + timeline</td><td>2 sem.</td><td>Relance multicanal minimale</td></tr>
+    <tr><td>P1</td><td>Bloctel / Sterne + validation de numéros</td><td>1–2 sem.</td><td>Risque juridique réduit</td></tr>
+    <tr><td>P1</td><td>Cookie httpOnly, révocation appareil, MFA agents</td><td>1 sem.</td><td>Surface XSS réduite</td></tr>
+    <tr><td>P2</td><td>Enrichissement Sirene / Pappers / Places</td><td>2–3 sem.</td><td>Moins de saisie, meilleure qualification</td></tr>
+    <tr><td>P2</td><td>Multi-tenant</td><td>2–3 mois</td><td>Change le modèle économique</td></tr>
+    <tr><td>P2</td><td>i18n fr / de</td><td>3–4 sem.</td><td>Marché alémanique</td></tr>
+    <tr><td>P2</td><td>Purge RGPD + preuve de consentement</td><td>2 sem.</td><td>Conformité démontrable</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">05</span>Matrice de vérification</h2>
+<p class="lead">Chaque absence a été vérifiée deux fois : par le concept et par ses synonymes/vendeurs, puis contre <code>.env.example</code>, les migrations et les dépendances. Commit de référence <code>5eab15b</code> ; l'arbre de travail a bougé pendant l'audit (suppression de <code>PhoningPage.tsx</code>, <code>components/bits/*</code>, <code>recharts</code>, <code>tw-elements</code>, <code>@dnd-kit</code>).</p>
+<table>
+  <thead><tr><th>Surface</th><th>Verdict</th><th>Preuve</th></tr></thead>
+  <tbody>
+    <tr><td>Téléphonie</td><td>absente</td><td>0 occurrence de twilio, aircall, ringover, ovon, asterisk, sip.js, webrtc ; seul <code>tel:</code></td></tr>
+    <tr><td>E-mail</td><td>partiel</td><td>SMTP transactionnel + API Brevo pour le digest ; 0 séquence, 0 template</td></tr>
+    <tr><td>Calendrier</td><td>absent</td><td>0 occurrence de VCALENDAR, .ics, googleapis calendar, graph.microsoft</td></tr>
+    <tr><td>Facturation SaaS</td><td>absente</td><td>0 occurrence de stripe, paddle, mollie ; <code>payments</code> = paie interne</td></tr>
+    <tr><td>i18n</td><td>absente</td><td>aucune dépendance i18next / react-intl, aucun dossier locales</td></tr>
+    <tr><td>Multi-tenant</td><td>absent</td><td>aucune colonne organization_id / tenant_id / workspace_id</td></tr>
+    <tr><td>Télémétrie client</td><td>absente</td><td>0 occurrence de @sentry, posthog, web-vitals ; ErrorBoundary sans appel réseau</td></tr>
+    <tr><td>E2E navigateur</td><td>absent</td><td>PUPPETEER_SKIP_DOWNLOAD en CI, playwright absent de package.json</td></tr>
+    <tr><td>Rétention</td><td>partielle</td><td>retention.ts ne couvre que le recrutement ; aucun worker de purge métier</td></tr>
+    <tr><td>API publique</td><td>absente</td><td>apiKey / webhook uniquement pour Brevo</td></tr>
+    <tr><td>Auth</td><td>à durcir</td><td>jeton localStorage 7 j, aucun httpOnly côté serveur, MFA admins seuls</td></tr>
+    <tr><td>Enrichissement</td><td>absent</td><td>normalizePhone sans libphonenumber ni E.164 ; aucun sirene / pappers / places</td></tr>
+    <tr><td>Hors-ligne</td><td>partiel</td><td>offlineQueue importé par TerrainPage uniquement</td></tr>
+    <tr><td>SSO / passkeys</td><td>absents</td><td>0 occurrence de passkey, webauthn, saml, oidc</td></tr>
+    <tr><td>Export prospects</td><td>présent</td><td>GET /api/contacts/export ; pas d'export « preuve de consentement »</td></tr>
+  </tbody>
+</table>
+
+<h2><span class="n">06</span>Spécification du P0</h2>
+
+<h3>Téléphonie — 4 à 6 semaines</h3>
+<ol>
+  <li><b>Migration additive</b> <code>0036_telephony.sql</code> : table <code>telephony_calls</code> (<code>call_id</code> FK unique, <code>provider_call_id</code> unique, status, <code>started_at</code>, <code>answered_at</code>, <code>ended_at</code>, <code>duration_s</code>, <code>recording_key</code>, <code>recording_consent_at</code>). Aucune colonne existante réécrite.</li>
+  <li><b>Routes</b> : <code>POST /api/telephony/webhook</code> sur corps brut, signature HMAC vérifiée avant parsing, idempotence par <code>provider_call_id</code> ; <code>GET /api/telephony/token</code> pour le SDK navigateur.</li>
+  <li><b>Flux</b> : <code>sessions/start</code> renvoie <code>dial</code> ; webhook <code>answered</code> → session <code>in_call</code> ; webhook <code>completed</code> → durée calculée côté serveur, <code>no-answer</code> → <code>pas_decroche</code> proposé.</li>
+  <li><b>Enregistrement</b> : <code>recording.completed</code> → R2 via <code>chatStorageS3.ts</code> ; lecture conditionnée à <code>recording_consent_at</code>.</li>
+  <li><b>Transcription</b> : worker dédié, résumé et objections rattachés à <code>call_reviews</code> qui existe déjà.</li>
+  <li><b>Tests</b> : fixtures signées, PGlite, rejeu d'événement sans doublon, limite dédiée et non <code>globalLimiter</code>.</li>
+</ol>
+
+<h3>Télémétrie — 3 à 5 jours</h3>
+<p>Sentry front + back (<code>release</code> = SHA, <code>beforeSend</code> qui scrubbe Authorization, e-mails, téléphones), ErrorBoundary qui capture avec route et rôle, pino + pino-http avec <code>request_id</code> et <code>redact</code> vers Better Stack, deux alertes : erreurs &gt; 1 % sur 5 min, p95 de <code>/api/queue/next</code> &gt; 800 ms.</p>
+
+<h3>Playwright — 3 à 4 jours</h3>
+<p>Trois specs : <code>auth → today → phoning → disposition</code>, <code>import → fiche</code>, <code>affaires kanban → signature</code>. <code>storageState</code> par rôle, Postgres en service CI, trace en artefact.</p>
+
+<h3>Gains rapides — moins d'un jour chacun</h3>
+<ul>
+  <li><code>GET /api/calls/:id/ics</code> (~30 lignes) + bouton « Ajouter à mon agenda ».</li>
+  <li><code>normalizePhone</code> → <code>libphonenumber-js</code> : E.164 + mobile/fixe.</li>
+  <li>Sentry front seul, si le back attend.</li>
+  <li>Worker de purge des prospects inactifs &gt; 36 mois.</li>
+</ul>
+
+<h2><span class="n">07</span>Questions ouvertes</h2>
+<div class="q"><b>1. Modèle</b> — outil interne d'Aigency, ou produit revendu ? Cela décide du multi-tenant, de l'i18n et de la facturation.</div>
+<div class="q"><b>2. Volume</b> — combien d'agents simultanés, d'appels par jour, de fiches en base ?</div>
+<div class="q"><b>3. Téléphonie</b> — quel opérateur ou PBX aujourd'hui ? Les agents appellent depuis le poste, un mobile, un softphone ? Un enregistrement existe-t-il quelque part ?</div>
+<div class="q"><b>4. Objectif à 3 mois</b> — plus d'appels par agent, plus de RDV par appel, ou moins de turnover ? Ce n'est pas le même produit.</div>
+<div class="q"><b>5. Maintenance</b> — vous seul, une équipe, un prestataire ? Cela décide du niveau de dette acceptable.</div>
+<div class="q"><b>6. Légal</b> — les appels sont-ils enregistrés avec consentement ? Visez-vous le marché allemand ?</div>
+<div class="q"><b>7. Budget</b> — téléphonie (~15–35 €/agent/mois) et Sentry (~26 €/mois) sont-ils finançables ?</div>
+
+<footer>
+  Audit statique du dépôt <code>crm-app</code>. Non vérifié : comportement en production, mesures de performance réelles, qualité des données en base.
+</footer>
+
+</div>
+</body>
+</html>

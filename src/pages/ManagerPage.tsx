@@ -32,6 +32,7 @@ import { Dialog, DialogFooter, DialogHeader, DialogTitle } from '../components/u
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { ScreenTabs, TabPanel } from '../components/ui/screen-tabs';
+import { ManagerPortfolioCard } from '../components/portfolio/ManagerPortfolioCard';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
 import { useToast } from '../components/ui/toast';
 import { PAGE_TABS, readTab, withTab, type TabOf } from '../lib/tabParams';
@@ -469,6 +470,7 @@ export function ManagerPage() {
 
       <TabPanel idPrefix="manager" tab="equipe" active={tab === 'equipe'}>
         <div className="space-y-4">
+        <ManagerPortfolioCard />
         <Card data-testid="manager-active-sessions">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
