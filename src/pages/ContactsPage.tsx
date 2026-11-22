@@ -86,55 +86,129 @@ function useColumnWidths() {
       return saved ? { ...defaultColWidths, ...JSON.parse(saved) } : { ...defaultColWidths };
     } catch { return { ...defaultColWidths }; }
   });
-  const save = (w: Record<string, number>) => {
-    setWidths(w);
-    localStorage.setItem('crm_col_widths', JSON.stringify(w));
+  /**
+   * Pendant le glissement, on ne met à jour que l'état React : écrire
+   * `localStorage` à chaque pixel (l'ancien comportement) bloquait le thread
+   * principal et rendait le redimensionnement saccadé. La persistance se fait
+   * au relâchement, une seule fois.
+   */
+  const persist = (w: Record<string, number>) => {
+    try { localStorage.setItem('crm_col_widths', JSON.stringify(w)); } catch { /* quota/privé */ }
   };
-  return { widths, save };
+  return { widths, setWidths, persist };
+}
+
+/**
+ * POIGNÉE DE REDIMENSIONNEMENT D'UNE COLONNE.
+ *
+ * Elle est posée dans le `<th>` et déborde de 4 px de chaque côté : la zone de
+ * prise fait 8 px, même quand le trait visible n'en fait qu'un. Pointer capture
+ * garantit que le glissement continue hors de l'en-tête et que le relâchement
+ * est toujours reçu (l'ancienne version écoutait `document` et laissait le
+ * curseur `col-resize` collé au corps si le relâchement se perdait).
+ */
+function ColumnResizeHandle({
+  field,
+  label,
+  defaultWidth,
+  onPreview,
+  onCommit,
+}: {
+  field: string;
+  label: string;
+  defaultWidth: number;
+  onPreview: (field: string, width: number) => void;
+  onCommit: (field: string, width: number) => void;
+}) {
+  const drag = useRef<{ startX: number; startWidth: number; pending: number | null; raf: number | null } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const th = event.currentTarget.closest('th');
+    if (!th) return;
+    // Largeur RÉELLEMENT rendue : la largeur déclarée peut différer après un
+    // ajustement du navigateur, et partir de la valeur stockée produisait un
+    // saut au premier pixel.
+    drag.current = {
+      startX: event.clientX,
+      startWidth: th.getBoundingClientRect().width,
+      pending: null,
+      raf: null,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragging(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+  };
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const state = drag.current;
+    if (!state) return;
+    state.pending = Math.max(60, Math.round(state.startWidth + event.clientX - state.startX));
+    if (state.raf !== null) return;
+    state.raf = requestAnimationFrame(() => {
+      if (!state || state.pending === null) return;
+      state.raf = null;
+      onPreview(field, state.pending);
+    });
+  };
+
+  const finish = (event: React.PointerEvent<HTMLDivElement>) => {
+    const state = drag.current;
+    if (!state) return;
+    if (state.raf !== null) cancelAnimationFrame(state.raf);
+    if (state.pending !== null) onCommit(field, state.pending);
+    drag.current = null;
+    setDragging(false);
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* déjà relâché */ }
+  };
+
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Redimensionner la colonne ${label}`}
+      title="Glisser pour redimensionner · double-clic pour réinitialiser"
+      data-testid={`col-resize-${field}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={finish}
+      onPointerCancel={finish}
+      onDoubleClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onCommit(field, defaultWidth);
+      }}
+      onClick={(event) => event.stopPropagation()}
+      className="absolute right-0 top-0 z-10 h-full w-2 cursor-col-resize touch-none select-none"
+    >
+      <span
+        aria-hidden="true"
+        className={`absolute right-1 top-1/2 h-6 w-px -translate-y-1/2 transition-colors ${
+          dragging ? 'bg-primary' : 'bg-muted-foreground/50 group-hover:bg-primary'
+        }`}
+      />
+    </div>
+  );
 }
 
 function ResizableTh({
-  label, field, widths, onResize, sortField, sortDir, onSort,
+  label, field, widths, onResize, onResizeEnd, sortField, sortDir, onSort,
 }: {
   label: string; field: string; widths: Record<string, number>;
-  onResize: (field: string, w: number) => void; sortField: string; sortDir: 'asc' | 'desc';
+  onResize: (field: string, w: number) => void;
+  onResizeEnd: (field: string, w: number) => void;
+  sortField: string; sortDir: 'asc' | 'desc';
   onSort: (field: string) => void;
 }) {
-  const handleMouseDown = (e: React.MouseEvent<HTMLTableCellElement>) => {
-    const th = e.currentTarget;
-    const rect = th.getBoundingClientRect();
-    const distFromRight = rect.right - e.clientX;
-
-    if (distFromRight > 8) {
-      return;
-    }
-
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startW = widths[field] || 150;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const newW = Math.max(60, startW + ev.clientX - startX);
-      onResize(field, newW);
-    };
-    const onMouseUp = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-    };
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  };
-
   const isActive = sortField === field;
 
   return (
     <TableHead
-      onMouseDown={handleMouseDown}
       sortDirection={isActive ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
       className="group relative px-3 text-left align-middle font-medium text-muted-foreground select-none"
       style={{ width: widths[field], minWidth: 60 }}
@@ -147,9 +221,12 @@ function ResizableTh({
           <ArrowUpDown className="h-3 w-3 flex-shrink-0 opacity-30" />
         )}
       </div>
-      <div
-        className="absolute right-0 top-0 h-full w-1 cursor-col-resize bg-primary/0 transition-colors group-hover:bg-primary/30"
-        title="Redimensionner la colonne"
+      <ColumnResizeHandle
+        field={field}
+        label={label}
+        defaultWidth={defaultColWidths[field] ?? 150}
+        onPreview={onResize}
+        onCommit={onResizeEnd}
       />
     </TableHead>
   );
@@ -2251,7 +2328,7 @@ export function ContactsPage() {
   // Contrat de métriques unique : le chiffre « portefeuille » vient du serveur.
   // Plus de sonde `?limit=1` qui recalculait le même total avec d'autres règles.
   const [metrics, setMetrics] = useState<ContactMetrics | null>(null);
-  const { widths, save: saveWidths } = useColumnWidths();
+  const { widths, setWidths, persist: persistWidths } = useColumnWidths();
 
   // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
   // jamais comme destinataire. C'est une règle de sûreté, pas du cosmétique.
@@ -2492,7 +2569,15 @@ export function ContactsPage() {
   };
 
   const handleColResize = (field: string, w: number) => {
-    saveWidths({ ...widths, [field]: w });
+    setWidths(prev => ({ ...prev, [field]: w }));
+  };
+
+  const handleColResizeEnd = (field: string, w: number) => {
+    setWidths(prev => {
+      const next = { ...prev, [field]: w };
+      persistWidths(next);
+      return next;
+    });
   };
 
   const toggleSelect = (id: number) => {
@@ -3814,7 +3899,7 @@ export function ContactsPage() {
           <Table
             caption="Prospects du portefeuille, avec coordonnées, étape, dernier appel et prochaine action."
             className="text-sm"
-            style={{ tableLayout: 'fixed', minWidth: TABLE_MIN_WIDTH }}
+            style={{ tableLayout: 'fixed', minWidth: Math.max(TABLE_MIN_WIDTH, Object.entries(widths).reduce((sum, [key, width]) => sum + (key === 'assignedTo' && !isAdmin ? 0 : width), 0)) }}
           >
             <TableHeader>
               <TableRow className="border-b">
@@ -3827,7 +3912,7 @@ export function ContactsPage() {
                 */}
                 <TableHead
                   sortDirection={sortField === 'businessName' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 text-left font-medium text-muted-foreground"
+                  className="group relative px-3 text-left font-medium text-muted-foreground"
                   style={{ width: widths.businessName }}
                 >
                   <div className="flex items-center gap-2">
@@ -3851,18 +3936,39 @@ export function ContactsPage() {
                       )}
                     </button>
                   </div>
+                  <ColumnResizeHandle
+                    field="businessName"
+                    label="Prospect"
+                    defaultWidth={defaultColWidths.businessName}
+                    onPreview={handleColResize}
+                    onCommit={handleColResizeEnd}
+                  />
                 </TableHead>
-                <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 {isAdmin && (
-                  <TableHead className="px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
+                  <TableHead className="group relative px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
                     Propriétaire
+                    <ColumnResizeHandle
+                      field="assignedTo"
+                      label="Propriétaire"
+                      defaultWidth={defaultColWidths.assignedTo}
+                      onPreview={handleColResize}
+                      onCommit={handleColResizeEnd}
+                    />
                   </TableHead>
                 )}
-                <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <TableHead className="px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
+                <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <TableHead className="group relative px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
                   Prochaine action
+                  <ColumnResizeHandle
+                    field="nextStep"
+                    label="Prochaine action"
+                    defaultWidth={defaultColWidths.nextStep}
+                    onPreview={handleColResize}
+                    onCommit={handleColResizeEnd}
+                  />
                 </TableHead>
                 <TableHead className="px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
               </TableRow>
