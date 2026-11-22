@@ -402,7 +402,12 @@ export async function createPortfolioBatch(input: CreateBatchInput): Promise<Cre
       );
     }
     if (filters.onlyUnassigned) conditions.push(isNull(contacts.assignedTo) as SQL);
-    if (filters.reach === true) conditions.push(sql`${contacts.phone} IS NOT NULL AND btrim(${contacts.phone}) <> ''` as SQL);
+    // Un lot par filtres ne doit contenir que des fiches appelables : sans
+    // téléphone, la fiche ne peut jamais être « travaillée » et ferait baisser
+    // la couverture sans qu'aucune action ne soit possible.
+    if (filters.reach !== false) {
+      conditions.push(sql`${contacts.phone} IS NOT NULL AND btrim(${contacts.phone}) <> ''` as SQL);
+    }
     if (filters.reach === false) conditions.push(sql`(${contacts.phone} IS NULL OR btrim(${contacts.phone}) = '')` as SQL);
   }
 
@@ -581,7 +586,13 @@ export async function cancelLeave(leaveId: number, userId: number): Promise<void
   if (leave.status !== 'pending') {
     throw Object.assign(new Error('Seule une demande en attente peut être annulée'), { status: 409 });
   }
-  await db.update(leaveRequests).set({ status: 'cancelled' }).where(eq(leaveRequests.id, leaveId));
+  // La contrainte SQL exige `(status = 'pending') = (decided_at IS NULL)` :
+  // une annulation est une décision de l'auteur, elle doit donc être datée,
+  // sinon l'UPDATE viole le CHECK.
+  await db
+    .update(leaveRequests)
+    .set({ status: 'cancelled', decidedBy: userId, decidedAt: new Date() })
+    .where(eq(leaveRequests.id, leaveId));
 }
 
 // ---------------------------------------------------------------------------
