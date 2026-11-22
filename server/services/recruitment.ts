@@ -163,20 +163,21 @@ function flushOutbox(context: string): void {
 }
 
 /**
- * Admins actifs + `ADMIN_NOTIFY_EMAIL` (liste séparée par virgules). La
- * variable permet une boîte de diffusion indépendante des comptes de
- * connexion ; absente, le comportement reste « un email par admin ».
+ * Destinataires des emails d'alerte admin. `ADMIN_NOTIFY_EMAIL` (liste
+ * séparée par virgules) REMPLACE les admins : c'est la boîte de diffusion
+ * choisie, indépendante des comptes de connexion. Absente, un email par admin.
  */
 async function adminEmailRecipients(): Promise<string[]> {
+  const configured = String(process.env.ADMIN_NOTIFY_EMAIL ?? '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length > 0) return [...new Set(configured)];
   const admins = await db
     .select({ email: users.email })
     .from(users)
     .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
-  const extra = String(process.env.ADMIN_NOTIFY_EMAIL ?? '')
-    .split(',')
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-  return [...new Set([...extra, ...admins.map((admin) => admin.email.trim().toLowerCase())])];
+  return [...new Set(admins.map((admin) => admin.email.trim().toLowerCase()))];
 }
 
 /** Même email pour chaque destinataire, dédupliqué par adresse. */

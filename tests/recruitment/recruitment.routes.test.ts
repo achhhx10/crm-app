@@ -191,7 +191,8 @@ describe('demande publique', () => {
     expect(acknowledgements[0].bodyHtml).toContain('Camille Public');
     expect(acknowledgements[0].status).toBe('pending');
 
-    // L'admin doit être prévenu par email, pas seulement dans la cloche.
+    // La boîte configurée remplace les admins : l'adresse du compte admin ne
+    // reçoit rien quand ADMIN_NOTIFY_EMAIL est définie.
     const adminAlerts = await db
       .select()
       .from(schema.emailOutbox)
@@ -201,8 +202,7 @@ describe('demande publique', () => {
           eq(schema.emailOutbox.template, 'admin_access_request'),
         ),
       );
-    expect(adminAlerts).toHaveLength(1);
-    expect(adminAlerts[0].bodyHtml).toContain('Camille Public');
+    expect(adminAlerts).toHaveLength(0);
 
     const sharedAlerts = await db
       .select()
@@ -214,6 +214,7 @@ describe('demande publique', () => {
         ),
       );
     expect(sharedAlerts).toHaveLength(1);
+    expect(sharedAlerts[0].bodyHtml).toContain('Camille Public');
   });
 
   it('répond de façon générique pour un email déjà présent, sans doublon', async () => {
@@ -542,10 +543,7 @@ describe('décision admin et création du compte', () => {
       .select({ to: schema.emailOutbox.toEmail })
       .from(schema.emailOutbox)
       .where(eq(schema.emailOutbox.template, 'admin_account_created'));
-    expect(accountEmails.map((row) => row.to).sort()).toEqual([
-      'admin-recrutement@test.ch',
-      'ops@test.ch',
-    ]);
+    expect(accountEmails.map((row) => row.to)).toEqual(['ops@test.ch']);
 
     const replay = await request(app)
       .post(`/api/public/recruitment/set-password/${token}`)
@@ -556,7 +554,7 @@ describe('décision admin et création du compte', () => {
       .select({ id: schema.emailOutbox.id })
       .from(schema.emailOutbox)
       .where(eq(schema.emailOutbox.template, 'admin_account_created'));
-    expect(replayEmails).toHaveLength(2);
+    expect(replayEmails).toHaveLength(1);
 
     const loginRes = await request(app)
       .post('/api/auth/login')
