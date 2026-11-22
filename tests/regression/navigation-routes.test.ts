@@ -21,6 +21,7 @@ import { routes as campaignRoutes } from '../../src/routes/features/campaigns';
 import { routes as chatRoutes } from '../../src/routes/features/chat';
 import { routes as coachingRoutes } from '../../src/routes/features/coaching';
 import { routes as trainingRoutes } from '../../src/routes/features/training';
+import { routes as adminPortfoliosRoutes } from '../../src/routes/features/admin-portfolios';
 
 /**
  * E0.3 — contrat de navigation et gardes de routes.
@@ -45,6 +46,7 @@ const allRoutes = [
   ...chatRoutes,
   ...coachingRoutes,
   ...trainingRoutes,
+  ...adminPortfoliosRoutes,
 ];
 
 const declaredPaths = new Set(allRoutes.map((route) => route.path));

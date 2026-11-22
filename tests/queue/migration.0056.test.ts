@@ -184,6 +184,8 @@ beforeAll(async () => {
     '0056_queue_call_state_machines',
     '0057_contact_queue_cleanup_reasons',
     '0058_demo_requests',
+    '0059_portfolio',
+    '0060_onboarding',
   ]);
 }, MIGRATION_TIMEOUT);
 

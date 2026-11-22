@@ -69,6 +69,13 @@ export function OnboardingCard() {
           {paused ? 'Reprendre' : 'Continuer'}
         </Link>
         <Link
+          to="/onboarding/demo"
+          className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
+        >
+          Revoir la démonstration
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Link>
+        <Link
           to="/regles-portefeuille"
           className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground"
         >

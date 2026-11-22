@@ -5,7 +5,7 @@
  * figées ICI plutôt que répétées dans chaque fichier : ajouter/retirer une
  * entrée ou renommer un groupe ne doit casser qu'un seul endroit.
  */
-export const ADMIN_NAV_ENTRY_COUNT = 17;
+export const ADMIN_NAV_ENTRY_COUNT = 18;
 
 /** Ordre d'affichage des groupes admin (celui de la première entrée). */
 export const ADMIN_NAV_SECTIONS = [

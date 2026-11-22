@@ -468,6 +468,7 @@ export const NON_NAV_TITLES: Readonly<Record<string, string>> = {
   '/referrals': 'Recommandations',
   '/terrain': 'Terrain',
   '/regles-portefeuille': 'Règles de portefeuille',
+  '/onboarding/demo': 'Prise en main (démonstration)',
   '/settings': 'Mon compte',
   '/admin/health': 'Santé du service',
   '/admin/agents/:id': 'Vue agent — lecture seule',

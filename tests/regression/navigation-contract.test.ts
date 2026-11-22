@@ -186,7 +186,7 @@ describe('contrat — une route privée est joignable', () => {
     }
   });
 
-  it('la navigation admin compte 17 entrées réparties en 3 groupes', () => {
+  it('la navigation admin compte 18 entrées réparties en 3 groupes', () => {
     const adminEntries = navigationForRole({ role: 'admin' });
     expect(adminEntries).toHaveLength(ADMIN_NAV_ENTRY_COUNT);
     expect(
@@ -210,6 +210,7 @@ describe('contrat — une route privée est joignable', () => {
       'Prospects',
       'Attribution',
       'Répartition',
+      'Portefeuilles',
       'Ventes',
       'Campagnes',
     ]);

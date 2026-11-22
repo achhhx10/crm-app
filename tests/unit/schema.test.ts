@@ -22,6 +22,8 @@ import * as productionModule from '../../server/db/schema/production.js';
 import * as prospectingModule from '../../server/db/schema/prospecting.js';
 import * as channelsModule from '../../server/db/schema/channels.js';
 import * as recruitmentModule from '../../server/db/schema/recruitment.js';
+import * as portfolioModule from '../../server/db/schema/portfolio.js';
+import * as onboardingModule from '../../server/db/schema/onboarding.js';
 
 const MODULES = {
   users: usersModule,
@@ -43,6 +45,8 @@ const MODULES = {
   prospecting: prospectingModule,
   channels: channelsModule,
   recruitment: recruitmentModule,
+  portfolio: portfolioModule,
+  onboarding: onboardingModule,
 } as const;
 
 function tablesOf(module: Record<string, unknown>): string[] {
@@ -52,7 +56,7 @@ function tablesOf(module: Record<string, unknown>): string[] {
 }
 
 describe('schéma modulaire', () => {
-  it('conserve les 92 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres + journaux SM3) via schema.ts', () => {
+  it('conserve les 95 tables (historiques + V2.3 + Formation V2 + sessions + recrutement + chat Lots 2–4d + auth forte + exploitation + attribution par filtres + journaux SM3) via schema.ts', () => {
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never))
@@ -104,10 +108,13 @@ describe('schéma modulaire', () => {
         'departments',
         'email_outbox',
         'import_jobs',
+        'leave_requests',
         'meetings',
         'module_configurations',
         'notifications',
         'offers',
+        'onboarding_progress',
+        'onboarding_runs',
         'ops_backup_runs',
         'password_reset_tokens',
         'payments',
@@ -255,11 +262,16 @@ describe('schéma modulaire', () => {
     const batchColumns = getTableColumns(contactsModule.contactAssignmentBatches);
     expect(Object.keys(batchColumns).sort()).toEqual([
       'changed',
+      'closedAt',
+      'closedReason',
       'createdAt',
       'createdBy',
+      'dueAt',
       'filters',
       'id',
+      'kind',
       'matched',
+      'note',
       'targetUserId',
       'undoneAt',
       'undoneBy',
@@ -286,6 +298,7 @@ describe('schéma modulaire', () => {
     }
     expect(batchConfig.indexes.map((entry) => entry.config.name).sort()).toEqual([
       'idx_contact_assignment_batches_created',
+      'idx_contact_assignment_batches_due',
       'idx_contact_assignment_batches_target',
     ]);
 
@@ -372,7 +385,7 @@ describe('schéma modulaire', () => {
       }
     }
 
-    expect(seen.size).toBe(92);
+    expect(seen.size).toBe(95);
     expect([...seen.entries()].filter(([, mod]) => mod === 'qa')).toHaveLength(1);
     expect(seen.get('call_reviews')).toBe('qa');
     // Lot 3 : les préférences de vue vivent avec les prospects, pas dans un
@@ -681,11 +694,11 @@ describe('schéma modulaire', () => {
     expect(retentionIndex?.config.where).toBeDefined();
 
     // Le Lot 4c ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (92 depuis 0058).
+    // migrations antérieures (95 depuis 0060).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(92);
+    expect(names).toHaveLength(95);
   });
 
   it('expose le stockage db/s3, le type et le sha256 des pièces jointes (Lot 4d)', () => {
@@ -725,11 +738,11 @@ describe('schéma modulaire', () => {
     expect(storageKeyIndex?.config.where).toBeDefined();
 
     // Le Lot 4d ne crée AUCUNE table : le total courant reste celui des
-    // migrations antérieures (92 depuis 0058).
+    // migrations antérieures (95 depuis 0060).
     const names = Object.values(modularSchema)
       .filter((value) => isTable(value))
       .map((table) => getTableName(table as never));
-    expect(names).toHaveLength(92);
+    expect(names).toHaveLength(95);
   });
 
   it('expose l’authentification forte et le journal des sauvegardes (0044–0046)', () => {
