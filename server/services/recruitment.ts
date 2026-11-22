@@ -11,7 +11,7 @@ import {
 import { hashPassword } from '../utils/password.js';
 import { audit } from '../utils/audit.js';
 import { notifyAdmins } from '../utils/events.js';
-import { drainOutbox } from '../utils/digest.js';
+import { adminEmailRecipients, drainOutbox } from '../utils/digest.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 
 export const RECRUITMENT_DAILY_QUOTA = 5;
@@ -160,24 +160,6 @@ function flushOutbox(context: string): void {
   void drainOutbox().catch((err) => {
     console.error(`recruitment — drain outbox impossible (${context}) :`, err?.message ?? err);
   });
-}
-
-/**
- * Destinataires des emails d'alerte admin. `ADMIN_NOTIFY_EMAIL` (liste
- * séparée par virgules) REMPLACE les admins : c'est la boîte de diffusion
- * choisie, indépendante des comptes de connexion. Absente, un email par admin.
- */
-async function adminEmailRecipients(): Promise<string[]> {
-  const configured = String(process.env.ADMIN_NOTIFY_EMAIL ?? '')
-    .split(',')
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-  if (configured.length > 0) return [...new Set(configured)];
-  const admins = await db
-    .select({ email: users.email })
-    .from(users)
-    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
-  return [...new Set(admins.map((admin) => admin.email.trim().toLowerCase()))];
 }
 
 /** Même email pour chaque destinataire, dédupliqué par adresse. */

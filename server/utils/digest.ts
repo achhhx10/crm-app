@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { and, count, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { notify } from './events.js';
 import { activityEvents, alerts, emailOutbox, users } from '../db/schema.js';
@@ -99,20 +99,36 @@ export async function buildDigestHtml(): Promise<{ html: string; data: DigestDat
   return { html, data };
 }
 
-/** Écrit le digest dans l'outbox pour chaque admin (idempotent par jour). */
+/**
+ * Destinataires des emails d'alerte admin. `ADMIN_NOTIFY_EMAIL` (liste
+ * séparée par virgules) REMPLACE les admins ; absente, un email par admin actif.
+ */
+export async function adminEmailRecipients(): Promise<string[]> {
+  const configured = String(process.env.ADMIN_NOTIFY_EMAIL ?? '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length > 0) return [...new Set(configured)];
+  const admins = await db
+    .select({ email: users.email })
+    .from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
+  return [...new Set(admins.map((admin) => admin.email.trim().toLowerCase()))];
+}
+
+/** Écrit le digest dans l'outbox pour chaque destinataire (idempotent par jour). */
 export async function queueDigest(userId: number): Promise<{ queued: number; dedupeKey: string }> {
   const { html } = await buildDigestHtml();
-  const admins = await db.select({ id: users.id, email: users.email }).from(users).where(eq(users.role, 'admin'));
   const dedupeKey = `digest:${new Date().toISOString().slice(0, 10)}`;
   let queued = 0;
-  for (const admin of admins) {
+  for (const to of await adminEmailRecipients()) {
     const [row] = await db.insert(emailOutbox)
       .values({
-        toEmail: admin.email,
+        toEmail: to,
         subject: `Compte rendu commercial — ${new Date().toISOString().slice(0, 10)}`,
         bodyHtml: html,
         template: 'digest',
-        dedupeKey: `${dedupeKey}:${admin.id}`,
+        dedupeKey: `${dedupeKey}:${to}`,
       })
       .onConflictDoNothing()
       .returning({ id: emailOutbox.id });
