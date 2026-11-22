@@ -68,12 +68,15 @@ const PRESETS: { id: string; label: string; icon: React.ElementType; hint: strin
 const FLUID_COLUMNS = ['phone', 'city', 'stage', 'assignedTo', 'suivi'] as const;
 type FluidColumn = (typeof FLUID_COLUMNS)[number];
 
+// Budget par défaut, calibré sur le contenu réel : un numéro suisse complet
+// tient dans « Téléphone », un badge d'étape dans « Étape », et « Suivi »
+// garde assez de place pour deux lignes sans écraser ses voisines.
 const DEFAULT_RATIOS: Record<FluidColumn, number> = {
-  phone: 120,
-  city: 100,
-  stage: 120,
+  phone: 160,
+  city: 125,
+  stage: 130,
   assignedTo: 110,
-  suivi: 220,
+  suivi: 230,
 };
 
 const MIN_COL_WIDTHS: Record<FluidColumn, number> = {
@@ -218,6 +221,20 @@ function ColumnResizeHandle({
         }`}
       />
     </div>
+  );
+}
+
+/**
+ * Trait statique pour les colonnes non redimensionnables (Prospect, Suivi).
+ * Sans lui, l'en-tête paraît « collé » à sa voisine alors que toutes les autres
+ * colonnes ont un séparateur.
+ */
+function HeaderSeparator() {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute right-0 top-1/2 h-6 w-px -translate-y-1/2 bg-muted-foreground/50"
+    />
   );
 }
 
@@ -3999,7 +4016,7 @@ export function ContactsPage() {
           <div ref={setTableWrap} className="min-w-0">
           <Table
             caption="Prospects du portefeuille : coordonnées, étape et suivi."
-            className="text-sm"
+            className="text-sm [&_tbody_td:not(:last-child)]:border-r [&_tbody_td]:border-border/30"
             style={{ tableLayout: 'fixed', width: tableWidth || '100%' }}
           >
             <TableHeader>
@@ -4037,6 +4054,7 @@ export function ContactsPage() {
                       )}
                     </button>
                   </div>
+                  <HeaderSeparator />
                 </TableHead>
                 <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} onReset={handleColResizeReset} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} onReset={handleColResizeReset} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
@@ -4055,7 +4073,7 @@ export function ContactsPage() {
                 )}
                 <TableHead
                   sortDirection={sortField === 'nextStep' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 text-left align-middle font-medium text-muted-foreground select-none"
+                  className="relative px-3 text-left align-middle font-medium text-muted-foreground select-none"
                   style={{ width: widths.suivi }}
                 >
                   <div
@@ -4070,6 +4088,7 @@ export function ContactsPage() {
                       <ArrowUpDown className="h-3 w-3 flex-shrink-0 opacity-30" />
                     )}
                   </div>
+                  <HeaderSeparator />
                 </TableHead>
                 <TableHead className="px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
               </TableRow>
@@ -4103,7 +4122,7 @@ export function ContactsPage() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="truncate px-2 py-[var(--cell-py)]" style={{ width: widths.phone }}>
+                    <TableCell className="truncate px-3 py-[var(--cell-py)]" style={{ width: widths.phone }}>
                       {contact.phone ? (
                         <a href={`tel:${contact.phone}`} className="text-[13px] tabular-nums text-primary hover:underline">
                           {contact.phone}
