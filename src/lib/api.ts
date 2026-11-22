@@ -8588,6 +8588,14 @@ export const api = {
       }),
 
     finish: () => request<OnboardingStateView>('/onboarding/finish', { method: 'POST' }),
+
+    demoLeads: () => request<{ leads: OnboardingDemoLeadView[] }>('/onboarding/demo'),
+
+    demoReport: (input: { leadId: string; disposition: string; note?: string; nextStepAt?: string }) =>
+      request<OnboardingStateView>('/onboarding/demo/report', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
     pause: () => request<OnboardingStateView>('/onboarding/pause', { method: 'POST' }),
     resume: () => request<OnboardingStateView>('/onboarding/resume', { method: 'POST' }),
 
@@ -8699,4 +8707,14 @@ export interface OnboardingOverviewRowView {
   percent: number;
   coreComplete: boolean;
   lastActivityAt: string | null;
+}
+
+export interface OnboardingDemoLeadView {
+  id: string;
+  businessName: string;
+  contactName: string;
+  phone: string;
+  city: string;
+  stage: string;
+  source: string;
 }

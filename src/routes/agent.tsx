@@ -30,6 +30,7 @@ const ReferralsPage = lazyRetry(() => import('../pages/ReferralsPage').then((m) 
 const TodayPage = lazyRetry(() => import('../pages/TodayPage').then((m) => ({ default: m.TodayPage })));
 const TerrainPage = lazyRetry(() => import('../pages/TerrainPage').then((m) => ({ default: m.TerrainPage })));
 const SettingsPage = lazyRetry(() => import('../pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const OnboardingDemoPage = lazyRetry(() => import('../pages/OnboardingDemoPage').then((m) => ({ default: m.OnboardingDemoPage })));
 
 export const agentRoutes: AppRoute[] = [
   { path: '/', element: <DashboardPage /> },
@@ -44,6 +45,7 @@ export const agentRoutes: AppRoute[] = [
   { path: '/followups', element: <FollowUpsPage /> },
   { path: '/referrals', element: <ReferralsPage /> },
   { path: '/today', element: <TodayPage /> },
+  { path: '/onboarding/demo', element: <OnboardingDemoPage /> },
   { path: '/terrain', element: <TerrainPage /> },
   { path: '/settings', element: <SettingsPage /> },
 ];

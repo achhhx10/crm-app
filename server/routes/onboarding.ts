@@ -4,12 +4,14 @@ import { requireManagerOrAdmin, requireRole } from '../middleware/policy.js';
 import {
   completeOnboardingStep,
   finishOnboarding,
+  getOnboardingDemoLeads,
   getOnboardingOverview,
   getOnboardingState,
   pauseOnboarding,
   resetOnboarding,
   resumeOnboarding,
   submitRulesQuiz,
+  submitOnboardingDemoReport,
 } from '../services/onboarding.js';
 
 /**
@@ -92,6 +94,28 @@ router.post(
   handle(async (req, res) => {
     const answers = Array.isArray(req.body?.answers) ? req.body.answers.map(Number) : [];
     res.json(await submitRulesQuiz(req.user!.userId, answers));
+  }),
+);
+
+router.get(
+  '/demo',
+  requireRole('agent'),
+  handle(async (_req, res) => {
+    res.json({ leads: getOnboardingDemoLeads() });
+  }),
+);
+
+router.post(
+  '/demo/report',
+  requireRole('agent'),
+  handle(async (req, res) => {
+    const state = await submitOnboardingDemoReport(req.user!.userId, {
+      leadId: String(req.body?.leadId ?? ''),
+      disposition: String(req.body?.disposition ?? ''),
+      note: typeof req.body?.note === 'string' ? req.body.note : undefined,
+      nextStepAt: typeof req.body?.nextStepAt === 'string' ? req.body.nextStepAt : undefined,
+    });
+    res.json(state);
   }),
 );
 

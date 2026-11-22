@@ -20,7 +20,7 @@ export const ONBOARDING_STEPS = [
   { key: 'workspace', blocking: true },
   { key: 'today', blocking: true },
   { key: 'phoning', blocking: true },
-  { key: 'phoning-report', blocking: false },
+  { key: 'phoning-report', blocking: true },
   { key: 'contacts', blocking: true },
   { key: 'contacts-table', blocking: true },
   { key: 'prospect-drawer', blocking: false },
@@ -333,6 +333,72 @@ export interface OnboardingOverviewRow {
   percent: number;
   coreComplete: boolean;
   lastActivityAt: string | null;
+}
+
+/**
+ * Prospects de démonstration.
+ *
+ * Aucune ligne en base : le bac à sable est entièrement côté serveur et ne
+ * touche ni la file, ni les statistiques, ni les fiches réelles. Les deux
+ * leads portent un numéro fictif et un nom explicite.
+ */
+const DEMO_LEADS = [
+  {
+    id: 'demo-boulangerie',
+    businessName: 'Boulangerie du Lac (démo)',
+    contactName: 'Marie Démo',
+    phone: '+41 00 000 00 01',
+    city: 'Neuchâtel',
+    stage: 'identified',
+    source: 'Démonstration',
+  },
+  {
+    id: 'demo-garage',
+    businessName: 'Garage Central (démo)',
+    contactName: 'Luc Démo',
+    phone: '+41 00 000 00 02',
+    city: 'Sion',
+    stage: 'identified',
+    source: 'Démonstration',
+  },
+] as const;
+
+export function getOnboardingDemoLeads() {
+  return DEMO_LEADS.map((lead) => ({ ...lead }));
+}
+
+export interface DemoReportInput {
+  leadId: string;
+  disposition: string;
+  note?: string;
+  nextStepAt?: string;
+}
+
+/**
+ * Enregistre un compte rendu de démonstration et valide les deux étapes du
+ * poste. Aucune session, aucun appel, aucune statistique : seuls l'état de
+ * prise en main et son journal changent.
+ */
+export async function submitOnboardingDemoReport(
+  userId: number,
+  input: DemoReportInput,
+): Promise<OnboardingState> {
+  const lead = DEMO_LEADS.find((candidate) => candidate.id === input.leadId);
+  if (!lead) throw Object.assign(new Error('Prospect de démonstration inconnu'), { status: 400 });
+  const disposition = String(input.disposition ?? '').trim();
+  if (!disposition) throw Object.assign(new Error('Choisissez un résultat d’appel'), { status: 400 });
+
+  await completeOnboardingStep(userId, 'phoning', 'auto_server', {
+    demo: true,
+    leadId: lead.id,
+  });
+  return completeOnboardingStep(userId, 'phoning-report', 'auto_server', {
+    demo: true,
+    leadId: lead.id,
+    disposition,
+    note: input.note?.slice(0, 2000) ?? null,
+    nextStepAt: input.nextStepAt ?? null,
+  });
 }
 
 /**
