@@ -12,6 +12,7 @@ import authRoutes from './routes/auth.js';
 import passwordResetRoutes from './routes/passwordReset.js';
 import contactsRoutes from './routes/contacts.js';
 import portfolioRoutes from './routes/portfolio.js';
+import onboardingRoutes from './routes/onboarding.js';
 import callsRoutes from './routes/calls.js';
 import {
   recruitmentAdminRouter,
@@ -296,6 +297,7 @@ app.use('/api/recruitment', recruitmentAgentRouter);
 app.use('/api/admin/recruitment', recruitmentAdminRouter);
 app.use('/api/contacts', contactsRoutes);
 app.use('/api/portfolio', portfolioRoutes);
+app.use('/api/onboarding', onboardingRoutes);
 app.use('/api/calls', callsRoutes);
 app.use('/api/deals', dealsRoutes);
 app.use('/api/referrals', referralsRoutes);

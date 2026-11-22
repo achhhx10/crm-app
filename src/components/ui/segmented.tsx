@@ -6,6 +6,8 @@ interface SegmentedOption<T extends string> {
   value: T;
   label: React.ReactNode;
   title?: string;
+  /** Ancre de visite guidée optionnelle (data-tour). */
+  tour?: string;
 }
 
 export function Segmented<T extends string>({
@@ -35,6 +37,7 @@ export function Segmented<T extends string>({
           type="button"
           title={opt.title}
           aria-pressed={value === opt.value}
+          data-tour={opt.tour}
           onClick={() => onChange(opt.value)}
           className={cn(
             // 36 px visuels (sm) mais 44 px de zone cliquable grâce au

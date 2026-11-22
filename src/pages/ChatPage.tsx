@@ -2161,6 +2161,7 @@ export function ChatPage() {
 
               <TypingIndicator label={channelTypingLabel} />
 
+              <div data-tour="chat-composer">
               <MessageComposer
                 // La clé remet le composeur à zéro quand on change de canal : un
                 // brouillon destiné à #équipe ne doit pas partir dans #général.
@@ -2176,6 +2177,7 @@ export function ChatPage() {
                 onDraftClear={channelDraft.clear}
                 onTyping={() => void sendTyping()}
               />
+              </div>
             </div>
 
             {threadPanelVisible && (

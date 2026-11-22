@@ -26,6 +26,7 @@ export * from './candidates';
 export * from './modules';
 export * from './production';
 export * from './prospecting';
+export * from './onboarding';
 export * from './channels';
 export * from './recruitment';
 export * from './portfolio';

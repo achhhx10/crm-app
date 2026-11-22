@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { MobileTabBar } from './MobileTabBar';
 import { useAuth } from '../../lib/auth';
+import { OnboardingProvider } from '../onboarding/OnboardingProvider';
 import { cn } from '../../lib/utils';
 import { SessionWarning } from '../SessionWarning';
 import { BriefBanner } from '../collab/BriefBanner';
@@ -95,6 +96,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const reduce = useReducedMotion();
 
   return (
+    <OnboardingProvider>
     <div className="min-h-screen bg-background">
       <Sidebar
         isOpen={sidebarOpen}
@@ -142,5 +144,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
           barre ; agent ET manager la partagent (4 destinations communes). */}
       {(canAccessAgent || canAccessManager) && <MobileTabBar />}
     </div>
+    </OnboardingProvider>
   );
 }

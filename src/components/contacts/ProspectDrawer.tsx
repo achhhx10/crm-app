@@ -238,6 +238,7 @@ export function ProspectDrawer({
           ref={panelRef}
           role="dialog"
           aria-modal="true"
+          data-tour="prospect-drawer"
           aria-labelledby="prospect-drawer-title"
           className="absolute inset-0 flex h-full flex-col border-l border-border bg-card text-card-foreground shadow-2xl sm:inset-y-0 sm:left-auto sm:right-0 sm:w-[min(560px,100vw)]"
           initial={{ x: '100%' }}
@@ -324,15 +325,17 @@ export function ProspectDrawer({
           </div>
 
           {/* Onglets */}
-          <ScreenTabs
-            idPrefix="prospect"
-            ariaLabel="Sections du prospect"
-            tabs={PROSPECT_DRAWER_TABS}
-            value={tab}
-            onChange={setTab}
-            variant="underline"
-            className="px-2"
-          />
+          <div data-tour="prospect-tabs">
+            <ScreenTabs
+              idPrefix="prospect"
+              ariaLabel="Sections du prospect"
+              tabs={PROSPECT_DRAWER_TABS}
+              value={tab}
+              onChange={setTab}
+              variant="underline"
+              className="px-2"
+            />
+          </div>
 
           {/* Contenu */}
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">

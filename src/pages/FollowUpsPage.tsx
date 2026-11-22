@@ -576,7 +576,7 @@ export function FollowUpsWorklist({
   const today = summary?.today ?? 0;
 
   return (
-    <section id="relances" aria-labelledby="followups-worklist" data-testid="followups-worklist">
+    <section id="relances" aria-labelledby="followups-worklist" data-testid="followups-worklist" data-tour="followups-worklist">
       <Card>
         <CardHeader>
           <CardTitle id="followups-worklist" className="flex items-center gap-2">
@@ -706,6 +706,7 @@ export function FollowUpsWorklist({
                         <Button
                           size="sm"
                           variant="ghost"
+                          data-tour="followup-postpone"
                           disabled={postponingId === item.id}
                           onClick={() => onPostpone?.(item, 1)}
                         >

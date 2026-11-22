@@ -8578,6 +8578,33 @@ export const api = {
         agents: Array<{ userId: number; name: string; calls: number; answered: number; rdv: number; rate: number }>;
       }>('/portfolio/stats'),
   },
+  onboarding: {
+    me: () => request<OnboardingStateView>('/onboarding/me'),
+
+    complete: (key: string, source: 'auto_client' | 'auto_server' = 'auto_client') =>
+      request<OnboardingStateView>(`/onboarding/steps/${key}`, {
+        method: 'POST',
+        body: JSON.stringify({ source }),
+      }),
+
+    finish: () => request<OnboardingStateView>('/onboarding/finish', { method: 'POST' }),
+    pause: () => request<OnboardingStateView>('/onboarding/pause', { method: 'POST' }),
+    resume: () => request<OnboardingStateView>('/onboarding/resume', { method: 'POST' }),
+
+    quiz: (answers: number[]) =>
+      request<{ score: number; total: number; passed: boolean; state: OnboardingStateView }>(
+        '/onboarding/rules/quiz',
+        { method: 'POST', body: JSON.stringify({ answers }) },
+      ),
+
+    overview: () => request<{ users: OnboardingOverviewRowView[] }>('/onboarding/overview'),
+
+    reset: (userId: number) =>
+      request<OnboardingStateView>('/onboarding/reset', {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      }),
+  },
 };
 
 export interface PortfolioRules {
@@ -8626,4 +8653,50 @@ export interface LeaveRequestView {
   status: 'pending' | 'approved' | 'refused' | 'cancelled';
   createdAt: string;
   decidedAt: string | null;
+}
+
+export type OnboardingStepKey =
+  | 'welcome'
+  | 'workspace'
+  | 'today'
+  | 'phoning'
+  | 'phoning-report'
+  | 'contacts'
+  | 'contacts-table'
+  | 'prospect-drawer'
+  | 'prospect-tabs'
+  | 'portfolio-rules'
+  | 'followups'
+  | 'deals'
+  | 'chat';
+
+export interface OnboardingStateView {
+  userId: number;
+  status: 'active' | 'paused' | 'completed';
+  currentStep: OnboardingStepKey;
+  startedAt: string | null;
+  completedAt: string | null;
+  steps: Array<{
+    key: OnboardingStepKey;
+    blocking: boolean;
+    status: 'pending' | 'active' | 'completed';
+    completedAt: string | null;
+    source: string | null;
+  }>;
+  progress: { completed: number; total: number; percent: number };
+  coreComplete: boolean;
+}
+
+export interface OnboardingOverviewRowView {
+  userId: number;
+  name: string;
+  email: string;
+  role: string;
+  status: 'not_started' | 'active' | 'paused' | 'completed';
+  currentStep: string;
+  completed: number;
+  total: number;
+  percent: number;
+  coreComplete: boolean;
+  lastActivityAt: string | null;
 }

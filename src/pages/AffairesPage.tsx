@@ -875,7 +875,7 @@ export function AffairesListView({
               const status = normalizeAffaireStatus(deal.status);
               const actions = affaireStatusActions(status, canClose);
               return (
-                <TableRow key={deal.id}>
+                <TableRow key={deal.id} data-tour="deal-card">
                   <TableCell className="font-medium">
                     {deal.contactId ? (
                       <Link to={`/contacts/${deal.contactId}`} className={`hover:underline ${FOCUS_RING} rounded-sm`}>
@@ -2392,7 +2392,7 @@ export function AffairesPage() {
       ) : (
         // Desktop : la vue choisie. Le `hidden md:block` évite un flash de
         // tableau pendant la première frame où `matchMedia` n'a pas répondu.
-        <div className="hidden md:block">
+        <div className="hidden md:block" data-tour="deals-board">
           {view === 'kanban' ? (
             <AffairesKanbanView
               deals={filteredDeals}

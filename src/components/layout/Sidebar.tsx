@@ -199,6 +199,15 @@ interface SidebarProps {
   collapsed?: boolean;
 }
 
+const NAV_TOUR: Record<string, string> = {
+  '/today': 'nav-today',
+  '/phoning': 'nav-phoning',
+  '/contacts': 'nav-prospects',
+  '/followups': 'nav-followups',
+  '/affaires': 'nav-deals',
+  '/chat': 'nav-chat',
+};
+
 export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarProps) {
   const navigate = useNavigate();
   // Le rôle vient du contexte d'authentification (déjà normalisé en
@@ -313,6 +322,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
   };
 
   const renderLink = (item: NavEntry) => {
+    const tour = NAV_TOUR[item.to];
     const Icon = NAV_ICONS[item.key] ?? MessageSquare;
     const badge = counterBadgeFor(item, dueCount, chatUnread);
     // Le badge N1 n'est PAS un compteur : il vit sur l'entrée Formation et
@@ -324,6 +334,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       to={item.to}
       end={item.end}
       onClick={handleNavClick}
+      data-tour={tour}
       title={collapsed ? item.label : undefined}
       className={({ isActive }) =>
         cn(
@@ -416,6 +427,7 @@ export function Sidebar({ isOpen = false, onClose, collapsed = false }: SidebarP
       <aside
         id={SIDEBAR_ID}
         aria-label="Navigation principale"
+        data-tour="nav"
         className={cn(
           'fixed left-0 top-0 z-40 flex h-screen w-[15.5rem] border-r border-border bg-sidebar transition-[transform,width] duration-150 ease-in-out lg:translate-x-0',
           collapsed ? 'lg:w-[4.5rem]' : 'lg:w-[15.5rem]',

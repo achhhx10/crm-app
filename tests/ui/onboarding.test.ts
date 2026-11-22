@@ -478,16 +478,16 @@ describe('Visite — rendu SSR du dialogue', () => {
 describe('Réglages — câblage Apparence puis Prise en main', () => {
   const settingsSource = read('src/pages/SettingsPage.tsx');
 
-  it('monte AppearanceSection puis AgentOnboardingSection, dans cet ordre', () => {
+  it('monte AppearanceSection puis le résumé de prise en main, dans cet ordre', () => {
     expect(settingsSource).toContain(
       "import { AppearanceSection } from '../components/settings/appearance-section';",
     );
     expect(settingsSource).toContain(
-      "import { AgentOnboardingSection } from '../components/settings/onboarding-section';",
+      "import { OnboardingSummary } from '../components/onboarding/OnboardingSummary';",
     );
 
     const appearance = settingsSource.indexOf('<AppearanceSection />');
-    const onboarding = settingsSource.indexOf('<AgentOnboardingSection />');
+    const onboarding = settingsSource.indexOf('<OnboardingSummary />');
     const notifications = settingsSource.indexOf('settings-notifications-heading');
 
     expect(appearance).toBeGreaterThan(-1);

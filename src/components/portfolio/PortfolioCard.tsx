@@ -60,7 +60,7 @@ export function PortfolioCard() {
     left === null ? 'outline' : left <= 0 ? 'destructive' : left <= 3 ? 'warning' : 'outline';
 
   return (
-    <Card data-testid="portfolio-card">
+    <Card data-testid="portfolio-card" data-tour="portfolio-card">
       <CardContent className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -91,7 +91,7 @@ export function PortfolioCard() {
             )}
           </div>
           <Button asChild size="sm" variant="ghost">
-            <Link to="/regles-portefeuille">
+            <Link to="/regles-portefeuille" data-tour="portfolio-rules-link">
               Mes règles
               <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
             </Link>

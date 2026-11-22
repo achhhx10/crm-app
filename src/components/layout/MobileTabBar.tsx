@@ -48,12 +48,17 @@ export const MOBILE_AGENT_TABS: readonly MobileTabEntry[] = [
 /** Identifiant stable, utile aux tests et à `aria-controls`. */
 export const MOBILE_TAB_BAR_ID = 'agent-mobile-tab-bar';
 
+const MOBILE_TOUR: Record<string, string> = {
+  '/today': 'mobile-nav-today',
+};
+
 export function MobileTabBar() {
   return (
     <nav
       id={MOBILE_TAB_BAR_ID}
       aria-label="Navigation rapide agent"
       data-testid="mobile-tab-bar"
+      data-tour="mobile-nav"
       className="fixed inset-x-0 bottom-0 z-20 border-t border-border bg-sidebar/95 backdrop-blur-xl md:hidden"
       style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
@@ -65,6 +70,7 @@ export function MobileTabBar() {
               <NavLink
                 to={tab.to}
                 data-testid={`mobile-tab-${tab.key}`}
+                data-tour={MOBILE_TOUR[tab.to]}
                 className={({ isActive }) =>
                   cn(
                     'flex min-h-[52px] min-w-[44px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[11px] font-medium transition-colors',

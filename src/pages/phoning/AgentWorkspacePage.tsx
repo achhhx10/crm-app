@@ -58,6 +58,8 @@ import { SessionDebriefDialog } from './SessionDebriefDialog';
 import { CoachingTipsCard } from './CoachingTipsCard';
 import { DaySummaryCard } from './DaySummaryCard';
 import { DispositionPanel } from './DispositionPanel';
+import { useOnboarding } from '../../components/onboarding/context';
+import { OnboardingGate } from '../../components/onboarding/OnboardingGate';
 import { DemoRequestPanel } from './DemoRequestPanel';
 import { usePresence } from '../../hooks/usePresence';
 import { ScriptPanel } from './ScriptPanel';
@@ -246,6 +248,7 @@ export function AgentWorkspacePage() {
     clearError: clearCallError,
   } = call;
 
+  const onboarding = useOnboarding();
   const [lead, setLead] = useState<CockpitLead | null>(null);
   const [leadStatus, setLeadStatus] = useState<LeadStatus>('loading');
   const [leadError, setLeadError] = useState<string | null>(null);
@@ -1692,6 +1695,15 @@ export function AgentWorkspacePage() {
     };
   }
 
+  if (
+    onboarding.state &&
+    onboarding.state.status !== 'active' &&
+    onboarding.state.status !== 'completed' &&
+    !onboarding.state.coreComplete
+  ) {
+    return <OnboardingGate />;
+  }
+
   return (
     <div className="mx-auto max-w-7xl space-y-4 pb-44 md:pb-0">
       {/* En-tête unique de l'écran : le poste d'appel n'a plus un titre
@@ -1815,7 +1827,7 @@ export function AgentWorkspacePage() {
         <p role="alert" className="text-xs text-destructive">{sessionError}</p>
       )}
 
-      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_20rem] xl:grid-cols-[minmax(0,1fr)_24rem]" data-tour="phoning-workspace">
         {/* Panneau 1 — PROSPECT. Sur mobile, c'est le seul contenu visible
             tant que l'agent n'a pas choisi un autre onglet. Sur desktop, il
             occupe la colonne principale. */}
@@ -1923,13 +1935,16 @@ export function AgentWorkspacePage() {
         <section
           id="workspace-panel-script"
           data-panel="script"
+          data-tour="phoning-script-zone"
           aria-label="Script d’appel"
           className={cn(
             'min-w-0 space-y-4 md:sticky md:top-24 md:col-start-2 md:row-span-2 md:row-start-1 md:self-start',
             activePanel !== 'script' && 'hidden md:block',
           )}
         >
-          <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
+          <div data-tour="phoning-script">
+            <ZoneLabel index={2} title="Script & objections" hint="Ouverture, objections, relance" />
+          </div>
           {lead ? (
             <ScriptPanel lead={lead} draft={draft} />
           ) : (
@@ -1950,13 +1965,16 @@ export function AgentWorkspacePage() {
         <section
           id="workspace-panel-result"
           data-panel="result"
+          data-tour="phoning-disposition-zone"
           aria-label={RESULTAT_APPEL}
           className={cn(
             'min-w-0 space-y-4 md:col-start-1 md:row-start-2',
             activePanel !== 'result' && 'hidden md:block',
           )}
         >
-          <ZoneLabel index={3} title={`${RESULTAT_APPEL} & suite`} hint="Issue, prochaine action" />
+          <div data-tour="phoning-disposition">
+            <ZoneLabel index={3} title={`${RESULTAT_APPEL} & suite`} hint="Issue, prochaine action" />
+          </div>
           {lead && leadStatus === 'ready' && (
             <DemoRequestPanel
               request={demoRequest}
@@ -2063,6 +2081,7 @@ export function AgentWorkspacePage() {
                     id={`workspace-tab-${panel.id}`}
                     aria-selected={selected}
                     aria-controls={`workspace-panel-${panel.id}`}
+                    data-tour={`phoning-${panel.id}-tab`}
                     tabIndex={selected ? 0 : -1}
                     onClick={() => setActivePanel(panel.id)}
                     onKeyDown={(event) => {

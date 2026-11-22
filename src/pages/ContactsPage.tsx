@@ -357,11 +357,13 @@ export function RowActionsMenu({
     action: () => void,
     className = '',
     testId?: string,
+    tour?: string,
   ) => (
     <button
       type="button"
       role="menuitem"
       data-testid={testId}
+      data-tour={tour}
       className={`flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
       onClick={() => { setOpen(false); action(); }}
     >
@@ -381,7 +383,7 @@ export function RowActionsMenu({
       {/* Appeler reste la PREMIÈRE action : c'est le geste métier de cet
           écran, avant toute consultation de fiche. */}
       {item('Appeler', <Phone className="h-4 w-4 text-primary" />, onCall, '', 'contact-row-call')}
-      {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, onView)}
+      {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, () => { onView(); window.dispatchEvent(new CustomEvent('onboarding:event', { detail: { key: 'prospect-drawer-open' } })); }, '', undefined, 'contact-open-drawer')}
       {item('Modifier le prospect', <Edit className="h-4 w-4" />, onEdit)}
       {item(
         isHidden ? 'Rétablir le prospect' : 'Masquer le prospect',
@@ -406,6 +408,7 @@ export function RowActionsMenu({
           size="icon"
           className="min-h-11 min-w-11"
           aria-label="Actions du prospect"
+          data-tour="contact-row-menu"
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => {
@@ -3283,7 +3286,7 @@ export function ContactsPage() {
       )}
 
       {/* Barre de contrôle : trois filtres visibles maximum (recherche, vue, étape). */}
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2" data-tour="contacts-toolbar">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-0 flex-1 basis-full sm:basis-auto sm:min-w-[220px]">
             <Search
@@ -3300,6 +3303,7 @@ export function ContactsPage() {
             />
           </div>
 
+          <span className="inline-flex" data-tour="contacts-due-today">
           <Segmented
             ariaLabel="Vue des prospects"
             value={hiddenView ? 'all' : dueTodayFilter}
@@ -3309,14 +3313,17 @@ export function ContactsPage() {
                 value: 'today',
                 label: 'À appeler',
                 title: 'Rappels dus ou jamais appelés, avec téléphone',
+                tour: 'contacts-view-today',
               },
               {
                 value: 'all',
                 label: 'Tous',
                 title: 'Tout le portefeuille visible, sans filtre de relance',
+                tour: 'contacts-view-all',
               },
             ]}
           />
+          </span>
 
           <Select
             id="f-stage"
@@ -4013,7 +4020,7 @@ export function ContactsPage() {
             column and the new "Dernier appel" column overlapped its own text.
             A min-width makes the card scroll horizontally instead of squeezing.
           */}
-          <div ref={setTableWrap} className="min-w-0">
+          <div ref={setTableWrap} className="min-w-0" data-tour="contacts-table">
           <Table
             caption="Prospects du portefeuille : coordonnées, étape et suivi."
             className="text-sm"

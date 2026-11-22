@@ -10,6 +10,7 @@ import { Textarea } from '../components/ui/textarea';
 import { PortfolioCard } from '../components/portfolio/PortfolioCard';
 import { useAuth } from '../lib/auth';
 import { api, userFacingErrorMessage, type LeaveRequestView } from '../lib/api';
+import { RulesQuiz } from '../components/onboarding/RulesQuiz';
 
 const STATUS_LABELS: Record<LeaveRequestView['status'], string> = {
   pending: 'En attente',
@@ -264,6 +265,8 @@ export function PortfolioRulesPage() {
           </CardContent>
         </Card>
       )}
+
+      <RulesQuiz />
 
       <p className="text-xs text-muted-foreground">
         Besoin de revoir ton lot ou tes chiffres ? <Link to="/today" className="underline">Retour à Ma journée</Link>.

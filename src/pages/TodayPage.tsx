@@ -10,7 +10,7 @@ import { Badge } from '../components/ui/badge';
 import { ErrorState } from '../components/ui/error-state';
 import { PageHeader } from '../components/ui/page-header';
 import { BriefCardView } from '../components/collab/BriefCard';
-import { OnboardingChecklist } from '../components/onboarding/OnboardingChecklist';
+import { OnboardingCard } from '../components/onboarding/OnboardingCard';
 import { PortfolioCard } from '../components/portfolio/PortfolioCard';
 import {
   api,
@@ -294,7 +294,7 @@ export function AgentTodayView({
               uniquement pour les agents — un admin rend `AdminTodayPage`
               avant d'atteindre cette vue. La visite guidée est livrée avec
               la checklist (DS-5). */}
-          <OnboardingChecklist />
+          <OnboardingCard />
 
           {/* 2. La formation revient tant qu'elle bloque les appels. */}
           {trainingIncomplete && <TrainingNudge training={training} />}
@@ -418,7 +418,7 @@ export function TodayPriorityCard({ dueTotal, dueOverdue }: TodayPriorityCardPro
         : 'Aucun rappel en retard. Garde le rythme.';
 
   return (
-    <section aria-labelledby="today-priority-title" data-testid="today-session">
+    <section aria-labelledby="today-priority-title" data-testid="today-session" data-tour="today-priority">
       <Card className="overflow-hidden border-primary/30 bg-primary/5">
         <CardContent>
           <p className="text-meta font-semibold uppercase tracking-[0.14em] text-primary">
@@ -435,7 +435,8 @@ export function TodayPriorityCard({ dueTotal, dueOverdue }: TodayPriorityCardPro
           </p>
           <div className="mt-4 flex flex-col gap-2 sm:flex-row">
             <Button asChild size="lg" className="gap-2 sm:min-w-[16rem]">
-              <Link to={AGENT_PHONING_PATH} data-testid="today-priority-call">
+              <Link to={AGENT_PHONING_PATH} data-testid="today-priority-call"
+                data-tour="today-priority-call">
                 <PhoneCall className="h-5 w-5" aria-hidden="true" />
                 Appeler maintenant
               </Link>

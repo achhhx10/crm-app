@@ -31,7 +31,8 @@ import {
 } from 'lucide-react';
 import { useToast } from '../components/ui/toast';
 import { AppearanceSection } from '../components/settings/appearance-section';
-import { AgentOnboardingSection } from '../components/settings/onboarding-section';
+import { OnboardingSummary } from '../components/onboarding/OnboardingSummary';
+import { OnboardingTeamCard } from '../components/onboarding/OnboardingTeamCard';
 
 /* ------------------------------------------------------------------ *
  * Erreurs — contrats purs, testables sans DOM
@@ -911,8 +912,11 @@ export function SettingsPage() {
       {/* Apparence : préférences locales (thème, densité). */}
       <AppearanceSection />
 
-      {/* Prise en main : agents uniquement, la porte est dans la section. */}
-      <AgentOnboardingSection />
+      {/* Prise en main : résumé serveur, la visite vit dans le shell. */}
+      <OnboardingSummary />
+
+      {/* Manager / admin : progression de l'équipe. */}
+      <OnboardingTeamCard />
 
       {/* --- Activation MFA : QR + secret + premier code ------------------- */}
       <Dialog
