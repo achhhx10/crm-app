@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useOnboarding } from './context';
 import { onboardingStep, onboardingStepNumber, ONBOARDING_TOTAL } from '../../lib/onboardingSteps';
+import { placeTourCard } from '../../lib/tourPlacement';
 
 const CARD_WIDTH = 372;
 const MARGIN = 16;
@@ -23,6 +24,10 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
+function toRect(box: DOMRect): Rect {
+  return { top: box.top, left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+}
+
 /**
  * ORCHESTRATEUR GLOBAL DE LA PRISE EN MAIN.
  *
@@ -33,6 +38,12 @@ function clamp(value: number, min: number, max: number) {
  *
  * Le rendu passe par un portail vers `document.body` : l'overlay n'est pas
  * piégé dans un ancêtre transformé par l'animation de page.
+ *
+ * RÈGLE DE GÉOMÉTRIE : la carte d'instructions vit en dehors du trou du
+ * spotlight. Elle ne doit jamais masquer la cible ni intercepter le clic que
+ * l'étape demande. `placeTourCard` garantit l'absence de recouvrement ; quand
+ * la cible est trop grande (panneau entier), le spotlight se réduit au bouton
+ * d'action déclaré par l'étape.
  */
 export function OnboardingOrchestrator() {
   const { state, complete, finish, pause, resume } = useOnboarding();
@@ -45,8 +56,11 @@ export function OnboardingOrchestrator() {
   const [hint, setHint] = useState(false);
   const [viewport, setViewport] = useState<Viewport>({ width: 0, height: 0 });
   const [transitioning, setTransitioning] = useState(false);
+  const [cardHeight, setCardHeight] = useState(340);
   const advancing = useRef(false);
   const targetRef = useRef<Element | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const cardHeightRef = useRef(340);
   const transitionTimer = useRef<number | null>(null);
 
   const step = state ? onboardingStep(state.currentStep) : null;
@@ -59,6 +73,21 @@ export function OnboardingOrchestrator() {
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
   }, []);
+
+  // La hauteur réelle de la carte dépend du texte de l'étape et de l'indice
+  // ouvert. On la mesure avant peinture : la première image est déjà placée
+  // correctement, sans saut visible. `scrollHeight` donne la hauteur du
+  // contenu même quand `maxHeight` la tronque ; sinon la mesure se figerait
+  // sur une carte écrasée et le placement resterait faux.
+  useLayoutEffect(() => {
+    const node = cardRef.current;
+    if (!node) return;
+    const measured = Math.ceil(Math.max(node.scrollHeight, node.getBoundingClientRect().height));
+    if (measured > 0 && Math.abs(measured - cardHeightRef.current) > 2) {
+      cardHeightRef.current = measured;
+      setCardHeight(measured);
+    }
+  }, [rect, step?.key, hint, viewport.width, viewport.height, state?.status]);
 
   const advance = useCallback(async () => {
     if (!step || advancing.current) return;
@@ -97,13 +126,14 @@ export function OnboardingOrchestrator() {
     setRect(null);
     setMissing(false);
 
-    const find = (): Element | null => {
-      for (const selector of step.anchors ?? []) {
+    const firstVisible = (selectors: string[] | undefined, skip?: Element | null): Element | null => {
+      for (const selector of selectors ?? []) {
         // La page rend une copie mobile et une copie desktop du même contrôle.
         // `querySelector` renverrait la copie cachée (0×0) et l'étape resterait
         // bloquée : on parcourt TOUS les matches et on garde le visible.
         const elements = Array.from(document.querySelectorAll(selector));
         for (const element of elements) {
+          if (element === skip) continue;
           const box = element.getBoundingClientRect();
           if (box.width > 0 && box.height > 0) return element;
         }
@@ -111,16 +141,33 @@ export function OnboardingOrchestrator() {
       return null;
     };
 
+    /**
+     * Choisit l'élément réellement spotlighté. L'ancre peut être un panneau
+     * entier (barre, tableau, carte) : la carte n'aurait alors aucune place
+     * libre. On préfère le bouton d'action, plus petit, qui est le geste
+     * demandé — et qui laisse toujours la carte se poser à côté.
+     */
+    const resolveTarget = (anchor: Element): Element => {
+      const viewportSize = { width: window.innerWidth, height: window.innerHeight };
+      if (!placeTourCard(toRect(anchor.getBoundingClientRect()), viewportSize, CARD_WIDTH, cardHeightRef.current, MARGIN).overlaps) {
+        return anchor;
+      }
+      const action = firstVisible(step.actionSelectors, anchor);
+      if (action && !placeTourCard(toRect(action.getBoundingClientRect()), viewportSize, CARD_WIDTH, cardHeightRef.current, MARGIN).overlaps) {
+        return action;
+      }
+      return anchor;
+    };
+
     let settleTimer: number | null = null;
 
     const measure = (element: Element) => {
-      targetRef.current = element;
       let attempts = 0;
       const settle = () => {
         if (cancelled) return;
         // On retrouve l'élément à chaque passe : la page peut l'avoir remplacé
         // ou l'avoir poussé vers le bas après le chargement des données.
-        const current = find() ?? element;
+        const current = firstVisible(step.anchors) ?? element;
         let box = current.getBoundingClientRect();
         const outOfView = box.top < 8 || box.bottom > window.innerHeight - 8;
         if (outOfView && attempts < 6) {
@@ -130,10 +177,11 @@ export function OnboardingOrchestrator() {
           settleTimer = window.setTimeout(settle, 160);
           return;
         }
-        box = current.getBoundingClientRect();
         if (box.width <= 0 || box.height <= 0) return;
-        targetRef.current = current;
-        setRect({ top: box.top, left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height });
+        const chosen = resolveTarget(current);
+        if (chosen !== current) box = chosen.getBoundingClientRect();
+        targetRef.current = chosen;
+        setRect(toRect(box));
         setMissing(false);
       };
       const initial = element.getBoundingClientRect();
@@ -146,7 +194,7 @@ export function OnboardingOrchestrator() {
     };
 
     const attempt = () => {
-      const element = find();
+      const element = firstVisible(step.anchors);
       if (!element) return false;
       found = true;
       measure(element);
@@ -158,18 +206,19 @@ export function OnboardingOrchestrator() {
         if (cancelled) return;
         if (attempt() || Date.now() > deadline) {
           if (interval) window.clearInterval(interval);
-          if (!find()) setMissing(true);
+          if (!firstVisible(step.anchors)) setMissing(true);
         }
       }, 250);
     }
 
     const remeasure = () => {
-      const element = find() ?? targetRef.current;
-      if (!element) return;
-      const box = element.getBoundingClientRect();
+      const anchor = firstVisible(step.anchors) ?? targetRef.current;
+      if (!anchor) return;
+      const chosen = resolveTarget(anchor);
+      const box = chosen.getBoundingClientRect();
       if (box.width > 0 && box.height > 0) {
-        targetRef.current = element;
-        setRect({ top: box.top, left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height });
+        targetRef.current = chosen;
+        setRect(toRect(box));
       }
     };
     window.addEventListener('scroll', remeasure, true);
@@ -189,9 +238,10 @@ export function OnboardingOrchestrator() {
     // du viewport, on la recentre ; si son rectangle bouge, on le met à jour.
     const watch = window.setInterval(() => {
       if (cancelled) return;
-      const element = find();
-      if (!element) return;
-      const box = element.getBoundingClientRect();
+      const anchor = firstVisible(step.anchors);
+      if (!anchor) return;
+      const current = resolveTarget(anchor);
+      const box = current.getBoundingClientRect();
       if (box.width <= 0 || box.height <= 0) return;
       const outOfView = box.top < 8 || box.bottom > window.innerHeight - 8;
       if (outOfView) {
@@ -200,7 +250,8 @@ export function OnboardingOrchestrator() {
           behavior: 'auto',
         });
       }
-      setRect({ top: box.top, left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height });
+      targetRef.current = current;
+      setRect(toRect(box));
     }, 500);
 
     return () => {
@@ -244,6 +295,23 @@ export function OnboardingOrchestrator() {
   useEffect(() => {
     setHint(false);
   }, [step?.key]);
+
+  // Pas de place sur le côté : on docke la carte en bas (téléphone, ou cible
+  // qui occupe tout l'écran) et on remonte la cible au-dessus d'elle. C'est
+  // ce qui empêche la carte de se poser sur le bouton.
+  const isMobile = viewport.width < 768;
+  const placement = rect ? placeTourCard(rect, viewport, CARD_WIDTH, cardHeight, MARGIN) : null;
+  const docked = isMobile || placement?.overlaps === true;
+
+  useEffect(() => {
+    if (!docked || !rect) return;
+    const sheetHeight = isMobile
+      ? Math.min(cardHeight, viewport.height * 0.58)
+      : Math.min(cardHeight, viewport.height * 0.45);
+    const sheetTop = viewport.height - sheetHeight - 12;
+    const delta = rect.bottom - (sheetTop - 24);
+    if (delta > 0) window.scrollBy({ top: delta, behavior: 'auto' });
+  }, [docked, rect, cardHeight, viewport, isMobile]);
 
   const resumeTour = useCallback(async () => {
     if (!step) return;
@@ -456,7 +524,7 @@ export function OnboardingOrchestrator() {
 
   // Écran d'accueil : carte centrée. Hors accueil, un rectangle pas encore
   // mesuré affiche une simple pastille, sans bloquer la page.
-  if (isWelcome || !rect) {
+  if (isWelcome || !rect || !placement) {
     return createPortal(
       isWelcome ? (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4">
@@ -471,42 +539,21 @@ export function OnboardingOrchestrator() {
     );
   }
 
-  // Position de la carte près de la cible, ou feuille en bas sur mobile.
-  const cardStyle: React.CSSProperties = (() => {
-    if (viewport.width < 768) {
-      return { left: 12, right: 12, bottom: 12 };
-    }
-    const estimatedHeight = 340;
-    // 1) à droite de la cible, 2) à gauche, 3) au-dessous, 4) au-dessus.
-    // La carte ne doit jamais recouvrir le trou : sinon elle intercepte le
-    // clic que l'étape demande de faire.
-    if (rect.right + CARD_WIDTH + MARGIN < viewport.width) {
-      return {
-        left: rect.right + MARGIN,
-        top: clamp(rect.top, MARGIN, Math.max(MARGIN, viewport.height - estimatedHeight - MARGIN)),
-        width: CARD_WIDTH,
+  const cardStyle: React.CSSProperties = docked
+    ? {
+        left: 12,
+        right: 12,
+        bottom: 12,
+        maxHeight: isMobile ? '58vh' : '48vh',
+        overflowY: 'auto',
+      }
+    : {
+        left: placement.left,
+        top: placement.top,
+        width: placement.width,
+        maxHeight: placement.maxHeight,
+        overflowY: 'auto',
       };
-    }
-    if (rect.left - CARD_WIDTH - MARGIN > 0) {
-      return {
-        left: rect.left - CARD_WIDTH - MARGIN,
-        top: clamp(rect.top, MARGIN, Math.max(MARGIN, viewport.height - estimatedHeight - MARGIN)),
-        width: CARD_WIDTH,
-      };
-    }
-    const left = clamp(rect.left, MARGIN, Math.max(MARGIN, viewport.width - CARD_WIDTH - MARGIN));
-    if (rect.bottom + MARGIN + estimatedHeight < viewport.height) {
-      return { left, top: rect.bottom + MARGIN, width: CARD_WIDTH };
-    }
-    if (rect.top - MARGIN - estimatedHeight > 0) {
-      return { left, top: rect.top - MARGIN - estimatedHeight, width: CARD_WIDTH };
-    }
-    return {
-      left,
-      top: clamp(rect.top, MARGIN, Math.max(MARGIN, viewport.height - estimatedHeight - MARGIN)),
-      width: CARD_WIDTH,
-    };
-  })();
 
   const hole = {
     top: clamp(rect.top - 6, 0, viewport.height),
@@ -522,6 +569,7 @@ export function OnboardingOrchestrator() {
     <>
       <div aria-hidden="true" style={{ position: 'fixed', inset: 0, zIndex: Z_INDEX, pointerEvents: 'none' }}>
         <div
+          data-tour-panel="top"
           style={{
             position: 'fixed',
             top: 0,
@@ -533,6 +581,7 @@ export function OnboardingOrchestrator() {
           }}
         />
         <div
+          data-tour-panel="bottom"
           style={{
             position: 'fixed',
             top: hole.bottom,
@@ -544,6 +593,7 @@ export function OnboardingOrchestrator() {
           }}
         />
         <div
+          data-tour-panel="left"
           style={{
             position: 'fixed',
             top: hole.top,
@@ -555,6 +605,7 @@ export function OnboardingOrchestrator() {
           }}
         />
         <div
+          data-tour-panel="right"
           style={{
             position: 'fixed',
             top: hole.top,
@@ -567,8 +618,10 @@ export function OnboardingOrchestrator() {
         />
       </div>
       <div
-        style={{ position: 'fixed', zIndex: Z_INDEX + 1, pointerEvents: 'none', ...cardStyle }}
+        ref={cardRef}
         data-onboarding-card
+        data-tour-side={placement.side}
+        style={{ position: 'fixed', zIndex: Z_INDEX + 1, pointerEvents: 'none', ...cardStyle }}
       >
         <div className="pointer-events-auto">{card}</div>
       </div>
