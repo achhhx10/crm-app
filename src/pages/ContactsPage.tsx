@@ -216,7 +216,7 @@ function ColumnResizeHandle({
     >
       <span
         aria-hidden="true"
-        className={`absolute right-1 top-1/2 h-6 w-px -translate-y-1/2 transition-colors ${
+        className={`absolute right-0 top-1/2 h-6 w-px -translate-y-1/2 transition-colors ${
           dragging ? 'bg-primary' : 'bg-muted-foreground/50 group-hover:bg-primary'
         }`}
       />
@@ -4016,7 +4016,7 @@ export function ContactsPage() {
           <div ref={setTableWrap} className="min-w-0">
           <Table
             caption="Prospects du portefeuille : coordonnées, étape et suivi."
-            className="text-sm [&_tbody_td:not(:last-child)]:border-r [&_tbody_td]:border-border/30"
+            className="text-sm"
             style={{ tableLayout: 'fixed', width: tableWidth || '100%' }}
           >
             <TableHeader>
