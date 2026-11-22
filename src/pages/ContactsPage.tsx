@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   api, ApiError, assignableReps, attributionTargets, currentUser, isAdminUser, ownerFilterFor, repLabel,
@@ -180,23 +181,55 @@ export function RowActionsMenu({
   onRestore: () => void;
 }) {
   const [open, setOpen] = useState(initialOpen);
+  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLSpanElement>(null);
+
+  /**
+   * Le menu est monté DANS `document.body` (portal) : le conteneur de tableau
+   * porte `overflow-x-auto`, qui coupe tout enfant `absolute` et transforme le
+   * déroulé en zone de scroll interne. On calcule donc une position `fixed`
+   * à partir du bouton, avec bascule au-dessus quand le bas de l'écran manque.
+   */
+  const place = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const el = buttonRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const width = 240; // w-60
+    const height = (isAdmin ? 5 : 4) * 44 + 10;
+    const openAbove = rect.bottom + height + 8 > window.innerHeight && rect.top - height - 8 > 0;
+    setPosition({
+      top: Math.max(8, openAbove ? rect.top - height - 6 : rect.bottom + 6),
+      left: Math.min(Math.max(8, rect.right - width), window.innerWidth - width - 8),
+    });
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!open) return;
+    place();
     const onClickWhileOpen = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (!ref.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     const onKeyWhileOpen = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    // Un menu `fixed` ne suit pas le scroll : on le ferme plutôt que de le
+    // laisser flotter au-dessus d'une autre ligne après un défilement.
+    const onViewportChange = () => setOpen(false);
     document.addEventListener('mousedown', onClickWhileOpen);
     document.addEventListener('keydown', onKeyWhileOpen);
+    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onViewportChange);
     return () => {
       document.removeEventListener('mousedown', onClickWhileOpen);
       document.removeEventListener('keydown', onKeyWhileOpen);
+      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('resize', onViewportChange);
     };
-  }, [open]);
+  }, [open, place]);
 
   const item = (
     label: string,
@@ -207,6 +240,7 @@ export function RowActionsMenu({
   ) => (
     <button
       type="button"
+      role="menuitem"
       data-testid={testId}
       className={`flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 ${className}`}
       onClick={() => { setOpen(false); action(); }}
@@ -216,36 +250,61 @@ export function RowActionsMenu({
     </button>
   );
 
+  const menu = (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="Actions du prospect"
+      data-testid="contact-row-menu"
+      className="w-60 max-w-[calc(100vw-16px)] rounded-md border border-border bg-card py-1 shadow-card-hover"
+    >
+      {/* Appeler reste la PREMIÈRE action : c'est le geste métier de cet
+          écran, avant toute consultation de fiche. */}
+      {item('Appeler', <Phone className="h-4 w-4 text-primary" />, onCall, '', 'contact-row-call')}
+      {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, onView)}
+      {item('Modifier le prospect', <Edit className="h-4 w-4" />, onEdit)}
+      {item(
+        isHidden ? 'Rétablir le prospect' : 'Masquer le prospect',
+        isHidden ? <Eye className="h-4 w-4 text-success" /> : <EyeOff className="h-4 w-4" />,
+        onHide,
+      )}
+      {isAdmin && (
+        contact.archivedAt
+          ? item('Restaurer le prospect', <RotateCcw className="h-4 w-4 text-success" />, onRestore)
+          : item('Archiver le prospect', <Archive className="h-4 w-4 text-muted-foreground" />, onArchive)
+      )}
+    </div>
+  );
+
   return (
     <div className="relative inline-block" ref={ref}>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="min-h-11 min-w-11"
-        aria-label="Actions du prospect"
-        aria-expanded={open}
-        onClick={() => setOpen(o => !o)}
-      >
-        <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
-      </Button>
+      {/* Button ne forwarde pas de ref : le repère de position est le wrapper,
+          qui a exactement la taille du bouton. */}
+      <span ref={buttonRef} className="inline-flex">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="min-h-11 min-w-11"
+          aria-label="Actions du prospect"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => {
+            if (!open) place();
+            setOpen(o => !o);
+          }}
+        >
+          <ChevronDown className={`h-4 w-4 transition-transform ${open ? 'rotate-180' : ''}`} />
+        </Button>
+      </span>
       {open && (
-        <div className="absolute right-0 top-11 z-20 w-52 rounded-md border border-border bg-card py-1 shadow-card-hover">
-          {/* Appeler reste la PREMIÈRE action : c'est le geste métier de cet
-              écran, avant toute consultation de fiche. */}
-          {item('Appeler', <Phone className="h-4 w-4 text-primary" />, onCall, '', 'contact-row-call')}
-          {item('Ouvrir le panneau prospect', <Eye className="h-4 w-4" />, onView)}
-          {item('Modifier le prospect', <Edit className="h-4 w-4" />, onEdit)}
-          {item(
-            isHidden ? 'Rétablir le prospect' : 'Masquer le prospect',
-            isHidden ? <Eye className="h-4 w-4 text-success" /> : <EyeOff className="h-4 w-4" />,
-            onHide,
-          )}
-          {isAdmin && (
-            contact.archivedAt
-              ? item('Restaurer le prospect', <RotateCcw className="h-4 w-4 text-success" />, onRestore)
-              : item('Archiver le prospect', <Archive className="h-4 w-4 text-muted-foreground" />, onArchive)
-          )}
-        </div>
+        typeof document !== 'undefined' && position
+          ? createPortal(
+              <div style={{ position: 'fixed', top: position.top, left: position.left, zIndex: 60 }}>
+                {menu}
+              </div>,
+              document.body,
+            )
+          : <div className="absolute right-0 top-11 z-20">{menu}</div>
       )}
     </div>
   );
