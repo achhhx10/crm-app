@@ -139,9 +139,19 @@ export function OnboardingProvider({ children }: { children: React.ReactNode }) 
     }
   }, [isAgent, state]);
 
+  /**
+   * Rejouer sa propre visite : efface la progression et ramène à l'étape 1.
+   * Contrairement à `reset` (admin, sur autrui), l'appel vise toujours
+   * l'utilisateur connecté — impossible de réinitialiser un collègue.
+   */
+  const restart = useCallback(async () => {
+    if (!isAgent) return;
+    setState(await api.onboarding.restart());
+  }, [isAgent]);
+
   const value = useMemo<OnboardingContextValue>(
-    () => ({ state, loading, error, refresh, complete, finish, pause, resume, reset }),
-    [state, loading, error, refresh, complete, finish, pause, resume, reset],
+    () => ({ state, loading, error, refresh, complete, finish, pause, resume, reset, restart }),
+    [state, loading, error, refresh, complete, finish, pause, resume, reset, restart],
   );
 
   return (

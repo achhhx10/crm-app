@@ -22,6 +22,8 @@ export interface OnboardingContextValue {
   pause: () => Promise<void>;
   resume: () => Promise<void>;
   reset: () => Promise<void>;
+  /** Rejouer sa propre visite depuis la première étape (Réglages). */
+  restart: () => Promise<void>;
 }
 
 const noop = async () => {};
@@ -36,6 +38,7 @@ export const EMPTY_ONBOARDING_CONTEXT: OnboardingContextValue = {
   pause: noop,
   resume: noop,
   reset: noop,
+  restart: noop,
 };
 
 export const OnboardingContext = createContext<OnboardingContextValue>(EMPTY_ONBOARDING_CONTEXT);

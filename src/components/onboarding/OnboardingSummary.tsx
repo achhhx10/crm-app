@@ -1,6 +1,6 @@
-import React from 'react';
-import { Link } from 'react-router-dom';
-import { CheckCircle2, Compass, Play } from 'lucide-react';
+import React, { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { CheckCircle2, Compass, Play, RotateCcw } from 'lucide-react';
 import { useOnboarding } from './context';
 import { onboardingStep, onboardingStepNumber, ONBOARDING_TOTAL } from '../../lib/onboardingSteps';
 
@@ -8,16 +8,37 @@ import { onboardingStep, onboardingStepNumber, ONBOARDING_TOTAL } from '../../li
  * Résumé de la prise en main dans Réglages.
  *
  * Le parcours se pilote depuis l'orchestrateur et la carte d'Aujourd'hui ; ici
- * on ne garde qu'un état lisible et un bouton pour reprendre. Aucun bouton
- * « Réinitialiser » pour l'agent : la remise à zéro est une action d'admin.
+ * on garde un état lisible, un bouton pour reprendre et un bouton pour rejouer
+ * la visite depuis le début. « Refaire » n'efface que SA progression :
+ * réinitialiser celle d'un autre reste une action d'admin (`OnboardingTeamCard`).
  */
 export function OnboardingSummary() {
-  const { state, loading, resume } = useOnboarding();
+  const { state, loading, resume, restart } = useOnboarding();
+  const navigate = useNavigate();
+  const [replaying, setReplaying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   if (loading || !state) return null;
 
   const step = onboardingStep(state.currentStep);
   const complete = state.status === 'completed';
   const number = step ? onboardingStepNumber(step.key) : ONBOARDING_TOTAL;
+
+  const replay = async () => {
+    const confirmed = window.confirm(
+      'Rejouer la prise en main depuis le début ? Votre progression actuelle sera effacée.',
+    );
+    if (!confirmed) return;
+    setReplaying(true);
+    setError(null);
+    try {
+      await restart();
+      navigate('/today');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de relancer la prise en main');
+    } finally {
+      setReplaying(false);
+    }
+  };
 
   return (
     <section id="settings-onboarding" aria-labelledby="settings-onboarding-heading" className="space-y-4">
@@ -72,6 +93,24 @@ export function OnboardingSummary() {
             </span>
           </div>
         )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <button
+            type="button"
+            onClick={() => void replay()}
+            disabled={replaying}
+            data-testid="onboarding-replay"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium hover:bg-accent disabled:opacity-50"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            {replaying ? 'Relance…' : 'Refaire la prise en main'}
+          </button>
+          <span className="text-xs text-muted-foreground">
+            Repart de l’étape 1 et efface votre progression. Vos prospects et vos ventes ne sont pas touchés.
+          </span>
+        </div>
+
+        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       </div>
     </section>
   );

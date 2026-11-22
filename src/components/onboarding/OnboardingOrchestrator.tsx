@@ -135,7 +135,10 @@ export function OnboardingOrchestrator() {
         for (const element of elements) {
           if (element === skip) continue;
           const box = element.getBoundingClientRect();
-          if (box.width > 0 && box.height > 0) return element;
+          // Une copie mobile/desktop peut avoir une taille mais être hors
+          // écran (barre latérale rétractée) : elle ne doit pas être choisie.
+          const onScreenX = box.right > 0 && box.left < window.innerWidth;
+          if (box.width > 0 && box.height > 0 && onScreenX) return element;
         }
       }
       return null;
@@ -161,6 +164,25 @@ export function OnboardingOrchestrator() {
 
     let settleTimer: number | null = null;
 
+    /**
+     * La cible peut déborder horizontalement : un tableau large déborde de sa
+     * carte et le bouton d'actions se retrouve coupé au bord de l'écran (vu à
+     * 1280 px sur Ventes). `scrollIntoView` fait défiler le conteneur
+     * scrollable le plus proche, pas seulement la page.
+     */
+    const reveal = (element: Element): boolean => {
+      const box = element.getBoundingClientRect();
+      const hiddenX = box.left < 8 || box.right > window.innerWidth - 8;
+      const hiddenY = box.top < 8 || box.bottom > window.innerHeight - 8;
+      if (!hiddenX && !hiddenY) return false;
+      // Une cible haute (panneau de compte rendu, quiz) est alignée en haut :
+      // la carte garde alors toute la hauteur restante sous elle.
+      const tall = box.height > window.innerHeight * 0.45;
+      element.scrollIntoView({ block: tall ? 'start' : 'center', inline: 'center', behavior: 'auto' });
+      if (tall) window.scrollBy(0, -12);
+      return true;
+    };
+
     const measure = (element: Element) => {
       let attempts = 0;
       const settle = () => {
@@ -169,11 +191,8 @@ export function OnboardingOrchestrator() {
         // ou l'avoir poussé vers le bas après le chargement des données.
         const current = firstVisible(step.anchors) ?? element;
         let box = current.getBoundingClientRect();
-        const outOfView = box.top < 8 || box.bottom > window.innerHeight - 8;
-        if (outOfView && attempts < 6) {
+        if (attempts < 6 && reveal(current)) {
           attempts += 1;
-          const absoluteTop = box.top + window.scrollY - window.innerHeight / 2 + box.height / 2;
-          window.scrollTo({ top: Math.max(0, absoluteTop), behavior: 'auto' });
           settleTimer = window.setTimeout(settle, 160);
           return;
         }
@@ -184,11 +203,7 @@ export function OnboardingOrchestrator() {
         setRect(toRect(box));
         setMissing(false);
       };
-      const initial = element.getBoundingClientRect();
-      window.scrollTo({
-        top: Math.max(0, initial.top + window.scrollY - window.innerHeight / 2 + initial.height / 2),
-        behavior: 'auto',
-      });
+      reveal(element);
       settleTimer = window.setTimeout(settle, 140);
       timers.push(settleTimer);
     };
@@ -235,21 +250,15 @@ export function OnboardingOrchestrator() {
 
     // La page peut grandir après le premier rendu (file d'appel, données).
     // On surveille la cible pendant toute la durée de l'étape : si elle sort
-    // du viewport, on la recentre ; si son rectangle bouge, on le met à jour.
+    // du viewport, on la ramène ; si son rectangle bouge, on le met à jour.
     const watch = window.setInterval(() => {
       if (cancelled) return;
       const anchor = firstVisible(step.anchors);
       if (!anchor) return;
       const current = resolveTarget(anchor);
+      reveal(current);
       const box = current.getBoundingClientRect();
       if (box.width <= 0 || box.height <= 0) return;
-      const outOfView = box.top < 8 || box.bottom > window.innerHeight - 8;
-      if (outOfView) {
-        window.scrollTo({
-          top: Math.max(0, box.top + window.scrollY - window.innerHeight / 2 + box.height / 2),
-          behavior: 'auto',
-        });
-      }
       targetRef.current = current;
       setRect(toRect(box));
     }, 500);
@@ -296,22 +305,21 @@ export function OnboardingOrchestrator() {
     setHint(false);
   }, [step?.key]);
 
-  // Pas de place sur le côté : on docke la carte en bas (téléphone, ou cible
-  // qui occupe tout l'écran) et on remonte la cible au-dessus d'elle. C'est
-  // ce qui empêche la carte de se poser sur le bouton.
+  // Sur téléphone la carte occupe toute la largeur disponible, mais elle reste
+  // placée DANS une zone libre : jamais en feuille par-dessus la cible. Le
+  // placement rétrécit sa hauteur et son contenu défile.
   const isMobile = viewport.width < 768;
-  const placement = rect ? placeTourCard(rect, viewport, CARD_WIDTH, cardHeight, MARGIN) : null;
-  const docked = isMobile || placement?.overlaps === true;
+  const cardWidth = isMobile ? Math.max(240, viewport.width - 24) : CARD_WIDTH;
+  const placement = rect ? placeTourCard(rect, viewport, cardWidth, cardHeight, isMobile ? 12 : MARGIN) : null;
+  const docked = placement?.side === 'dock';
 
   useEffect(() => {
     if (!docked || !rect) return;
-    const sheetHeight = isMobile
-      ? Math.min(cardHeight, viewport.height * 0.58)
-      : Math.min(cardHeight, viewport.height * 0.45);
+    const sheetHeight = Math.min(cardHeight, viewport.height * 0.45);
     const sheetTop = viewport.height - sheetHeight - 12;
     const delta = rect.bottom - (sheetTop - 24);
     if (delta > 0) window.scrollBy({ top: delta, behavior: 'auto' });
-  }, [docked, rect, cardHeight, viewport, isMobile]);
+  }, [docked, rect, cardHeight, viewport]);
 
   const resumeTour = useCallback(async () => {
     if (!step) return;
@@ -544,7 +552,7 @@ export function OnboardingOrchestrator() {
         left: 12,
         right: 12,
         bottom: 12,
-        maxHeight: isMobile ? '58vh' : '48vh',
+        maxHeight: '45vh',
         overflowY: 'auto',
       }
     : {

@@ -8599,6 +8599,9 @@ export const api = {
     pause: () => request<OnboardingStateView>('/onboarding/pause', { method: 'POST' }),
     resume: () => request<OnboardingStateView>('/onboarding/resume', { method: 'POST' }),
 
+    /** Rejouer SA prise en main depuis le début (Réglages). */
+    restart: () => request<OnboardingStateView>('/onboarding/restart', { method: 'POST' }),
+
     quiz: (answers: number[]) =>
       request<{ score: number; total: number; passed: boolean; state: OnboardingStateView }>(
         '/onboarding/rules/quiz',

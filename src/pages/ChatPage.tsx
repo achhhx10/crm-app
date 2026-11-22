@@ -1883,7 +1883,7 @@ export function ChatPage() {
             </div>
           ) : (
             <>
-              <section aria-labelledby="chat-channels-heading">
+              <section aria-labelledby="chat-channels-heading" data-tour="chat-channels">
                 <div className="flex items-center justify-between px-2 py-1.5">
                   <h3
                     id="chat-channels-heading"

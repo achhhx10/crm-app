@@ -1161,7 +1161,13 @@ export function VenteCard({
             size="icon"
             title="Modifier"
             aria-label={`Modifier « ${label} »`}
-            onClick={() => onEdit(deal)}
+            data-tour="deal-open"
+            onClick={() => {
+              window.dispatchEvent(
+                new CustomEvent('onboarding:event', { detail: { key: 'deal-open' } }),
+              );
+              onEdit(deal);
+            }}
           >
             <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
           </Button>

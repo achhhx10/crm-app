@@ -88,6 +88,22 @@ router.post(
   }),
 );
 
+/**
+ * Rejouer sa propre prise en main.
+ *
+ * Le bouton vit dans Réglages. C'est une remise à zéro de SA visite : un
+ * agent ne peut pas réinitialiser celle d'un collègue (c'est `/reset`,
+ * réservé à l'admin). Les deux actions sont séparées pour que le droit de
+ * l'un ne puisse pas être détourné pour l'autre.
+ */
+router.post(
+  '/restart',
+  requireRole('agent'),
+  handle(async (req, res) => {
+    res.json(await resetOnboarding(req.user!.userId));
+  }),
+);
+
 router.post(
   '/rules/quiz',
   requireRole('agent'),

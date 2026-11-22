@@ -209,7 +209,9 @@ export const ONBOARDING_STEPS: readonly OnboardingStepDef[] = [
     hint: 'La zone de saisie est en bas de la conversation.',
     route: '/chat',
     href: '/chat',
-    anchors: ['[data-tour="chat-composer"]'],
+    // Sur téléphone la messagerie s'ouvre sur la liste des canaux ; le
+    // composeur n'existe qu'une fois une conversation ouverte.
+    anchors: ['[data-tour="chat-composer"]', '[data-tour="chat-channels"]'],
     actionSelectors: ['[data-tour="chat-composer"]'],
     validation: 'event',
     eventKey: 'chat-message-sent',
