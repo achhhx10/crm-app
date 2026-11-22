@@ -18,6 +18,7 @@ import { Segmented } from '../components/ui/segmented';
 import { PageHeader } from '../components/ui/page-header';
 import { Card, CardContent } from '../components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table';
+import { computeWidths } from '../lib/tableWidths';
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { Badge } from '../components/ui/badge';
 import { ErrorState } from '../components/ui/error-state';
@@ -58,82 +59,105 @@ const PRESETS: { id: string; label: string; icon: React.ElementType; hint: strin
   { id: 'avec_avis', label: 'Avec avis', icon: Star, hint: '10 avis Google ou plus', filters: { hasReviews: 'true', minReviews: '10' } },
 ];
 
-// Sum of defaultColWidths: keeps `fixed` layout from crushing columns when the
-// viewport is narrower than the table.
+// Largeurs du tableau des prospects.
 //
-// Lot 3 — la table est VOLONTAIREMENT courte : nom, téléphone, ville, étape,
-// dernier appel, prochaine action, actions. Tout le reste (note, site,
-// opportunité, activité…) vit dans le panneau latéral, pas dans la ligne.
-const TABLE_MIN_WIDTH = 1190;
+// Le tableau doit toujours tenir dans la carte, sans scroll horizontal. Les
+// colonnes fluides se partagent l'espace restant selon un ratio ; « Prospect »
+// et « Actions » ont une largeur fixe. Les ratios sont persistés, pas les
+// pixels : redimensionner la fenêtre ne casse donc jamais la mise en page.
+const FLUID_COLUMNS = ['phone', 'city', 'stage', 'assignedTo', 'suivi'] as const;
+type FluidColumn = (typeof FLUID_COLUMNS)[number];
 
-const defaultColWidths: Record<string, number> = {
-  businessName: 260,
-  phone: 140,
-  city: 120,
-  stage: 150,
-  // Admin uniquement : le propriétaire du prospect. Un agent n'a pas besoin
-  // de cette colonne — il ne voit que SON portefeuille.
-  assignedTo: 150,
-  lastCall: 160,
-  nextStep: 210,
-  actions: 64,
+const DEFAULT_RATIOS: Record<FluidColumn, number> = {
+  phone: 120,
+  city: 100,
+  stage: 120,
+  assignedTo: 110,
+  suivi: 220,
 };
 
-function useColumnWidths() {
-  const [widths, setWidths] = useState<Record<string, number>>(() => {
+const MIN_COL_WIDTHS: Record<FluidColumn, number> = {
+  phone: 72,
+  city: 64,
+  stage: 80,
+  assignedTo: 80,
+  suivi: 110,
+};
+
+const RATIOS_STORAGE_KEY = 'crm_col_ratios_v2';
+const ACTIONS_WIDTH = 64;
+
+function prospectWidthFor(containerWidth: number) {
+  if (containerWidth >= 1000) return 260;
+  if (containerWidth >= 800) return 220;
+  return 200;
+}
+
+function useColumnRatios() {
+  const [ratios, setRatios] = useState<Record<FluidColumn, number>>(() => {
     try {
-      const saved = localStorage.getItem('crm_col_widths');
-      return saved ? { ...defaultColWidths, ...JSON.parse(saved) } : { ...defaultColWidths };
-    } catch { return { ...defaultColWidths }; }
+      const saved = localStorage.getItem(RATIOS_STORAGE_KEY);
+      if (!saved) return { ...DEFAULT_RATIOS };
+      const parsed = JSON.parse(saved) as Partial<Record<FluidColumn, number>>;
+      const merged = { ...DEFAULT_RATIOS };
+      for (const key of FLUID_COLUMNS) {
+        const value = Number(parsed[key]);
+        if (Number.isFinite(value) && value > 0) merged[key] = value;
+      }
+      return merged;
+    } catch { return { ...DEFAULT_RATIOS }; }
   });
-  /**
-   * Pendant le glissement, on ne met à jour que l'état React : écrire
-   * `localStorage` à chaque pixel (l'ancien comportement) bloquait le thread
-   * principal et rendait le redimensionnement saccadé. La persistance se fait
-   * au relâchement, une seule fois.
-   */
-  const persist = (w: Record<string, number>) => {
-    try { localStorage.setItem('crm_col_widths', JSON.stringify(w)); } catch { /* quota/privé */ }
+  const persist = (next: Record<FluidColumn, number>) => {
+    try { localStorage.setItem(RATIOS_STORAGE_KEY, JSON.stringify(next)); } catch { /* quota/privé */ }
   };
-  return { widths, setWidths, persist };
+  return { ratios, setRatios, persist };
 }
 
 /**
  * POIGNÉE DE REDIMENSIONNEMENT D'UNE COLONNE.
  *
- * Elle est posée dans le `<th>` et déborde de 4 px de chaque côté : la zone de
- * prise fait 8 px, même quand le trait visible n'en fait qu'un. Pointer capture
- * garantit que le glissement continue hors de l'en-tête et que le relâchement
- * est toujours reçu (l'ancienne version écoutait `document` et laissait le
- * curseur `col-resize` collé au corps si le relâchement se perdait).
+ * Modèle « frontière » : la colonne gagne (ou perd) la largeur déplacée, et sa
+ * voisine de droite absorbe l'inverse. Le total reste constant, donc le
+ * tableau ne déborde jamais et les autres colonnes ne bougent pas.
+ *
+ * Pointer capture : le glissement continue hors de l'en-tête et le relâchement
+ * est toujours reçu. L'aperçu passe par requestAnimationFrame ; la persistance
+ * n'a lieu qu'au relâchement.
  */
 function ColumnResizeHandle({
   field,
   label,
-  defaultWidth,
   onPreview,
   onCommit,
+  onReset,
 }: {
   field: string;
   label: string;
-  defaultWidth: number;
-  onPreview: (field: string, width: number) => void;
-  onCommit: (field: string, width: number) => void;
+  onPreview: (field: string, width: number, startWidth: number, nextStartWidth: number) => void;
+  onCommit: (field: string, width: number, startWidth: number, nextStartWidth: number) => void;
+  onReset: () => void;
 }) {
-  const drag = useRef<{ startX: number; startWidth: number; pending: number | null; raf: number | null } | null>(null);
+  const drag = useRef<{
+    startX: number;
+    startWidth: number;
+    nextStartWidth: number;
+    pending: number | null;
+    raf: number | null;
+  } | null>(null);
   const [dragging, setDragging] = useState(false);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.stopPropagation();
     const th = event.currentTarget.closest('th');
-    if (!th) return;
-    // Largeur RÉELLEMENT rendue : la largeur déclarée peut différer après un
-    // ajustement du navigateur, et partir de la valeur stockée produisait un
-    // saut au premier pixel.
+    const nextTh = th?.nextElementSibling as HTMLElement | null;
+    if (!th || !nextTh) return;
+    // Largeurs RÉELLEMENT rendues : le navigateur peut arrondir, et partir
+    // d'une valeur stockée produisait un saut au premier pixel.
     drag.current = {
       startX: event.clientX,
       startWidth: th.getBoundingClientRect().width,
+      nextStartWidth: nextTh.getBoundingClientRect().width,
       pending: null,
       raf: null,
     };
@@ -151,7 +175,7 @@ function ColumnResizeHandle({
     state.raf = requestAnimationFrame(() => {
       if (!state || state.pending === null) return;
       state.raf = null;
-      onPreview(field, state.pending);
+      onPreview(field, state.pending, state.startWidth, state.nextStartWidth);
     });
   };
 
@@ -159,7 +183,8 @@ function ColumnResizeHandle({
     const state = drag.current;
     if (!state) return;
     if (state.raf !== null) cancelAnimationFrame(state.raf);
-    if (state.pending !== null) onCommit(field, state.pending);
+    const width = state.pending ?? state.startWidth;
+    onCommit(field, width, state.startWidth, state.nextStartWidth);
     drag.current = null;
     setDragging(false);
     document.body.style.cursor = '';
@@ -181,7 +206,7 @@ function ColumnResizeHandle({
       onDoubleClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onCommit(field, defaultWidth);
+        onReset();
       }}
       onClick={(event) => event.stopPropagation()}
       className="absolute right-0 top-0 z-10 h-full w-2 cursor-col-resize touch-none select-none"
@@ -197,11 +222,12 @@ function ColumnResizeHandle({
 }
 
 function ResizableTh({
-  label, field, widths, onResize, onResizeEnd, sortField, sortDir, onSort,
+  label, field, widths, onResize, onResizeEnd, onReset, sortField, sortDir, onSort,
 }: {
   label: string; field: string; widths: Record<string, number>;
-  onResize: (field: string, w: number) => void;
-  onResizeEnd: (field: string, w: number) => void;
+  onResize: (field: string, w: number, startW: number, nextStartW: number) => void;
+  onResizeEnd: (field: string, w: number, startW: number, nextStartW: number) => void;
+  onReset: () => void;
   sortField: string; sortDir: 'asc' | 'desc';
   onSort: (field: string) => void;
 }) {
@@ -211,7 +237,7 @@ function ResizableTh({
     <TableHead
       sortDirection={isActive ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
       className="group relative px-3 text-left align-middle font-medium text-muted-foreground select-none"
-      style={{ width: widths[field], minWidth: 60 }}
+      style={{ width: widths[field] }}
     >
       <div className="flex cursor-pointer items-center gap-1" onClick={() => onSort(field)}>
         <span className="truncate">{label}</span>
@@ -224,9 +250,9 @@ function ResizableTh({
       <ColumnResizeHandle
         field={field}
         label={label}
-        defaultWidth={defaultColWidths[field] ?? 150}
         onPreview={onResize}
         onCommit={onResizeEnd}
+        onReset={onReset}
       />
     </TableHead>
   );
@@ -2328,7 +2354,40 @@ export function ContactsPage() {
   // Contrat de métriques unique : le chiffre « portefeuille » vient du serveur.
   // Plus de sonde `?limit=1` qui recalculait le même total avec d'autres règles.
   const [metrics, setMetrics] = useState<ContactMetrics | null>(null);
-  const { widths, setWidths, persist: persistWidths } = useColumnWidths();
+  const { ratios, setRatios, persist: persistRatios } = useColumnRatios();
+  const [tableWrap, setTableWrap] = useState<HTMLDivElement | null>(null);
+  const [tableWidth, setTableWidth] = useState(0);
+
+  // Largeur réelle de la carte : c'est elle qui décide de la répartition, pas
+  // le viewport (la sidebar et les paddings changent selon les écrans).
+  useEffect(() => {
+    if (!tableWrap) return;
+    const observer = new ResizeObserver((entries) => {
+      const width = Math.floor(entries[0]?.contentRect.width ?? 0);
+      setTableWidth((previous) => (Math.abs(previous - width) > 0.5 ? width : previous));
+    });
+    observer.observe(tableWrap);
+    return () => observer.disconnect();
+  }, [tableWrap]);
+
+  const effectiveWidth = tableWidth || 1100;
+  const prospectWidth = prospectWidthFor(effectiveWidth);
+  const visibleFluidColumns = useMemo<FluidColumn[]>(
+    () => (isAdmin ? [...FLUID_COLUMNS] : FLUID_COLUMNS.filter((key) => key !== 'assignedTo')),
+    [isAdmin],
+  );
+  const fluidWidths = useMemo(
+    () => computeWidths(
+      Math.max(0, effectiveWidth - prospectWidth - ACTIONS_WIDTH),
+      visibleFluidColumns.map((key) => ({ key, ratio: ratios[key], min: MIN_COL_WIDTHS[key] })),
+    ),
+    [effectiveWidth, prospectWidth, ratios, visibleFluidColumns],
+  );
+  const widths: Record<string, number> = {
+    businessName: prospectWidth,
+    actions: ACTIONS_WIDTH,
+    ...fluidWidths,
+  };
 
   // Un compte désactivé ne peut plus recevoir de prospects : on ne le propose
   // jamais comme destinataire. C'est une règle de sûreté, pas du cosmétique.
@@ -2568,16 +2627,57 @@ export function ContactsPage() {
     }
   };
 
-  const handleColResize = (field: string, w: number) => {
-    setWidths(prev => ({ ...prev, [field]: w }));
+  /**
+   * Modèle « frontière » : la colonne choisie et sa voisine de droite se
+   * partagent une enveloppe fixe. Agrandir l'une rétrécit l'autre d'autant ;
+   * aucune autre colonne ne bouge, et le tableau ne déborde jamais.
+   */
+  const applyColumnResize = (
+    field: string,
+    width: number,
+    startWidth: number,
+    nextStartWidth: number,
+    persist: boolean,
+  ) => {
+    const index = visibleFluidColumns.indexOf(field as FluidColumn);
+    if (index < 0) return;
+    const next = visibleFluidColumns[index + 1];
+    if (!next) return;
+    const total = startWidth + nextStartWidth;
+    if (total <= 0) return;
+    const minField = MIN_COL_WIDTHS[field as FluidColumn] ?? 60;
+    const minNext = MIN_COL_WIDTHS[next] ?? 60;
+    // La largeur demandée est bornée par les deux minimums ; la voisine prend
+    // exactement le reste, donc le total de la paire reste constant.
+    const fieldWidth = Math.max(minField, Math.min(width, total - minNext));
+    const nextWidth = total - fieldWidth;
+    // Les ratios par défaut ne sont pas des pixels (120, 220…). Avant de
+    // modifier la paire, on rebase TOUTES les colonnes sur leurs largeurs
+    // rendues : les unités redeviennent homogènes et les colonnes non touchées
+    // gardent exactement leur largeur.
+    const rebased: Record<string, number> = {};
+    for (const key of visibleFluidColumns) {
+      rebased[key] = fluidWidths[key] ?? ratios[key];
+    }
+    rebased[field] = fieldWidth;
+    rebased[next] = nextWidth;
+    const updated = rebased as Record<FluidColumn, number>;
+    setRatios(updated);
+    if (persist) persistRatios(updated);
   };
 
-  const handleColResizeEnd = (field: string, w: number) => {
-    setWidths(prev => {
-      const next = { ...prev, [field]: w };
-      persistWidths(next);
-      return next;
-    });
+  const handleColResize = (field: string, w: number, startW: number, nextStartW: number) => {
+    applyColumnResize(field, w, startW, nextStartW, false);
+  };
+
+  const handleColResizeEnd = (field: string, w: number, startW: number, nextStartW: number) => {
+    applyColumnResize(field, w, startW, nextStartW, true);
+  };
+
+  const handleColResizeReset = () => {
+    const reset = { ...DEFAULT_RATIOS };
+    setRatios(reset);
+    persistRatios(reset);
   };
 
   const toggleSelect = (id: number) => {
@@ -3896,10 +3996,11 @@ export function ContactsPage() {
             column and the new "Dernier appel" column overlapped its own text.
             A min-width makes the card scroll horizontally instead of squeezing.
           */}
+          <div ref={setTableWrap} className="min-w-0">
           <Table
-            caption="Prospects du portefeuille, avec coordonnées, étape, dernier appel et prochaine action."
+            caption="Prospects du portefeuille : coordonnées, étape et suivi."
             className="text-sm"
-            style={{ tableLayout: 'fixed', minWidth: Math.max(TABLE_MIN_WIDTH, Object.entries(widths).reduce((sum, [key, width]) => sum + (key === 'assignedTo' && !isAdmin ? 0 : width), 0)) }}
+            style={{ tableLayout: 'fixed', width: tableWidth || '100%' }}
           >
             <TableHeader>
               <TableRow className="border-b">
@@ -3936,39 +4037,39 @@ export function ContactsPage() {
                       )}
                     </button>
                   </div>
-                  <ColumnResizeHandle
-                    field="businessName"
-                    label="Prospect"
-                    defaultWidth={defaultColWidths.businessName}
-                    onPreview={handleColResize}
-                    onCommit={handleColResizeEnd}
-                  />
                 </TableHead>
-                <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label="Téléphone" field="phone" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} onReset={handleColResizeReset} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label="Ville" field="city" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} onReset={handleColResizeReset} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
+                <ResizableTh label={ÉTAPE} field="stage" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} onReset={handleColResizeReset} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
                 {isAdmin && (
                   <TableHead className="group relative px-3 text-left font-medium text-muted-foreground" style={{ width: widths.assignedTo }}>
                     Propriétaire
                     <ColumnResizeHandle
                       field="assignedTo"
                       label="Propriétaire"
-                      defaultWidth={defaultColWidths.assignedTo}
                       onPreview={handleColResize}
                       onCommit={handleColResizeEnd}
+                      onReset={handleColResizeReset}
                     />
                   </TableHead>
                 )}
-                <ResizableTh label="Dernier appel" field="lastCall" widths={widths} onResize={handleColResize} onResizeEnd={handleColResizeEnd} sortField={sortField} sortDir={sortDir} onSort={handleSort} />
-                <TableHead className="group relative px-3 text-left font-medium text-muted-foreground" style={{ width: widths.nextStep }}>
-                  Prochaine action
-                  <ColumnResizeHandle
-                    field="nextStep"
-                    label="Prochaine action"
-                    defaultWidth={defaultColWidths.nextStep}
-                    onPreview={handleColResize}
-                    onCommit={handleColResizeEnd}
-                  />
+                <TableHead
+                  sortDirection={sortField === 'nextStep' ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="px-3 text-left align-middle font-medium text-muted-foreground select-none"
+                  style={{ width: widths.suivi }}
+                >
+                  <div
+                    className="flex cursor-pointer items-center gap-1"
+                    onClick={() => handleSort('nextStep')}
+                    title="Trier par prochaine action"
+                  >
+                    <span className="truncate">Suivi</span>
+                    {sortField === 'nextStep' ? (
+                      sortDir === 'asc' ? <ChevronUp className="h-3 w-3 flex-shrink-0" /> : <ChevronDown className="h-3 w-3 flex-shrink-0" />
+                    ) : (
+                      <ArrowUpDown className="h-3 w-3 flex-shrink-0 opacity-30" />
+                    )}
+                  </div>
                 </TableHead>
                 <TableHead className="px-2 text-right font-medium text-muted-foreground" style={{ width: widths.actions }}>Actions</TableHead>
               </TableRow>
@@ -3979,28 +4080,32 @@ export function ContactsPage() {
                 return (
                   <TableRow key={contact.id}>
                     <TableCell className="min-w-0 px-3 py-[var(--cell-py)]" style={{ width: widths.businessName }}>
-                      <div className="flex min-w-0 items-start gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <input
                           type="checkbox"
                           checked={selectedIds.has(contact.id)}
                           onChange={() => toggleSelect(contact.id)}
                           aria-label={`Sélectionner ${contact.businessName}`}
-                          className="mt-0.5 h-4 w-4 flex-shrink-0 rounded border-input accent-primary"
+                          className="h-4 w-4 flex-shrink-0 rounded border-input accent-primary"
                         />
-                        <div className="min-w-0">
-                          <ProspectNameButton contact={contact} onOpen={(item) => openDrawer(item)} />
+                        <div className="min-w-0 flex-1">
+                          <ProspectNameButton
+                            contact={contact}
+                            onOpen={(item) => openDrawer(item)}
+                            truncate
+                          />
                           {contact.contactName && (
                             <p className="truncate text-xs text-muted-foreground">{contact.contactName}</p>
                           )}
                         </div>
                         {contact.dnc === 1 && (
-                          <DncBadge reason={contact.dncReason} className="mt-0.5 flex-shrink-0" />
+                          <DncBadge reason={contact.dncReason} className="flex-shrink-0" />
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap px-3 py-[var(--cell-py)]" style={{ width: widths.phone }}>
+                    <TableCell className="truncate px-2 py-[var(--cell-py)]" style={{ width: widths.phone }}>
                       {contact.phone ? (
-                        <a href={`tel:${contact.phone}`} className="text-primary hover:underline">
+                        <a href={`tel:${contact.phone}`} className="text-[13px] tabular-nums text-primary hover:underline">
                           {contact.phone}
                         </a>
                       ) : (
@@ -4022,36 +4127,27 @@ export function ContactsPage() {
                         )}
                       </TableCell>
                     )}
-                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.lastCall }}>
-                      {contact.lastCallAt ? (
-                        <div className="flex flex-col gap-0.5">
-                          <span className="text-xs font-medium">{formatDate(contact.lastCallAt)}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {contact.lastCallResult
-                              ? callResultLabel(contact.lastCallResult)
-                              : 'Appelé'}
-                            {contact.callCount ? ` · ${contact.callCount}×` : ''}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">Jamais appelé</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.nextStep }}>
-                      {contact.nextStepAt || contact.nextStep ? (
-                        <div className="flex flex-col gap-0.5">
-                          {contact.nextStepAt && (
-                            <span className="text-xs font-medium">{formatDate(contact.nextStepAt)}</span>
-                          )}
-                          {contact.nextStep && (
-                            <span className="truncate text-xs text-muted-foreground" title={contact.nextStep}>
-                              {contact.nextStep}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">Aucune relance</span>
-                      )}
+                    <TableCell className="px-3 py-[var(--cell-py)]" style={{ width: widths.suivi }}>
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <span
+                          className="truncate text-xs"
+                          title={contact.lastCallAt
+                            ? `${formatDate(contact.lastCallAt)} · ${contact.lastCallResult ? callResultLabel(contact.lastCallResult) : 'Appelé'}${contact.callCount ? ` · ${contact.callCount} appels` : ''}`
+                            : 'Jamais appelé'}
+                        >
+                          {contact.lastCallAt
+                            ? `${formatDate(contact.lastCallAt)} · ${contact.lastCallResult ? callResultLabel(contact.lastCallResult) : 'Appelé'}${contact.callCount ? ` · ${contact.callCount}×` : ''}`
+                            : <span className="text-muted-foreground">Jamais appelé</span>}
+                        </span>
+                        <span
+                          className="truncate text-xs text-muted-foreground"
+                          title={[contact.nextStepAt ? formatDate(contact.nextStepAt) : null, contact.nextStep].filter(Boolean).join(' · ') || 'Aucune relance'}
+                        >
+                          {contact.nextStepAt || contact.nextStep
+                            ? [contact.nextStepAt ? formatDate(contact.nextStepAt) : null, contact.nextStep].filter(Boolean).join(' · ')
+                            : 'Aucune relance'}
+                        </span>
+                      </div>
                     </TableCell>
                     <TableCell className="px-2 py-[var(--cell-py)] text-right">
                       <RowActionsMenu
@@ -4071,6 +4167,7 @@ export function ContactsPage() {
               })}
             </TableBody>
           </Table>
+          </div>
             </CardContent>
           </Card>
         </>

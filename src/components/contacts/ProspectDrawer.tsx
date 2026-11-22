@@ -66,10 +66,13 @@ export function ProspectNameButton({
   contact,
   onOpen,
   className = '',
+  truncate = false,
 }: {
   contact: Pick<Contact, 'id' | 'businessName'>;
   onOpen: (contact: Contact) => void;
   className?: string;
+  /** Une seule ligne avec ellipse : le tableau garde une hauteur de ligne stable. */
+  truncate?: boolean;
 }) {
   return (
     <button
@@ -78,12 +81,15 @@ export function ProspectNameButton({
       aria-label={`Ouvrir le dossier de ${contact.businessName}`}
       title={`Ouvrir le dossier de ${contact.businessName}`}
       className={cn(
-        'inline-flex min-h-11 min-w-0 items-start whitespace-normal break-words rounded-sm text-left font-medium leading-snug text-foreground underline-offset-4 hover:text-primary hover:underline',
+        'min-w-0 rounded-sm text-left font-medium leading-snug text-foreground underline-offset-4 hover:text-primary hover:underline',
+        truncate
+          ? 'flex w-full items-center'
+          : 'inline-flex min-h-11 items-start whitespace-normal break-words',
         FOCUS_RING,
         className,
       )}
     >
-      {contact.businessName}
+      <span className={truncate ? 'min-w-0 truncate' : undefined}>{contact.businessName}</span>
     </button>
   );
 }
