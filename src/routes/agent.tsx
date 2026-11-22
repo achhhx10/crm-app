@@ -23,7 +23,6 @@ const DashboardPage = lazyRetry(() => import('../pages/DashboardPage').then((m) 
 const AffairesPage = lazyRetry(() => import('../pages/AffairesPage').then((m) => ({ default: m.AffairesPage })));
 const ContactsPage = lazyRetry(() => import('../pages/ContactsPage').then((m) => ({ default: m.ContactsPage })));
 // `/phoning` est désormais monté par `features/agent-workspace.tsx` (poste P1.3).
-// `pages/PhoningPage.tsx` reste intact mais volontairement non routé.
 const ContactDetailPage = lazyRetry(() => import('../pages/ContactDetailPage').then((m) => ({ default: m.ContactDetailPage })));
 const CallsPage = lazyRetry(() => import('../pages/CallsPage').then((m) => ({ default: m.CallsPage })));
 const FollowUpsPage = lazyRetry(() => import('../pages/FollowUpsPage').then((m) => ({ default: m.FollowUpsPage })));

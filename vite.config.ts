@@ -55,9 +55,8 @@ export default defineConfig({
          * pas aux dépendances ne réinvalide que le code applicatif.
          *
          * On ne regroupe QUE ces familles-là : un fourre-tout « vendor »
-         * unique aspirerait recharts/xlsx/@dnd-kit, utilisés seulement par des
-         * pages chargées à la demande, et les ramènerait dans le chargement
-         * initial — exactement ce qu'on cherche à éviter.
+         * unique ramènerait dans le chargement initial des dépendances
+         * utilisées seulement par des pages chargées à la demande.
          * `gsap` est importé dynamiquement (voir `useCardEntrance.tsx`) : son
          * chunk reste chargé à la demande malgré ce nom explicite.
          */
