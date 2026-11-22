@@ -10,7 +10,7 @@ import {
 } from '../db/schema.js';
 import { hashPassword } from '../utils/password.js';
 import { audit } from '../utils/audit.js';
-import { notify } from '../utils/events.js';
+import { notifyAdmins } from '../utils/events.js';
 import { drainOutbox } from '../utils/digest.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
 
@@ -162,19 +162,24 @@ function flushOutbox(context: string): void {
   });
 }
 
-async function notifyAdmins(title: string, body: string, dedupeKey: string): Promise<void> {
+/** Même email pour chaque admin actif, dédupliqué par admin. */
+async function enqueueAdminEmail(input: {
+  subject: string;
+  html: string;
+  template: string;
+  dedupeKey: string;
+}): Promise<void> {
   const admins = await db
-    .select({ id: users.id })
+    .select({ id: users.id, email: users.email })
     .from(users)
     .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
   for (const admin of admins) {
-    await notify({
-      userId: admin.id,
-      kind: 'recruitment.request',
-      title,
-      body,
-      link: '/users?tab=recrutement',
-      dedupeKey: `${dedupeKey}:${admin.id}`,
+    await enqueueEmail({
+      to: admin.email,
+      subject: input.subject,
+      html: input.html,
+      template: input.template,
+      dedupeKey: `${input.dedupeKey}:${admin.id}`,
     });
   }
 }
@@ -402,11 +407,28 @@ export async function requestPublicAccess(input: {
       <p>Si vous n’êtes pas à l’origine de cette demande, ignorez simplement cet email.</p>
     `,
   });
-  await notifyAdmins(
-    'Nouvelle demande d’accès',
-    `${candidate.name ?? candidate.email} souhaite rejoindre l’équipe de prospection.`,
-    `recruitment-public:${candidate.id}`,
-  );
+  await notifyAdmins({
+    kind: 'recruitment.request',
+    title: 'Nouvelle demande d’accès',
+    body: `${candidate.name ?? candidate.email} souhaite rejoindre l’équipe de prospection.`,
+    link: '/users?tab=recrutement',
+    dedupeKey: `recruitment-public:${candidate.id}`,
+  });
+  await enqueueAdminEmail({
+    subject: `Nouvelle demande d’accès — ${candidate.name ?? candidate.email}`,
+    template: 'admin_access_request',
+    dedupeKey: `recruitment-request-admin:${candidate.id}`,
+    html: `
+      <p>${escapeHtml(candidate.name ?? candidate.email)} souhaite rejoindre l’équipe de prospection.</p>
+      <ul>
+        <li>Email : ${escapeHtml(candidate.email)}</li>
+        <li>Téléphone : ${escapeHtml(candidate.phone ?? '')}</li>
+        <li>Ville : ${escapeHtml(candidate.city ?? '')}</li>
+      </ul>
+      ${candidate.message ? `<p>Message : ${escapeHtml(candidate.message)}</p>` : ''}
+      <p><a href="${publicBaseUrl()}/users?tab=recrutement">Traiter la demande</a></p>
+    `,
+  });
   flushOutbox('request-access');
   return { ok: true };
 }
@@ -517,11 +539,13 @@ export async function confirmInvitation(
     return updated;
   });
 
-  await notifyAdmins(
-    'Recrue confirmée',
-    `${outcome.name ?? outcome.email} a confirmé son intérêt et attend votre décision.`,
-    `recruitment-confirmed:${outcome.id}`,
-  );
+  await notifyAdmins({
+    kind: 'recruitment.request',
+    title: 'Recrue confirmée',
+    body: `${outcome.name ?? outcome.email} a confirmé son intérêt et attend votre décision.`,
+    link: '/users?tab=recrutement',
+    dedupeKey: `recruitment-confirmed:${outcome.id}`,
+  });
   return { ok: true, status: 'pending_admin' };
 }
 
@@ -910,7 +934,7 @@ export async function setPassword(
     throw new RecruitmentError(400, 'weak_password', 'Le mot de passe doit contenir au moins 8 caractères');
   }
   const hash = createHash('sha256').update(tokenRaw).digest('hex');
-  return db.transaction(async (tx) => {
+  const created = await db.transaction(async (tx) => {
     const row = await tokenCandidate(hash, 'set_password', tx, true);
     if (!row || row.candidate.status !== 'approved') {
       throw new RecruitmentError(404, 'token_invalid', 'Lien invalide ou expiré');
@@ -951,6 +975,42 @@ export async function setPassword(
           isNull(recruitmentTokens.usedAt),
         ),
       );
-    return { userId: user.id, email: user.email };
+    return {
+      userId: user.id,
+      email: user.email,
+      candidateId: row.candidate.id,
+      name: row.candidate.name ?? user.email,
+    };
   });
+
+  // Seul moment où le compte existe réellement : l'admin doit le savoir.
+  await notifyAdmins({
+    kind: 'recruitment.account_created',
+    title: 'Nouveau compte agent',
+    body: `${created.name} (${created.email}) a activé son compte.`,
+    link: '/users?tab=recrutement',
+    dedupeKey: `recruitment-account-created:${created.candidateId}`,
+  });
+  await enqueueAdminEmail({
+    subject: `Nouveau compte agent — ${created.name}`,
+    template: 'admin_account_created',
+    dedupeKey: `recruitment-account-created:${created.candidateId}`,
+    html: `
+      <p>Un nouveau compte agent vient d’être activé.</p>
+      <ul>
+        <li>Nom : ${escapeHtml(created.name)}</li>
+        <li>Email : ${escapeHtml(created.email)}</li>
+      </ul>
+      <p><a href="${publicBaseUrl()}/users?tab=recrutement">Voir l’équipe</a></p>
+    `,
+  });
+  flushOutbox('account-created');
+  await audit({
+    entity: 'user',
+    entityId: created.userId,
+    action: 'create',
+    after: { email: created.email, role: 'agent', source: 'recruitment' },
+  });
+
+  return { userId: created.userId, email: created.email };
 }

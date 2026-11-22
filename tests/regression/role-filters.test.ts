@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -183,6 +183,17 @@ describe('F0.2 — filtres de rôle legacy (demarcheur → agent)', () => {
     expect(userIds).toContain(agentId);
     expect(userIds).toContain(legacyId);
     expect(userIds).not.toContain(adminId);
+
+    // Une alerte sans notification reste invisible pour un admin qui ne
+    // consulte pas /admin/alerts.
+    const adminAlerts = await db
+      .select({ id: schema.notifications.id })
+      .from(schema.notifications)
+      .where(and(
+        eq(schema.notifications.userId, adminId),
+        eq(schema.notifications.kind, 'alert.triggered'),
+      ));
+    expect(adminAlerts.length).toBeGreaterThan(0);
   });
 });
 

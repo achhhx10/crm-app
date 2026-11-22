@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Client, type Notification as PgNotification } from 'pg';
 import { db } from '../db/index.js';
 import { activityEvents, contacts, notifications, users } from '../db/schema.js';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AuthRequest } from '../middleware/auth.js';
 import { SSE_BUS_MAX_LISTENERS } from '../config/capacity.js';
 import { CONTACT_STAGE_LABELS } from '../domain/contact.machine.js';
@@ -432,6 +432,35 @@ export async function notify(opts: {
     publishNotification(row.id, opts.userId);
   } catch (err: any) {
     console.error('notify échec (non bloquant):', err?.message ?? err);
+  }
+}
+
+/**
+ * Notifie tous les admins actifs. Une clé de dédupe par admin : deux admins
+ * reçoivent chacun la leur, et un rejeu ne duplique rien.
+ */
+export async function notifyAdmins(opts: {
+  kind: string;
+  title: string;
+  body?: string | null;
+  link?: string | null;
+  severity?: 'info' | 'warn' | 'critical';
+  dedupeKey: string;
+}): Promise<void> {
+  const admins = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
+  for (const admin of admins) {
+    await notify({
+      userId: admin.id,
+      kind: opts.kind,
+      title: opts.title,
+      body: opts.body ?? null,
+      link: opts.link ?? null,
+      severity: opts.severity,
+      dedupeKey: `${opts.dedupeKey}:${admin.id}`,
+    });
   }
 }
 

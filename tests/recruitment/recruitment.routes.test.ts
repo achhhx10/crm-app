@@ -186,6 +186,19 @@ describe('demande publique', () => {
     expect(acknowledgements[0].subject).toContain('bien été reçue');
     expect(acknowledgements[0].bodyHtml).toContain('Camille Public');
     expect(acknowledgements[0].status).toBe('pending');
+
+    // L'admin doit être prévenu par email, pas seulement dans la cloche.
+    const adminAlerts = await db
+      .select()
+      .from(schema.emailOutbox)
+      .where(
+        and(
+          eq(schema.emailOutbox.toEmail, 'admin-recrutement@test.ch'),
+          eq(schema.emailOutbox.template, 'admin_access_request'),
+        ),
+      );
+    expect(adminAlerts).toHaveLength(1);
+    expect(adminAlerts[0].bodyHtml).toContain('Camille Public');
   });
 
   it('répond de façon générique pour un email déjà présent, sans doublon', async () => {
@@ -499,10 +512,34 @@ describe('décision admin et création du compte', () => {
     expect(after.status).toBe('account_created');
     expect(after.convertedUserId).toBe(user.id);
 
+    // L'inscription effective est le seul moment que le candidat ne peut pas
+    // annoncer lui-même : cloche + email pour chaque admin actif.
+    const accountNotifications = await db
+      .select()
+      .from(schema.notifications)
+      .where(and(
+        eq(schema.notifications.userId, adminId),
+        eq(schema.notifications.kind, 'recruitment.account_created'),
+      ));
+    expect(accountNotifications).toHaveLength(1);
+
+    const accountEmails = await db
+      .select({ to: schema.emailOutbox.toEmail })
+      .from(schema.emailOutbox)
+      .where(eq(schema.emailOutbox.template, 'admin_account_created'));
+    expect(accountEmails).toHaveLength(1);
+    expect(accountEmails[0].to).toBe('admin-recrutement@test.ch');
+
     const replay = await request(app)
       .post(`/api/public/recruitment/set-password/${token}`)
       .send({ password: 'un-autre-mot-de-passe' });
     expect(replay.status).toBe(404);
+
+    const replayEmails = await db
+      .select({ id: schema.emailOutbox.id })
+      .from(schema.emailOutbox)
+      .where(eq(schema.emailOutbox.template, 'admin_account_created'));
+    expect(replayEmails).toHaveLength(1);
 
     const loginRes = await request(app)
       .post('/api/auth/login')

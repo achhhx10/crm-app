@@ -1,7 +1,7 @@
 import { sql, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { alertRules, alerts } from '../db/schema.js';
-import { emitEvent } from './events.js';
+import { emitEvent, notifyAdmins } from './events.js';
 
 /**
  * Moteur d'alertes (cahier des charges §4 A-P0-2, P1).
@@ -321,6 +321,16 @@ export async function evaluateAlerts(): Promise<EvaluateResult> {
         summary,
         contactIds: def.mode === 'unit' && fresh.length === 1 ? [fresh[0].contactId ?? null] : [],
         payload: { rule: rule.code, severity: rule.severity, count: inserted.length },
+      });
+      // Le fil d'activité ne suffit pas : sans notification, l'alerte reste
+      // invisible pour un admin qui ne visite pas /admin/alerts.
+      await notifyAdmins({
+        kind: 'alert.triggered',
+        title: `Alerte · ${rule.label}`,
+        body: summary,
+        link: '/admin/alerts',
+        severity: rule.severity === 'critical' ? 'critical' : rule.severity === 'warn' ? 'warn' : 'info',
+        dedupeKey: `alert:${rule.code}:${inserted[0].id}`,
       });
     }
   }
