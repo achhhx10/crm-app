@@ -162,24 +162,37 @@ function flushOutbox(context: string): void {
   });
 }
 
-/** Même email pour chaque admin actif, dédupliqué par admin. */
+/**
+ * Admins actifs + `ADMIN_NOTIFY_EMAIL` (liste séparée par virgules). La
+ * variable permet une boîte de diffusion indépendante des comptes de
+ * connexion ; absente, le comportement reste « un email par admin ».
+ */
+async function adminEmailRecipients(): Promise<string[]> {
+  const admins = await db
+    .select({ email: users.email })
+    .from(users)
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
+  const extra = String(process.env.ADMIN_NOTIFY_EMAIL ?? '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  return [...new Set([...extra, ...admins.map((admin) => admin.email.trim().toLowerCase())])];
+}
+
+/** Même email pour chaque destinataire, dédupliqué par adresse. */
 async function enqueueAdminEmail(input: {
   subject: string;
   html: string;
   template: string;
   dedupeKey: string;
 }): Promise<void> {
-  const admins = await db
-    .select({ id: users.id, email: users.email })
-    .from(users)
-    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
-  for (const admin of admins) {
+  for (const to of await adminEmailRecipients()) {
     await enqueueEmail({
-      to: admin.email,
+      to,
       subject: input.subject,
       html: input.html,
       template: input.template,
-      dedupeKey: `${input.dedupeKey}:${admin.id}`,
+      dedupeKey: `${input.dedupeKey}:${to}`,
     });
   }
 }

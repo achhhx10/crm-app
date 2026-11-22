@@ -133,6 +133,9 @@ beforeAll(async () => {
   const mod: any = await import('../../server/index.js');
   app = mod.default ?? mod.app;
 
+  // Boîte de diffusion supplémentaire : elle doit recevoir les mêmes alertes
+  // que l'admin, sans dépendre d'un compte utilisateur.
+  process.env.ADMIN_NOTIFY_EMAIL = 'ops@test.ch';
   adminToken = await login('admin-recrutement@test.ch');
   agentAToken = await login('agent-a@test.ch');
   agentBToken = await login('agent-b@test.ch');
@@ -141,6 +144,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  delete process.env.ADMIN_NOTIFY_EMAIL;
   await pg?.close();
 });
 
@@ -199,6 +203,17 @@ describe('demande publique', () => {
       );
     expect(adminAlerts).toHaveLength(1);
     expect(adminAlerts[0].bodyHtml).toContain('Camille Public');
+
+    const sharedAlerts = await db
+      .select()
+      .from(schema.emailOutbox)
+      .where(
+        and(
+          eq(schema.emailOutbox.toEmail, 'ops@test.ch'),
+          eq(schema.emailOutbox.template, 'admin_access_request'),
+        ),
+      );
+    expect(sharedAlerts).toHaveLength(1);
   });
 
   it('répond de façon générique pour un email déjà présent, sans doublon', async () => {
@@ -527,8 +542,10 @@ describe('décision admin et création du compte', () => {
       .select({ to: schema.emailOutbox.toEmail })
       .from(schema.emailOutbox)
       .where(eq(schema.emailOutbox.template, 'admin_account_created'));
-    expect(accountEmails).toHaveLength(1);
-    expect(accountEmails[0].to).toBe('admin-recrutement@test.ch');
+    expect(accountEmails.map((row) => row.to).sort()).toEqual([
+      'admin-recrutement@test.ch',
+      'ops@test.ch',
+    ]);
 
     const replay = await request(app)
       .post(`/api/public/recruitment/set-password/${token}`)
@@ -539,7 +556,7 @@ describe('décision admin et création du compte', () => {
       .select({ id: schema.emailOutbox.id })
       .from(schema.emailOutbox)
       .where(eq(schema.emailOutbox.template, 'admin_account_created'));
-    expect(replayEmails).toHaveLength(1);
+    expect(replayEmails).toHaveLength(2);
 
     const loginRes = await request(app)
       .post('/api/auth/login')
