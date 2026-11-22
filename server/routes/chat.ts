@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { authMiddleware, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { createLimiter } from '../middleware/rateLimit.js';
 import { parseId } from '../utils/paramId.js';
+import { completeOnboardingStep } from '../services/onboarding.js';
 import {
   CHAT_ATTACHMENT_MAX,
   CHAT_ATTACHMENT_UPLOAD_MAX_BYTES,
@@ -891,6 +892,12 @@ router.post(
       return;
     }
     const message = await sendMessage(actorOf(req), channelId, parsed.data);
+    if (req.user!.role === 'agent') {
+      void completeOnboardingStep(req.user!.userId, 'chat', 'auto_server', {
+        channelId,
+        messageId: message.id,
+      }).catch(() => undefined);
+    }
     res.status(201).json({ message });
   }),
 );

@@ -4,6 +4,10 @@ import { useAuth } from '../../lib/auth';
 import { canAccessAgent } from '../../lib/permissions';
 import { OnboardingContext, type OnboardingContextValue } from './context';
 import { OnboardingOrchestrator } from './OnboardingOrchestrator';
+import {
+  ONBOARDING_STORAGE_KEY,
+  normalizeOnboardingState,
+} from './onboardingStore';
 
 /**
  * Fournisseur global de la prise en main.
@@ -12,6 +16,56 @@ import { OnboardingOrchestrator } from './OnboardingOrchestrator';
  * garder l'état courant. Les pages n'ont pas de copie locale : la navigation
  * ne peut donc pas perdre l'étape, le spotlight ni la progression.
  */
+/**
+ * Migration de l'ancienne progression locale (`crm_onboarding_v1`).
+ *
+ * L'ancienne visite vivait dans quatre cases sur l'appareil. On ne peut pas
+ * la laisser disparaître sans explication : au premier chargement d'un compte
+ * encore à 0/13, on rejoue les cases cochées sur les étapes serveur
+ * correspondantes, puis on supprime la clé. Une seule tentative par session,
+ * et uniquement si le serveur n'a encore rien enregistré.
+ */
+const LEGACY_KEY_MAP: Record<string, string[]> = {
+  tour: ['workspace', 'today'],
+  prospects: ['contacts'],
+  'first-call': ['phoning'],
+  'first-report': ['phoning-report'],
+};
+
+let legacyMigrationAttempted = false;
+
+async function migrateLegacyOnboarding(
+  current: OnboardingStateView,
+): Promise<OnboardingStateView | null> {
+  if (legacyMigrationAttempted) return null;
+  if (current.progress.completed > 0 || current.status === 'completed') return null;
+  legacyMigrationAttempted = true;
+  try {
+    const raw = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (!raw) return null;
+    const legacy = normalizeOnboardingState(raw);
+    const keys = Array.from(
+      new Set(
+        Object.entries(legacy.completed)
+          .filter(([, done]) => done)
+          .flatMap(([id]) => LEGACY_KEY_MAP[id] ?? []),
+      ),
+    );
+    if (keys.length === 0) {
+      window.localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+      return null;
+    }
+    let next = current;
+    for (const key of keys) {
+      next = await api.onboarding.complete(key);
+    }
+    window.localStorage.removeItem(ONBOARDING_STORAGE_KEY);
+    return next;
+  } catch {
+    return null;
+  }
+}
+
 export function OnboardingProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const isAgent = canAccessAgent(user);
@@ -22,8 +76,9 @@ export function OnboardingProvider({ children }: { children: React.ReactNode }) 
   const refresh = useCallback(async () => {
     if (!isAgent) return;
     try {
-      const next = await api.onboarding.me();
-      setState(next);
+      const fetched = await api.onboarding.me();
+      const migrated = await migrateLegacyOnboarding(fetched);
+      setState(migrated ?? fetched);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Prise en main indisponible');

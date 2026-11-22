@@ -9,6 +9,7 @@ import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
 import { emitEvent, CALL_RESULT_LABELS } from '../utils/events.js';
+import { completeOnboardingStep } from '../services/onboarding.js';
 import {
   canWriteContact,
   CONTACT_WRITE_REFUSALS,
@@ -220,6 +221,15 @@ router.post(
       campaignId: body.campaignId ?? null,
       clientRef: body.clientRef ?? null,
     });
+    // VALIDATION AUTOMATIQUE — le premier appel réel prouve la maîtrise du
+    // poste, même si l'agent a sauté la démonstration. Idempotent et sans
+    // effet sur la réponse : un échec du journal ne bloque jamais l'appel.
+    if (req.user!.role === 'agent') {
+      void completeOnboardingStep(req.user!.userId, 'phoning', 'auto_server', {
+        sessionId: result.session.id,
+        real: true,
+      }).catch(() => undefined);
+    }
     res.status(result.replayed ? 200 : 201).json({
       session: result.session,
       // P1.5 — jamais la ligne brute : le contact de la session suit la
@@ -269,6 +279,13 @@ router.post(
       nextStepReason: body.nextStepReason ?? null,
       admin: isAdmin(req),
     });
+    if (req.user!.role === 'agent') {
+      void completeOnboardingStep(req.user!.userId, 'phoning-report', 'auto_server', {
+        sessionId: id,
+        disposition: body.disposition,
+        real: true,
+      }).catch(() => undefined);
+    }
     res.json(result);
   }),
 );
@@ -574,6 +591,12 @@ router.post('/follow-ups/:id/postpone', authMiddleware, validate(postponeFollowU
       return;
     }
 
+    if (req.user!.role === 'agent') {
+      void completeOnboardingStep(userId, 'followups', 'auto_server', {
+        callId: Number(updated.id),
+        days,
+      }).catch(() => undefined);
+    }
     res.json({ id: Number(updated.id), nextStepAt: updated.nextStepAt, days });
   } catch (error) {
     console.error('Postpone follow-up error:', error);

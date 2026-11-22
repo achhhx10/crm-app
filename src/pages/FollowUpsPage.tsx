@@ -817,6 +817,9 @@ export function FollowUpsPage() {
       // Le badge de la barre latérale est monté ailleurs : il se resynchronise
       // sur le MÊME total dès qu'une relance est repoussée.
       window.dispatchEvent(new Event(FOLLOWUPS_CHANGED_EVENT));
+      window.dispatchEvent(
+        new CustomEvent('onboarding:event', { detail: { key: 'followup-postponed' } }),
+      );
       await loadDue();
       toast(
         daysToAdd === 1 ? 'Relance reportée à demain' : `Relance reportée de ${daysToAdd} jours`,

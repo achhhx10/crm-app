@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { api, userFacingErrorMessage, type Team, type TeamMember, type TeamUser } from '../lib/api';
+import { api, userFacingErrorMessage, type OnboardingOverviewRowView, type Team, type TeamMember, type TeamUser } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { normalizeRole } from '../lib/permissions';
 import { formatDate, formatDateTime } from '../lib/utils';
@@ -702,6 +702,7 @@ export function UsersPage() {
     setSearchParams((prev) => withTab('users', prev, next));
 
   const [users, setUsers] = useState<TeamUser[]>([]);
+
   /** Roster complète, uniquement pour le sélecteur de candidats (jamais paginée). */
   const [candidateUsers, setCandidateUsers] = useState<TeamUser[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -718,6 +719,24 @@ export function UsersPage() {
   const [dir, setDir] = useState<'asc' | 'desc'>('asc');
 
   const [loading, setLoading] = useState(true);
+  const [onboardingByUser, setOnboardingByUser] = useState<Map<number, OnboardingOverviewRowView>>(
+    new Map(),
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api.onboarding
+      .overview()
+      .then(({ users: rows }) => {
+        if (!cancelled) setOnboardingByUser(new Map(rows.map((row) => [row.userId, row])));
+      })
+      .catch(() => {
+        /* la colonne reste « — » : la prise en main ne bloque pas les comptes */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   /** Rechargement d'une liste déjà affichée : jamais « aucun compte » pendant ce temps. */
   const [refreshing, setRefreshing] = useState(false);
   /** Échec du chargement initial ou d'un rafraîchissement (liste conservée). */
@@ -1675,6 +1694,7 @@ export function UsersPage() {
                         <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Pays</TableHead>
                         <UsersSortHeader label="Dernier accès" field="lastAccess" sort={sort} dir={dir} onSort={toggleSort} />
                         <TableHead className={`h-10 px-4 text-left font-medium text-muted-foreground ${ETAT_COL}`}>État</TableHead>
+                        <TableHead className="h-10 px-4 text-left font-medium text-muted-foreground">Prise en main</TableHead>
                         <TableHead className="h-10 px-4 text-right font-medium text-muted-foreground">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -1728,6 +1748,30 @@ export function UsersPage() {
                                 <AccountStateBadge disabledAt={u.disabledAt} />
                               </div>
                             </TableCell>
+                            <TableCell className="px-4 py-3 whitespace-nowrap text-muted-foreground">
+                              {normalizeRole(u.role) === 'agent' ? (
+                                (() => {
+                                  const progress = onboardingByUser.get(u.id);
+                                  if (!progress) {
+                                    return <span className="text-muted-foreground/60">Pas commencée</span>;
+                                  }
+                                  return (
+                                    <span
+                                      data-testid={`user-onboarding-${u.id}`}
+                                      title={
+                                        progress.coreComplete
+                                          ? 'Cœur de la prise en main terminé'
+                                          : 'Prise en main en cours'
+                                      }
+                                    >
+                                      {progress.completed}/{progress.total} · {progress.percent}%
+                                    </span>
+                                  );
+                                })()
+                              ) : (
+                                <span className="text-muted-foreground/60">—</span>
+                              )}
+                            </TableCell>
                             <TableCell className="px-4 py-3 text-right">
                               <div className="flex items-center justify-end gap-1">
                                 <Button
@@ -1755,7 +1799,7 @@ export function UsersPage() {
                       })}
                       {users.length === 0 && (
                         <TableRow>
-                          <TableCell colSpan={8}>
+                          <TableCell colSpan={9}>
                             {refreshing || loading || searchPending ? (
                               <p className="py-8 text-center text-muted-foreground">Recherche…</p>
                             ) : (

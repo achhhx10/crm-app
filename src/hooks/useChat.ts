@@ -1009,6 +1009,9 @@ export function useChat(activeChannelId: number | null): UseChatResult {
         );
         setError(null);
         window.dispatchEvent(new CustomEvent(CHAT_UNREAD_EVENT));
+        window.dispatchEvent(
+          new CustomEvent('onboarding:event', { detail: { key: 'chat-message-sent' } }),
+        );
         return res.message;
       } catch (err) {
         setError(chatActionError(err, 'Envoi de la réponse impossible'));

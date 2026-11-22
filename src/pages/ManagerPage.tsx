@@ -23,6 +23,7 @@ import {
   type ManagerCallView,
   type ManagerContactView,
   type ManagerOverview,
+  type OnboardingOverviewRowView,
   type TrainingV2ManagerAgent,
 } from '../lib/api';
 import { Badge } from '../components/ui/badge';
@@ -177,6 +178,9 @@ export function ManagerPage() {
   const selectTab = (next: Tab) =>
     setSearchParams((prev) => withTab('manager', prev, next));
   const [overview, setOverview] = useState<ManagerOverviewView | null>(null);
+  const [onboardingByUser, setOnboardingByUser] = useState<Map<number, OnboardingOverviewRowView>>(
+    new Map(),
+  );
   const [contacts, setContacts] = useState<ManagerContactView[]>([]);
   const [calls, setCalls] = useState<ManagerCallRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -210,6 +214,21 @@ export function ManagerPage() {
   const [v2Loading, setV2Loading] = useState(true);
   const [v2Error, setV2Error] = useState<string | null>(null);
   const [v2Busy, setV2Busy] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.onboarding
+      .overview()
+      .then(({ users: rows }) => {
+        if (!cancelled) setOnboardingByUser(new Map(rows.map((row) => [row.userId, row])));
+      })
+      .catch(() => {
+        /* colonne informative : son absence ne bloque pas la page */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -525,6 +544,7 @@ export function ManagerPage() {
             ) : (
               <ManagerAgentTable
                 agents={scopedAgents}
+                onboardingByUser={onboardingByUser}
                 onCertify={(agent) => openCertification(agent.id, agent.name, 'grant')}
                 onRevoke={(agent) => openCertification(agent.id, agent.name, 'revoke')}
               />
@@ -927,10 +947,12 @@ export function ManagerScopeBanner({
 
 export function ManagerAgentTable({
   agents,
+  onboardingByUser,
   onCertify,
   onRevoke,
 }: {
   agents: ManagerAgentRow[];
+  onboardingByUser?: Map<number, OnboardingOverviewRowView>;
   onCertify: (agent: ManagerAgentRow) => void;
   onRevoke: (agent: ManagerAgentRow) => void;
 }) {
@@ -945,6 +967,9 @@ export function ManagerAgentTable({
           <TableHead className="px-4 py-2.5 font-medium">Agent</TableHead>
           <TableHead className="px-4 py-2.5 font-medium">Pays</TableHead>
           <TableHead className="px-4 py-2.5 font-medium">Droits détenus</TableHead>
+          {onboardingByUser && (
+            <TableHead className="px-4 py-2.5 font-medium">Prise en main</TableHead>
+          )}
           <TableHead className="px-4 py-2.5 text-right font-medium">Actions</TableHead>
         </TableRow>
       </TableHeader>
@@ -998,6 +1023,19 @@ export function ManagerAgentTable({
                   </p>
                 )}
               </TableCell>
+              {onboardingByUser && (
+                <TableCell className="px-4 py-3 whitespace-nowrap text-muted-foreground">
+                  {(() => {
+                    const progress = onboardingByUser.get(agent.id);
+                    if (!progress) return <span className="text-muted-foreground/60">Pas commencée</span>;
+                    return (
+                      <span data-testid={`manager-onboarding-${agent.id}`}>
+                        {progress.completed}/{progress.total} · {progress.percent}%
+                      </span>
+                    );
+                  })()}
+                </TableCell>
+              )}
               <TableCell className="px-4 py-3">
                 <div className="flex justify-end gap-1.5">
                   <Button size="sm" onClick={() => onCertify(agent)}>
