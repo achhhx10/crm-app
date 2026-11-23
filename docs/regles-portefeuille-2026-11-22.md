@@ -108,10 +108,11 @@ La carte change de couleur à J-3 (orange) et à J+0 (rouge), jamais avant.
 
 ## 7. Ce que l'admin voit et fait
 
-- **Attribution** : créer un lot (sélection ou filtre), choisir l'agent, fixer l'échéance (30 jours par défaut), confirmer.
+- **Attribution** : créer un lot (sélection ou filtre), choisir l'agent, fixer l'échéance (30 jours par défaut), confirmer. Toute attribution crée un lot daté.
 - **Portefeuilles** : toutes les charges, tous les lots, les reliquats, les motifs de retour.
+- **Retrait manuel** : l'admin PEUT retirer des fiches, y compris déjà travaillées (décision du 23 novembre 2026). Le retrait exige un **motif écrit**, crée un lot de type `withdrawal` et reste lisible dans l'historique. Un retrait n'a pas d'échéance et ne remplace jamais une règle automatique.
 - **Congés** : vue globale, validation en dernier recours.
-- **Journal** : chaque attribution, avertissement, retour de fiches et changement de règle est tracé.
+- **Journal** : chaque attribution, avertissement, retour de fiches et changement de règle est tracé ; l'historique des lots est consultable depuis l'écran d'attribution.
 
 ---
 

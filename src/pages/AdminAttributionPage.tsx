@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -8,6 +9,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Globe,
+  History,
   MapPin,
   Phone,
   RefreshCw,
@@ -28,11 +30,12 @@ import {
   repLabel,
   type AttributionFilters,
   type AttributionOwnerFilter,
+  type AssignmentBatchHistoryItem,
   type BulkAssignFilterPreview,
   type FiltreSite,
   type TeamUser,
 } from '../lib/api';
-import { cn } from '../lib/utils';
+import { cn, formatDate, formatDateTime } from '../lib/utils';
 import { ContactsFiltersDrawer, FiltersField, FiltersSection } from '../components/contacts/ContactsFiltersDrawer';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -99,6 +102,12 @@ interface AppliedBatch {
   targetId: number | null;
   targetName: string | null;
   appliedAt: number;
+  /** `batch` = lot daté ; `withdrawal` = retrait motivé. */
+  kind: 'batch' | 'withdrawal';
+  /** Échéance ISO du lot (null pour un retrait). */
+  dueAt: string | null;
+  /** Motif saisi, conservé pour l'affichage après rechargement. */
+  note: string | null;
 }
 
 /** Message d'erreur API en français, sans exposer de code technique brut. */
@@ -239,6 +248,11 @@ function readStoredBatch(): AppliedBatch | null {
       targetId: parsed.targetId ?? null,
       targetName: parsed.targetName ?? null,
       appliedAt: parsed.appliedAt,
+      // Un lot mémorisé par l'ancienne version n'a pas ces champs : on le
+      // relit comme un lot daté sans échéance connue, jamais comme un retrait.
+      kind: parsed.kind === 'withdrawal' ? 'withdrawal' : 'batch',
+      dueAt: typeof parsed.dueAt === 'string' ? parsed.dueAt : null,
+      note: typeof parsed.note === 'string' ? parsed.note : null,
     };
   } catch {
     try {
@@ -533,6 +547,11 @@ export function AdminAttributionPage() {
 
   // --- Vérification / application ---------------------------------------
   const [reassignWorked, setReassignWorked] = useState(false);
+  // --- Lot : échéance et motif ------------------------------------------
+  // L'échéance n'est plus une option cachée : c'est elle qui déclenche le
+  // retour du reliquat (R3). Un retrait, lui, exige un motif.
+  const [dueInDays, setDueInDays] = useState(30);
+  const [note, setNote] = useState('');
   const [preview, setPreview] = useState<{ data: BulkAssignFilterPreview; key: string } | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -543,6 +562,13 @@ export function AdminAttributionPage() {
   const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+
+  // --- Historique des lots ----------------------------------------------
+  // La base savait déjà tout (`kind`, `due_at`, `closed_at`, `note`) ; aucune
+  // surface ne le lisait. C'est la mémoire de l'admin.
+  const [history, setHistory] = useState<AssignmentBatchHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const previewSeq = useRef(0);
   const expiredPersisted = useRef(false);
@@ -575,6 +601,42 @@ export function AdminAttributionPage() {
   useEffect(() => {
     void loadAgents();
   }, [loadAgents]);
+
+  const loadHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const result = await api.portfolio.history(20);
+      setHistory(result.batches);
+    } catch (err) {
+      setHistoryError(attributionErrorMessage(err));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  // Passerelle depuis Répartition : `/admin/attribution?agent=42` pré-remplit
+  // le destinataire. Sans cela, l'admin qui constate un déséquilibre devait
+  // retrouver le même agent à la main dans l'étape 2.
+  const [searchParams] = useSearchParams();
+  const preselectionApplied = useRef(false);
+  useEffect(() => {
+    if (preselectionApplied.current) return;
+    const wanted = searchParams.get('agent');
+    if (!wanted) {
+      preselectionApplied.current = true;
+      return;
+    }
+    if (roster.length === 0) return;
+    if (roster.some((user) => String(user.id) === wanted)) {
+      setTarget(wanted);
+      preselectionApplied.current = true;
+    }
+  }, [searchParams, roster]);
 
   useEffect(() => {
     let cancelled = false;
@@ -764,7 +826,10 @@ export function AdminAttributionPage() {
     && preview.data.assignable > 0
     && !preview.data.overCap
     && !previewing
-    && !applying;
+    && !applying
+    // Un retrait sans motif serait un acte muet : le serveur le refuse, et
+    // l'écran ne doit pas laisser croire qu'il suffit de cliquer.
+    && (targetId !== null || note.trim().length > 0);
 
   const apply = async () => {
     if (
@@ -782,6 +847,9 @@ export function AdminAttributionPage() {
         expectedCount: preview.data.assignable,
         reassignWorked,
         confirm: true,
+        // Le lot naît daté ; un retrait transmet son motif au journal.
+        dueInDays: targetId === null ? undefined : dueInDays,
+        note: note.trim() || undefined,
       });
 
       const targetName = targetId === null ? null : selectedAgent?.name ?? null;
@@ -792,6 +860,9 @@ export function AdminAttributionPage() {
             targetId,
             targetName,
             appliedAt: Date.now(),
+            kind: result.kind,
+            dueAt: result.dueAt,
+            note: result.note,
           }
         : null;
 
@@ -806,15 +877,19 @@ export function AdminAttributionPage() {
         toast('Aucun prospect n’a été déplacé.', 'info');
       } else if (targetId === null) {
         toast(
-          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect remis', 'prospects remis')} au pool partagé.`,
+          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect retiré', 'prospects retirés')} — motif : ${result.note ?? note.trim()}.`,
           'success',
         );
       } else {
+        const echeance = result.dueAt ? ` Échéance ${formatDate(result.dueAt)}.` : '';
         toast(
-          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect attribué', 'prospects attribués')} à ${targetName ?? 'cet agent'}.`,
+          `${formatNumber(result.changed)} ${plural(result.changed, 'prospect attribué', 'prospects attribués')} à ${targetName ?? 'cet agent'}.${echeance}`,
           'success',
         );
       }
+      // Le motif appartient à l'opération qui vient d'être confirmée : le
+      // laisser en place ferait signer le retrait suivant avec l'ancienne raison.
+      setNote('');
 
       // Le périmètre vient de changer : la vérification est relancée pour
       // afficher le nouveau nombre, et l'assistant revient au premier choix.
@@ -822,6 +897,7 @@ export function AdminAttributionPage() {
       setPreviewNonce((value) => value + 1);
       setStep(1);
       refreshAgentsQuietly();
+      void loadHistory();
       // Le panneau de succès vit en haut de page : on y ramène l'utilisateur,
       // sinon le bouton « Annuler » reste hors écran après la confirmation.
       if (typeof window !== 'undefined') {
@@ -930,9 +1006,10 @@ export function AdminAttributionPage() {
         subtitle={
           <>
             Trois étapes pour confier des prospects à un commercial : choisissez lesquels,
-            à qui, puis vérifiez le résumé. Les fiches en cours et les fiches archivées
-            sont protégées. Plafond : 5 000 prospects par opération, annulation possible
-            pendant 5 minutes.
+            à qui, puis vérifiez le résumé. Chaque attribution crée un lot daté (30 jours
+            par défaut) : à l’échéance, les fiches non travaillées retournent à la file.
+            Les fiches en cours et les fiches archivées sont protégées. Plafond : 5 000
+            prospects par opération, annulation possible pendant 5 minutes.
           </>
         }
         actions={
@@ -958,6 +1035,13 @@ export function AdminAttributionPage() {
                   ? 'remis au pool partagé'
                   : `attribués à ${lastBatch.targetName ?? `compte #${lastBatch.targetId}`}`}
                 .
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {lastBatch.kind === 'withdrawal'
+                  ? `Retrait motivé${lastBatch.note ? ` — ${lastBatch.note}` : ''}.`
+                  : lastBatch.dueAt
+                    ? `Lot daté · échéance ${formatDate(lastBatch.dueAt)}${lastBatch.note ? ` · ${lastBatch.note}` : ''}.`
+                    : 'Lot sans échéance (mouvement historique).'}
               </p>
               <p className="text-xs text-muted-foreground">
                 {undoOpen
@@ -989,6 +1073,85 @@ export function AdminAttributionPage() {
           )}
         </Card>
       )}
+
+      <Card data-testid="attribution-history">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <History className="h-4 w-4 text-primary" aria-hidden="true" />
+            Historique des lots
+          </CardTitle>
+          <CardDescription>
+            Les 20 dernières opérations, attributions et retraits confondus. Chaque lot garde son
+            échéance, son motif et son état de clôture.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {historyLoading ? (
+            <p className="text-sm text-muted-foreground">Chargement de l’historique…</p>
+          ) : historyError ? (
+            <ErrorBanner
+              message={historyError}
+              onRetry={() => void loadHistory()}
+              retrying={historyLoading}
+              testId="attribution-history-error"
+            />
+          ) : history.length === 0 ? (
+            <EmptyState
+              variant="inline"
+              icon={History}
+              title="Aucun lot pour le moment"
+              description="La première attribution ou le premier retrait apparaîtra ici, avec son échéance et son motif."
+            />
+          ) : (
+            <ul className="divide-y divide-border rounded-md border border-border/70">
+              {history.map((batch) => (
+                <li
+                  key={batch.id}
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-sm"
+                  data-testid="attribution-history-row"
+                >
+                  <span className="tabular-nums text-muted-foreground">
+                    {formatDateTime(batch.createdAt)}
+                  </span>
+                  <span
+                    className={cn(
+                      'rounded-full border px-2 py-0.5 text-xs',
+                      batch.kind === 'withdrawal'
+                        ? 'border-warning/40 text-warning'
+                        : 'border-border text-muted-foreground',
+                    )}
+                  >
+                    {batch.kind === 'withdrawal'
+                      ? 'Retrait'
+                      : batch.kind === 'batch'
+                        ? 'Lot daté'
+                        : 'Historique'}
+                  </span>
+                  <span className="font-medium text-foreground">
+                    {batch.kind === 'withdrawal'
+                      ? `${formatNumber(batch.changed)} ${plural(batch.changed, 'fiche retirée', 'fiches retirées')}${batch.target ? ` à ${batch.target.name}` : ''}`
+                      : `${formatNumber(batch.changed)} ${plural(batch.changed, 'fiche', 'fiches')} → ${batch.target?.name ?? '—'}`}
+                  </span>
+                  {batch.dueAt && (
+                    <span className="text-muted-foreground">échéance {formatDate(batch.dueAt)}</span>
+                  )}
+                  {batch.closedAt && (
+                    <span className="text-muted-foreground">
+                      clos · {batch.closedReason ?? 'clôturé'}
+                    </span>
+                  )}
+                  {batch.undoneAt && <span className="text-warning">annulé</span>}
+                  {batch.note && (
+                    <span className="w-full truncate text-xs text-muted-foreground">
+                      « {batch.note} »
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       <Card data-testid="attribution-assistant">
         <CardHeader>
@@ -1360,6 +1523,66 @@ export function AdminAttributionPage() {
                   <span className="rounded-full border border-border bg-card px-3 py-1.5 text-muted-foreground">
                     Recherche : <span className="font-medium text-foreground">« {search.trim()} »</span>
                   </span>
+                )}
+              </div>
+
+              {/* Le lot : une échéance pour une attribution, un motif pour un retrait. */}
+              <div className="grid gap-3 sm:grid-cols-2" data-testid="attribution-lot">
+                {targetId === null ? (
+                  <div className="space-y-1 sm:col-span-2">
+                    <label htmlFor="attribution-note" className="text-sm font-medium">
+                      Motif du retrait <span className="text-destructive">(obligatoire)</span>
+                    </label>
+                    <Input
+                      id="attribution-note"
+                      value={note}
+                      onChange={(event) => setNote(event.target.value)}
+                      maxLength={300}
+                      placeholder="Ex. réorganisation du secteur, fiches non travaillées depuis 45 jours…"
+                      data-testid="attribution-note"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Ce motif est enregistré avec le lot et reste lisible dans l’historique. Le
+                      commercial et son manager en sont notifiés.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      <label htmlFor="attribution-due" className="text-sm font-medium">
+                        Échéance du lot
+                      </label>
+                      <Select
+                        id="attribution-due"
+                        value={String(dueInDays)}
+                        onChange={(event) => setDueInDays(Number(event.target.value))}
+                        data-testid="attribution-due"
+                      >
+                        <option value="7">7 jours</option>
+                        <option value="14">14 jours</option>
+                        <option value="30">30 jours (recommandé)</option>
+                        <option value="60">60 jours</option>
+                        <option value="90">90 jours</option>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">
+                        À cette date, les fiches non travaillées retournent à la file (R3,
+                        couverture cible 80 %). Les fiches travaillées restent au commercial.
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="attribution-note" className="text-sm font-medium">
+                        Note du lot <span className="text-muted-foreground">(facultative)</span>
+                      </label>
+                      <Input
+                        id="attribution-note"
+                        value={note}
+                        onChange={(event) => setNote(event.target.value)}
+                        maxLength={300}
+                        placeholder="Ex. campagne Neuchâtel, reprise du secteur de Bob…"
+                        data-testid="attribution-note"
+                      />
+                    </div>
+                  </>
                 )}
               </div>
 

@@ -111,7 +111,7 @@ export const contactAssignmentBatches = pgTable(
     undoneBy: integer('undone_by').references(() => users.id, { onDelete: 'set null' }),
     /** Échéance du lot. NULL = lot historique, sans règle de consommation. */
     dueAt: timestamp('due_at', { withTimezone: true }),
-    /** assignment = opération historique ; batch = lot de portefeuille suivi. */
+    /** assignment = opération historique ; batch = lot de portefeuille suivi ; withdrawal = retrait motivé. */
     kind: text('kind').default('assignment').notNull(),
     note: text('note'),
     /** Clôture logique : plus de règle R3 calculée sur ce lot. */

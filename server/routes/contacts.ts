@@ -15,6 +15,7 @@ import { canReadContact, recordContactAssignments, moveDealsToContactOwner, AGEN
 import { syncQueueReservationsForContacts } from '../services/ownership.js';
 import { cleanupContactQueueInTx } from '../services/queue.js';
 import { acquireContactAggregateLocksInTx } from '../services/aggregateLock.js';
+import { PORTFOLIO_RULES } from '../services/portfolioRules.js';
 import {
   applyCityAlias,
   cityAliasKey,
@@ -3205,11 +3206,36 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
     }
 
     const reassignWorked = req.body?.reassignWorked === true;
+    // Un retrait (`assignedTo: null`) n'est pas une attribution : il n'a pas
+    // d'échéance, il a un MOTIF. Le rendre obligatoire est la seule façon
+    // d'expliquer plus tard pourquoi un commercial a perdu des fiches — le
+    // journal `contact_assignments` ne porte qu'un code court.
+    const retrait = cible.id === null;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : '';
+    if (retrait && note === '') {
+      res.status(400).json({
+        error: 'Motif requis : indiquez pourquoi ces prospects sont retirés à leur commercial.',
+      });
+      return;
+    }
+
+    // Toute attribution crée un LOT DATÉ (règle R3 : échéance 30 jours,
+    // couverture 80 %). Avant, ce chemin insérait un lot sans `due_at`, donc
+    // invisible pour la couverture et exempté de retour automatique : deux
+    // façons d'attribuer produisaient deux portefeuilles différents.
+    const dueInDaysDemande = req.body?.dueInDays;
+    const dueInDays = Number(dueInDaysDemande ?? PORTFOLIO_RULES.batchDays);
+    if (!retrait && (!Number.isFinite(dueInDays) || dueInDays < 1 || dueInDays > 180)) {
+      res.status(400).json({ error: 'Échéance invalide : indiquez un nombre de jours entre 1 et 180.' });
+      return;
+    }
+
     const raison = typeof req.body?.reason === 'string' && req.body.reason.trim() !== ''
       ? req.body.reason.trim().slice(0, 200)
-      : 'bulk_assign';
+      : retrait ? 'manual_withdrawal' : 'bulk_assign';
     const batchId = randomUUID();
     const maintenant = new Date();
+    const dueAt = retrait ? null : new Date(maintenant.getTime() + dueInDays * 86_400_000);
 
     const resultat = await db.transaction(async (tx) => {
       const compte = await compterAffectationFiltre(
@@ -3298,6 +3324,9 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
         filters: filtres.snapshot,
         matched: compte.matched,
         changed: mouvements.length,
+        kind: retrait ? 'withdrawal' : 'batch',
+        dueAt,
+        note: note || null,
       });
 
       const ids = lignes.map((ligne: any) => ligne.id);
@@ -3312,7 +3341,9 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
         .update(contacts)
         .set({
           assignedTo: cible.id,
-          portfolioBatchId: null,
+          // Le prospect pointe vers SON lot : c'est ce lien qui permet à la
+          // couverture (R3) et à la clôture du lot de retrouver les fiches.
+          portfolioBatchId: cible.id ? batchId : null,
           assignedAt: cible.id ? maintenant : null,
           updatedAt: maintenant,
         })
@@ -3370,8 +3401,8 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
       // `id = ANY(...)`; inutile d'y verser 5 000 identifiants.
       contactIds: resultat.mouvementsReels.slice(0, 200).map((ligne: any) => ligne.id),
       summary: cible.id === null
-        ? `Fin d'assignation sur ${resultat.changed} prospect(s) (lot ${batchId.slice(0, 8)})`
-        : `${resultat.changed} prospect(s) assigné(s) à ${cible.name ?? 'un agent'} (lot ${batchId.slice(0, 8)})`,
+        ? `${resultat.changed} prospect(s) retiré(s) à leur commercial (lot ${batchId.slice(0, 8)}) — motif : ${note}`
+        : `${resultat.changed} prospect(s) assigné(s) à ${cible.name ?? 'un agent'} (lot ${batchId.slice(0, 8)}, échéance ${dueAt ? dueAt.toISOString().slice(0, 10) : '—'})`,
       payload: {
         assignedTo: cible.id,
         batchId,
@@ -3386,6 +3417,10 @@ router.put('/bulk-assign/filter', authMiddleware, requireRole('admin'), affectat
       matched: resultat.matched,
       updated: resultat.updated,
       changed: resultat.changed,
+      kind: retrait ? 'withdrawal' : 'batch',
+      dueAt: dueAt ? dueAt.toISOString() : null,
+      dueInDays: retrait ? null : dueInDays,
+      note: note || null,
     });
   } catch (error) {
     if (error instanceof RefusAffectationFiltre) {

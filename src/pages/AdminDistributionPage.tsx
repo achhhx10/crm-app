@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Building2, MapPin, RefreshCw, Search, UserX, Users, type LucideIcon } from 'lucide-react';
 import {
   api,
@@ -87,6 +88,19 @@ function plural(value: number, singular: string, pluralForm: string): string {
 
 function cityLabel(count: number): string {
   return `${formatCount(count)} ${plural(count, 'prospect', 'prospects')}`;
+}
+
+/** Un portefeuille sans appel récent est le vrai signal d'alerte de cet écran. */
+const DORMANT_DAYS = 7;
+
+export function isDormantPortfolio(
+  agent: { totalProspects: number; lastCallAt: string | null },
+  now = Date.now(),
+): boolean {
+  if (agent.totalProspects === 0) return false;
+  if (!agent.lastCallAt) return true;
+  const last = new Date(agent.lastCallAt).getTime();
+  return Number.isFinite(last) && now - last > DORMANT_DAYS * 86_400_000;
 }
 
 export interface AdminDistributionViewProps {
@@ -218,7 +232,7 @@ export function AdminDistributionView({
       <PageHeader
         icon={MapPin}
         title="Répartition"
-        subtitle="Qui détient combien de prospects, et dans quelles villes. Lecture seule : aucune affectation n’est modifiée depuis cet écran."
+        subtitle="Qui détient combien de prospects, et dans quelles villes. Cet écran ne modifie rien : « Attribuer » ouvre l’assistant d’attribution avec l’agent déjà choisi."
         actions={
           <Button variant="outline" size="sm" onClick={onRetry} loading={loading}>
             <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
@@ -266,6 +280,28 @@ export function AdminDistributionView({
               hint="Comptes agent non désactivés"
               icon={Building2}
             />
+          </div>
+
+          {/* Réconciliation : un total qui ne boucle pas avec le tableau
+              ressemble à un chiffre faux, même quand il est juste. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground" data-testid="distribution-reconciliation">
+            <span>
+              {formatCount(snapshot.totals.assigned)} assignés ={' '}
+              {formatCount(snapshot.totals.activeAgentProspects)} chez les agents actifs
+              {snapshot.totals.inactiveOwnerProspects > 0 && (
+                <>
+                  {' '}+ {formatCount(snapshot.totals.inactiveOwnerProspects)}{' '}
+                  {plural(snapshot.totals.inactiveOwnerProspects, 'prospect détenu', 'prospects détenus')} par{' '}
+                  {formatCount(snapshot.totals.inactiveOwnerAccounts)}{' '}
+                  {plural(snapshot.totals.inactiveOwnerAccounts, 'compte hors tableau', 'comptes hors tableau')}{' '}
+                  (désactivé, admin ou rôle non commercial)
+                </>
+              )}
+              .
+            </span>
+            <span className="tabular-nums">
+              Actualisé à {new Date(snapshot.generatedAt).toLocaleTimeString('fr-CH')}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -320,6 +356,7 @@ export function AdminDistributionView({
                       <TableHead className="text-right">Prospects</TableHead>
                       <TableHead className="text-right">Villes</TableHead>
                       <TableHead>Top villes</TableHead>
+                      <TableHead>Dernier appel</TableHead>
                       <TableHead className="text-right">Action</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -341,15 +378,40 @@ export function AdminDistributionView({
                         <TableCell className="max-w-[420px]">
                           <CityChips agent={agent} />
                         </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          {agent.lastCallAt ? (
+                            formatDateTime(agent.lastCallAt)
+                          ) : (
+                            <span className="text-warning">jamais appelé</span>
+                          )}
+                          {isDormantPortfolio(agent) && (
+                            <span
+                              className="ml-1.5 rounded-full border border-warning/40 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-warning"
+                              title={`Aucun appel depuis plus de ${DORMANT_DAYS} jours alors que le portefeuille n’est pas vide.`}
+                            >
+                              dormant
+                            </span>
+                          )}
+                        </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => onOpenAgent(agent.id)}
-                            aria-label={`Voir les villes de ${agent.name}`}
-                          >
-                            Voir
-                          </Button>
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => onOpenAgent(agent.id)}
+                              aria-label={`Voir les villes de ${agent.name}`}
+                            >
+                              Voir
+                            </Button>
+                            <Link
+                              to={`/admin/attribution?agent=${agent.id}`}
+                              className="inline-flex h-8 items-center rounded-md border border-border px-2 text-xs text-muted-foreground hover:text-foreground"
+                              aria-label={`Attribuer des prospects à ${agent.name}`}
+                              data-testid={`distribution-assign-${agent.id}`}
+                            >
+                              Attribuer
+                            </Link>
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}

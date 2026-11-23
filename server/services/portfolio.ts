@@ -896,3 +896,78 @@ export async function getQualityDistribution(): Promise<PortfolioStats> {
 
   return { threshold: null, minCalls: 20, agents, median, quartile };
 }
+
+// ---------------------------------------------------------------------------
+// HISTORIQUE DES LOTS — lecture seule
+// ---------------------------------------------------------------------------
+
+export interface AssignmentBatchHistoryItem {
+  id: string;
+  /** `batch` = lot de portefeuille daté ; `withdrawal` = retrait motivé ; `assignment` = lot historique sans échéance. */
+  kind: string;
+  note: string | null;
+  matched: number;
+  changed: number;
+  createdAt: string;
+  dueAt: string | null;
+  closedAt: string | null;
+  closedReason: string | null;
+  undoneAt: string | null;
+  target: { id: number; name: string; email: string } | null;
+  createdBy: { id: number; name: string } | null;
+}
+
+/**
+ * Les derniers lots, tous types confondus, du plus récent au plus ancien.
+ *
+ * C'est la mémoire que l'écran d'attribution n'avait pas : `due_at`,
+ * `closed_at`/`closed_reason`, `undone_at` et `note` étaient écrits sans
+ * qu'aucune surface ne les lise. Un admin ne pouvait donc pas répondre à
+ * « qu'ai-je attribué cette semaine, et qu'est-ce qui est revenu ».
+ */
+export async function listAssignmentBatches(limit = 50): Promise<AssignmentBatchHistoryItem[]> {
+  const borne = Math.min(Math.max(Number.isFinite(limit) ? Math.trunc(limit) : 50, 1), 200);
+  const rows = await executeRows<{
+    id: string; kind: string; note: string | null; matched: number; changed: number;
+    created_at: string | Date; due_at: string | Date | null; closed_at: string | Date | null;
+    closed_reason: string | null; undone_at: string | Date | null;
+    target_id: number | null; target_name: string | null; target_email: string | null;
+    creator_id: number | null; creator_name: string | null;
+  }>(
+    db,
+    sql`SELECT b.id, b.kind, b.note, b.matched, b.changed,
+               b.created_at, b.due_at, b.closed_at, b.closed_reason, b.undone_at,
+               t.id AS target_id, t.name AS target_name, t.email AS target_email,
+               c.id AS creator_id, c.name AS creator_name
+          FROM contact_assignment_batches b
+          LEFT JOIN users t ON t.id = b.target_user_id
+          LEFT JOIN users c ON c.id = b.created_by
+         ORDER BY b.created_at DESC
+         LIMIT ${borne}`,
+  );
+
+  const iso = (value: string | Date | null): string | null => {
+    if (value === null || value === undefined) return null;
+    const date = value instanceof Date ? value : new Date(String(value));
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  };
+
+  return rows.map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    note: row.note,
+    matched: Number(row.matched),
+    changed: Number(row.changed),
+    createdAt: iso(row.created_at) as string,
+    dueAt: iso(row.due_at),
+    closedAt: iso(row.closed_at),
+    closedReason: row.closed_reason,
+    undoneAt: iso(row.undone_at),
+    target: row.target_id === null
+      ? null
+      : { id: Number(row.target_id), name: row.target_name ?? '', email: row.target_email ?? '' },
+    createdBy: row.creator_id === null
+      ? null
+      : { id: Number(row.creator_id), name: row.creator_name ?? '' },
+  }));
+}

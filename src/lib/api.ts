@@ -1901,6 +1901,10 @@ export interface BulkAssignFilterPreviewPayload {
   assignedTo: number | null;
   /** Autorise explicitement la reprise des fiches déjà travaillées. */
   reassignWorked?: boolean;
+  /** Échéance du lot en jours (1 à 180). Ignorée lors d'un retrait. */
+  dueInDays?: number;
+  /** Motif libre. Obligatoire pour un retrait, facultatif pour une attribution. */
+  note?: string;
 }
 
 /**
@@ -1945,6 +1949,12 @@ export interface BulkAssignFilterResult {
   matched: number;
   updated: number;
   changed: number;
+  /** `batch` = lot daté ; `withdrawal` = retrait motivé. */
+  kind: 'batch' | 'withdrawal';
+  /** Échéance ISO du lot, `null` pour un retrait. */
+  dueAt: string | null;
+  dueInDays: number | null;
+  note: string | null;
 }
 
 /** Réponse de `POST /contacts/bulk-assign/:batchId/undo`. */
@@ -4336,6 +4346,9 @@ export interface DistributionTotals {
   activeAgents: number;
   /** Somme des portefeuilles des agents actifs affichés. */
   activeAgentProspects: number;
+  /** Reliquat détenu par des comptes hors tableau (désactivés, admin, autres rôles). */
+  inactiveOwnerProspects: number;
+  inactiveOwnerAccounts: number;
 }
 
 /** Réponse de `GET /api/admin/distribution` (lecture seule, admin). */
@@ -4343,6 +4356,28 @@ export interface DistributionSnapshot {
   generatedAt: string;
   totals: DistributionTotals;
   agents: DistributionAgent[];
+}
+
+/**
+ * Un lot d'attribution, tel que l'historique le restitue.
+ *
+ * `kind` distingue un lot daté (`batch`), un retrait motivé (`withdrawal`) et
+ * un mouvement historique sans échéance (`assignment`). `closedReason` dit
+ * pourquoi le lot s'est fermé (échéance, retour de reliquat, départ…).
+ */
+export interface AssignmentBatchHistoryItem {
+  id: string;
+  kind: 'batch' | 'withdrawal' | 'assignment';
+  note: string | null;
+  matched: number;
+  changed: number;
+  createdAt: string;
+  dueAt: string | null;
+  closedAt: string | null;
+  closedReason: string | null;
+  undoneAt: string | null;
+  target: { id: number; name: string; email: string } | null;
+  createdBy: { id: number; name: string } | null;
 }
 
 /**
@@ -8547,6 +8582,10 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(input),
       }),
+
+    /** Historique des lots (admin) : attributions, retraits, retours de règle. */
+    history: (limit = 50) =>
+      request<{ batches: AssignmentBatchHistoryItem[] }>(`/portfolio/batches?limit=${limit}`),
 
     agents: () =>
       request<{ agents: Array<{ id: number; name: string; email: string; role: string }> }>(

@@ -58,6 +58,14 @@ export interface DistributionTotals {
   activeAgents: number;
   /** Somme des portefeuilles des agents ACTIFS affichés (assigned peut être plus grand). */
   activeAgentProspects: number;
+  /**
+   * Reliquat qui explique l'écart `assigned - activeAgentProspects` : prospects
+   * détenus par un compte absent du tableau (désactivé, admin, rôle non
+   * commercial). Sans ces deux nombres, l'écran affichait un total qui ne se
+   * réconciliait avec aucune ligne — et paraissait faux.
+   */
+  inactiveOwnerProspects: number;
+  inactiveOwnerAccounts: number;
 }
 
 export interface DistributionSnapshot {
@@ -196,6 +204,18 @@ router.get(
         0,
       );
 
+      // Réconciliation : tout prospect assigné qui n'est pas chez un agent
+      // affiché est compté ici, pour que `assigned = activeAgentProspects +
+      // inactiveOwnerProspects` soit vrai à l'écran comme en base.
+      const affiches = new Set(agents.map((agent) => agent.id));
+      let inactiveOwnerProspects = 0;
+      let inactiveOwnerAccounts = 0;
+      for (const [ownerId, total] of totalsByAgent) {
+        if (affiches.has(ownerId)) continue;
+        inactiveOwnerProspects += total;
+        inactiveOwnerAccounts += 1;
+      }
+
       const snapshot: DistributionSnapshot = {
         generatedAt: new Date().toISOString(),
         totals: {
@@ -203,6 +223,8 @@ router.get(
           assigned: Number(totalsRow?.assigned ?? 0),
           activeAgents: agents.length,
           activeAgentProspects,
+          inactiveOwnerProspects,
+          inactiveOwnerAccounts,
         },
         agents,
       };

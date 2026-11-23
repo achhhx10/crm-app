@@ -10,6 +10,7 @@ import {
   getPortfolioOverview,
   getPortfolioSummary,
   getQualityDistribution,
+  listAssignmentBatches,
   PORTFOLIO_RULES,
   requestLeave,
 } from '../services/portfolio.js';
@@ -115,6 +116,22 @@ router.post(
     });
 
     res.status(201).json(result);
+  }),
+);
+
+/**
+ * GET /api/portfolio/batches — historique des lots (admin).
+ *
+ * Le journal existait en base depuis le début (`kind`, `due_at`, `note`,
+ * `closed_at`, `undone_at`) sans qu'aucune surface ne le lise. Cette route
+ * donne à l'admin la mémoire de ses attributions et des retours automatiques.
+ */
+router.get(
+  '/batches',
+  requireRole('admin'),
+  handle(async (req, res) => {
+    const limite = Number(req.query.limit ?? 50);
+    res.json({ batches: await listAssignmentBatches(Number.isFinite(limite) ? limite : 50) });
   }),
 );
 
