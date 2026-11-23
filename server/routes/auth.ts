@@ -13,6 +13,9 @@ import {
   chatAttachments,
   candidateTests,
   passwordResetTokens,
+  calls,
+  meetings,
+  contactStageHistory,
 } from '../db/schema.js';
 import { eq, and, ne, isNull, isNotNull, count, sql, asc, desc, inArray, type SQL } from 'drizzle-orm';
 import { hashPassword, comparePassword } from '../utils/password.js';
@@ -2037,6 +2040,160 @@ router.post('/refresh', authMiddleware, refreshLimiter, async (req: AuthRequest,
     } as any);
     res.json({ token: newToken, user: { id: user.id, email: user.email, role } });
   } catch (error) {
+    res.status(500).json({ error: 'Erreur serveur' });
+  }
+});
+
+/**
+ * ANONYMISATION D'UN COMPTE — effacer la personne, garder le travail.
+ *
+ * La suppression (`POST /users/:id/purge`) efface la ligne `users` et fige le
+ * NOM RÉEL dans les artefacts (trigger `users_snapshot_attribution`). C'est
+ * l'inverse de ce qu'on veut quand la demande porte sur les données
+ * personnelles : le travail doit rester, la personne doit disparaître.
+ *
+ * Ici le compte devient un pseudonyme stable (« Compte supprimé #<id> ») :
+ *   • identité effacée (nom, e-mail, mot de passe inutilisable, sessions
+ *     révoquées, compte désactivé) ;
+ *   • travail intact : notes sur les prospects, appels, rendez-vous, historique
+ *     d'étapes, affaires — tous rattachés au pseudonyme ;
+ *   • les colonnes « snapshot » qui portaient le nom réel sont réécrites avec
+ *     le pseudonyme, y compris le journal d'audit.
+ *
+ * Refus identique à la purge : soi-même, un admin, et un compte qui détient
+ * encore des prospects ACTIFS (409) — la désactivation d'abord, R5 libère le
+ * portefeuille, puis l'anonymisation.
+ */
+router.post('/users/:id/anonymize', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
+  try {
+    const actorId = req.user!.userId;
+    const id = parseId(req.params.id);
+    if (id === null) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if (id === actorId) {
+      res.status(400).json({ error: 'Vous ne pouvez pas anonymiser votre propre compte' });
+      return;
+    }
+
+    const corps = req.body ?? {};
+    if (corps.confirm !== true) {
+      res.status(400).json({ error: 'Confirmation requise : renvoyer "confirm": true' });
+      return;
+    }
+
+    const target = (await db.select({
+      id: users.id, name: users.name, email: users.email, role: users.role,
+    }).from(users).where(eq(users.id, id)))[0];
+    if (!target) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if (target.role === 'admin') {
+      res.status(400).json({
+        error: 'Un compte administrateur ne s’anonymise pas depuis cette action : rétrogradez-le d’abord.',
+      });
+      return;
+    }
+    const nomSaisi = String(corps.confirmName ?? '').trim();
+    if (nomSaisi !== target.name) {
+      res.status(400).json({
+        error: `Confirmation incorrecte : saisissez exactement « ${target.name} » pour anonymiser ce compte.`,
+      });
+      return;
+    }
+
+    const pseudonyme = `Compte supprimé #${id}`;
+    const resultat = await db.transaction(async (tx) => {
+      const vivant = (await tx.select({ id: users.id, name: users.name, disabledAt: users.disabledAt })
+        .from(users).where(eq(users.id, id)).for('update'))[0];
+      if (!vivant) return { disparu: true as const };
+
+      // Un portefeuille actif ne se déplace pas en silence : on refuse et on
+      // renvoie le compte exact, comme la purge.
+      const actifs = (await tx.select({ n: count() }).from(contacts)
+        .where(and(eq(contacts.assignedTo, id), isNull(contacts.archivedAt))))[0];
+      if (Number(actifs?.n ?? 0) > 0) {
+        return { bloques: Number(actifs!.n), nom: vivant.name };
+      }
+
+      // Mot de passe : un aléa dont personne ne garde la valeur.
+      const motDePasseMort = await hashPassword(crypto.randomBytes(32).toString('hex'));
+
+      await tx.update(users).set({
+        name: pseudonyme,
+        // Domaine réservé RFC 2606 : ne peut jamais recevoir d'e-mail.
+        email: `anonymise+${id}@invalid.local`,
+        password: motDePasseMort,
+        // Révoque toutes les sessions ouvertes.
+        tokenVersion: sql`${users.tokenVersion} + 1`,
+        disabledAt: vivant.disabledAt ?? new Date(),
+        teamId: null,
+        departmentId: null,
+      }).where(eq(users.id, id));
+
+      // Les snapshots portaient le nom réel : ils deviennent le pseudonyme.
+      const notes = await tx.update(contactNotes)
+        .set({ authorName: pseudonyme })
+        .where(eq(contactNotes.authorId, id))
+        .returning({ id: contactNotes.id });
+      const appels = await tx.update(calls)
+        .set({ userName: pseudonyme })
+        .where(eq(calls.userId, id))
+        .returning({ id: calls.id });
+      const rdvs = await tx.update(meetings)
+        .set({ userName: pseudonyme })
+        .where(eq(meetings.userId, id))
+        .returning({ id: meetings.id });
+      const etapes = await tx.update(contactStageHistory)
+        .set({ changedByName: pseudonyme })
+        .where(eq(contactStageHistory.changedBy, id))
+        .returning({ id: contactStageHistory.id });
+      const journal = await tx.update(auditLog)
+        .set({ actorName: pseudonyme })
+        .where(eq(auditLog.actorUserId, id))
+        .returning({ id: auditLog.id });
+
+      // La trace de l'effacement elle-même. Écrite après le commit : `audit()`
+      // utilise le pool global, pas la transaction.
+      return {
+        notes: notes.length,
+        calls: appels.length,
+        meetings: rdvs.length,
+        stageHistory: etapes.length,
+        audit: journal.length,
+      };
+    });
+
+    if ('disparu' in resultat) {
+      res.status(404).json({ error: 'Utilisateur non trouvé' });
+      return;
+    }
+    if ('bloques' in resultat) {
+      res.status(409).json({
+        error: `Ce compte détient encore ${resultat.bloques} prospect(s) actif(s). Désactivez-le d’abord : ses fiches reviendront à la file, puis anonymisez-le.`,
+        code: 'active_prospects',
+        activeProspects: resultat.bloques,
+      });
+      return;
+    }
+
+    await audit({
+      entity: 'user',
+      entityId: id,
+      action: 'anonymize',
+      actorUserId: actorId,
+      // Aucune donnée personnelle dans la trace : l'entrée prouve QU'une
+      // effacement a eu lieu, par qui et quand — pas de qui il s'agissait.
+      // Le lien se fait par `entityId`, qui pointe désormais le pseudonyme.
+      before: { erased: true },
+      after: { pseudonym: pseudonyme, ...resultat },
+    });
+
+    res.json({ ok: true, userId: id, pseudonym: pseudonyme, anonymized: resultat });
+  } catch (error) {
+    console.error('Anonymize user error:', error);
     res.status(500).json({ error: 'Erreur serveur' });
   }
 });

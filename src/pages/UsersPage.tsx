@@ -533,6 +533,7 @@ export interface UserRowMenuActions {
   revokeSessions: () => void;
   resetMfa: () => void;
   purge: () => void;
+  anonymize: () => void;
 }
 
 export function buildUserRowMenuItems(args: {
@@ -606,6 +607,12 @@ export function buildUserRowMenuItems(args: {
   );
 
   if (canPurge) {
+    items.push({
+      id: 'anonymize',
+      label: 'Anonymiser (effacer la personne)…',
+      icon: <UserX className="h-4 w-4" />,
+      onSelect: actions.anonymize,
+    });
     items.push({
       id: 'purge',
       label: 'Supprimer définitivement…',
@@ -753,6 +760,10 @@ export function UsersPage() {
    * exactement à celui du compte, pour qu'un clic réflexe ne suffise pas.
    */
   const [purgeTarget, setPurgeTarget] = useState<TeamUser | null>(null);
+  const [anonymizeTarget, setAnonymizeTarget] = useState<TeamUser | null>(null);
+  const [anonymizeName, setAnonymizeName] = useState('');
+  const [anonymizing, setAnonymizing] = useState(false);
+  const [anonymizeError, setAnonymizeError] = useState<string | null>(null);
   const [purgeName, setPurgeName] = useState('');
   const [purging, setPurging] = useState(false);
   const [purgeError, setPurgeError] = useState<string | null>(null);
@@ -1201,6 +1212,26 @@ export function UsersPage() {
       setPurgeError(err?.message || 'Suppression impossible');
     } finally {
       setPurging(false);
+    }
+  };
+
+  const doAnonymizeUser = async () => {
+    if (!anonymizeTarget) return;
+    setAnonymizing(true);
+    setAnonymizeError(null);
+    try {
+      const res = await api.auth.anonymizeUser(anonymizeTarget.id, anonymizeName.trim());
+      setAnonymizeTarget(null);
+      setAnonymizeName('');
+      await refreshUsers();
+      toast(
+        `${anonymizeTarget.name} anonymisé — ${res.pseudonym} conserve ${res.anonymized.notes} note(s), ${res.anonymized.calls} appel(s) et son historique`,
+        'success',
+      );
+    } catch (err: any) {
+      setAnonymizeError(err?.message || 'Anonymisation impossible');
+    } finally {
+      setAnonymizing(false);
     }
   };
 
@@ -1718,6 +1749,7 @@ export function UsersPage() {
                             revokeSessions: () => setRevokeTarget(u),
                             resetMfa: () => setMfaResetTarget(u),
                             purge: () => { setPurgeTarget(u); setPurgeName(''); setPurgeError(null); },
+                            anonymize: () => { setAnonymizeTarget(u); setAnonymizeName(''); setAnonymizeError(null); },
                           },
                         });
                         return (
@@ -2262,6 +2294,67 @@ export function UsersPage() {
           <Button type="button" variant="destructive" loading={purging} disabled={purgeName.trim() !== (purgeTarget?.name ?? '')}
             onClick={doPurgeUser}>
             {purging ? 'Suppression…' : 'Supprimer définitivement'}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      <Dialog open={anonymizeTarget !== null} onClose={() => { if (!anonymizing) { setAnonymizeTarget(null); setAnonymizeName(''); setAnonymizeError(null); } }}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <UserX className="h-5 w-5" aria-hidden="true" />
+            Anonymiser « {anonymizeTarget?.name} » ?
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-3 text-sm">
+          <p className="text-muted-foreground">
+            La personne est effacée, <strong>son travail reste</strong>. Le compte devient
+            « Compte supprimé #{anonymizeTarget?.id} » : nom, e-mail et mot de passe supprimés,
+            sessions révoquées, compte désactivé.
+          </p>
+
+          <div className="rounded-md border border-border bg-muted/30 p-3">
+            <p className="font-medium">Ce qui est conservé, sous le pseudonyme</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+              <li>ses <strong>remarques sur les prospects</strong>, texte et date intacts ;</li>
+              <li>ses <strong>appels, rendez-vous et changements d'étape</strong> ;</li>
+              <li>ses <strong>affaires</strong> et l'historique d'attribution.</li>
+            </ul>
+          </div>
+
+          {(anonymizeTarget?.prospectsActifs ?? 0) > 0 && (
+            <p className="rounded-md border border-warning/40 bg-warning/10 p-3">
+              Ce compte détient encore <strong>{anonymizeTarget?.prospectsActifs}</strong> prospect(s) actif(s) :
+              l'anonymisation sera refusée. Désactivez-le d'abord (ses fiches reviendront à la file), puis anonymisez.
+            </p>
+          )}
+
+          <div>
+            <label htmlFor="anonymize-name" className="text-sm font-medium">
+              Recopiez le nom exact pour confirmer
+            </label>
+            <Input
+              id="anonymize-name"
+              value={anonymizeName}
+              onChange={(e) => setAnonymizeName(e.target.value)}
+              placeholder={anonymizeTarget?.name ?? ''}
+              autoComplete="off"
+              className="mt-1"
+            />
+          </div>
+
+          {anonymizeError && <p className="text-sm text-destructive">{anonymizeError}</p>}
+        </div>
+
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={anonymizing}
+            onClick={() => { setAnonymizeTarget(null); setAnonymizeName(''); setAnonymizeError(null); }}>
+            Annuler
+          </Button>
+          <Button type="button" loading={anonymizing}
+            disabled={anonymizeName.trim() !== (anonymizeTarget?.name ?? '')}
+            onClick={doAnonymizeUser}>
+            {anonymizing ? 'Anonymisation…' : 'Anonymiser'}
           </Button>
         </DialogFooter>
       </Dialog>

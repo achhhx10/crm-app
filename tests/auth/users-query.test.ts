@@ -225,6 +225,7 @@ describe('A5 — actions de ligne des comptes', () => {
       'toggle-active',
       'reset-mfa',
       'revoke-sessions',
+      'anonymize',
       'purge',
     ]);
   });

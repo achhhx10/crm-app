@@ -49,6 +49,29 @@ L'audit `anonymize` ne contient que des noms de champs et des compteurs :
 `{ anonymizedAt, reason, fields, counts }`. Aucune valeur d'origine n'y est
 recopiée, sans quoi l'effacement serait annulé par le journal lui-même.
 
+## Anonymisation d'un compte commercial
+
+Deux gestes distincts, à ne pas confondre :
+
+- **Supprimer** (`POST /api/auth/users/:id/purge`) : la ligne `users` disparaît.
+  Le trigger `users_snapshot_attribution` fige alors le **nom réel** dans les
+  artefacts (notes, appels, rendez-vous, étapes, journal). C'est adapté à un
+  compte créé par erreur, pas à une demande d'effacement.
+- **Anonymiser** (`POST /api/auth/users/:id/anonymize`, admin uniquement) :
+  la personne est effacée, **le travail reste**. Le compte devient
+  `Compte supprimé #<id>` : nom, e-mail et mot de passe remplacés, sessions
+  révoquées (`token_version + 1`), compte désactivé, équipe et département
+  retirés. Les notes sur les prospects, appels, rendez-vous, changements
+  d'étape et affaires sont conservés et rattachés au pseudonyme ; les colonnes
+  « snapshot » qui portaient le nom réel (`author_name`, `user_name`,
+  `changed_by_name`, `actor_name`) sont réécrites avec le pseudonyme.
+  L'entrée d'audit `anonymize` ne contient aucune donnée personnelle
+  (`{ erased: true, pseudonym, counts }`).
+
+Refus dans les deux cas : son propre compte, un compte admin, et un compte qui
+détient encore des prospects actifs (409) — désactiver d'abord, la règle R5
+libère le portefeuille, puis anonymiser.
+
 ## Migration
 
 `0012_contact_anonymization.sql` est additive : `contacts.anonymized_at` et

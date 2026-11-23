@@ -7924,6 +7924,26 @@ export const api = {
      * les appels, rendez-vous et changements d'étape aussi. C'est la condition
      * qui rend cette action acceptable, pas un détail d'implémentation.
      */
+    /**
+     * ANONYMISER un compte (admin) : la personne disparaît, son travail reste.
+     *
+     * Le compte devient « Compte supprimé #<id> » : nom, e-mail et mot de passe
+     * effacés, sessions révoquées, compte désactivé. Les notes, appels,
+     * rendez-vous et l'historique restent rattachés à ce pseudonyme.
+     */
+    anonymizeUser: async (id: number, confirmName: string) => {
+      const result = await request<{
+        ok: true;
+        userId: number;
+        pseudonym: string;
+        anonymized: { notes: number; calls: number; meetings: number; stageHistory: number; audit: number };
+      }>(`/auth/users/${id}/anonymize`, {
+        method: 'POST',
+        body: JSON.stringify({ confirm: true, confirmName }),
+      });
+      invalidateApiCache(['auth.users', 'auth.teams']);
+      return result;
+    },
     purgeUser: async (id: number, confirmName: string) => {
       const result = await request<{ success: true; deletedId: number; nom: string; preserved: { notes: number; auditLines: number } }>(
         `/auth/users/${id}/purge`,

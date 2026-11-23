@@ -179,7 +179,9 @@ describe('D14 — alias de villes', () => {
       .from(schema.contacts)
       .where(eq(schema.contacts.id, existingId));
     expect(renamed.city).toBe('Ville Canonique');
-    expect(renamed.assignedTo).toBe(adminId);
+    // L'admin n'est plus propriétaire des fiches qu'il crée : la fiche part à
+    // la file partagée (règle « l'admin ne détient jamais de portefeuille »).
+    expect(renamed.assignedTo).toBeNull();
 
     // Toute variante de casse/accents passe par le même alias.
     const createdAfter = await auth(request(app).post('/api/contacts')).send({
