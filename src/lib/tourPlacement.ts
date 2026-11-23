@@ -41,6 +41,8 @@ export type TourCardPlacement = {
   overlaps: boolean;
   /** Aire de recouvrement avec la cible (0 quand la carte est libre). */
   overlapArea: number;
+  /** Aire de recouvrement avec les obstacles (menu ouvert) ; 0 attendu. */
+  blockedArea: number;
 };
 
 /** Hauteur en dessous de laquelle la carte n'est plus lisible : on préfère un autre côté. */
@@ -81,12 +83,27 @@ const SIDE_PRIORITY: Record<TourCardSide, number> = {
   dock: 4,
 };
 
+function uniqueOffsets(values: number[]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const value of values) {
+    const rounded = Math.round(value * 10) / 10;
+    if (seen.has(rounded)) continue;
+    seen.add(rounded);
+    out.push(value);
+  }
+  return out;
+}
+
 /**
  * @param target cible mesurée, en coordonnées viewport
  * @param viewport largeur/hauteur de la fenêtre
  * @param cardWidth largeur souhaitée de la carte
  * @param measuredHeight hauteur réelle mesurée (ou estimation initiale)
  * @param margin espace minimum entre la cible, la carte et les bords
+ * @param obstacles autres zones à ne pas couvrir (menu déroulant ouvert,
+ *   panneau temporaire). La cible reste prioritaire : un chevauchement
+ *   d'obstacle n'est accepté que si aucune position libre n'existe.
  */
 export function placeTourCard(
   target: TourRect,
@@ -94,74 +111,95 @@ export function placeTourCard(
   cardWidth: number,
   measuredHeight: number,
   margin = 16,
+  obstacles: TourRect[] = [],
 ): TourCardPlacement {
   const frameWidth = Math.max(1, viewport.width - margin * 2);
   const frameHeight = Math.max(1, viewport.height - margin * 2);
   const width = Math.min(cardWidth, frameWidth);
   const desired = Math.max(1, Math.min(Math.max(TOUR_CARD_MIN_HEIGHT, measuredHeight), frameHeight));
+  const maxTop = Math.max(margin, viewport.height - margin - desired);
+  const maxLeft = Math.max(margin, viewport.width - margin - width);
 
   const candidates: Candidate[] = [];
 
-  // 1. À droite, 2. à gauche : la carte reste verticalement libre, elle peut
-  // donc prendre toute la hauteur de la fenêtre. Si le côté est plus étroit
-  // que la largeur souhaitée mais reste lisible, la carte rétrécit.
+  // Sur un côté, la carte peut glisser verticalement : on essaie la position
+  // alignée sur la cible, puis le haut, le bas et l'alignement bas de cible.
+  // C'est ce qui libère un menu déroulant ouvert sous le bouton.
+  const sideTops = uniqueOffsets([
+    clamp(target.top, margin, maxTop),
+    margin,
+    maxTop,
+    clamp(target.bottom - desired, margin, maxTop),
+    clamp(target.top + target.height / 2 - desired / 2, margin, maxTop),
+  ]);
+
   const spaceRight = viewport.width - margin - (target.right + margin);
   if (spaceRight >= Math.min(width, TOUR_CARD_MIN_WIDTH)) {
     const candidateWidth = Math.min(width, spaceRight);
-    candidates.push({
-      side: 'right',
-      left: target.right + margin,
-      top: clamp(target.top, margin, Math.max(margin, viewport.height - margin - desired)),
-      width: candidateWidth,
-      maxHeight: desired,
-    });
+    for (const top of sideTops) {
+      candidates.push({ side: 'right', left: target.right + margin, top, width: candidateWidth, maxHeight: desired });
+    }
   }
 
   const spaceLeft = target.left - margin - margin;
   if (spaceLeft >= Math.min(width, TOUR_CARD_MIN_WIDTH)) {
     const candidateWidth = Math.min(width, spaceLeft);
-    candidates.push({
-      side: 'left',
-      left: target.left - margin - candidateWidth,
-      top: clamp(target.top, margin, Math.max(margin, viewport.height - margin - desired)),
-      width: candidateWidth,
-      maxHeight: desired,
-    });
+    for (const top of sideTops) {
+      candidates.push({ side: 'left', left: target.left - margin - candidateWidth, top, width: candidateWidth, maxHeight: desired });
+    }
   }
 
-  // 3. Dessous, 4. dessus : hauteur bornée à la bande libre. La carte défile
-  // au lieu de recouvrir la cible ; c'est ce qui manquait au calcul d'origine.
+  // Dessous, dessus : hauteur bornée à la bande libre, la carte défile.
+  const horizontalLefts = uniqueOffsets([
+    clamp(target.left, margin, maxLeft),
+    margin,
+    maxLeft,
+    clamp(target.right - width, margin, maxLeft),
+  ]);
+
   const belowTop = target.bottom + margin;
   const belowSpace = viewport.height - margin - belowTop;
   if (belowSpace >= Math.min(desired, TOUR_CARD_MIN_HEIGHT)) {
-    candidates.push({
-      side: 'below',
-      left: clamp(target.left, margin, Math.max(margin, viewport.width - margin - width)),
-      top: belowTop,
-      width,
-      maxHeight: Math.min(desired, belowSpace),
-    });
+    for (const left of horizontalLefts) {
+      candidates.push({ side: 'below', left, top: belowTop, width, maxHeight: Math.min(desired, belowSpace) });
+    }
   }
 
   const aboveSpace = target.top - margin - margin;
   if (aboveSpace >= Math.min(desired, TOUR_CARD_MIN_HEIGHT)) {
     const candidateHeight = Math.min(desired, aboveSpace);
-    candidates.push({
-      side: 'above',
-      left: clamp(target.left, margin, Math.max(margin, viewport.width - margin - width)),
-      top: target.top - margin - candidateHeight,
-      width,
-      maxHeight: candidateHeight,
-    });
+    for (const left of horizontalLefts) {
+      candidates.push({ side: 'above', left, top: target.top - margin - candidateHeight, width, maxHeight: candidateHeight });
+    }
   }
 
   if (candidates.length > 0) {
-    // La plus grande carte visible d'abord ; à hauteur égale, l'ordre des côtés.
-    candidates.sort(
-      (a, b) => b.maxHeight - a.maxHeight || SIDE_PRIORITY[a.side] - SIDE_PRIORITY[b.side],
+    const scored = candidates.map((candidate) => ({
+      ...candidate,
+      targetArea: intersectionArea(candidate, target),
+      blockedArea: obstacles.reduce((sum, obstacle) => sum + intersectionArea(candidate, obstacle), 0),
+    }));
+    const free = scored.filter((candidate) => candidate.targetArea === 0);
+    const pool = free.length > 0 ? free : scored;
+    // Jamais sur la cible ; ensuite la plus grande carte qui ne couvre aucun
+    // menu ouvert ; à égalité, l'ordre des côtés.
+    pool.sort(
+      (a, b) =>
+        a.blockedArea - b.blockedArea ||
+        b.maxHeight - a.maxHeight ||
+        SIDE_PRIORITY[a.side] - SIDE_PRIORITY[b.side],
     );
-    const best = candidates[0]!;
-    return { ...best, overlaps: false, overlapArea: 0 };
+    const best = pool[0]!;
+    return {
+      side: best.side,
+      left: best.left,
+      top: best.top,
+      width: best.width,
+      maxHeight: best.maxHeight,
+      overlaps: best.targetArea > 0,
+      overlapArea: best.targetArea,
+      blockedArea: best.blockedArea,
+    };
   }
 
   // Aucun côté ne tient : la cible occupe tout l'écran. On ancre la carte en
@@ -176,5 +214,10 @@ export function placeTourCard(
     width,
     maxHeight: dockHeight,
   };
-  return { ...dock, overlaps: true, overlapArea: intersectionArea(dock, target) };
+  return {
+    ...dock,
+    overlaps: true,
+    overlapArea: intersectionArea(dock, target),
+    blockedArea: obstacles.reduce((sum, obstacle) => sum + intersectionArea(dock, obstacle), 0),
+  };
 }

@@ -120,6 +120,36 @@ describe('placeTourCard — la carte ne recouvre jamais la cible', () => {
     expect(intersects(placement, button)).toBe(false);
   });
 
+  // Recette du 23/11, étape 8/13 : la carte se posait à gauche du chevron,
+  // exactement là où s'ouvre le menu de ligne. Elle masquait l'entrée
+  // « Ouvrir le panneau prospect » que l'étape demande de cliquer.
+  it('ne recouvre pas un menu ouvert sous la cible', () => {
+    const target = rect(320, 1337, 56, 56); // chevron en bout de ligne
+    const menu = rect(376, 1100, 240, 200); // menu déroulant, ouvert vers le bas
+    const placement = placeTourCard(target, { width: 1440, height: 900 }, 372, 350, 16, [menu]);
+    expect(placement.overlaps).toBe(false);
+    expect(intersects(placement, target)).toBe(false);
+    expect(intersects(placement, menu), JSON.stringify(placement)).toBe(false);
+    expect(placement.blockedArea).toBe(0);
+  });
+
+  it('garde la position alignée sur la cible quand aucun menu n’est ouvert', () => {
+    const target = rect(320, 1337, 56, 56);
+    const placement = placeTourCard(target, { width: 1440, height: 900 }, 372, 350);
+    expect(placement.side).toBe('left');
+    expect(placement.top).toBe(320);
+    expect(placement.blockedArea).toBe(0);
+  });
+
+  it('choisit la position libre la plus grande quand le menu occupe toute la hauteur', () => {
+    const target = rect(200, 1337, 56, 56);
+    const menu = rect(256, 1100, 240, 600); // menu très haut : seule la bande haute est libre
+    const placement = placeTourCard(target, { width: 1440, height: 900 }, 372, 350, 16, [menu]);
+    expect(placement.overlaps).toBe(false);
+    expect(intersects(placement, target)).toBe(false);
+    expect(intersects(placement, menu)).toBe(false);
+  });
+
   it('ne recouvre aucune cible plus petite que l’écran, sur toute la grille', () => {
     for (const viewport of viewports) {
       for (let top = 20; top < viewport.height - 60; top += 90) {

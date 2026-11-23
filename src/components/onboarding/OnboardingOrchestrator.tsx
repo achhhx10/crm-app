@@ -51,6 +51,8 @@ export function OnboardingOrchestrator() {
   const navigate = useNavigate();
 
   const [rect, setRect] = useState<Rect | null>(null);
+  const [obstacles, setObstacles] = useState<Rect[]>([]);
+  const obstacleSignature = useRef('');
   const [missing, setMissing] = useState(false);
   const [retry, setRetry] = useState(0);
   const [hint, setHint] = useState(false);
@@ -113,6 +115,8 @@ export function OnboardingOrchestrator() {
   useEffect(() => {
     if (!state || state.status !== 'active' || !step || !routeMatches || step.validation === 'welcome') {
       setRect(null);
+      setObstacles([]);
+      obstacleSignature.current = '';
       return;
     }
 
@@ -261,7 +265,23 @@ export function OnboardingOrchestrator() {
       if (box.width <= 0 || box.height <= 0) return;
       targetRef.current = current;
       setRect(toRect(box));
-    }, 500);
+
+      // Un menu déroulant peut s'ouvrir PENDANT l'étape (étape 8 : le menu de
+      // ligne). La carte ne doit pas se poser dessus, sinon elle masque
+      // l'entrée que la consigne demande de cliquer.
+      const menus = Array.from(document.querySelectorAll('[role="menu"]'))
+        .filter((node) => !node.closest('[data-onboarding-card]'))
+        .map((node) => node.getBoundingClientRect())
+        .filter((menu) => menu.width > 0 && menu.height > 0)
+        .map(toRect);
+      const signature = menus
+        .map((menu) => `${Math.round(menu.left)}:${Math.round(menu.top)}:${Math.round(menu.width)}:${Math.round(menu.height)}`)
+        .join('|');
+      if (signature !== obstacleSignature.current) {
+        obstacleSignature.current = signature;
+        setObstacles(menus);
+      }
+    }, 400);
 
     return () => {
       cancelled = true;
@@ -310,7 +330,9 @@ export function OnboardingOrchestrator() {
   // placement rétrécit sa hauteur et son contenu défile.
   const isMobile = viewport.width < 768;
   const cardWidth = isMobile ? Math.max(240, viewport.width - 24) : CARD_WIDTH;
-  const placement = rect ? placeTourCard(rect, viewport, cardWidth, cardHeight, isMobile ? 12 : MARGIN) : null;
+  const placement = rect
+    ? placeTourCard(rect, viewport, cardWidth, cardHeight, isMobile ? 12 : MARGIN, obstacles)
+    : null;
   const docked = placement?.side === 'dock';
 
   useEffect(() => {
