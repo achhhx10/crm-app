@@ -131,6 +131,16 @@ async function insertUser(email: string, role: string, name: string): Promise<nu
       country: 'CH',
     })
     .returning();
+  // Gate de prise en main en amont du poste d'appel : ces tests portent sur le
+  // gate de FORMATION, l'agent est donc considéré comme ayant terminé sa visite.
+  if (role === 'agent' || role === 'demarcheur') {
+    await db.insert(schema.onboardingRuns).values({
+      userId: row.id as number,
+      currentStep: 'chat',
+      status: 'completed',
+      completedAt: new Date(),
+    }).onConflictDoNothing();
+  }
   return row.id as number;
 }
 

@@ -106,7 +106,7 @@ function describeScope(
     return {
       scopeMode: 'country',
       scopeWarning: country === null
-        ? 'Aucun département ni pays : le périmètre couvre TOUS les départements de TOUS les pays.'
+        ? 'Aucun département ni pays : ce manager ne voit aucun commercial. Renseignez son département ou son pays.'
         : `Aucun département : le périmètre couvre TOUS les départements de ${country}.`,
     };
   }
@@ -150,6 +150,13 @@ async function getManagerContext(managerId: number): Promise<ManagerContext> {
   }
   if (manager.country) {
     scopeConditions.push(eq(users.country, manager.country));
+  }
+  // Périmètre vide : un manager sans département NI pays ne voit personne.
+  // Avant, l'absence de filtre signifiait « tous les départements de tous les
+  // pays » — un manager historique voyait toute l'entreprise, alors que la
+  // règle documentée est un cloisonnement département + pays.
+  if (manager.departmentId === null && !manager.country) {
+    scopeConditions.push(sql`false`);
   }
 
   const agentRows = await db

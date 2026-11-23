@@ -103,7 +103,7 @@ La carte change de couleur à J-3 (orange) et à J+0 (rouge), jamais avant.
 
 - **Demandes de congé** : approuver / refuser, avec l'impact affiché (« gèle le lot d'Alice, repousse l'échéance de 8 jours »).
 - **Portefeuilles de son périmètre** : charge, lot, couverture, échéance, drapeau « à risque » à J-3 ou après 5 jours de silence.
-- **Aucune désassignation manuelle** : la règle s'applique. Le manager peut en revanche demander un lot supplémentaire à l'admin.
+- **Reprise manuelle limitée** : le manager peut renvoyer à la file partagée des fiches de son périmètre (départ, réorganisation), avec un motif tracé ; il ne peut pas les transférer à un autre commercial — c'est l'affaire de l'admin.
 - **Coaching** : les agents R6 apparaissent dans la file d'écoute.
 
 ## 7. Ce que l'admin voit et fait

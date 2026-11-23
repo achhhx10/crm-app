@@ -46,12 +46,13 @@ d'être écrite.
 
 ### Points structurants
 
-- **Pas de middleware d'authentification global.** Chaque route déclare
-  `authMiddleware` (+ `requireRole('admin')` pour l'admin) explicitement. Deux
-  exceptions : `server/routes/me.ts` fait `router.use(authMiddleware)` en tête de
-  router, et `GET /api/q/:token` (devis partageable) est volontairement public.
-  Conséquence : **une route nouvelle sans `authMiddleware` est publique.** C'est
-  le piège n°1 de ce codebase.
+- **Authentification globale par défaut.** `/api` est fermé par
+  `globalApiAuth` avant tous les routeurs métier : une route nouvelle est
+  protégée même sans `authMiddleware`. Chaque route métier déclare en plus son
+  rôle (`requireRole('admin')`, `requireManagerOrAdmin`…). Exceptions
+  volontairement publiques : `GET /api/q/:token` (devis partageable) et le
+  parcours de connexion. Conséquence : **oublier un rôle est un défaut de
+  périmètre, pas une route ouverte** — l'inverse de ce que disait ce runbook.
 - **Mono-instance assumée.** La diffusion en mémoire (`server/utils/events.ts`)
   repose sur un `EventEmitter` du processus Node. À deux instances, un client SSE
   connecté sur l'instance A ne reçoit pas ce qui est émis sur l'instance B.
@@ -165,8 +166,9 @@ Ordre imposé ci-dessous : du plus urgent au plus destructif.
    - `ackedBy: number` = **combien** de commerciaux ont acquitté.
 3. Conséquence pratique : depuis le compte admin, `acked` vaut toujours `true`
    pour l'admin lui-même s'il a acquitté. Pour mesurer la couverture réelle,
-   comparer `ackedBy` à l'effectif des utilisateurs de rôle `demarcheur`
-   (`GET /api/auth/users`).
+   comparer `ackedBy` à l'effectif des utilisateurs de rôle `agent`
+   (`GET /api/auth/users`) — le rôle historique `demarcheur` a été converti en
+   `agent` par la migration 0003, il ne reste plus aucune ligne `demarcheur`.
 
 > **À savoir** : l'API ne propose **aucun filtre « non acquittés »** et ne
 > renvoie pas la liste nominative des acquittants — seulement un compte. Pour

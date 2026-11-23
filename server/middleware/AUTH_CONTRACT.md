@@ -60,11 +60,12 @@ reste renvoyé.
 
 ## 4. Rôles et périmètres
 
-`ROLES = ['admin', 'agent']`. `demarcheur` est un alias d'entrée et de jeton,
-jamais une valeur écrite par le nouveau code.
+`ROLES = ['admin', 'manager', 'agent']`. `demarcheur` est un alias d'entrée et
+de jeton, jamais une valeur écrite par le nouveau code.
 
 - `requireAdmin` / `requireRole('admin')` : admin uniquement.
 - `requireRole('agent')` : agent (y compris jeton `demarcheur`).
+- `requireManagerOrAdmin` : manager (espace scopé) ou admin.
 - `requireSelfOrAdmin('id')` : la ligne de l'utilisateur, ou admin.
 - `canAccessContact(actor, contact)` : admin, ou `contact.assignedTo === actor.userId`.
 - `contactScope(actor)` : filtre SQL de liste (admin = aucun filtre).

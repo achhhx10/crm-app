@@ -1520,7 +1520,12 @@ router.post('/', authMiddleware, validate(contactSchema), async (req: AuthReques
       // ÉTAT INITIAL de création, pas une transition : la machine n'a pas
       // d'état « avant ». Le vocabulaire est verrouillé par `z.enum` (domaine).
       stage: stage || 'identifie',
-      assignedTo: req.user!.userId,
+      // L'admin ne détient jamais de portefeuille : une fiche créée par un
+      // admin part à la file partagée, pas dans son portefeuille. Un agent ou
+      // un manager qui crée une fiche en reste propriétaire.
+      assignedTo: (ATTRIBUTION_TARGET_ROLES as readonly string[]).includes(req.user!.role)
+        ? req.user!.userId
+        : null,
       objection: objection || null,
       notes: notes || null,
     }).returning();
@@ -2334,6 +2339,21 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
         ownerName = owner.name;
       }
 
+      // Toute attribution crée un LOT DATÉ, y compris par cases cochées : sans
+      // cela, ce chemin produisait des fiches sans échéance qui échappaient à
+      // la couverture R3 — le même trou que le mode « filtres ».
+      const retrait = ownerId === null;
+      const noteLot = typeof corps.note === 'string' && corps.note.trim() !== ''
+        ? corps.note.trim().slice(0, 300)
+        : (retrait ? 'retrait_par_selection' : null);
+      const dueInDaysLot = Number(corps.dueInDays ?? PORTFOLIO_RULES.batchDays);
+      if (!retrait && (!Number.isFinite(dueInDaysLot) || dueInDaysLot < 1 || dueInDaysLot > 180)) {
+        res.status(400).json({ error: 'Échéance invalide : indiquez un nombre de jours entre 1 et 180.' });
+        return;
+      }
+      const batchId = randomUUID();
+      const dueAtLot = retrait ? null : new Date(Date.now() + dueInDaysLot * 86_400_000);
+
       // ATOMICITÉ (E0.1b) — lecture verrouillée, écriture de l'ownership,
       // historique, propagation aux deals et alignement des réservations de
       // file dans UNE transaction.
@@ -2355,9 +2375,25 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
           .where(inArray(contacts.id, numericIds))
           .for('update');
 
+        // Le lot est écrit AVANT les contacts : `contacts.portfolio_batch_id`
+        // porte une FK vers lui. `changed` est renseigné juste après, quand le
+        // nombre de mouvements réels est connu.
+        await tx.insert(contactAssignmentBatches).values({
+          id: batchId,
+          createdBy: req.user!.userId,
+          targetUserId: ownerId,
+          filters: { mode: 'ids', ids: numericIds.slice(0, 500) },
+          matched: numericIds.length,
+          changed: 0,
+          kind: retrait ? 'withdrawal' : 'batch',
+          dueAt: dueAtLot,
+          note: noteLot,
+        });
+
         const touchedRows = await tx.update(contacts).set({
           assignedTo: ownerId,
-          portfolioBatchId: null,
+          // Le prospect pointe vers SON lot (null pour un retrait).
+          portfolioBatchId: ownerId ? batchId : null,
           assignedAt: ownerId ? new Date() : null,
           updatedAt: new Date(),
         })
@@ -2373,6 +2409,13 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
         // désassign de N prospects doit produire N lignes d'audit ET N lignes
         // d'historique d'ownership.
         const movedRows = previousOwners.filter((r) => touchedIds.has(r.id) && r.assignedTo !== ownerId);
+
+        // Nombre réel de mouvements : le lot a été créé avant les contacts
+        // (contrainte de clé étrangère), on le complète maintenant.
+        await tx
+          .update(contactAssignmentBatches)
+          .set({ changed: movedRows.length })
+          .where(eq(contactAssignmentBatches.id, batchId));
 
         // F0.3 — historique + propagation aux deals. `moveDealsToContactOwner`
         // est un no-op sur `ownerId = null` (retour à la file partagée) : on ne
@@ -2410,7 +2453,16 @@ router.put('/bulk-assign', authMiddleware, requireRole('admin'), affectationLimi
           : `Fin d'assignation sur ${numericIds.length} prospect(s)`,
         payload: { assignedTo: ownerId, count: numericIds.length },
       });
-      res.json({ success: true, mode: 'ids', updated: numericIds.length, changed: moved.length, assignedTo: ownerId });
+      res.json({
+        success: true,
+        mode: 'ids',
+        updated: numericIds.length,
+        changed: moved.length,
+        assignedTo: ownerId,
+        batchId,
+        kind: retrait ? 'withdrawal' : 'batch',
+        dueAt: dueAtLot ? dueAtLot.toISOString() : null,
+      });
       return;
     }
 
@@ -4117,11 +4169,19 @@ router.put('/:id', authMiddleware, validate(contactSchema.partial()), async (req
     if (Object.prototype.hasOwnProperty.call(allowed, 'assignedTo') && allowed.assignedTo !== null) {
       const ownerId = allowed.assignedTo as number;
       const [owner] = await db
-        .select({ id: users.id })
+        .select({ id: users.id, role: users.role, disabledAt: users.disabledAt })
         .from(users)
         .where(eq(users.id, ownerId));
       if (!owner) {
         res.status(400).json({ error: 'Utilisateur inconnu' });
+        return;
+      }
+      // Même contrat que l'affectation de masse : la cible est un commercial
+      // actif (agent ou manager). Sans ce contrôle, on pouvait confier une
+      // fiche à un compte désactivé — portefeuille mort — ou à un admin, que
+      // la règle exclut explicitement.
+      if (owner.disabledAt || !(ATTRIBUTION_TARGET_ROLES as readonly string[]).includes(owner.role)) {
+        res.status(400).json({ error: 'Le propriétaire doit être un agent ou un manager actif.' });
         return;
       }
     }

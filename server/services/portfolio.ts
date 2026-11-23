@@ -604,6 +604,31 @@ export interface RuleRunResult {
   users: number;
   batches: number;
   contacts: number;
+  /** Avertissements envoyés (préavis) — aucun retrait n'a eu lieu pour eux. */
+  warned?: number;
+}
+
+/**
+ * Date du dernier avertissement de préavis pour un agent et une règle.
+ *
+ * Le préavis est une promesse du document de règles : « toute reprise est
+ * annoncée à J-2 ». Il ne pouvait pas être implémenté sans mémoire — la
+ * notification est cette mémoire, et sa clé de déduplication empêche de la
+ * répéter chaque heure.
+ */
+async function lastWarningAt(userId: number, rule: string): Promise<Date | null> {
+  const rows = await executeRows<{ created_at: string | null }>(
+    db,
+    sql`SELECT created_at::text AS created_at
+          FROM notifications
+         WHERE user_id = ${userId}
+           AND kind = 'portfolio_warning'
+           AND dedupe_key LIKE ${`portfolio:warn:${rule}:%`}
+         ORDER BY created_at DESC
+         LIMIT 1`,
+  );
+  const raw = rows[0]?.created_at;
+  return raw ? new Date(raw) : null;
 }
 
 async function latestCertification(userId: number): Promise<Date | null> {
@@ -669,17 +694,31 @@ export async function runPortfolioRules(now = new Date()): Promise<RuleRunResult
     let batches = 0;
     let released = 0;
     for (const row of rows) {
+      // R5 = départ : TOUT le portefeuille revient à la file, y compris les
+      // fiches déjà travaillées et celles qui n'étaient rattachées à aucun lot.
+      // Avant, seule la part non travaillée des lots actifs était libérée : le
+      // reste restait sur un compte désactivé, invisible et inappelable.
       const ids = await activeBatchIds(row.user_id);
-      const result = await releaseUnworkedOfBatches(ids, 'agent_disabled');
-      batches += result.batches;
-      released += result.contacts;
+      const held = await executeRows<{ id: number }>(
+        db,
+        sql`SELECT id FROM contacts
+             WHERE assigned_to = ${row.user_id} AND ${VALID_CONTACT_SQL}`,
+      );
+      const heldIds = held.map((contact) => Number(contact.id));
+      if (heldIds.length > 0) {
+        released += await db.transaction((tx) => releaseContacts(tx, heldIds, 'agent_disabled'));
+      }
+      for (const batchId of ids) await closeBatch(batchId, 'agent_disabled');
+      batches += ids.length;
     }
     if (rows.length > 0) results.push({ rule: 'R5', users: rows.length, batches, contacts: released });
   }
 
   const agentRows = await executeRows<{ id: number; role: string; disabled_at: string | null }>(
     db,
-    sql`SELECT id, role, disabled_at FROM users WHERE role IN ('agent', 'demarcheur') ORDER BY id`,
+    // « Commercial » couvre agent et manager (le manager peut détenir un lot) :
+    // l'oublier ici rendait ses lots invisibles au moteur de règles.
+    sql`SELECT id, role, disabled_at FROM users WHERE role IN ('agent', 'demarcheur', 'manager') ORDER BY id`,
   );
 
   for (const agent of agentRows) {
@@ -737,6 +776,26 @@ export async function runPortfolioRules(now = new Date()): Promise<RuleRunResult
           continue;
         }
       } else {
+        // Préavis R1 : à partir de J+5 et avant l'échéance, si le seuil n'est
+        // pas atteint, on avertit SANS rien retirer. C'est la promesse du
+        // document (« J+5 : avertissement ») qui n'était pas implémentée.
+        if (now < activationEnds) {
+          const warnFrom = new Date(certifiedAt.getTime() + 5 * 86_400_000);
+          if (now >= warnFrom) {
+            const callCount = await callsSince(agent.id, certifiedAt);
+            if (callCount < PORTFOLIO_RULES.activationMinCalls) {
+              await notifyPortfolio({
+                userId: agent.id,
+                kind: 'portfolio_warning',
+                title: 'Ton lot est en sursis',
+                body: `${callCount} appels depuis ta certification. Sans ${PORTFOLIO_RULES.activationMinCalls} appels avant le ${activationEnds.toLocaleDateString('fr-CH')}, ton lot retournera à la file.`,
+                severity: 'warn',
+                dedupeKey: `portfolio:warn:R1:${agent.id}`,
+              });
+              results.push({ rule: 'R1-preavis', users: 1, batches: 0, contacts: 0, warned: 1 });
+            }
+          }
+        }
         // Semaine d'activation en cours : R2 ne s'applique pas encore.
         continue;
       }
@@ -763,23 +822,84 @@ export async function runPortfolioRules(now = new Date()): Promise<RuleRunResult
       const tooSilent = silentBusinessDays >= PORTFOLIO_RULES.silenceBusinessDays;
 
       if (belowRhythm || tooSilent) {
-        // R2 ne ferme PAS le lot : l'agent garde ce qu'il a travaillé et peut
-        // continuer avec le reste. C'est R3 (échéance) qui clôt le lot.
-        const { batches, contacts } = await releaseUnworkedOfBatches(batchIds, 'inactive', false);
-        if (contacts > 0 || batches > 0) {
+        // PRÉAVIS R2 — la reprise n'a lieu qu'après un avertissement de 48 h.
+        // Avant, l'agent découvrait la perte en même temps qu'elle : la doc
+        // promet « avertissement à J+5, exécution à J+0 ».
+        const warnedAt = await lastWarningAt(agent.id, 'R2');
+        const graceOver = warnedAt !== null
+          && now.getTime() - warnedAt.getTime() >= 2 * 86_400_000;
+        const weekBucket = Math.floor(now.getTime() / (7 * 86_400_000));
+        if (!graceOver) {
           await notifyPortfolio({
             userId: agent.id,
-            kind: 'portfolio_rhythm',
-            title: 'Fiches non travaillées retournées à la file',
+            kind: 'portfolio_warning',
+            title: 'Reprise de tes fiches dans 2 jours',
             body: tooSilent
-              ? `Aucune activité depuis ${silentBusinessDays} jours ouvrés. Les fiches non travaillées sont revenues à la file ; celles que tu as appelées restent à toi.`
-              : `${weeklyCalls} appels sur 7 jours, sous le minimum de ${PORTFOLIO_RULES.weeklyMinCalls}. Les fiches non travaillées sont revenues à la file.`,
+              ? `Aucune activité depuis ${silentBusinessDays} jours ouvrés. Sans reprise, les fiches non travaillées retourneront à la file dans 2 jours.`
+              : `${weeklyCalls} appels sur 7 jours, sous le minimum de ${PORTFOLIO_RULES.weeklyMinCalls}. Sans reprise, les fiches non travaillées retourneront à la file dans 2 jours.`,
             severity: 'warn',
-            dedupeKey: `portfolio:R2:${agent.id}:${dayKey}`,
+            // Un avertissement par semaine : la clé porte la semaine, pas le
+            // jour, sinon un nouvel envoi quotidien repousserait la grâce
+            // indéfiniment.
+            dedupeKey: `portfolio:warn:R2:${agent.id}:w${weekBucket}`,
           });
-          results.push({ rule: 'R2', users: 1, batches, contacts });
+          results.push({ rule: 'R2-preavis', users: 1, batches: 0, contacts: 0, warned: 1 });
+        } else {
+          // R2 ne ferme PAS le lot : l'agent garde ce qu'il a travaillé et peut
+          // continuer avec le reste. C'est R3 (échéance) qui clôt le lot.
+          const { batches, contacts } = await releaseUnworkedOfBatches(batchIds, 'inactive', false);
+          if (contacts > 0 || batches > 0) {
+            await notifyPortfolio({
+              userId: agent.id,
+              kind: 'portfolio_rhythm',
+              title: 'Fiches non travaillées retournées à la file',
+              body: tooSilent
+                ? `Aucune activité depuis ${silentBusinessDays} jours ouvrés. Les fiches non travaillées sont revenues à la file ; celles que tu as appelées restent à toi.`
+                : `${weeklyCalls} appels sur 7 jours, sous le minimum de ${PORTFOLIO_RULES.weeklyMinCalls}. Les fiches non travaillées sont revenues à la file.`,
+              severity: 'warn',
+              dedupeKey: `portfolio:R2:${agent.id}:${dayKey}`,
+            });
+            results.push({ rule: 'R2', users: 1, batches, contacts });
+          }
         }
       }
+    }
+
+    // Préavis R3 : à J-3 et à J-1, si la couverture est insuffisante, on
+    // annonce le reliquat SANS rien retirer. C'est la promesse « J-3 et J-1 :
+    // relance » du document, absente du moteur.
+    const dueSoon = await executeRows<{ id: string; due_at: string; total: number; worked: number }>(
+      db,
+      sql`SELECT b.id, b.due_at::text AS due_at,
+                 COUNT(c.id)::int AS total,
+                 COUNT(c.id) FILTER (WHERE ${WORKED_SQL})::int AS worked
+            FROM contact_assignment_batches b
+            JOIN contacts c ON c.portfolio_batch_id = b.id AND ${VALID_CONTACT_SQL}
+           WHERE b.target_user_id = ${agent.id}
+             AND b.closed_at IS NULL
+             AND b.due_at IS NOT NULL
+             AND b.due_at > ${now.toISOString()}
+             AND b.due_at <= ${new Date(now.getTime() + 3 * 86_400_000).toISOString()}
+           GROUP BY b.id, b.due_at`,
+    );
+    for (const batch of dueSoon) {
+      const total = Number(batch.total);
+      const worked = Number(batch.worked);
+      if (total === 0 || coverageRatio(worked, total) >= PORTFOLIO_RULES.coverageTarget) continue;
+      const daysLeft = Math.max(
+        1,
+        Math.ceil((new Date(batch.due_at).getTime() - now.getTime()) / 86_400_000),
+      );
+      const bucket = daysLeft <= 1 ? 'J1' : 'J3';
+      await notifyPortfolio({
+        userId: agent.id,
+        kind: 'portfolio_warning',
+        title: `Il te reste ${total - worked} fiches à travailler`,
+        body: `Échéance dans ${daysLeft} jour(s). Les fiches non appelées retourneront à la file ; celles que tu as travaillées restent à toi.`,
+        severity: daysLeft <= 1 ? 'critical' : 'warn',
+        dedupeKey: `portfolio:warn:R3:${agent.id}:${batch.id}:${bucket}`,
+      });
+      results.push({ rule: 'R3-preavis', users: 1, batches: 1, contacts: 0, warned: 1 });
     }
 
     // R3 — échéance du lot : 80 % de couverture à due_at.
@@ -829,6 +949,25 @@ export async function runPortfolioRules(now = new Date()): Promise<RuleRunResult
     const absentCalendarDays = lastForAbsence
       ? (now.getTime() - lastForAbsence.getTime()) / 86_400_000
       : 0;
+    if (absentCalendarDays >= 5 && absentCalendarDays < PORTFOLIO_RULES.absenceDays) {
+      // Préavis R4 : le gel et l'alerte manager à J+5, avant la reprise à J+7.
+      await notifyPortfolio({
+        userId: agent.id,
+        kind: 'portfolio_warning',
+        title: 'Ton portefeuille est gelé',
+        body: `Aucune connexion depuis ${Math.floor(absentCalendarDays)} jours. Ton lot sera repris dans ${Math.max(1, Math.ceil(PORTFOLIO_RULES.absenceDays - absentCalendarDays))} jour(s) si tu ne reprends pas. Un congé validé gèle ce compteur.`,
+        severity: 'critical',
+        dedupeKey: `portfolio:warn:R4:${agent.id}`,
+      });
+      await notifyAdmins({
+        kind: 'portfolio_warning',
+        title: 'Agent inactif — portefeuille gelé',
+        body: `Un commercial n'a plus d'activité depuis ${Math.floor(absentCalendarDays)} jours. Son lot sera repris à ${PORTFOLIO_RULES.absenceDays} jours.`,
+        severity: 'warn',
+        dedupeKey: `portfolio:warn:R4:admin:${agent.id}`,
+      });
+      results.push({ rule: 'R4-preavis', users: 1, batches: 0, contacts: 0, warned: 1 });
+    }
     if (absentCalendarDays >= PORTFOLIO_RULES.absenceDays) {
       // Filet de sécurité : si R2 n'a pas déjà tout libéré.
       const remaining = await activeBatchIds(agent.id);

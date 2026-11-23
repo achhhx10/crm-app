@@ -107,6 +107,17 @@ async function insertUser(name: string, email: string, role: string): Promise<nu
     .insert(schema.users)
     .values({ name, email, password: await hashPassword(PASSWORD), role })
     .returning();
+  // La barrière de prise en main est en amont du poste d'appel : ces tests
+  // portent sur le gate de FORMATION, donc l'agent est considéré comme ayant
+  // terminé sa visite.
+  if (role === 'agent' || role === 'demarcheur') {
+    await db.insert(schema.onboardingRuns).values({
+      userId: row.id as number,
+      currentStep: 'chat',
+      status: 'completed',
+      completedAt: new Date(),
+    }).onConflictDoNothing();
+  }
   return row.id as number;
 }
 

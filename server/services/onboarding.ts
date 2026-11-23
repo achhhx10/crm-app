@@ -153,6 +153,18 @@ export async function completeOnboardingStep(
 
   const beforeRows = await completedRows(userId);
   const beforeKeys = new Set(beforeRows.map((row) => row.stepKey));
+
+  // ORDRE : une étape ne peut être validée que si c'est l'étape courante (ou
+  // une étape déjà faite, auquel cas l'appel est idempotent). Accepter
+  // n'importe quelle clé dans n'importe quel ordre rendait la progression
+  // déclarative : un simple POST validait tout le parcours.
+  if (!beforeKeys.has(stepKey) && stepKey !== run.currentStep) {
+    throw Object.assign(
+      new Error(`Étape hors ordre : l’étape en cours est « ${run.currentStep} ».`),
+      { status: 409 },
+    );
+  }
+
   const wasCoreComplete = ONBOARDING_STEPS.filter((step) => step.blocking).every((step) => beforeKeys.has(step.key));
 
   const now = new Date();

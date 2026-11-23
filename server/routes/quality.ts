@@ -1075,7 +1075,7 @@ router.get('/admin/audit', ...admin, async (req: AuthRequest, res: Response) => 
  * (La borne basse/zéro du filtre reste dans la route : c'est l'action
  * destructive, pas la politique.)
  */
-const RETENTION_AUDIT_DAYS_DEFAULT = 365;
+const RETENTION_AUDIT_DAYS_DEFAULT = 1095;
 
 /**
  * Données de recrutement : 12 mois après la dernière action. Une demande
@@ -1087,7 +1087,10 @@ export const RETENTION_RECRUITMENT_DAYS_DEFAULT = RECRUITMENT_RETENTION_DAYS;
 const purgeSchema = z.object({
   confirm: z.literal(true),
   eventsDays: z.number().int().min(1).max(3650).optional(),
-  auditDays: z.number().int().min(1).max(3650).optional(),
+  // Plancher à 3 ans : le journal d'audit est présenté comme la preuve des
+  // décisions, pas comme un cache. Un admin ne doit pas pouvoir effacer sa
+  // propre trace en réglant la purge à quelques jours.
+  auditDays: z.number().int().min(1095).max(3650).optional(),
   recruitmentDays: z.number().int().min(1).max(3650).optional(),
 });
 

@@ -37,6 +37,7 @@ import { QUEUE_MACHINE_MANIFEST } from '../domain/queue.machine.js';
 import { authMiddleware, requireAdmin, requireRole, type AuthRequest } from '../middleware/auth.js';
 import { isManagerUser } from '../middleware/policy.js';
 import { trainingGateMiddleware, checkTrainingGate } from '../middleware/trainingGate.js';
+import { onboardingGateMiddleware } from '../middleware/onboardingGate.js';
 import { validate } from '../middleware/validate.js';
 import { parseId } from '../utils/paramId.js';
 import { zurichDayStartSql } from '../utils/zurichTime.js';
@@ -540,6 +541,9 @@ router.post(
   // Le contact de la fiche est résolu AVANT le claim : la barrière « prospect
   // éligible » (DNC, archivage, périmètre, cooldown) refuse sans écrire.
   trainingGateMiddleware({ queueItemParam: 'id' }),
+  // BARRIÈRE DE PRISE EN MAIN : le claim réel est refusé tant que la visite
+  // n'est pas terminée (la spec le promet, l'écran seul ne suffisait pas).
+  onboardingGateMiddleware(),
   handle(async (req, res) => {
     const id = parseId(req.params.id);
     if (id === null) throw new QueueError(404, 'item_not_found', 'Fiche introuvable');

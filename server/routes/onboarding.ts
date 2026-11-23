@@ -57,9 +57,12 @@ router.post(
   '/steps/:key',
   requireRole('agent'),
   handle(async (req, res) => {
-    const source = req.body?.source === 'auto_server' ? 'auto_server' : 'auto_client';
+    // La source est décidée par le serveur, jamais par le client : accepter
+    // `source: 'auto_server'` depuis un POST HTTP permettait de se déclarer
+    // validé par le produit lui-même. Les validations serveur passent par le
+    // service directement, pas par cette route.
     const metadata = req.body?.metadata && typeof req.body.metadata === 'object' ? req.body.metadata : undefined;
-    const state = await completeOnboardingStep(req.user!.userId, String(req.params.key), source, metadata);
+    const state = await completeOnboardingStep(req.user!.userId, String(req.params.key), 'auto_client', metadata);
     res.json(state);
   }),
 );

@@ -107,7 +107,7 @@ pour le poste d'appel, mais l'orchestrateur, lui, n'est pas démonté.
 - L'état est serveur. Au montage, `GET /api/onboarding/me` renvoie l'étape
   courante et le statut.
 - Si la visite est en cours, une bannière « Reprendre la prise en main —
-  étape 4 sur 12 » apparaît sur Aujourd'hui. L'agent clique, l'orchestrateur
+  étape 4 sur 13 » apparaît sur Aujourd'hui. L'agent clique, l'orchestrateur
   navigue vers la route de l'étape et reprend.
 - Pas de reprise silencieuse au milieu d'une page : l'agent doit comprendre
   pourquoi un spotlight apparaît.
@@ -163,7 +163,10 @@ découvre pas le problème en production.
 
 ## 5. Le parcours, étape par étape
 
-Douze étapes. Neuf bloquantes (1 à 9), trois recommandées (10 à 12).
+Treize étapes. Neuf bloquantes (1 à 7, 9 et 10) et quatre non bloquantes
+(8, 11, 12 et 13) : l'étape 8 « ouvrir la fiche prospect » se valide par
+l'événement d'ouverture du panneau et ne doit pas enfermer l'agent si le
+panneau ne s'ouvre pas ; les étapes 11 à 13 s'ajoutent avec l'usage réel.
 Durée cible : 10 à 12 minutes.
 
 ### Étape 1 — Bienvenue (bloquante)

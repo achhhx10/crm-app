@@ -5,6 +5,7 @@ import { calls, contacts } from '../db/schema.js';
 import { eq, desc, sql, and, count } from 'drizzle-orm';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { trainingGateMiddleware } from '../middleware/trainingGate.js';
+import { onboardingGateMiddleware } from '../middleware/onboardingGate.js';
 import { validate } from '../middleware/validate.js';
 import { resolveRange } from '../utils/dateRange.js';
 import { parseId } from '../utils/paramId.js';
@@ -212,6 +213,7 @@ router.post(
   // (`training_required`) : le cockpit affiche « Formation requise » et propose
   // de reprendre le parcours, au lieu d'une erreur serveur.
   trainingGateMiddleware(),
+  onboardingGateMiddleware(),
   validate(startSessionSchema),
   handleSession(async (req, res) => {
     const body = req.body as z.infer<typeof startSessionSchema>;

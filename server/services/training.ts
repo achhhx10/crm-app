@@ -4354,7 +4354,15 @@ export async function maybeIssueAssessmentCertification(userId: number): Promise
   const userFacts = facts.get(userId) ?? emptyFacts(userId);
   const evaluation = evaluateTrainingRules(userFacts);
 
-  if (userFacts.n1Certifications.length > 0) return null;
+  // Une révocation MANUELLE est un veto définitif : l'auto-délivrance ne la
+  // contourne pas. En revanche, une révocation par publication d'un programme
+  // V2 (`program_replaced`) ne doit pas fermer la porte : le gate des 10
+  // barrières exige une N1 active et l'auto-délivrance la refusait, ce qui
+  // bloquait définitivement toute la locale publiée.
+  const blockingN1 = userFacts.n1Certifications.filter(
+    (cert) => !(cert.revokedAt !== null && cert.revokeReason === 'program_replaced'),
+  );
+  if (blockingN1.length > 0) return null;
   if (!evaluation.eligible) return null;
 
   const required = userFacts.modules.filter((module) => module.isRequired);
