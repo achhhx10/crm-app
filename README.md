@@ -1,5 +1,7 @@
 # CRM — prospection téléphonique et pilotage commercial
 
+> **Publication.** Développé en local de façon continue ; l'historique ci-dessus couvre la phase de finalisation et de publication (novembre 2026). 190 fichiers de test et 62 migrations sont dans le dépôt.
+
 Application web de gestion de la prospection téléphonique : file de travail,
 fiches prospects, appels, pipeline, suivi individuel, académie de formation N1,
 messagerie interne et pilotage pour l'encadrement.
